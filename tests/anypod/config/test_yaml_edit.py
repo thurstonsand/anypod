@@ -144,6 +144,45 @@ def test_set_keeps_inline_comment():
     ]
 
 
+@pytest.mark.parametrize(
+    ("before", "values", "after"),
+    [
+        (
+            'feeds:\r\n  a:\r\n    "url":  u  # note\r\n',
+            {"url": "v"},
+            'feeds:\r\n  a:\r\n    "url":  v  # note\r\n',
+        ),
+        ("feeds:\n  a:\n    url: u", {"url": "v"}, "feeds:\n  a:\n    url: v"),
+        (
+            "feeds:\n  a:\n    url: u\n    description: |  # original blurb\n"
+            "      one\n      two\n",
+            {"description": "bye"},
+            "feeds:\n  a:\n    url: u\n    description: bye  # original blurb\n",
+        ),
+        (
+            "feeds:\n  a:\n    url: u\n    since:   # later\n",
+            {"since": "2025-01-01"},
+            "feeds:\n  a:\n    url: u\n    since: '2025-01-01'   # later\n",
+        ),
+        (
+            "feeds:\n  a:\n    url:\n      u  # note\n",
+            {"url": "v"},
+            "feeds:\n  a:\n    url:\n      v  # note\n",
+        ),
+        (
+            "feeds:\n  a:\n    description: |+\n      one\n\n  b:\n    url: u\n",
+            {"description": "bye"},
+            "feeds:\n  a:\n    description: bye\n\n  b:\n    url: u\n",
+        ),
+    ],
+)
+def test_set_existing_scalar_replaces_only_the_value(
+    before: str, values: dict[str, Any], after: str
+):
+    """Key quoting, spacing, comments and line breaks around a scalar stay as written."""
+    assert set_feed_keys(before, "a", values, []) == after
+
+
 def test_set_new_key_lands_at_end_of_feed_block():
     """A key the feed does not have is added after the feed's last line."""
     after = set_feed_keys(LIVE_LIKE, "channel", {"keep_last": 5}, [])
