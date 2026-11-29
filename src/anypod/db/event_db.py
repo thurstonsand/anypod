@@ -334,6 +334,22 @@ class EventDatabase:
                 by_run[event.run_id].append(event)
         return by_run
 
+    @handle_db_errors("check for a feed's events")
+    async def has_feed_events(self, feed_id: str) -> bool:
+        """Return whether any event of the feed is held.
+
+        Args:
+            feed_id: The feed identifier.
+
+        Raises:
+            DatabaseOperationError: If the query fails.
+        """
+        async with self._db.session() as session:
+            found = await session.execute(
+                select(col(Event.id)).where(col(Event.feed_id) == feed_id).limit(1)
+            )
+            return found.first() is not None
+
     @handle_db_errors("read the oldest event's time")
     async def oldest_at(self) -> datetime | None:
         """Return when the oldest event held happened, or None when none is held.
