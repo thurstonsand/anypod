@@ -6,9 +6,15 @@ from pathlib import Path
 
 from helpers.alembic import run_migrations
 from helpers.downloads import seed_download
+from helpers.snapshot_sources import (
+    SNAPSHOT_DIR,
+    serve_snapshots,
+    snapshot_ytdlp_wrapper,
+)
 import pytest
 import pytest_asyncio
 
+from anypod.config import FeedConfig
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
@@ -23,6 +29,8 @@ from anypod.db.types import (
     Sighting,
     SourceType,
 )
+from anypod.path_manager import PathManager
+from anypod.ytdlp_wrapper.types import SourceFetch
 
 FEED_ID = "the-vergecast"
 
@@ -165,6 +173,62 @@ async def test_record_sightings_of_a_stored_download_skips_seen_and_the_cursor_b
 
     assert [(e.type, e.download_id) for e in await _oldest_first(event_db)] == [
         (EventType.SEEN, "new"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_record_sightings_of_a_cursor_break_on_a_posts_attachment_names_its_download(
+    event_db: EventDatabase,
+    db_core: SqlalchemyCore,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A Patreon listing that breaks on an attachment the feed did not keep breaks on the post the feed has."""
+    serve_snapshots(monkeypatch, SNAPSHOT_DIR)
+    wrapper = snapshot_ytdlp_wrapper(
+        PathManager(tmp_path / "data", "http://anypod.test")
+    )
+    url = "https://www.patreon.com/anypod-snapshot/patreon_newest"
+    config = FeedConfig.model_validate(
+        {
+            "url": url,
+            "schedule": "0 * * * *",
+            "yt_args": "--match-filters \"vcodec & vcodec != 'none'\"",
+        }
+    )
+
+    async def sync(cursor: datetime | None) -> SourceFetch:
+        return await wrapper.fetch_source(
+            FEED_ID,
+            SourceType.PLAYLIST,
+            url,
+            None,
+            config.yt_args,
+            cursor,
+            None,
+            None,
+            None,
+            None,
+            None,
+            prefer_audio=False,
+        )
+
+    for download in (await sync(None)).downloads:
+        await seed_download(DownloadDatabase(db_core), download)
+
+    synced = await sync(datetime(2026, 11, 28, tzinfo=UTC))
+    await event_db.record_sightings(FEED_ID, "run_1", synced.sightings)
+    rewound = await sync(datetime(2026, 11, 26, tzinfo=UTC))
+
+    assert [(s.download_id, s.rejection) for s in synced.sightings] == [
+        (
+            "176337435-1",
+            Rejection(RejectionRule.BEFORE_CURSOR, {"cursor": "2026-11-28"}),
+        )
+    ]
+    assert await _oldest_first(event_db) == []
+    assert [d.id for d in rewound.downloads if d.id.startswith("176337435")] == [
+        "176337435"
     ]
 
 

@@ -6,6 +6,7 @@ transaction; ``record`` is the one-call way for any other code to write one.
 """
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime
 from itertools import batched
 import logging
@@ -26,6 +27,8 @@ logger = logging.getLogger(__name__)
 # Entry IDs per lookup: a listing can hold tens of thousands, past SQLite's
 # limit on the variables of one statement.
 _LOOKUP_BATCH = 500
+
+_DATE_RULES = (RejectionRule.BEFORE_CURSOR, RejectionRule.BEFORE_SINCE)
 
 
 class EventDatabase:
@@ -105,7 +108,11 @@ class EventDatabase:
         down unless the entry's last outcome was already a rejection by the
         same rule, and except for a date rule on an entry the feed has as a
         download: the listing breaks on the newest entry older than the
-        cursor, which is usually the last one an earlier sync took.
+        cursor, which is usually the last one an earlier sync took. An entry
+        a date rule rejects and the feed holds no download of is recorded as
+        the one download with its URL, if there is one: a Patreon post's
+        attachments share the post's URL, and the listing can break on one
+        the handler did not keep.
 
         Args:
             feed_id: The feed synced.
@@ -117,10 +124,43 @@ class EventDatabase:
         """
         if not sightings:
             return
-        ids = list(dict.fromkeys(s.download_id for s in sightings))
         async with self._db.session() as session:
-            already_seen: set[str | None] = set()
             stored: set[str] = set()
+            for batch in batched(
+                list(dict.fromkeys(s.download_id for s in sightings)),
+                _LOOKUP_BATCH,
+                strict=False,
+            ):
+                stored.update(
+                    (
+                        await session.execute(
+                            select(col(Download.id)).where(
+                                col(Download.feed_id) == feed_id,
+                                col(Download.id).in_(batch),
+                            )
+                        )
+                    ).scalars()
+                )
+            breaks = {
+                s.download_id: s.source_url
+                for s in sightings
+                if s.download_id not in stored
+                and s.source_url is not None
+                and s.rejection is not None
+                and s.rejection.rule in _DATE_RULES
+            }
+            by_url = await self._sole_download_by_url(
+                session, feed_id, {url for url in breaks.values() if url}
+            )
+            stored.update(by_url.values())
+            sightings = [
+                replace(s, download_id=by_url[url])
+                if (url := breaks.get(s.download_id)) in by_url
+                else s
+                for s in sightings
+            ]
+            ids = list(dict.fromkeys(s.download_id for s in sightings))
+            already_seen: set[str | None] = set()
             last_outcome: dict[str, Event] = {}
             for batch in batched(ids, _LOOKUP_BATCH, strict=False):
                 already_seen.update(
@@ -130,16 +170,6 @@ class EventDatabase:
                                 col(Event.feed_id) == feed_id,
                                 col(Event.type) == EventType.SEEN,
                                 col(Event.download_id).in_(batch),
-                            )
-                        )
-                    ).scalars()
-                )
-                stored.update(
-                    (
-                        await session.execute(
-                            select(col(Download.id)).where(
-                                col(Download.feed_id) == feed_id,
-                                col(Download.id).in_(batch),
                             )
                         )
                     ).scalars()
@@ -158,10 +188,7 @@ class EventDatabase:
                 rejection = sighting.rejection
                 if rejection is None:
                     continue
-                if sighting.download_id in stored and rejection.rule in (
-                    RejectionRule.BEFORE_CURSOR,
-                    RejectionRule.BEFORE_SINCE,
-                ):
+                if sighting.download_id in stored and rejection.rule in _DATE_RULES:
                     continue
                 previous = last_outcome.get(sighting.download_id)
                 if (
@@ -172,6 +199,31 @@ class EventDatabase:
                     continue
                 session.add(events.rejected(feed_id, sighting, rejection, run_id))
             await session.commit()
+
+    @staticmethod
+    async def _sole_download_by_url(
+        session: AsyncSession, feed_id: str, source_urls: set[str]
+    ) -> dict[str, str]:
+        """Return the download of each URL that exactly one of the feed's downloads has.
+
+        Args:
+            session: The open session to read in.
+            feed_id: The feed.
+            source_urls: The URLs to look up.
+
+        Returns:
+            The ID of each URL's download, for the URLs one download has.
+        """
+        found: dict[str, list[str]] = {}
+        for batch in batched(sorted(source_urls), _LOOKUP_BATCH, strict=False):
+            for download_id, source_url in await session.execute(
+                select(col(Download.id), col(Download.source_url)).where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.source_url).in_(batch),
+                )
+            ):
+                found.setdefault(source_url, []).append(download_id)
+        return {url: ids[0] for url, ids in found.items() if len(ids) == 1}
 
     @staticmethod
     async def _last_outcomes(

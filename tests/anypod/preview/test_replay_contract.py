@@ -169,6 +169,7 @@ def snapshot_sources(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "id": f"{attachments[0]['id']}-old",
         "playlist_index": 3,
         "upload_date": "20261001",
+        "timestamp": datetime(2026, 10, 1, tzinfo=UTC).timestamp(),
     }
     (snapshots / "patreon_nested.jsonl").write_text(
         "\n".join(json.dumps(e) for e in [*attachments, older, newer]) + "\n"
