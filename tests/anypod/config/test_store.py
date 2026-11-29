@@ -3,7 +3,7 @@
 """Tests for the ConfigStore's ownership of feeds.yaml."""
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import timedelta
 import hashlib
 from pathlib import Path
@@ -76,9 +76,13 @@ def read_only_dir(config_path: Path) -> Iterator[Path]:
     config_path.parent.chmod(0o755)
 
 
-def set_keep_last(value: int):
+def set_keep_last(value: int) -> Callable[[str], str]:
     """Return a splice that sets channel's keep_last."""
-    return lambda text: set_feed_keys(text, "channel", {"keep_last": value}, [])
+
+    def splice(text: str) -> str:
+        return set_feed_keys(text, "channel", {"keep_last": value}, [])
+
+    return splice
 
 
 def hand_edit_other_since(config_path: Path) -> None:
@@ -102,10 +106,12 @@ def test_config_file_set_inside_the_file_is_ignored(
     """
     config_path.write_text("config_file: /elsewhere/feeds.yaml\n" + CONFIG)
     monkeypatch.delenv("CONFIG_FILE")
+
+    def resolve_to_fixture(_source: DynamicYamlConfigSettingsSource) -> Path:
+        return config_path
+
     monkeypatch.setattr(
-        DynamicYamlConfigSettingsSource,
-        "_resolve_config_path",
-        lambda _source: config_path,
+        DynamicYamlConfigSettingsSource, "_resolve_config_path", resolve_to_fixture
     )
 
     store = ConfigStore.load()
@@ -371,6 +377,8 @@ async def test_valid_hand_edit_is_taken_with_source_file(
     [
         CONFIG.replace("keep_last: 5", "keep_last: -1"),
         "tz: 42\n" + CONFIG,
+        "on: true\n",
+        "on: true\n" + CONFIG,
         "[]\n",
         "feeds: [\n",
     ],
