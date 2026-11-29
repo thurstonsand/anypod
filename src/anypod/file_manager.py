@@ -120,6 +120,52 @@ class FileManager:
             await aiofiles.os.wrap(shutil.rmtree)(root, ignore_errors=True)
         return len(roots)
 
+    async def delete_feed_files(self, feed_id: str) -> int:
+        """Delete every file a feed has: media, artwork, transcripts, temporary files and RSS.
+
+        Args:
+            feed_id: The feed whose files to delete.
+
+        Returns:
+            How many files were deleted.
+
+        Raises:
+            FileOperationError: If the feed identifier could name a directory
+                outside the feed's own, or deleting fails.
+        """
+        if feed_id in ("", ".", "..") or "/" in feed_id:
+            raise FileOperationError("Invalid feed identifier.", feed_id=feed_id)
+        directories = [
+            self._paths.base_data_dir / feed_id,
+            self._paths.base_images_dir / feed_id,
+            self._paths.base_transcripts_dir / feed_id,
+            self._paths.base_tmp_dir / feed_id,
+        ]
+        rss = self._paths.base_feeds_dir / f"{feed_id}.xml"
+
+        def delete() -> int:
+            deleted = 0
+            for directory in directories:
+                if directory.is_dir():
+                    deleted += sum(1 for path in directory.rglob("*") if path.is_file())
+                    shutil.rmtree(directory)
+            if rss.is_file():
+                rss.unlink()
+                deleted += 1
+            return deleted
+
+        try:
+            deleted = await aiofiles.os.wrap(delete)()
+        except OSError as e:
+            raise FileOperationError(
+                "Failed to delete the feed's files.", feed_id=feed_id
+            ) from e
+        logger.info(
+            "Deleted every file of the feed.",
+            extra={"feed_id": feed_id, "files_deleted": deleted},
+        )
+        return deleted
+
     async def publish_download_file(
         self, feed: str, download_id: str, staged_file: Path
     ) -> Path:

@@ -6,9 +6,9 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 
 from pydantic import BaseModel
 
-from ..config import ConfigStore
+from ..config import ConfigStatus, ConfigStore
 from ..db import DownloadDatabase, FeedDatabase, RunDatabase
-from ..db.types import DownloadStatus, RunStatus
+from ..db.types import DownloadStatus, Run, RunKind, RunStatus
 from ..path_manager import PathManager
 from ..schedule import FeedScheduler
 from ..ytdlp_wrapper import YtdlpWrapper
@@ -29,12 +29,14 @@ class FeedState(StrEnum):
 
     ACTIVE feeds are in the config and enabled, DISABLED feeds are in the
     config with ``enabled: false``, and RETIRED feeds are no longer in the
-    config but keep their downloads and RSS.
+    config but keep their downloads and RSS. APPLY_FAILED feeds' latest
+    config change did not take effect, whatever the config says.
     """
 
     ACTIVE = "active"
     DISABLED = "disabled"
     RETIRED = "retired"
+    APPLY_FAILED = "apply_failed"
 
 
 class LastRun(BaseModel):
@@ -58,6 +60,8 @@ class FeedStatus(BaseModel):
         feed_id: The feed identifier.
         title: The feed's title, if known.
         state: Whether the feed syncs.
+        error: Why the feed's latest config change did not take effect, while
+            its state is ``apply_failed``.
         source_type: What kind of source the feed follows, once resolved.
         schedule: The feed's cron schedule, ``manual``, or null once retired.
         rss_url: Where the feed's RSS is served.
@@ -70,6 +74,7 @@ class FeedStatus(BaseModel):
     feed_id: str
     title: str | None
     state: FeedState
+    error: str | None
     source_type: str | None
     schedule: str | None
     rss_url: str
@@ -87,6 +92,13 @@ class FeedList(BaseModel):
     """
 
     feeds: list[FeedStatus]
+
+
+def _apply_error(last_apply: Run | None) -> str | None:
+    """Return why a feed's latest apply run failed, or None if it did not."""
+    if last_apply is None or last_apply.status != RunStatus.FAILED:
+        return None
+    return " ".join(error.message for error in last_apply.errors)
 
 
 class ListFeeds:
@@ -129,7 +141,8 @@ class ListFeeds:
         configs = self._config_store.feeds
         rows = {feed.id: feed for feed in await self._feed_db.get_feeds()}
         counts = await self._download_db.count_downloads_by_feed_and_status()
-        last_runs = await self._run_db.get_last_finished_runs()
+        last_runs = await self._run_db.get_last_finished_runs(None)
+        last_applies = await self._run_db.get_last_finished_runs(RunKind.APPLY)
 
         statuses: list[FeedStatus] = []
         for feed_id in sorted(set(configs) | set(rows)):
@@ -140,6 +153,9 @@ class ListFeeds:
             else:
                 state = FeedState.ACTIVE if config.enabled else FeedState.DISABLED
                 schedule = config.schedule.cron_str if config.schedule else "manual"
+            error = _apply_error(last_applies.get(feed_id))
+            if error is not None:
+                state = FeedState.APPLY_FAILED
             config_title = config.metadata.title if config and config.metadata else None
             feed_counts = counts.get(feed_id, {})
             last_run = last_runs.get(feed_id)
@@ -148,6 +164,7 @@ class ListFeeds:
                     feed_id=feed_id,
                     title=(row.title if row else None) or config_title,
                     state=state,
+                    error=error,
                     source_type=row.source_type.value.lower() if row else None,
                     schedule=schedule,
                     rss_url=self._path_manager.feed_url(feed_id),
@@ -175,12 +192,32 @@ class ListFeeds:
         return FeedList(feeds=statuses)
 
 
+class ConfigState(BaseModel):
+    """The state of ``feeds.yaml``.
+
+    Attributes:
+        revision: The revision in force.
+        status: Whether the file on disk is the configuration in force.
+        error: Why the file on disk was refused, while it is invalid.
+        writable: Whether anypod can write the file.
+        restart_required: Server settings changed since boot, which take
+            effect at the next restart.
+    """
+
+    revision: str
+    status: ConfigStatus
+    error: str | None
+    writable: bool
+    restart_required: list[str]
+
+
 class Status(BaseModel):
     """The state of the server and of every feed.
 
     Attributes:
         version: The Anypod version.
         yt_dlp_version: The installed yt-dlp version.
+        config: The state of ``feeds.yaml``.
         running: The run holding the feed lock, if any.
         queued_runs: How many runs wait for the feed lock.
         feeds: Each feed's state.
@@ -188,6 +225,7 @@ class Status(BaseModel):
 
     version: str
     yt_dlp_version: str
+    config: ConfigState
     running: RunResult | None
     queued_runs: int
     feeds: list[FeedStatus]
@@ -197,6 +235,7 @@ class GetStatus:
     """Report the state of the server and of every feed.
 
     Attributes:
+        _config_store: Holds ``feeds.yaml`` and its state.
         _list_feeds: Reports every feed's state.
         _run_db: Run database.
         _ytdlp_wrapper: Reports the installed yt-dlp version.
@@ -204,10 +243,12 @@ class GetStatus:
 
     def __init__(
         self,
+        config_store: ConfigStore,
         list_feeds: ListFeeds,
         run_db: RunDatabase,
         ytdlp_wrapper: YtdlpWrapper,
     ) -> None:
+        self._config_store = config_store
         self._list_feeds = list_feeds
         self._run_db = run_db
         self._ytdlp_wrapper = ytdlp_wrapper
@@ -216,7 +257,8 @@ class GetStatus:
         """Return the server's state.
 
         Returns:
-            Versions, the running run, the queue length, and every feed's state.
+            Versions, the config's state, the running run, the queue length,
+            and every feed's state.
 
         Raises:
             DatabaseOperationError: If a database query fails.
@@ -225,9 +267,17 @@ class GetStatus:
         running = await self._run_db.list_runs(
             feed_id=None, kind=None, status=RunStatus.RUNNING, since=None, limit=1
         )
+        store = self._config_store
         return Status(
             version=anypod_version(),
             yt_dlp_version=await self._ytdlp_wrapper.yt_dlp_version(),
+            config=ConfigState(
+                revision=store.revision,
+                status=store.status,
+                error=store.error,
+                writable=store.writable,
+                restart_required=list(store.restart_pending),
+            ),
             running=RunResult.from_run(running[0]) if running else None,
             queued_runs=await self._run_db.count_runs(RunStatus.QUEUED),
             feeds=(await self._list_feeds()).feeds,

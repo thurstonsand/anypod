@@ -1,0 +1,308 @@
+"""Config changes taking effect, feed by feed, as apply runs.
+
+The ConfigApplier records each version of ``feeds.yaml`` that takes effect
+and starts, for each feed a change added, removed or changed, a run of kind
+``apply``. The run reconciles the feed's database state with its
+configuration and brings its scheduled job in line, under the same feed lock
+as every other run. Hand edits arrive through the store's watch and take the
+same path; at boot, every configured feed is applied once.
+"""
+
+import asyncio
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+import logging
+
+from .config import ConfigChange, ConfigStore
+from .data_coordinator import RunTracker
+from .db import ConfigRevisionDatabase, FeedDatabase, RunDatabase
+from .db.types import ConfigRevision, ConfigSource, Run, RunStatus, RunTrigger
+from .exceptions import (
+    FeedNotFoundError,
+    OperationRefusedError,
+    StateReconciliationError,
+    YtdlpError,
+)
+from .file_manager import FileManager
+from .run_manager import RunManager
+from .schedule import FeedScheduler
+from .state_reconciler import StateReconciler
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class FeedPurge:
+    """What purging a feed deleted.
+
+    Attributes:
+        downloads: Downloads deleted from the database.
+        files: Files deleted from disk: media, artwork, transcripts and RSS.
+    """
+
+    downloads: int
+    files: int
+
+
+@dataclass(frozen=True, slots=True)
+class StartedApply:
+    """An apply run just started.
+
+    Attributes:
+        run: The run, as recorded when it was queued.
+        purge: For a run that also purges the feed, set to what it deleted
+            once the purge is done; None for a run that does not purge.
+    """
+
+    run: Run
+    purge: asyncio.Future[FeedPurge] | None
+
+
+class ConfigApplier:
+    """Record config changes and make them take effect through apply runs.
+
+    Attributes:
+        _config_store: Holds the configuration in force.
+        _revision_db: Records each version of the file that took effect.
+        _run_manager: Starts and executes runs.
+        _run_db: Run database, for a purge's deletion of the feed's runs.
+        _feed_db: Feed database.
+        _file_manager: Deletes a purged feed's files.
+        _state_reconciler: Reconciles a feed with its configuration.
+        _scheduler: Schedules each feed's syncs.
+    """
+
+    def __init__(
+        self,
+        config_store: ConfigStore,
+        revision_db: ConfigRevisionDatabase,
+        run_manager: RunManager,
+        run_db: RunDatabase,
+        feed_db: FeedDatabase,
+        file_manager: FileManager,
+        state_reconciler: StateReconciler,
+        scheduler: FeedScheduler,
+    ) -> None:
+        self._config_store = config_store
+        self._revision_db = revision_db
+        self._run_manager = run_manager
+        self._run_db = run_db
+        self._feed_db = feed_db
+        self._file_manager = file_manager
+        self._state_reconciler = state_reconciler
+        self._scheduler = scheduler
+
+    async def record_boot(self) -> None:
+        """Record the version loaded at boot, unless it is already the latest one.
+
+        Raises:
+            DatabaseOperationError: If reading or recording the revision fails.
+        """
+        latest = await self._revision_db.list_revisions(limit=1)
+        if latest and latest[0].revision == self._config_store.revision:
+            return
+        await self._revision_db.add_revision(
+            ConfigRevision(
+                revision=self._config_store.revision,
+                at=datetime.now(UTC),
+                source=ConfigSource.BOOT,
+                reason=None,
+                text=self._config_store.text,
+            )
+        )
+
+    async def record(self, change: ConfigChange, reason: str | None) -> None:
+        """Record the version a change put in force, if the change altered the file.
+
+        Args:
+            change: The accepted change.
+            reason: Why the change was made, as its maker gave it.
+
+        Raises:
+            DatabaseOperationError: If recording the revision fails.
+        """
+        if change.revision == change.previous_revision:
+            return
+        await self._revision_db.add_revision(
+            ConfigRevision(
+                revision=change.revision,
+                at=change.at,
+                source=change.source,
+                reason=reason,
+                text=change.current.config_text,
+            )
+        )
+
+    async def start_apply(
+        self, feed_id: str, trigger: RunTrigger, purge: bool
+    ) -> StartedApply:
+        """Start a run that makes the configuration in force take effect for a feed.
+
+        Args:
+            feed_id: The feed to apply, configured or not.
+            trigger: Who made the change being applied.
+            purge: Also delete the feed's media, RSS, downloads, runs and row,
+                which it refuses while the feed is in the config.
+
+        Returns:
+            The run, still queued, and for a purge what it will have deleted.
+
+        Raises:
+            DatabaseOperationError: If recording the run fails.
+        """
+        purged: asyncio.Future[FeedPurge] | None = (
+            asyncio.get_running_loop().create_future() if purge else None
+        )
+
+        async def work(run: RunTracker) -> None:
+            await self._apply_feed(feed_id, trigger, run, purged)
+
+        return StartedApply(
+            run=await self._run_manager.start_apply(feed_id, trigger, work),
+            purge=purged,
+        )
+
+    async def apply(self, change: ConfigChange, reason: str | None) -> list[Run]:
+        """Record a change and start an apply run for each feed it affects.
+
+        Args:
+            change: The accepted change.
+            reason: Why the change was made, as its maker gave it.
+
+        Returns:
+            One queued apply run per feed the change added, removed or changed,
+            ordered by feed ID.
+
+        Raises:
+            DatabaseOperationError: If recording the revision or a run fails.
+        """
+        await self.record(change, reason)
+        diff = change.diff
+        feed_ids = sorted(
+            diff.feeds_added | diff.feeds_removed | diff.feeds_changed.keys()
+        )
+        logger.info(
+            "Config change taking effect.",
+            extra={
+                "revision": change.revision,
+                "source": change.source,
+                "feed_ids": feed_ids,
+            },
+        )
+        trigger = RunTrigger(change.source.value)
+        return [
+            (await self.start_apply(feed_id, trigger, purge=False)).run
+            for feed_id in feed_ids
+        ]
+
+    async def apply_boot(self) -> None:
+        """Apply every configured feed once and wait for the runs to finish.
+
+        A feed that fails to apply is logged and the others still apply.
+
+        Raises:
+            DatabaseOperationError: If recording or reading a run fails.
+        """
+        started = [
+            await self.start_apply(feed_id, RunTrigger.BOOT, purge=False)
+            for feed_id in sorted(self._config_store.feeds)
+        ]
+        finished = [
+            await self._run_manager.wait(apply.run.id, timeout=None)
+            for apply in started
+        ]
+        failed = [run.feed_id for run in finished if run.status != RunStatus.SUCCEEDED]
+        log_params = {"applied_feeds": len(finished), "failed_feeds": failed}
+        if failed:
+            logger.warning("Boot config applied; some feeds failed.", extra=log_params)
+        else:
+            logger.info("Boot config applied.", extra=log_params)
+
+    async def watch(self, interval: timedelta) -> None:
+        """Apply each hand edit of ``feeds.yaml`` as it is saved, until cancelled.
+
+        Args:
+            interval: Time between checks of the file.
+
+        Raises:
+            DatabaseOperationError: If recording a revision or a run fails.
+        """
+        async for change in self._config_store.watch(interval):
+            await self.apply(change, reason=None)
+
+    async def _apply_feed(
+        self,
+        feed_id: str,
+        trigger: RunTrigger,
+        run: RunTracker,
+        purged: asyncio.Future[FeedPurge] | None,
+    ) -> None:
+        """Reconcile a feed, align its schedule, and purge it when asked.
+
+        A failed reconcile is recorded on the run, which then fails, and the
+        schedule is still aligned, so a feed already set up keeps syncing.
+
+        Raises:
+            OperationRefusedError: If a purge finds the feed back in the config.
+            DatabaseOperationError: If a database operation fails.
+            FileOperationError: If a purge cannot delete the feed's files.
+        """
+        if purged is not None and feed_id in self._config_store.feeds:
+            raise OperationRefusedError(
+                f'Feed "{feed_id}" is in feeds.yaml again, so it was not purged. '
+                "Remove it again with purge to delete its data."
+            )
+        try:
+            await self._state_reconciler.reconcile_feed(feed_id)
+            reconciled = True
+        except (StateReconciliationError, YtdlpError) as e:
+            await run.record_error(e)
+            reconciled = False
+        await self._align_schedule(feed_id, trigger, reconciled)
+        if purged is not None:
+            purged.set_result(await self._purge(feed_id))
+
+    async def _align_schedule(
+        self, feed_id: str, trigger: RunTrigger, reconciled: bool
+    ) -> None:
+        """Give a feed a scheduled job exactly when its config says it syncs on one.
+
+        A feed that gains a job syncs at once, with the change's trigger, once
+        it reconciled; one that did not reconcile gets a job only if it was
+        set up before, and waits for its next tick.
+        """
+        feed_config = self._config_store.feeds.get(feed_id)
+        if feed_config is None or not feed_config.enabled or feed_config.is_manual:
+            self._scheduler.unschedule_feed(feed_id)
+        elif self._scheduler.is_scheduled(feed_id):
+            self._scheduler.schedule_feed(feed_id, first_run=None)
+        elif reconciled:
+            self._scheduler.schedule_feed(feed_id, first_run=trigger)
+        elif await self._is_set_up(feed_id):
+            self._scheduler.schedule_feed(feed_id, first_run=None)
+
+    async def _is_set_up(self, feed_id: str) -> bool:
+        """Return whether the feed has a database row."""
+        try:
+            await self._feed_db.get_feed_by_id(feed_id)
+        except FeedNotFoundError:
+            return False
+        return True
+
+    async def _purge(self, feed_id: str) -> FeedPurge:
+        """Delete a feed's files, then its finished runs, downloads and row.
+
+        Files go first, so a purge that fails partway leaves the row, and the
+        purge can be asked for again.
+        """
+        files = await self._file_manager.delete_feed_files(feed_id)
+        await self._run_db.delete_feed_runs(feed_id)
+        try:
+            downloads = await self._feed_db.delete_feed(feed_id)
+        except FeedNotFoundError:
+            downloads = 0
+        logger.info(
+            "Feed purged.",
+            extra={"feed_id": feed_id, "downloads": downloads, "files": files},
+        )
+        return FeedPurge(downloads=downloads, files=files)

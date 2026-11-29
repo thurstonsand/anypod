@@ -64,6 +64,51 @@ async def test_delete_abandoned_staging_dirs_keeps_other_tmp_files(
 
 
 @pytest.mark.asyncio
+async def test_delete_feed_files_deletes_every_file_of_one_feed(
+    file_manager: FileManager, temp_base_download_path: Path
+):
+    """A feed's media, artwork, transcripts, temporary files and RSS go; others stay."""
+    base = temp_base_download_path
+    for relative in [
+        "media/show/ep1.mp4",
+        "media/show/ep2.m4a",
+        "images/show/show.jpg",
+        "images/show/downloads/ep1.jpg",
+        "transcripts/show/ep1.en.vtt",
+        "tmp/show/staging/ep3/ep3.part",
+        "feeds/show.xml",
+        "media/show-two/ep1.mp4",
+        "feeds/show-two.xml",
+    ]:
+        (base / relative).parent.mkdir(parents=True, exist_ok=True)
+        (base / relative).write_bytes(b"x")
+
+    deleted = await file_manager.delete_feed_files("show")
+
+    assert deleted == 7
+    assert sorted(str(p.relative_to(base)) for p in base.rglob("*") if p.is_file()) == [
+        "feeds/show-two.xml",
+        "media/show-two/ep1.mp4",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("feed_id", ["", "..", "show/../other"])
+async def test_delete_feed_files_refuses_an_id_outside_the_feed(
+    file_manager: FileManager, temp_base_download_path: Path, feed_id: str
+):
+    """An identifier that names a directory above a feed's own deletes nothing."""
+    keep = temp_base_download_path / "media" / "other" / "ep1.mp4"
+    keep.parent.mkdir(parents=True)
+    keep.write_bytes(b"x")
+
+    with pytest.raises(FileOperationError):
+        await file_manager.delete_feed_files(feed_id)
+
+    assert keep.exists()
+
+
+@pytest.mark.asyncio
 async def test_delete_download_file_success(file_manager: FileManager):
     """Tests successful deletion of an existing file."""
     feed_id = "delete_feed"

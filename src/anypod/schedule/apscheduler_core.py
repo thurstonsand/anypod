@@ -333,6 +333,14 @@ class APSchedulerCore:
         """
         self._scheduler.resume_job(job_id)  # type: ignore
 
+    def advance_job(self, job_id: str) -> None:
+        """Make a scheduled job's next invocation run now.
+
+        Args:
+            job_id: The job identifier.
+        """
+        self._scheduler.modify_job(job_id, next_run_time=datetime.now(UTC))  # type: ignore
+
     def remove_job(self, job_id: str) -> None:
         """Remove a scheduled job.
 

@@ -31,6 +31,7 @@
                 "type": "string",
                 "enum": [
                   "sync",
+                  "apply",
                   "import",
                   "retry",
                   "refresh_metadata"
@@ -86,7 +87,8 @@
                   "enum": [
                     "active",
                     "disabled",
-                    "retired"
+                    "retired",
+                    "apply_failed"
                   ]
                 },
                 "consecutive_failures": {
@@ -224,6 +226,7 @@
             "type": "string",
             "enum": [
               "sync",
+              "apply",
               "import",
               "retry",
               "refresh_metadata"
@@ -299,6 +302,7 @@
             "type": "string",
             "enum": [
               "sync",
+              "apply",
               "import",
               "retry",
               "refresh_metadata"
@@ -374,6 +378,7 @@
             "type": "string",
             "enum": [
               "sync",
+              "apply",
               "import",
               "retry",
               "refresh_metadata"
@@ -456,6 +461,7 @@
             "type": "string",
             "enum": [
               "sync",
+              "apply",
               "import",
               "retry",
               "refresh_metadata"
@@ -536,6 +542,7 @@
             "type": "string",
             "enum": [
               "sync",
+              "apply",
               "import",
               "retry",
               "refresh_metadata"

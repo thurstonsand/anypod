@@ -111,7 +111,7 @@ def test_schedule_feed_with_valid_cron_succeeds(
     }
 
     scheduler = _scheduler(mock_run_manager, valid_config)
-    scheduler.schedule_feed("valid_feed", run_immediately=False)
+    scheduler.schedule_feed("valid_feed", first_run=None)
 
     assert scheduler.get_scheduled_feed_ids() == ["valid_feed"]
 
@@ -199,8 +199,8 @@ def test_get_scheduled_feed_ids_returns_correct_feeds(
 ):
     """Test that get_scheduled_feed_ids returns correct feed IDs."""
     scheduler = _scheduler(mock_run_manager, sample_feed_configs)
-    scheduler.schedule_feed("test_feed", run_immediately=False)
-    scheduler.schedule_feed("another_feed", run_immediately=False)
+    scheduler.schedule_feed("test_feed", first_run=None)
+    scheduler.schedule_feed("another_feed", first_run=None)
 
     scheduled_feeds = scheduler.get_scheduled_feed_ids()
     assert set(scheduled_feeds) == {"test_feed", "another_feed"}
@@ -216,7 +216,7 @@ async def test_next_run_at_follows_the_cron_schedule(
 ):
     """A scheduled feed's next run is its next 03:00; an unscheduled feed has none."""
     scheduler = _scheduler(mock_run_manager, sample_feed_configs)
-    scheduler.schedule_feed("test_feed", run_immediately=False)
+    scheduler.schedule_feed("test_feed", first_run=None)
     await scheduler.start()
     try:
         next_run = scheduler.next_run_at("test_feed")
@@ -281,7 +281,7 @@ async def test_feed_job_runs_its_boot_sync_first_then_scheduled_syncs(
     mock_run_manager.start_sync = AsyncMock(return_value=queued)
     mock_run_manager.wait = AsyncMock(return_value=finished)
     scheduler = _scheduler(mock_run_manager, sample_feed_configs)
-    scheduler.schedule_feed("test_feed", run_immediately=True)
+    scheduler.schedule_feed("test_feed", first_run=RunTrigger.BOOT)
 
     first = await scheduler._sync_feed("test_feed")
     await scheduler._sync_feed("test_feed")
@@ -292,6 +292,72 @@ async def test_feed_job_runs_its_boot_sync_first_then_scheduled_syncs(
         ("test_feed", RunTrigger.SCHEDULE),
     ]
     mock_run_manager.wait.assert_awaited_with("run_1", timeout=None)
+
+
+@pytest.mark.asyncio
+async def test_rescheduling_on_the_same_cron_keeps_the_pending_first_sync(
+    mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
+):
+    """A config change that leaves the schedule alone does not cancel a boot sync."""
+    queued = Run(
+        id="run_1",
+        feed_id="test_feed",
+        kind=RunKind.SYNC,
+        trigger=RunTrigger.BOOT,
+        status=RunStatus.QUEUED,
+        queued_at=datetime(2026, 11, 29, tzinfo=UTC),
+    )
+    mock_run_manager.start_sync = AsyncMock(return_value=queued)
+    mock_run_manager.wait = AsyncMock(return_value=queued)
+    scheduler = _scheduler(mock_run_manager, sample_feed_configs)
+    scheduler.schedule_feed("test_feed", first_run=RunTrigger.BOOT)
+
+    scheduler.schedule_feed("test_feed", first_run=None)
+    await scheduler._sync_feed("test_feed")
+
+    assert [c.args for c in mock_run_manager.start_sync.await_args_list] == [
+        ("test_feed", RunTrigger.BOOT)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_start_runs_a_first_sync_scheduled_long_before_it(
+    mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
+):
+    """A boot sync queued before a slow boot finished runs when the scheduler starts."""
+    scheduler = _scheduler(mock_run_manager, sample_feed_configs)
+    scheduler.schedule_feed("test_feed", first_run=RunTrigger.BOOT)
+    scheduler._scheduler._scheduler.modify_job(  # type: ignore
+        "feed_test_feed", next_run_time=datetime.now(UTC) - timedelta(minutes=10)
+    )
+    started_at = datetime.now(UTC)
+
+    await scheduler.start()
+    try:
+        next_run_at = scheduler.next_run_at("test_feed")
+    finally:
+        await scheduler.stop(wait_for_jobs=False)
+
+    assert next_run_at is not None
+    assert started_at <= next_run_at <= datetime.now(UTC)
+
+
+def test_unschedule_feed_removes_its_job_and_ignores_unscheduled_feeds(
+    mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
+):
+    """An unscheduled feed has no job; unscheduling a feed without one does nothing."""
+    scheduler = _scheduler(mock_run_manager, sample_feed_configs)
+    scheduler.schedule_feed("test_feed", first_run=None)
+    scheduler.schedule_feed("another_feed", first_run=None)
+
+    scheduler.unschedule_feed("test_feed")
+    scheduler.unschedule_feed("test_feed")
+
+    assert scheduler.get_scheduled_feed_ids() == ["another_feed"]
+    assert (
+        scheduler.is_scheduled("test_feed"),
+        scheduler.is_scheduled("another_feed"),
+    ) == (False, True)
 
 
 def test_cron_trigger_posix_sunday_and_timezone():

@@ -17,11 +17,12 @@ from .config import ConfigStore, FeedConfig
 from .data_coordinator import DataCoordinator, RunTracker
 from .db import RunDatabase
 from .db.types import Run, RunKind, RunStatus, RunTrigger
+from .exceptions import OperationRefusedError
 from .logging_config import set_context_id
 
 logger = logging.getLogger(__name__)
 
-type RunWork = Callable[[FeedConfig, RunTracker], Awaitable[None]]
+type RunWork = Callable[[RunTracker], Awaitable[None]]
 
 _RUN_ID_ALPHABET = string.ascii_lowercase + string.digits
 
@@ -58,11 +59,37 @@ class RunManager:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._finished: dict[str, asyncio.Event] = {}
 
+    def _feed_config(self, feed_id: str) -> FeedConfig:
+        """Return a feed's configuration as it is now, for a run that is starting.
+
+        Args:
+            feed_id: The feed identifier.
+
+        Returns:
+            The feed's configuration.
+
+        Raises:
+            OperationRefusedError: If the feed left the config, or was disabled,
+                while the run waited for the feed lock.
+        """
+        feed_config = self._config_store.feeds.get(feed_id)
+        if feed_config is None:
+            raise OperationRefusedError(
+                f'Feed "{feed_id}" is no longer in feeds.yaml, so this run did nothing.'
+            )
+        if not feed_config.enabled:
+            raise OperationRefusedError(
+                f'Feed "{feed_id}" was disabled while this run waited, so it did '
+                "nothing. Set enabled: true for it in feeds.yaml, then try again."
+            )
+        return feed_config
+
     async def _execute(self, run_id: str, feed_id: str, work: RunWork) -> None:
         """Wait for the feed lock, do the run's work, and record how it finished.
 
-        The feed's configuration is read once the lock is held, so a run that
-        waited uses the configuration current when it starts.
+        The work reads the feed's configuration once the lock is held, so a
+        run that waited uses the configuration current when it starts, and
+        the run records that configuration's revision.
 
         Args:
             run_id: The run identifier.
@@ -73,12 +100,15 @@ class RunManager:
         log_params = {"run_id": run_id, "feed_id": feed_id}
         try:
             async with self._feed_lock:
-                tracker = RunTracker(self._run_db, await self._run_db.start_run(run_id))
+                tracker = RunTracker(
+                    self._run_db,
+                    await self._run_db.start_run(run_id, self._config_store.revision),
+                )
                 logger.info("Run started.", extra=log_params)
                 # Any error must still end the run, or its row stays running
                 # until the next restart; the error is recorded on the run.
                 try:
-                    await work(self._config_store.feeds[feed_id], tracker)
+                    await work(tracker)
                 except Exception as e:
                     logger.error(
                         "Run failed with an unexpected error.",
@@ -143,7 +173,7 @@ class RunManager:
             feed_id: The feed the run operates on.
             kind: What the run does.
             trigger: What asked for the run.
-            work: The run's work, given the feed's configuration and the tracker.
+            work: The run's work, given the run's tracker.
 
         Returns:
             The run as recorded, still queued.
@@ -192,10 +222,31 @@ class RunManager:
             DatabaseOperationError: If recording the run fails.
         """
 
-        async def work(feed_config: FeedConfig, run: RunTracker) -> None:
-            await self._data_coordinator.sync(feed_id, feed_config, run, since)
+        async def work(run: RunTracker) -> None:
+            await self._data_coordinator.sync(
+                feed_id, self._feed_config(feed_id), run, since
+            )
 
         return await self._start(feed_id, RunKind.SYNC, trigger, work)
+
+    async def start_apply(
+        self, feed_id: str, trigger: RunTrigger, work: RunWork
+    ) -> Run:
+        """Start a run that makes the configuration in force take effect for a feed.
+
+        Args:
+            feed_id: The feed the configuration change concerns, which may no
+                longer be in the config.
+            trigger: Who made the configuration change.
+            work: Brings the feed's state in line with its configuration.
+
+        Returns:
+            The run, still queued.
+
+        Raises:
+            DatabaseOperationError: If recording the run fails.
+        """
+        return await self._start(feed_id, RunKind.APPLY, trigger, work)
 
     async def start_retry(
         self, feed_id: str, trigger: RunTrigger, download_ids: list[str] | None
@@ -215,8 +266,10 @@ class RunManager:
             DatabaseOperationError: If recording the run fails.
         """
 
-        async def work(feed_config: FeedConfig, run: RunTracker) -> None:
-            await self._data_coordinator.retry(feed_id, feed_config, run, download_ids)
+        async def work(run: RunTracker) -> None:
+            await self._data_coordinator.retry(
+                feed_id, self._feed_config(feed_id), run, download_ids
+            )
 
         return await self._start(feed_id, RunKind.RETRY, trigger, work)
 
@@ -234,8 +287,10 @@ class RunManager:
             DatabaseOperationError: If recording the run fails.
         """
 
-        async def work(feed_config: FeedConfig, run: RunTracker) -> None:
-            await self._data_coordinator.add_download(feed_id, feed_config, run)
+        async def work(run: RunTracker) -> None:
+            await self._data_coordinator.add_download(
+                feed_id, self._feed_config(feed_id), run
+            )
 
         return await self._start(feed_id, RunKind.IMPORT, trigger, work)
 
@@ -263,7 +318,7 @@ class RunManager:
             queued_at=datetime.now(UTC),
         )
         await self._run_db.create_run(run)
-        await self._run_db.start_run(run.id)
+        await self._run_db.start_run(run.id, self._config_store.revision)
         return await self._run_db.finish_run(run.id, RunStatus.SUCCEEDED)
 
     async def start_refresh_metadata(
@@ -288,9 +343,13 @@ class RunManager:
             DatabaseOperationError: If recording the run fails.
         """
 
-        async def work(feed_config: FeedConfig, run: RunTracker) -> None:
+        async def work(run: RunTracker) -> None:
             await self._data_coordinator.refresh_metadata(
-                feed_id, feed_config, run, download_ids, include_transcript
+                feed_id,
+                self._feed_config(feed_id),
+                run,
+                download_ids,
+                include_transcript,
             )
 
         return await self._start(feed_id, RunKind.REFRESH_METADATA, trigger, work)

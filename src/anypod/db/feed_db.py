@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 import logging
 from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
@@ -19,7 +19,7 @@ from ..config.types import PodcastCategories, PodcastType
 from ..exceptions import DatabaseOperationError, FeedNotFoundError, NotFoundError
 from .decorators import handle_db_errors, handle_feed_db_errors
 from .sqlalchemy_core import SqlalchemyCore
-from .types import Feed, SourceType
+from .types import Download, Feed, SourceType
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +77,34 @@ class FeedDatabase:
             await session.execute(stmt)
             await session.commit()
         logger.debug("Upsert feed record execution complete.", extra=log_params)
+
+    @handle_feed_db_errors("delete feed")
+    async def delete_feed(self, feed_id: str) -> int:
+        """Delete a feed and every one of its downloads, in one transaction.
+
+        Args:
+            feed_id: The feed identifier.
+
+        Returns:
+            Number of downloads deleted.
+
+        Raises:
+            FeedNotFoundError: If the feed is not found.
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            downloads = await session.execute(
+                delete(Download).where(col(Download.feed_id) == feed_id)
+            )
+            feeds = await session.execute(delete(Feed).where(col(Feed.id) == feed_id))
+            if self._db.as_cursor_result(feeds).rowcount == 0:
+                raise FeedNotFoundError("Feed not found.", feed_id=feed_id)
+            await session.commit()
+            deleted = self._db.as_cursor_result(downloads).rowcount
+        logger.debug(
+            "Feed deleted.", extra={"feed_id": feed_id, "downloads_deleted": deleted}
+        )
+        return deleted
 
     @handle_feed_db_errors("get feed by ID")
     async def get_feed_by_id(self, feed_id: str) -> Feed:
