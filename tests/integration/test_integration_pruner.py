@@ -259,6 +259,7 @@ async def populated_test_data(
                 image_path = await file_manager._paths.image_path(
                     download.feed_id, download.id, download.thumbnail_ext
                 )
+                image_path.parent.mkdir(parents=True, exist_ok=True)
                 image_path.write_bytes(b"dummy image content")
 
     yield SAMPLE_DOWNLOADS
