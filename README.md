@@ -341,7 +341,7 @@ The tools:
 - `preview_feed` – Tests what a feed would select from its source. With no edit it tests the feed's current config; with an edit it tests that change. Works for new feeds as well. Use before set_feed changes url, yt_args, since or keep_last, and to check whether the source lists an episode at all. Caches the source for 6 hours.
 - `set_feed` – Creates or changes a feed in feeds.yaml, applied without a restart. Changing url, since or keep_last can add, archive or restore downloads; preview_feed shows the effect first.
 - `set_config` – Changes the defaults every feed inherits, or a server setting, in feeds.yaml. Defaults apply at once; a server setting applies at the next restart.
-- `remove_feed` – Retires a feed: removes its block from feeds.yaml and stops syncing it. Its downloads and RSS keep being served, and adding the block back with set_feed restores it.
+- `remove_feed` – Retires a feed: removes its block from feeds.yaml and stops syncing it. Its downloads and RSS keep being served, and adding the block back with set_feed restores it, unless `purge` deletes them.
 - `sync_feed` – Syncs a feed now: fetches and downloads its new entries from the source.
 - `add_download` – Adds one video or post by URL to a feed. Use for manual feeds, and when a scheduled feed's source does not list an episode that exists. The feed's `since` and `keep_last` still apply: an episode outside them is archived by the same run.
 - `retry_downloads` – Queues downloads to be fetched again. Use to retry failed downloads, replace a bad file, or restore a removed download.
