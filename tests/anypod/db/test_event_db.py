@@ -168,6 +168,27 @@ async def test_record_sightings_of_a_stored_download_skips_seen_and_the_cursor_b
     ]
 
 
+@pytest.mark.asyncio
+async def test_record_sightings_of_a_listing_past_sqlites_variable_limit(
+    event_db: EventDatabase, db_core: SqlalchemyCore
+) -> None:
+    """A first sync of a huge source records it, and knows a download stored anywhere in it."""
+    await seed_download(
+        DownloadDatabase(db_core), _download("stored", DownloadStatus.DOWNLOADED)
+    )
+    sightings = [_sighting(f"e{i}", None) for i in range(33_000)]
+    sightings.append(_sighting("stored", None))
+
+    await event_db.record_sightings(FEED_ID, "run_1", sightings)
+    await event_db.record_sightings(FEED_ID, "run_2", sightings)
+
+    newest, total = await _list(event_db, limit=1)
+    stored, _ = await _list(event_db, download_id="stored")
+    assert total == 33_000
+    assert {e.run_id for e in newest} == {"run_1"}
+    assert stored == []
+
+
 # --- list_events ---
 
 
