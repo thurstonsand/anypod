@@ -625,6 +625,28 @@ def test_new_feed_after_keep_chomped_scalar_adds_no_blank_line():
     assert after == text + "  c:\n    url: https://x.test\n    schedule: '@daily'\n"
 
 
+def test_edit_of_text_with_a_recursive_alias_elsewhere_raises():
+    """A self-containing value anywhere in the file is refused, not compared."""
+    text = (
+        "defaults:\n  extra: &r {self: *r}\n"
+        "feeds:\n  a:\n    url: u\n    schedule: '@daily'\n"
+    )
+
+    with pytest.raises(YamlEditError):
+        set_feed_keys(text, "a", {"keep_last": 1}, [])
+
+
+def test_replace_flow_feed_keeps_the_comment_on_its_id_line():
+    """A one-line feed replaced by a block keeps its inline comment."""
+    text = "feeds:\n  a: {url: u, schedule: '@daily'}  # keep this feed\n"
+
+    after = replace_feed_block(text, "a", "url: v\nschedule: '@daily'\n")
+
+    assert after == (
+        "feeds:\n  a:  # keep this feed\n    url: v\n    schedule: '@daily'\n"
+    )
+
+
 def test_feed_block_terminates_on_a_recursive_alias():
     """A feed whose value refers to itself is read without looping."""
     text = "feeds:\n  a: &r\n    url: u\n    x:\n      - *r\n"
