@@ -89,15 +89,25 @@ def _fetched_feed(feed_id: str, source_url: str) -> Feed:
 
 
 @pytest.fixture
-def ytdlp_wrapper() -> MagicMock:
-    """yt-dlp, answering for every feed URL except BROKEN_URL."""
+def unreachable() -> set[str]:
+    """Feed URLs yt-dlp cannot read now, besides BROKEN_URL; a test edits it."""
+    return set()
+
+
+@pytest.fixture
+def ytdlp_wrapper(unreachable: set[str]) -> MagicMock:
+    """yt-dlp, answering for every feed URL except BROKEN_URL and the unreachable."""
+
+    def check(feed_id: str, url: str) -> None:
+        if url == BROKEN_URL or url in unreachable:
+            raise YtdlpApiError("The source could not be listed.", feed_id=feed_id)
 
     async def discover(feed_id: str, url: str, cookies: Path | None) -> Any:
-        if url == BROKEN_URL:
-            raise YtdlpApiError("The source could not be listed.", feed_id=feed_id)
+        check(feed_id, url)
         return SourceType.PLAYLIST, url
 
     async def fetch(*, feed_id: str, source_url: str, **_: Any) -> Feed:
+        check(feed_id, source_url)
         return _fetched_feed(feed_id, source_url)
 
     wrapper = MagicMock(spec=YtdlpWrapper)
@@ -819,65 +829,173 @@ async def test_purge_of_a_configured_feed_retires_and_deletes_it_in_one_call(
 # --- Apply failures ---
 
 
+VERGECAST_URL = "https://example.com/vergecast"
+
+
+async def _feed_status(server: Server, feed_id: str) -> dict[str, Any]:
+    status = (await server.admin.get("/status")).json()
+    return {feed["feed_id"]: feed for feed in status["feeds"]}[feed_id]
+
+
+async def _event_types(server: Server, run_id: str) -> list[str]:
+    history = (await server.admin.get("/events", params={"limit": 200})).json()
+    return [e["type"] for e in reversed(history["events"]) if e["run_id"] == run_id]
+
+
+@pytest_asyncio.fixture
+async def failed_boot(server: Server, unreachable: set[str]) -> None:
+    """A boot while vergecast's source cannot be read."""
+    unreachable.add(VERGECAST_URL)
+    await server.applier.apply_boot()
+
+
 @pytest.mark.asyncio
-async def test_a_new_feed_that_fails_to_apply_is_not_scheduled(
+@pytest.mark.usefixtures("failed_boot")
+async def test_a_boot_whose_source_fails_leaves_the_feed_scheduled(
     server: Server,
 ) -> None:
-    """A feed never set up gets no job until an apply succeeds."""
-    response = await server.admin.patch(
-        "/feeds/broken",
-        params={"wait": 5},
-        json={"set": {"url": BROKEN_URL, "schedule": "0 * * * *", "keep_last": 1}},
-    )
+    """The feed shows apply_failed and keeps its job, so its schedule retries it."""
+    vergecast = await _feed_status(server, "vergecast")
 
-    assert response.json()["run"]["status"] == "failed"
-    assert (
-        _states((await server.admin.get("/status")).json())["broken"] == "apply_failed"
+    assert (vergecast["state"], vergecast["error"]) == (
+        "apply_failed",
+        "The source could not be listed.",
     )
-    assert not server.scheduler.is_scheduled("broken")
+    assert server.scheduler.is_scheduled("vergecast")
 
 
 @pytest.mark.asyncio
-async def test_a_feed_whose_apply_fails_does_not_run_until_an_apply_succeeds(
+@pytest.mark.usefixtures("failed_boot")
+async def test_a_scheduled_run_applies_then_syncs_once_the_source_works(
+    server: Server, unreachable: set[str], coordinator: MagicMock
+) -> None:
+    """The run takes the config, writes config_applied, and goes on to sync."""
+    unreachable.clear()
+    syncs_before = len(coordinator.synced_with)
+
+    run = await server.scheduler._sync_feed("vergecast")
+
+    assert (run.kind, run.status) == ("sync", "succeeded")
+    assert len(coordinator.synced_with) - syncs_before == 1
+    assert await _event_types(server, run.id) == [
+        "run_started",
+        "config_applied",
+        "run_finished",
+    ]
+    vergecast = await _feed_status(server, "vergecast")
+    assert (vergecast["state"], vergecast["error"]) == ("active", None)
+    assert server.scheduler.is_scheduled("vergecast")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("failed_boot")
+async def test_a_run_while_the_source_still_fails_ends_failed_and_stays_scheduled(
     server: Server, coordinator: MagicMock
 ) -> None:
-    """An unreadable url fails the apply, and the feed stops: no sync prunes by the new keep_last.
+    """The run fails with the apply's error and does not sync on the untaken config."""
+    syncs_before = len(coordinator.synced_with)
 
-    The database keeps the old source after the failed apply while the store
-    holds keep_last 1, so a sync would archive every episode but one.
-    """
+    run = await server.scheduler._sync_feed("vergecast")
+
+    assert run.status == "failed"
+    assert [error.message for error in run.errors] == [
+        "The source could not be listed."
+    ]
+    assert len(coordinator.synced_with) == syncs_before
+    assert "config_applied" not in await _event_types(server, run.id)
+    assert (await _feed_status(server, "vergecast"))["state"] == "apply_failed"
+    assert server.scheduler.is_scheduled("vergecast")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", ["rest", "mcp"])
+@pytest.mark.usefixtures("failed_boot")
+async def test_sync_feed_on_an_apply_failed_feed_starts_a_run(
+    server: Server, unreachable: set[str], adapter: str
+) -> None:
+    """sync_feed is not refused: its run applies the config, then syncs."""
+    unreachable.clear()
+
+    if adapter == "rest":
+        run = (
+            await server.admin.post("/feeds/vergecast/sync", params={"wait": 5})
+        ).json()
+    else:
+        async with server.mcp() as client:
+            result = await client.call_tool("sync_feed", {"feed_id": "vergecast"})
+        run = result.structured_content
+
+    assert (run["kind"], run["status"]) == ("sync", "succeeded")
+    assert (await _feed_status(server, "vergecast"))["state"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_sync_feed_sets_up_a_new_feed_whose_first_apply_failed(
+    server: Server, unreachable: set[str]
+) -> None:
+    """A feed added while its source is down has no row; its sync applies and sets it up."""
+    unreachable.add("https://example.com/decoder")
+    added = await server.admin.patch(
+        "/feeds/decoder",
+        params={"wait": 5},
+        json={"set": {"url": "https://example.com/decoder", "schedule": "0 6 * * *"}},
+    )
+    failed_state = (await _feed_status(server, "decoder"))["state"]
+    unreachable.clear()
+
+    sync = (await server.admin.post("/feeds/decoder/sync", params={"wait": 5})).json()
+
+    assert added.json()["run"]["status"] == "failed"
+    assert failed_state == "apply_failed"
+    assert (sync["kind"], sync["status"]) == ("sync", "succeeded")
+    decoder = await _feed_status(server, "decoder")
+    assert (decoder["state"], decoder["title"]) == ("active", "Title of decoder")
+    assert server.scheduler.is_scheduled("decoder")
+
+
+@pytest.mark.asyncio
+async def test_a_manual_feed_whose_apply_failed_is_applied_by_its_next_run(
+    server: Server, coordinator: MagicMock
+) -> None:
+    """A manual feed has no schedule to retry it; a requested run applies it."""
+    coordinator.regenerate_rss.side_effect = [RSSGenerationError("disk full"), None]
+    failed = await server.admin.patch(
+        "/feeds/picks",
+        params={"wait": 5},
+        json={"set": {"metadata.title": "Picks Weekly"}},
+    )
+    failed_state = (await _feed_status(server, "picks"))["state"]
+
+    retry = (await server.admin.post("/feeds/picks/retry", params={"wait": 5})).json()
+
+    assert failed.json()["run"]["status"] == "failed"
+    assert failed_state == "apply_failed"
+    assert (retry["kind"], retry["status"]) == ("retry", "succeeded")
+    assert "config_applied" in await _event_types(server, retry["run_id"])
+    assert coordinator.regenerate_rss.await_count == 2
+    picks = await _feed_status(server, "picks")
+    assert (picks["state"], picks["title"]) == ("active", "Picks Weekly")
+    assert not server.scheduler.is_scheduled("picks")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_apply_of_a_new_url_with_a_lower_keep_last_prunes_nothing(
+    server: Server, coordinator: MagicMock
+) -> None:
+    """A sync on the untaken config would archive by keep_last 1 on the old source."""
     syncs_before = len(coordinator.synced_with)
     failed = await server.admin.patch(
         "/feeds/vergecast",
         params={"wait": 5},
         json={"set": {"url": BROKEN_URL, "keep_last": 1}},
     )
-    failed_status = (await server.admin.get("/status")).json()
-    scheduled_while_failed = server.scheduler.is_scheduled("vergecast")
-    sync = await server.admin.post("/feeds/vergecast/sync", params={"wait": 5})
-    retry = await server.admin.post("/feeds/vergecast/retry", params={"wait": 5})
-    syncs_while_failed = len(coordinator.synced_with) - syncs_before
+    sync = (await server.admin.post("/feeds/vergecast/sync", params={"wait": 5})).json()
     downloads = (await server.admin.get("/feeds/vergecast")).json()["downloads"]
 
-    fixed = await server.admin.patch(
-        "/feeds/vergecast",
-        params={"wait": 5},
-        json={"set": {"url": "https://example.com/vergecast2"}},
-    )
-    fixed_status = (await server.admin.get("/status")).json()
-
-    vergecast = {f["feed_id"]: f for f in failed_status["feeds"]}["vergecast"]
     assert failed.json()["run"]["status"] == "failed"
-    assert vergecast["state"] == "apply_failed"
-    assert vergecast["error"] == "The source could not be listed."
-    assert not scheduled_while_failed
-    assert sync.status_code == 409
-    assert "The source could not be listed." in sync.json()["error"]
-    assert retry.status_code == 409
-    assert syncs_while_failed == 0
+    assert (sync["status"], len(coordinator.synced_with)) == ("failed", syncs_before)
     assert downloads["archived"] == 0
-    assert fixed.json()["run"]["status"] == "succeeded"
-    assert _states(fixed_status)["vergecast"] == "active"
+    assert (await _feed_status(server, "vergecast"))["state"] == "apply_failed"
     assert server.scheduler.is_scheduled("vergecast")
 
 

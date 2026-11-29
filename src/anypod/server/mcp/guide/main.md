@@ -43,6 +43,8 @@ Two downloads for one episode: find a filter in `preview_feed` that keeps one, a
 
 A feed whose every sync fails (`consecutive_failures` in `get_status`) usually has expired cookies or a source that moved. A filter does not cause that.
 
+A feed in state `apply_failed` did not take its config, usually because its source could not be read; `error` says why. Every run applies the config again before doing its work, so `sync_feed` retries it now and the schedule retries it later. If the `url` is the cause, fix it with `set_feed`.
+
 `purge` on `remove_feed` cannot be undone. Use it only when the user asks to delete the feed's episodes.
 
 ## Topics

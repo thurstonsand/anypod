@@ -208,7 +208,13 @@ class Operations:
             The services, ready to be exposed by adapters.
         """
         list_feeds = ListFeeds(
-            config_store, feed_db, download_db, run_db, scheduler, path_manager
+            config_store,
+            feed_db,
+            download_db,
+            run_db,
+            run_manager,
+            scheduler,
+            path_manager,
         )
         captures = CaptureStore(path_manager.preview_captures_dir)
         return cls(

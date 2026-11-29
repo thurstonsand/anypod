@@ -1,10 +1,11 @@
 """Preconditions operations check before they act, with the refusal for each.
 
-An operation that starts a run needs the feed in the config, enabled, set
-up in the database, and its latest config change applied. An operation that reads needs the feed in the
-database only, so retired feeds stay readable. Each refusal names what the
-caller could send instead, and a write records its refusal in the feed's
-history.
+An operation that starts a run needs the feed in the config, enabled and
+set up in the database, unless its last config apply failed: a run on such
+a feed applies the config again first, which also sets the feed up. An
+operation that reads needs the feed in the database only, so retired feeds
+stay readable. Each refusal names what the caller could send instead, and a
+write records its refusal in the feed's history.
 """
 
 from collections.abc import AsyncGenerator, Iterable
@@ -20,7 +21,7 @@ from ..exceptions import (
     UnknownDownloadError,
     UnknownFeedError,
 )
-from ..run_manager import RunManager, apply_failed_refusal
+from ..run_manager import RunManager
 
 
 def _quoted(values: Iterable[str]) -> str:
@@ -48,24 +49,23 @@ async def require_runnable_feed(
     feed_db: FeedDatabase,
     run_manager: RunManager,
     feed_id: str,
-) -> tuple[FeedConfig, Feed]:
+) -> tuple[FeedConfig, Feed | None]:
     """Return a feed's config and row, requiring it to be configured, enabled and set up.
-
-    A feed whose latest config change failed to apply does not run either.
 
     Args:
         config_store: Source of every feed's configuration.
         feed_db: Feed database.
-        run_manager: Knows each feed's latest apply.
+        run_manager: Knows each feed's latest config apply.
         feed_id: The feed identifier.
 
     Returns:
-        The feed's configuration and its database row.
+        The feed's configuration and its database row, which is None for a
+        feed whose first apply failed before setting it up.
 
     Raises:
         UnknownFeedError: If the configuration does not define the feed.
-        OperationRefusedError: If the feed is disabled, not yet in the
-            database, or failed to apply its latest config change.
+        OperationRefusedError: If the feed is disabled or not yet in the
+            database while it has no failed apply.
         DatabaseOperationError: If reading the feed fails.
     """
     feed_config = config_store.feeds.get(feed_id)
@@ -79,13 +79,12 @@ async def require_runnable_feed(
     try:
         feed = await feed_db.get_feed_by_id(feed_id)
     except FeedNotFoundError as e:
+        if await run_manager.apply_error(feed_id) is not None:
+            return feed_config, None
         raise OperationRefusedError(
             f'Feed "{feed_id}" is in feeds.yaml but anypod has not set it up '
             "yet. Try again once startup finishes."
         ) from e
-    error = await run_manager.apply_error(feed_id)
-    if error is not None:
-        raise apply_failed_refusal(feed_id, error)
     return feed_config, feed
 
 

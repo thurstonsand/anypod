@@ -8,9 +8,9 @@ from pydantic import BaseModel
 
 from ..config import ConfigStatus, ConfigStore
 from ..db import DownloadDatabase, FeedDatabase, RunDatabase
-from ..db.types import DownloadStatus, RunKind, RunStatus
+from ..db.types import DownloadStatus, RunStatus
 from ..path_manager import PathManager
-from ..run_manager import failed_apply_error
+from ..run_manager import RunManager
 from ..schedule import FeedScheduler
 from ..ytdlp_wrapper import YtdlpWrapper
 from .feed_listing import FeedDownloadCounts
@@ -106,6 +106,7 @@ class ListFeeds:
         _feed_db: Feed database.
         _download_db: Download database.
         _run_db: Run database.
+        _run_manager: Knows why each feed's latest config apply failed.
         _scheduler: Schedules each feed's syncs.
         _path_manager: Builds each feed's RSS URL.
     """
@@ -116,6 +117,7 @@ class ListFeeds:
         feed_db: FeedDatabase,
         download_db: DownloadDatabase,
         run_db: RunDatabase,
+        run_manager: RunManager,
         scheduler: FeedScheduler,
         path_manager: PathManager,
     ) -> None:
@@ -123,6 +125,7 @@ class ListFeeds:
         self._feed_db = feed_db
         self._download_db = download_db
         self._run_db = run_db
+        self._run_manager = run_manager
         self._scheduler = scheduler
         self._path_manager = path_manager
 
@@ -139,7 +142,7 @@ class ListFeeds:
         rows = {feed.id: feed for feed in await self._feed_db.get_feeds()}
         counts = await self._download_db.count_downloads_by_feed_and_status()
         last_runs = await self._run_db.get_last_finished_runs(None)
-        last_applies = await self._run_db.get_last_finished_runs(RunKind.APPLY)
+        apply_errors = await self._run_manager.apply_errors()
 
         statuses: list[FeedStatus] = []
         for feed_id in sorted(set(configs) | set(rows)):
@@ -150,7 +153,7 @@ class ListFeeds:
             else:
                 state = FeedState.ACTIVE if config.enabled else FeedState.DISABLED
                 schedule = config.schedule.cron_str if config.schedule else "manual"
-            error = failed_apply_error(last_applies.get(feed_id))
+            error = apply_errors.get(feed_id)
             if error is not None:
                 state = FeedState.APPLY_FAILED
             config_title = config.metadata.title if config and config.metadata else None

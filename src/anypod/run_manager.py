@@ -19,13 +19,14 @@ from .config import ConfigStore, FeedConfig
 from .data_coordinator import DataCoordinator, RunTracker
 from .db import EventDatabase, RunDatabase, events
 from .db.types import Run, RunKind, RunStatus, RunTrigger
-from .exceptions import OperationRefusedError
+from .exceptions import OperationRefusedError, describe_error
 from .logging_config import set_context_id
 
 logger = logging.getLogger(__name__)
 
 type RunWork = Callable[[RunTracker], Awaitable[None]]
 type ApplyWork = Callable[[RunTracker], Awaitable[FeedConfig | None]]
+type FeedApply = Callable[[str, RunTracker], Awaitable[FeedConfig | None]]
 
 _RUN_ID_ALPHABET = string.ascii_lowercase + string.digits
 
@@ -38,35 +39,18 @@ _OPERATIONS = {
 }
 
 
-def failed_apply_error(last_apply: Run | None) -> str | None:
-    """Return why a feed's latest finished apply run failed, or None if it did not.
-
-    Args:
-        last_apply: The feed's latest finished run of kind ``apply``, if any.
-
-    Returns:
-        The run's errors joined into one string, or None.
-    """
-    if last_apply is None or last_apply.status != RunStatus.FAILED:
-        return None
-    return " ".join(error.message for error in last_apply.errors)
-
-
-def apply_failed_refusal(feed_id: str, error: str) -> OperationRefusedError:
-    """Build the refusal for work on a feed whose latest config change failed to apply.
-
-    Args:
-        feed_id: The feed identifier.
-        error: Why the apply failed.
-
-    Returns:
-        The refusal to raise.
-    """
+def _not_applied_refusal(feed_id: str) -> OperationRefusedError:
+    """Build the refusal for a run on a feed whose config changed since it last applied."""
     return OperationRefusedError(
-        f'Feed "{feed_id}" does not run until its config applies, and its last '
-        f"apply failed: {error} Fix the feed's config in feeds.yaml with a "
-        "write, or send the same write again to retry the apply."
+        f'Feed "{feed_id}" has a config change that has not applied yet, '
+        "so this run did nothing. Its apply run is queued; try again once "
+        "it finishes."
     )
+
+
+def _apply_error(run: Run) -> str:
+    """Return a run's errors joined into one string, as an apply's error."""
+    return " ".join(error.message for error in run.errors)
 
 
 class RunManager:
@@ -78,8 +62,12 @@ class RunManager:
         _data_coordinator: Carries out the work of each kind of run.
         _config_store: Source of each feed's configuration.
         _feed_lock: Semaphore that one run (or maintenance job) holds at a time.
-        _applied: The config each feed's latest apply run reconciled, by feed
-            ID, for feeds whose latest apply succeeded in this process.
+        _applied: The config each feed's latest apply reconciled, by feed ID,
+            for feeds whose latest apply in this process succeeded.
+        _apply_errors: Why each feed's latest apply failed, by feed ID, for
+            feeds whose latest apply in this process failed.
+        _reapply: Applies a feed's config inside a run that starts on a feed
+            whose last apply failed; set by ``use_applier``.
         _tasks: Background task of each unfinished run, by run ID.
         _finished: Event set when each unfinished run finishes or is
             interrupted, by run ID.
@@ -99,25 +87,89 @@ class RunManager:
         self._config_store = config_store
         self._feed_lock = feed_lock
         self._applied: dict[str, FeedConfig] = {}
+        self._apply_errors: dict[str, str] = {}
+        self._reapply: FeedApply | None = None
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._finished: dict[str, asyncio.Event] = {}
 
-    async def apply_error(self, feed_id: str) -> str | None:
-        """Return why the feed's latest config change failed to apply, or None.
+    def use_applier(self, apply: FeedApply) -> None:
+        """Set how a run applies its feed's config when the feed's last apply failed.
+
+        The applier needs the scheduler, which needs this manager, so it is
+        given after both exist.
 
         Args:
-            feed_id: The feed identifier.
+            apply: Applies a feed's config within the given run, recording any
+                error on it, and returns the config it reconciled.
+        """
+        self._reapply = apply
+
+    async def apply_errors(self) -> dict[str, str]:
+        """Return why each feed whose latest config apply failed did not take it.
+
+        An apply in this process, by an apply run or by a run that applied
+        first, counts over the runs stored before it. Boot applies every
+        configured feed, so the stored runs speak only for feeds this process
+        has not applied, such as retired ones.
 
         Returns:
-            The errors of the feed's latest finished apply run when it failed.
+            Each such feed's error, by feed ID.
 
         Raises:
             DatabaseOperationError: If reading the runs fails.
         """
         last_applies = await self._run_db.get_last_finished_runs(RunKind.APPLY)
-        return failed_apply_error(last_applies.get(feed_id))
+        errors = {
+            feed_id: _apply_error(run)
+            for feed_id, run in last_applies.items()
+            if run.status == RunStatus.FAILED and feed_id not in self._applied
+        }
+        return errors | self._apply_errors
 
-    async def _feed_config(self, feed_id: str, run: RunTracker) -> FeedConfig:
+    async def apply_error(self, feed_id: str) -> str | None:
+        """Return why the feed's latest config apply failed, or None if it did not.
+
+        Args:
+            feed_id: The feed identifier.
+
+        Returns:
+            The error, as ``apply_errors`` reports it.
+
+        Raises:
+            DatabaseOperationError: If reading the runs fails.
+        """
+        return (await self.apply_errors()).get(feed_id)
+
+    async def _tracked_apply(
+        self, feed_id: str, run: RunTracker, apply: Awaitable[FeedConfig | None]
+    ) -> FeedConfig | None:
+        """Apply a feed's config within a run, and remember how the apply went.
+
+        Args:
+            feed_id: The feed being applied.
+            run: The run the apply records its errors on, which has none yet.
+            apply: The apply, not yet awaited.
+
+        Returns:
+            The config the apply reconciled, or None for a feed not in it.
+        """
+        try:
+            applied = await apply
+        except Exception as e:
+            # The run records this error as it ends; the stored apply runs
+            # would not show it when the run is of another kind.
+            self._applied.pop(feed_id, None)
+            self._apply_errors[feed_id] = describe_error(e)
+            raise
+        self._applied.pop(feed_id, None)
+        self._apply_errors.pop(feed_id, None)
+        if run.has_errors:
+            self._apply_errors[feed_id] = _apply_error(run.run)
+        elif applied is not None:
+            self._applied[feed_id] = applied
+        return applied
+
+    async def _feed_config(self, feed_id: str, run: RunTracker) -> FeedConfig | None:
         """Return a feed's configuration as it is now, for a run that is starting.
 
         A refusal is recorded as ``request_rejected`` in the run's history.
@@ -127,7 +179,8 @@ class RunManager:
             run: The run that is starting.
 
         Returns:
-            The feed's configuration.
+            The feed's configuration, or None when the run applied it first
+            and the apply failed, which leaves the run nothing else to do.
 
         Raises:
             OperationRefusedError: If the feed cannot run now; see
@@ -136,7 +189,7 @@ class RunManager:
                 recording the refusal fails.
         """
         try:
-            return await self._runnable_config(feed_id)
+            return await self._runnable_config(feed_id, run)
         except OperationRefusedError as e:
             await self._event_db.append(
                 events.request_rejected(
@@ -145,20 +198,12 @@ class RunManager:
             )
             raise
 
-    async def _runnable_config(self, feed_id: str) -> FeedConfig:
-        """Return a feed's configuration when a run may start on it now.
-
-        Args:
-            feed_id: The feed identifier.
-
-        Returns:
-            The feed's configuration.
+    def _configured(self, feed_id: str) -> FeedConfig:
+        """Return a feed's configuration, requiring it to be configured and enabled.
 
         Raises:
-            OperationRefusedError: If the feed left the config, was disabled,
-                or had a config change that has not applied, or failed to
-                apply, while the run waited for the feed lock.
-            DatabaseOperationError: If reading the feed's apply runs fails.
+            OperationRefusedError: If the feed left the config or was disabled
+                while the run waited for the feed lock.
         """
         feed_config = self._config_store.feeds.get(feed_id)
         if feed_config is None:
@@ -170,19 +215,46 @@ class RunManager:
                 f'Feed "{feed_id}" was disabled while this run waited, so it did '
                 "nothing. Set enabled: true for it in feeds.yaml, then try again."
             )
+        return feed_config
+
+    async def _runnable_config(
+        self, feed_id: str, run: RunTracker
+    ) -> FeedConfig | None:
+        """Return a feed's configuration when a run may start on it now.
+
+        A feed whose last apply failed is applied again first, within the run.
+
+        Args:
+            feed_id: The feed identifier.
+            run: The run that is starting.
+
+        Returns:
+            The feed's configuration, or None when the apply failed.
+
+        Raises:
+            OperationRefusedError: If the feed left the config, was disabled,
+                or had a config change that has not applied, while the run
+                waited for the feed lock.
+            DatabaseOperationError: If reading the feed's apply runs fails.
+        """
+        feed_config = self._configured(feed_id)
+        applied = self._applied.get(feed_id)
+        if applied is None and await self.apply_error(feed_id) is not None:
+            assert self._reapply is not None, "use_applier was never called"
+            applied = await self._tracked_apply(
+                feed_id, run, self._reapply(feed_id, run)
+            )
+            if run.has_errors:
+                return None
+            feed_config = self._configured(feed_id)
+            if applied != feed_config:
+                raise _not_applied_refusal(feed_id)
         # Until a change applies, the database can still hold the old source
         # while the store holds the new keep_last or since, and a sync would
         # prune by them. The store takes a write before its apply run is
         # queued, so a run queued earlier gets the lock first.
-        applied = self._applied.get(feed_id)
         if applied is not None and applied != feed_config:
-            raise OperationRefusedError(
-                f'Feed "{feed_id}" has a config change that has not applied yet, '
-                "so this run did nothing. Its apply run is queued; try again once "
-                "it finishes."
-            )
-        if applied is None and (error := await self.apply_error(feed_id)) is not None:
-            raise apply_failed_refusal(feed_id, error)
+            raise _not_applied_refusal(feed_id)
         return feed_config
 
     async def _execute(
@@ -343,9 +415,8 @@ class RunManager:
         """
 
         async def work(run: RunTracker) -> None:
-            await self._data_coordinator.sync(
-                feed_id, await self._feed_config(feed_id, run), run, since
-            )
+            if (feed_config := await self._feed_config(feed_id, run)) is not None:
+                await self._data_coordinator.sync(feed_id, feed_config, run, since)
 
         return await self._start(
             feed_id, RunKind.SYNC, trigger, work, self.new_run_id(), exclusive=True
@@ -357,7 +428,8 @@ class RunManager:
         """Start a run that makes the configuration in force take effect for a feed.
 
         Later runs of the feed work only while its config is the one an apply
-        run last reconciled without errors.
+        last reconciled without errors; after a failed apply, each applies the
+        config again first.
 
         Args:
             feed_id: The feed the configuration change concerns, which may no
@@ -374,10 +446,7 @@ class RunManager:
         """
 
         async def apply(run: RunTracker) -> None:
-            self._applied.pop(feed_id, None)
-            applied = await work(run)
-            if applied is not None and not run.has_errors:
-                self._applied[feed_id] = applied
+            await self._tracked_apply(feed_id, run, work(run))
 
         return await self._start(
             feed_id, RunKind.APPLY, trigger, apply, self.new_run_id(), exclusive=True
@@ -402,9 +471,10 @@ class RunManager:
         """
 
         async def work(run: RunTracker) -> None:
-            await self._data_coordinator.retry(
-                feed_id, await self._feed_config(feed_id, run), run, download_ids
-            )
+            if (feed_config := await self._feed_config(feed_id, run)) is not None:
+                await self._data_coordinator.retry(
+                    feed_id, feed_config, run, download_ids
+                )
 
         return await self._start(
             feed_id, RunKind.RETRY, trigger, work, self.new_run_id(), exclusive=True
@@ -426,9 +496,8 @@ class RunManager:
         """
 
         async def work(run: RunTracker) -> None:
-            await self._data_coordinator.add_download(
-                feed_id, await self._feed_config(feed_id, run), run
-            )
+            if (feed_config := await self._feed_config(feed_id, run)) is not None:
+                await self._data_coordinator.add_download(feed_id, feed_config, run)
 
         return await self._start(
             feed_id, RunKind.IMPORT, trigger, work, run_id, exclusive=True
@@ -487,13 +556,10 @@ class RunManager:
         """
 
         async def work(run: RunTracker) -> None:
-            await self._data_coordinator.refresh_metadata(
-                feed_id,
-                await self._feed_config(feed_id, run),
-                run,
-                download_ids,
-                include_transcript,
-            )
+            if (feed_config := await self._feed_config(feed_id, run)) is not None:
+                await self._data_coordinator.refresh_metadata(
+                    feed_id, feed_config, run, download_ids, include_transcript
+                )
 
         return await self._start(
             feed_id,

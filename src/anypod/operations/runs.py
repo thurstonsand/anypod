@@ -92,6 +92,11 @@ class SyncFeed:
                     raise OperationRefusedError(
                         f'Feed "{feed_id}" is manual and has no sync cursor. Omit since.'
                     )
+                if feed is None:
+                    raise OperationRefusedError(
+                        f'Feed "{feed_id}" has no sync cursor yet, because its '
+                        "config has never applied. Omit since."
+                    )
                 cursor = datetime.combine(since, time.min, tzinfo=UTC)
                 if cursor > feed.last_successful_sync:
                     raise OperationRefusedError(
@@ -322,9 +327,15 @@ class AddDownload:
             DatabaseOperationError: If a database operation fails.
         """
         async with refusals_recorded(self._event_db, feed_id, "add_download", url):
-            feed_config, _ = await require_runnable_feed(
+            feed_config, feed = await require_runnable_feed(
                 self._config_store, self._feed_db, self._run_manager, feed_id
             )
+            if feed is None:
+                raise OperationRefusedError(
+                    f'Feed "{feed_id}" has never taken its config, so it cannot '
+                    "hold downloads yet. Call sync_feed to apply it, then add the "
+                    "URL again."
+                )
             try:
                 download = (
                     await self._manual_submission_service.fetch_submission_download(
