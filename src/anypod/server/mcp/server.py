@@ -197,7 +197,7 @@ class McpServer:
             result = _error_result(error)
         else:
             try:
-                parsed = tool.arguments.model_validate_json(json.dumps(arguments))
+                parsed = tool.arguments.from_call(arguments)
             except ValidationError as e:
                 outcome = CallOutcome.INVALID_ARGUMENTS
                 error = describe_invalid_arguments(
