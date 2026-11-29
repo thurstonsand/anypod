@@ -185,6 +185,14 @@ class AnypodSnapshotIE(InfoExtractor):
                 "title": item.attachments[0].get("title"),
                 # The post's attachments carry this as playlist_webpage_url.
                 "webpage_url": url,
-                "entries": [dict(attachment) for attachment in item.attachments],
+                # yt-dlp's Patreon extractor gives a post's attachments a
+                # timestamp and no upload date, so a date filter on the
+                # listing passes them until yt-dlp derives it.
+                "entries": [
+                    {k: v for k, v in attachment.items() if k != "upload_date"}
+                    if "timestamp" in attachment
+                    else dict(attachment)
+                    for attachment in item.attachments
+                ],
             },
         )
