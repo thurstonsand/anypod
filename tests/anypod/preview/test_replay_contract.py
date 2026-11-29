@@ -83,6 +83,16 @@ _MATRIX: dict[str, tuple[str, list[Case]]] = {
             Case("all", _AUDIO_POSTS_OUT, datetime(2026, 9, 1, tzinfo=UTC), 7),
         ],
     ),
+    # The newest ten items of the same creator, listed as Patreon lists
+    # them: by post URL alone, with no ID until each post is extracted.
+    "patreon newest": (
+        "https://www.patreon.com/anypod-snapshot/patreon_newest",
+        [
+            Case("filter", _AUDIO_POSTS_OUT),
+            Case("since", since=datetime(2026, 11, 20, tzinfo=UTC)),
+            Case("keep_last", keep_last=3),
+        ],
+    ),
     "youtube": (SNAPSHOT_URLS["youtube"], _YOUTUBE),
     "x": (
         SNAPSHOT_URLS["x"],

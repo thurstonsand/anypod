@@ -185,26 +185,35 @@ def _lean(entry: dict[str, Any], listing_webpage_url: str | None) -> dict[str, A
 
 
 def _placed(
-    entries: list[YtdlpInfo], listing: YtdlpInfo
+    entries: list[YtdlpInfo], listing: YtdlpInfo, errors: dict[str, str]
 ) -> tuple[list[CapturedEntry], dict[str, int]]:
     """Place each extracted entry in the source's listing.
 
     yt-dlp numbers an item of the listing with ``playlist_index``. An
     attachment of a nested playlist carries that playlist's own numbering
-    and ID instead, so its item is found by the nested playlist's ID.
+    and ID instead, so its item is found by the nested playlist's ID, or by
+    its URL where the listing gives items none: Patreon lists each post by
+    its URL alone, which its attachments carry as ``playlist_webpage_url``.
+
+    An item that failed is placed by its ID when the listing gives one.
+    Otherwise yt-dlp reports failures in the order it reaches the items, so
+    when as many failed as the listing has items no entry came from, each
+    failure takes the next of those items.
 
     Args:
         entries: The extracted entries, in source order.
         listing: The flat listing they were extracted from.
+        errors: yt-dlp's error for each item it could not extract, by the
+            item's ID, in the order it reported them.
 
     Returns:
-        The captured entries, and the position of each listed item by its ID.
+        The captured entries, and the position of each item that failed, by
+        its ID, where it is known.
 
     Raises:
         CaptureEntryError: If a nested entry's playlist is not in the listing.
     """
     if not listing.is_collection():
-        positions = {listing.required("id", str): 1}
         return [
             CapturedEntry(
                 download_id=info.required("id", str),
@@ -214,27 +223,33 @@ def _placed(
                 nested_index=None,
             )
             for info in entries
-        ], positions
+        ], dict.fromkeys(errors, 1)
 
     listing_id = listing.get("id", str)
     items = [item for item in listing.entries() or [] if item is not None]
-    # A nested entry is placed by its playlist's ID; a post a listing repeats
-    # is placed at its last position. Some listings, such as an RSS feed's,
-    # give their items no ID until each is extracted.
+    # A post a listing repeats is placed at its last position.
     positions = {
         item_id: index
         for index, item in enumerate(items, start=1)
         if (item_id := item.get("id", str)) is not None
     }
+    url_positions = {
+        url: index
+        for index, item in enumerate(items, start=1)
+        if (url := item.get("url", str)) is not None
+    }
     placed: list[CapturedEntry] = []
     for info in entries:
         download_id = info.required("id", str)
         playlist_id = info.get("playlist_id", str)
+        playlist_url = info.get("playlist_webpage_url", str)
         index = info.required("playlist_index", int)
         if playlist_id is None or playlist_id == listing_id:
             position, nested_index = index, None
         elif playlist_id in positions:
             position, nested_index = positions[playlist_id], index
+        elif playlist_url in url_positions:
+            position, nested_index = url_positions[playlist_url], index
         else:
             raise CaptureEntryError(
                 f"Entry {download_id} is in playlist {playlist_id}, which the "
@@ -250,7 +265,20 @@ def _placed(
                 nested_index=nested_index,
             )
         )
-    return placed, positions
+    failed = {
+        download_id: positions[download_id]
+        for download_id in errors
+        if download_id in positions
+    }
+    unplaced = [download_id for download_id in errors if download_id not in failed]
+    gaps = sorted(
+        set(range(1, len(items) + 1))
+        - {entry.position for entry in placed}
+        - set(failed.values())
+    )
+    if len(unplaced) == len(gaps):
+        failed |= dict(zip(unplaced, gaps, strict=True))
+    return placed, failed
 
 
 def _replayable(listing: YtdlpInfo, entries: list[YtdlpInfo]) -> dict[str, Any]:
@@ -502,7 +530,7 @@ class SourceCapturer:
                 work_dir / "listed.json",
                 collect,
             )
-            entries, positions = _placed(extracted, listing)
+            entries, failed = _placed(extracted, listing, errors)
             listed = (
                 len([item for item in listing.entries() or [] if item is not None])
                 if listing.is_collection()
@@ -531,7 +559,7 @@ class SourceCapturer:
                     CapturedError(
                         download_id=download_id,
                         title=titles.get(download_id),
-                        position=positions.get(download_id),
+                        position=failed.get(download_id),
                         message=message,
                     )
                     for download_id, message in errors.items()

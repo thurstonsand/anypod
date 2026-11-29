@@ -9,7 +9,8 @@ a video, a nested playlist of a post's attachments, or an item whose
 extraction fails with the error the run printed.
 
 The source of snapshot ``<name>`` is ``https://<host>/anypod-snapshot/<name>``
-and an item of it is ``…/item/<id>``; the host picks anypod's source handler.
+and an item of it is ``…/item/<id>``, or ``…/posts/<id>`` on Patreon, which lists
+its posts by URL alone; the host picks anypod's source handler.
 yt-dlp loads this file as a plugin when its directory's parent is on
 ``PYTHONPATH``, and reads the snapshots from ``ANYPOD_SNAPSHOT_DIR``.
 
@@ -61,7 +62,6 @@ class _Item:
     id: str
     video: dict[str, Any] | None = None
     attachments: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
-    url: str | None = None
     error: str | None = None
 
 
@@ -119,7 +119,6 @@ def _source(name: str) -> tuple[dict[str, Any], list[_Item]]:
                 _Item(
                     id=entry["playlist_id"],
                     attachments=[_own_fields(entry)],
-                    url=entry.get("playlist_webpage_url"),
                 )
             )
     return top, items
@@ -130,7 +129,7 @@ class AnypodSnapshotIE(InfoExtractor):
 
     _VALID_URL = (
         r"https?://(?:www\.)?(?:patreon\.com|youtube\.com|x\.com)"
-        r"/anypod-snapshot/(?P<name>[\w-]+)(?:/item/(?P<item>[\w-]+))?"
+        r"/anypod-snapshot/(?P<name>[\w-]+)(?:/(?:item|posts)/(?P<item>[\w-]+))?"
     )
 
     def _real_extract(self, url: str) -> _InfoDict:
@@ -140,15 +139,19 @@ class AnypodSnapshotIE(InfoExtractor):
         top, items = _source(name)
         if item_id is None:
             base = url.split("?")[0]
+            patreon = "patreon.com" in base
             return self.playlist_result(
                 (
                     cast(
                         "_InfoDict",
                         self.url_result(
-                            f"{base}/item/{item.id}",
+                            f"{base}/{'posts' if patreon else 'item'}/{item.id}",
                             # yt-dlp's generic extractor lists an RSS feed's
-                            # items with no ID.
-                            video_id=None if name.endswith("_rss") else item.id,
+                            # items with no ID, and its Patreon extractor lists
+                            # a creator's posts by their URLs alone.
+                            video_id=None
+                            if patreon or name.endswith("_rss")
+                            else item.id,
                         ),
                     )
                     for item in items
@@ -176,7 +179,8 @@ class AnypodSnapshotIE(InfoExtractor):
                 "_type": "playlist",
                 "id": item.id,
                 "title": item.attachments[0].get("title"),
-                "webpage_url": item.url,
+                # The post's attachments carry this as playlist_webpage_url.
+                "webpage_url": url,
                 "entries": [dict(attachment) for attachment in item.attachments],
             },
         )
