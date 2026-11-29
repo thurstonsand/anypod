@@ -10,9 +10,9 @@ from pydantic import BaseModel
 
 from ..config import ConfigStore
 from ..data_coordinator import DataCoordinator
-from ..db import DownloadDatabase, FeedDatabase
-from ..db.types import Download, DownloadStatus
-from ..exceptions import InvalidArgumentsError
+from ..db import DownloadDatabase, FeedDatabase, RunDatabase
+from ..db.types import Download, DownloadStatus, RunStatus
+from ..exceptions import InvalidArgumentsError, OperationRefusedError
 from ..file_manager import FileManager
 from .feed_checks import require_downloads, require_known_feed
 
@@ -294,6 +294,7 @@ class RemoveDownload:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
         _download_db: Download database.
+        _run_db: Run database, to find a run downloading the download now.
         _file_manager: Deletes the download's files.
         _data_coordinator: Rewrites the feed's RSS.
     """
@@ -303,12 +304,14 @@ class RemoveDownload:
         config_store: ConfigStore,
         feed_db: FeedDatabase,
         download_db: DownloadDatabase,
+        run_db: RunDatabase,
         file_manager: FileManager,
         data_coordinator: DataCoordinator,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
         self._download_db = download_db
+        self._run_db = run_db
         self._file_manager = file_manager
         self._data_coordinator = data_coordinator
 
@@ -386,12 +389,24 @@ class RemoveDownload:
         Raises:
             UnknownFeedError: If the feed does not exist.
             UnknownDownloadError: If the download does not exist.
+            OperationRefusedError: If a run is downloading it now.
             DatabaseOperationError: If a database operation fails.
             RSSGenerationError: If rewriting the RSS fails.
             FileOperationError: If deleting one of the download's files fails.
         """
         await require_known_feed(self._config_store, self._feed_db, feed_id)
         [download] = await require_downloads(self._download_db, feed_id, [download_id])
+        # A run that reaches a removed download later skips it; only the one
+        # it is downloading at this moment would write it back as downloaded.
+        for run in await self._run_db.list_runs(
+            feed_id=feed_id, kind=None, status=RunStatus.RUNNING, since=None, limit=1
+        ):
+            if run.current_download_id == download_id:
+                raise OperationRefusedError(
+                    f'Download "{download_id}" is being downloaded by run {run.id}. '
+                    f"Remove it once get_run with run_id {run.id} shows the run "
+                    "finished."
+                )
 
         await self._download_db.skip_download(feed_id, download_id)
         await self._data_coordinator.regenerate_rss(feed_id)
