@@ -8,6 +8,7 @@ handlers for different platforms.
 from datetime import date, datetime, timedelta
 import logging
 from pathlib import Path
+import re
 from typing import Any
 
 import aiofiles
@@ -111,14 +112,18 @@ def _unprinted_rejection(
     if error is not None:
         return Rejection(RejectionRule.UNAVAILABLE, {"error": error})
     uploaded = _upload_day(info)
-    # yt-dlp's `upload_date >= <cursor>` fails for an entry with no upload date.
+    # yt-dlp's `upload_date >= <cursor>` fails for an entry with no upload date;
+    # that cursor is since itself only when the two are the same day.
     if cursor is not None and (uploaded is None or uploaded < cursor):
         if since is not None and (
-            since >= cursor if uploaded is None else uploaded < since
+            since == cursor if uploaded is None else uploaded < since
         ):
             return Rejection(RejectionRule.BEFORE_SINCE, {"since": since.isoformat()})
         return Rejection(RejectionRule.BEFORE_CURSOR, {"cursor": cursor.isoformat()})
     return Rejection(RejectionRule.FILTER, {})
+
+
+_URL_DELIMITERS = re.compile(r"[/?&=#.:]")
 
 
 def _sightings(
@@ -127,6 +132,7 @@ def _sightings(
     taken: set[str],
     cursor: date | None,
     since: date | None,
+    listing_urls: list[str],
 ) -> list[Sighting]:
     """Decide, for every entry a listing showed, whether the sync took it and why not.
 
@@ -143,12 +149,12 @@ def _sightings(
         cursor: The day yt-dlp's ``--break-match-filters`` compared uploads
             against, or None when the cursor did not apply.
         since: The feed's ``since`` day, if set.
+        listing_urls: The URLs the listing was asked for; an error naming an
+            ID one of them carries is the listing's own.
 
     Returns:
         One sighting per entry, in the order yt-dlp reached them; entries
-        that failed extraction, and so carry no metadata, come last. A
-        listing that failed itself yields none, since its errors are about
-        the listing.
+        that failed extraction, and so carry no metadata, come last.
     """
     printed = {info.required("id", str): info for info in listing.entries}
     sightings: dict[str, Sighting] = {}
@@ -168,14 +174,14 @@ def _sightings(
         else:
             rejection = Rejection(RejectionRule.FILTER, {})
         sightings[download_id] = _sighting(printed_info or info, rejection)
-    # An error is an entry's only within a listing that reached its entries
-    # or finished, and only when its ID is not the listing's own.
-    playlist_ids = {
-        info.get("playlist_id", str) for info in listing.observed
-    } | listing.listings
-    reached = bool(sightings or listing.listings)
-    for download_id, error in listing.errors.items() if reached else ():
-        if download_id not in sightings and download_id not in playlist_ids:
+    # An error is an entry's unless it names the listing itself: the playlist
+    # its entries came from, or an ID in the URL it was asked for, as when the
+    # listing failed before reaching any entry.
+    listing_ids = {info.get("playlist_id", str) for info in listing.observed}
+    for url in listing_urls:
+        listing_ids.update(_URL_DELIMITERS.split(url))
+    for download_id, error in listing.errors.items():
+        if download_id not in sightings and download_id not in listing_ids:
             sightings[download_id] = Sighting(
                 download_id=download_id,
                 title=None,
@@ -958,6 +964,7 @@ class YtdlpWrapper:
             {download.id for download in parsed_downloads},
             fetch_since_date.date() if cursor_applied and fetch_since_date else None,
             since.date() if since else None,
+            [source_url, resolved_url],
         )
 
         logger.debug(
