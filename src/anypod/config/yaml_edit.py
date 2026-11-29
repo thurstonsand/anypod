@@ -6,8 +6,9 @@ elsewhere in the file survive. ``yaml.compose`` gives the line and column of
 every key. An entry runs from its key's line to the line before the next key
 of the same mapping, but ends at its last line that is not blank or a
 comment (or the end of a block scalar's content, which may look like either),
-plus any comment lines directly below indented deeper than its key.
-Comment lines directly above a key, at its column, belong to that key.
+plus any comment lines directly below indented deeper than its key. Comment
+lines above a key belong to no entry, so no edit deletes or moves them: a
+comment about a feed or a key is written inside its block.
 
 Before returning, every edit parses its result and checks that the data
 differs from the data of the original text only where the edit asked, so a
@@ -58,8 +59,6 @@ class _Entry:
     Attributes:
         key: The key as parsed.
         value: The key's value node.
-        lead_start: First line of the comments directly above the key at its
-            column, or the key's line when there are none.
         line: The key's line.
         end: The line after the entry's last line.
         column: The key's column.
@@ -67,7 +66,6 @@ class _Entry:
 
     key: str
     value: Node
-    lead_start: int
     line: int
     end: int
     column: int
@@ -163,7 +161,7 @@ class _Doc:
             YamlEditError: If an anchor, an alias or a flow-style mapping lies
                 within the entry's lines.
         """
-        if any(entry.lead_start <= line < entry.end for line in self.constructs):
+        if any(entry.line <= line < entry.end for line in self.constructs):
             raise YamlEditError(message, self.feed_id)
 
 
@@ -307,16 +305,7 @@ def _entries(
         end = max(end, min(region, _text_end(value, lines)))
         while end < region and _is_comment(lines[end]) and _indent(lines[end]) > column:
             end += 1
-        lead_start = line
-        while (
-            lead_start > 0
-            and _is_comment(lines[lead_start - 1])
-            and _indent(lines[lead_start - 1]) == column
-        ):
-            lead_start -= 1
-        entries.append(
-            _Entry(cast(str, key_node.value), value, lead_start, line, end, column)
-        )
+        entries.append(_Entry(cast(str, key_node.value), value, line, end, column))
     return entries
 
 
@@ -547,7 +536,7 @@ def _insert(
     if parent is not None:
         at = parent.end
         separated = len(entries) >= 2 and any(
-            not lines[i].strip() for i in range(entries[-2].end, entries[-1].lead_start)
+            not lines[i].strip() for i in range(entries[-2].end, entries[-1].line)
         )
         wanted = separated or _is_comment(lines[at - 1])
         kept = bool(entries) and _is_kept(entries[-1].value, lines)
@@ -557,12 +546,12 @@ def _insert(
     feeds = _find(entries, "feeds", doc.feed_id)
     settings = [entry for entry in entries if entry.key not in ("feeds", "defaults")]
     if key == "defaults" and feeds is not None:
-        return _join(lines[: feeds.lead_start], new, ["\n"], lines[feeds.lead_start :])
+        return _join(lines[: feeds.line], new, ["\n"], lines[feeds.line :])
     if key not in ("feeds", "defaults") and settings:
         at = settings[-1].end
         return _join(lines[:at], new, lines[at:])
     if key not in ("feeds", "defaults") and entries:
-        at = entries[0].lead_start
+        at = entries[0].line
         return _join(lines[:at], new, ["\n"], lines[at:])
     content = lines[: doc.end]
     wanted = any(line.strip() for line in content)
@@ -635,7 +624,7 @@ def _unset_path(
         index -= 1
     entry, siblings = resolved.chain[index]
     lines = doc.lines
-    start, end = entry.lead_start, entry.end
+    start, end = entry.line, entry.end
     position = next(i for i, sibling in enumerate(siblings) if sibling is entry)
     if position + 1 < len(siblings) and end < len(lines) and not lines[end].strip():
         end += 1
@@ -904,10 +893,11 @@ def replace_feed_block(text: str, feed_id: str, block: str) -> str:
 
 
 def remove_feed(text: str, feed_id: str) -> str:
-    """Remove a feed's block, with the comments directly above it.
+    """Remove a feed's block, from its ID line to the end of its mapping.
 
-    Removing the last feed leaves ``feeds:`` with no value, so comments under
-    it survive.
+    Comment lines above the ID line, such as a commented-out feed, stay, and
+    so do comments under ``feeds:`` when the last feed goes, which leaves
+    ``feeds:`` with no value.
 
     Args:
         text: The text of ``feeds.yaml``.
