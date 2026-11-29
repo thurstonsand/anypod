@@ -102,6 +102,9 @@ class StateReconciler:
             db_feed is None
             or db_feed.source_url != source_url
             or (not db_feed.is_enabled and feed_config.enabled)
+            # A manual feed may already have this url; turning it scheduled
+            # changes nothing else that would rediscover its source.
+            or db_feed.source_type == SourceType.MANUAL
         ):
             # Needs discovery
             (
