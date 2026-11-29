@@ -18,7 +18,7 @@ from anypod.data_coordinator import DataCoordinator
 from anypod.data_coordinator.downloader import Downloader
 from anypod.data_coordinator.enqueuer import Enqueuer
 from anypod.data_coordinator.pruner import Pruner
-from anypod.db import AppStateDatabase, RunDatabase
+from anypod.db import AppStateDatabase, CallDatabase, RunDatabase
 from anypod.db.download_db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
@@ -131,6 +131,16 @@ def run_db(db_core: SqlalchemyCore) -> RunDatabase:
         RunDatabase instance backed by the test database.
     """
     return RunDatabase(db_core)
+
+
+@pytest.fixture
+def call_db(db_core: SqlalchemyCore) -> CallDatabase:
+    """Provide a CallDatabase instance with temporary database.
+
+    Returns:
+        CallDatabase instance backed by the test database.
+    """
+    return CallDatabase(db_core)
 
 
 @pytest.fixture
@@ -361,6 +371,7 @@ def operations(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     run_db: RunDatabase,
+    call_db: CallDatabase,
     file_manager: FileManager,
     path_manager: PathManager,
     data_coordinator: DataCoordinator,
@@ -376,6 +387,7 @@ def operations(
         feed_db=feed_db,
         download_db=download_db,
         run_db=run_db,
+        call_db=call_db,
         file_manager=file_manager,
         path_manager=path_manager,
         data_coordinator=data_coordinator,
