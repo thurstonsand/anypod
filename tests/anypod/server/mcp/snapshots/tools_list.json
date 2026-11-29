@@ -428,7 +428,7 @@
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": true,
-        "openWorldHint": false,
+        "openWorldHint": true,
         "readOnlyHint": false
       },
       "description": "Creates or changes a feed in feeds.yaml, applied without a restart. Changing url, since or keep_last can add, archive or restore downloads; preview_feed shows the effect first.",
@@ -538,7 +538,7 @@
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": true,
-        "openWorldHint": false,
+        "openWorldHint": true,
         "readOnlyHint": false
       },
       "description": "Changes the defaults every feed inherits, or a server setting, in feeds.yaml. Defaults apply at once; a server setting applies at the next restart.",
