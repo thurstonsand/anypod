@@ -167,6 +167,16 @@ class CallDatabase:
             # The WHERE clause keeps only rows whose error is set.
             return [(row[0], cast(str, row[1]), row[2]) for row in result.all()]
 
+    @handle_db_errors("read the oldest call's time")
+    async def oldest_at(self) -> datetime | None:
+        """Return when the oldest call held was made, or None when none is held.
+
+        Raises:
+            DatabaseOperationError: If the query fails.
+        """
+        async with self._db.session() as session:
+            return (await session.execute(select(func.min(col(Call.at))))).scalar_one()
+
     @handle_db_errors("delete old calls")
     async def delete_calls_before(self, cutoff: datetime) -> int:
         """Delete every call recorded before ``cutoff``.

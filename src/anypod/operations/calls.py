@@ -139,11 +139,14 @@ class CallList(BaseModel):
         calls: The newest matching calls.
         truncated: When more calls match than are shown, how to see them.
         summary: Every matching call counted by name, most called first.
+        recorded_since: When the oldest call held was made, whatever the
+            filters; None when none is held. Nothing before it is recorded.
     """
 
     calls: list[CallResult]
     truncated: str | None
     summary: list[CallSummary]
+    recorded_since: datetime | None
 
 
 class ListCalls:
@@ -233,4 +236,5 @@ class ListCalls:
             ],
             truncated=truncated,
             summary=summary,
+            recorded_since=await self._call_db.oldest_at(),
         )

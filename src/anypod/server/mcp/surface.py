@@ -382,7 +382,12 @@ GET_HISTORY = Tool(
     ),
     annotations=READ_ONLY,
     arguments=GetHistoryArguments,
-    output_schema=object_of(nullable=False, events=array_of(_EVENT), truncated=INTEGER),
+    output_schema=object_of(
+        nullable=False,
+        events=array_of(_EVENT),
+        truncated=INTEGER,
+        recorded_since=NULLABLE_STRING,
+    ),
     call=lambda operations, arguments: operations.get_history(
         arguments.feed_id,
         arguments.download_id,
@@ -679,6 +684,7 @@ LIST_CALLS = Tool(
             )
         ),
         truncated=NULLABLE_STRING,
+        recorded_since=NULLABLE_STRING,
     ),
     call=lambda operations, arguments: operations.list_calls(
         None, arguments.name, arguments.outcome, arguments.since, arguments.limit

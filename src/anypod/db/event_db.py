@@ -334,6 +334,16 @@ class EventDatabase:
                 by_run[event.run_id].append(event)
         return by_run
 
+    @handle_db_errors("read the oldest event's time")
+    async def oldest_at(self) -> datetime | None:
+        """Return when the oldest event held happened, or None when none is held.
+
+        Raises:
+            DatabaseOperationError: If the query fails.
+        """
+        async with self._db.session() as session:
+            return (await session.execute(select(func.min(col(Event.at))))).scalar_one()
+
     @handle_db_errors("delete old events")
     async def delete_before(self, cutoff: datetime) -> int:
         """Delete every event older than ``cutoff``.
