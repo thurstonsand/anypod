@@ -425,7 +425,7 @@ async def test_manual_submission_remove_flow(
         params={"reason": "Integration test removal."},
     )
     assert delete_resp.status_code == 200
-    removed = delete_resp.json()
+    [removed] = delete_resp.json()["downloads"]
     assert removed["download_id"] == download_id
     assert removed["status"] == DownloadStatus.SKIPPED.value
     assert removed["previous_status"] == DownloadStatus.DOWNLOADED.value
