@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import StrEnum
-from importlib.metadata import PackageNotFoundError, version as package_version
+from importlib.metadata import version as package_version
 
 from pydantic import BaseModel
 
@@ -24,11 +24,8 @@ GUIDE = (
 
 
 def anypod_version() -> str:
-    """Return the installed Anypod version, or 0.1.0 when it is not installed."""
-    try:
-        return package_version("anypod")
-    except PackageNotFoundError:
-        return "0.1.0"
+    """Return the installed Anypod version, from the package metadata."""
+    return package_version("anypod")
 
 
 class FeedState(StrEnum):

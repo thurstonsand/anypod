@@ -2,6 +2,7 @@
 
 """Tests for the health check router."""
 
+from importlib.metadata import version
 from unittest.mock import AsyncMock, Mock
 
 from fastapi import FastAPI
@@ -49,7 +50,7 @@ def test_health_check_success(client: ClientProtocol):
     data = response.json()
     assert data["status"] == "healthy"
     assert data["service"] == "anypod"
-    assert data["version"] == "0.1.0"
+    assert data["version"] == version("anypod")
     assert "timestamp" in data
 
 

@@ -20,6 +20,7 @@ from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
 from ..file_manager import FileManager
 from ..operations import Operations
+from ..operations.status import anypod_version
 from .call_recording import AdminCallRecorder
 from .errors import register_admin_error_handlers
 from .mcp import MCP_PATH, McpServer
@@ -155,7 +156,7 @@ def create_app(
     app = FastAPI(
         title="Anypod",
         description="Thin yt-dlp -> podcast solution",
-        version="0.1.0",
+        version=anypod_version(),
         lifespan=lifespan,
     )
 
@@ -226,7 +227,7 @@ def create_admin_app(
     app = FastAPI(
         title="Anypod Admin",
         description="Private admin API for Anypod",
-        version="0.1.0",
+        version=anypod_version(),
         lifespan=lifespan,
     )
 
