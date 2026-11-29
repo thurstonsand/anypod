@@ -227,6 +227,56 @@ def plan_retention_change(
     )
 
 
+class TranscriptChange(StrEnum):
+    """What a change of a feed's transcript settings does to its stored transcripts.
+
+    Each applies to the feed's DOWNLOADED downloads.
+    """
+
+    ENABLED = "enabled"
+    """``transcript_lang`` is set where there was none: fetch transcripts."""
+    DISABLED = "disabled"
+    """``transcript_lang`` is removed: delete the stored transcripts."""
+    LANGUAGE_CHANGED = "language_changed"
+    """``transcript_lang`` changes: delete the transcripts and fetch them again."""
+    PRIORITY_CHANGED = "priority_changed"
+    """``transcript_source_priority`` changes: delete and fetch them again."""
+
+
+def plan_transcript_change(
+    db_transcript_lang: str | None,
+    db_transcript_source_priority: list[TranscriptSource] | None,
+    config_transcript_lang: str | None,
+    config_transcript_source_priority: list[TranscriptSource] | None,
+) -> TranscriptChange | None:
+    """Decide what a change of a feed's transcript settings does.
+
+    Args:
+        db_transcript_lang: The transcript_lang stored in database (or None).
+        db_transcript_source_priority: The source priority stored in database.
+        config_transcript_lang: The transcript_lang in config (or None).
+        config_transcript_source_priority: The source priority in config.
+
+    Returns:
+        What the change does, or None when it changes no transcript.
+    """
+    lang_changed = config_transcript_lang != db_transcript_lang
+    priority_changed = (
+        config_transcript_source_priority != db_transcript_source_priority
+    )
+    match (db_transcript_lang, config_transcript_lang, lang_changed, priority_changed):
+        case (None, str(), True, _):
+            return TranscriptChange.ENABLED
+        case (str(), None, True, _):
+            return TranscriptChange.DISABLED
+        case (str(), str(), True, _):
+            return TranscriptChange.LANGUAGE_CHANGED
+        case (_, str(), _, True):
+            return TranscriptChange.PRIORITY_CHANGED
+        case _:
+            return None
+
+
 class StateReconciler:
     """Manage state reconciliation between configuration and database.
 
@@ -895,13 +945,13 @@ class StateReconciler:
         """
         config_transcript_lang = feed_config.transcript_lang
         config_transcript_source_priority = feed_config.transcript_source_priority
-
-        lang_changed = config_transcript_lang != db_transcript_lang
-        priority_changed = (
-            config_transcript_source_priority != db_transcript_source_priority
+        change = plan_transcript_change(
+            db_transcript_lang,
+            db_transcript_source_priority,
+            config_transcript_lang,
+            config_transcript_source_priority,
         )
-
-        if not lang_changed and not priority_changed:
+        if change is None:
             return
 
         try:
@@ -921,16 +971,11 @@ class StateReconciler:
             )
             return
 
-        match (
-            db_transcript_lang,
-            config_transcript_lang,
-            lang_changed,
-            priority_changed,
-        ):
-            case (None, str() as new_lang, True, _):
+        match change:
+            case TranscriptChange.ENABLED:
                 logger.info(
-                    f"Transcript support enabled with lang '{new_lang}', downloading transcripts for {len(downloads)} items.",
-                    extra={**log_params, "transcript_lang": new_lang},
+                    f"Transcript support enabled with lang '{config_transcript_lang}', downloading transcripts for {len(downloads)} items.",
+                    extra={**log_params, "transcript_lang": config_transcript_lang},
                 )
                 await self._download_transcripts_for_downloads(
                     feed_id,
@@ -940,22 +985,22 @@ class StateReconciler:
                     log_params,
                 )
 
-            case (str() as old_lang, None, True, _):
+            case TranscriptChange.DISABLED:
                 logger.info(
-                    f"Transcript support disabled (was '{old_lang}'), deleting transcripts for {len(downloads)} items.",
-                    extra={**log_params, "old_transcript_lang": old_lang},
+                    f"Transcript support disabled (was '{db_transcript_lang}'), deleting transcripts for {len(downloads)} items.",
+                    extra={**log_params, "old_transcript_lang": db_transcript_lang},
                 )
                 await self._delete_transcripts_for_downloads(
                     feed_id, downloads, log_params
                 )
 
-            case (str() as old_lang, str() as new_lang, True, _):
+            case TranscriptChange.LANGUAGE_CHANGED:
                 logger.info(
-                    f"Transcript language changed from '{old_lang}' to '{new_lang}', re-downloading transcripts for {len(downloads)} items.",
+                    f"Transcript language changed from '{db_transcript_lang}' to '{config_transcript_lang}', re-downloading transcripts for {len(downloads)} items.",
                     extra={
                         **log_params,
-                        "old_transcript_lang": old_lang,
-                        "new_transcript_lang": new_lang,
+                        "old_transcript_lang": db_transcript_lang,
+                        "new_transcript_lang": config_transcript_lang,
                     },
                 )
                 cleared_downloads = await self._delete_transcripts_for_downloads(
@@ -969,12 +1014,12 @@ class StateReconciler:
                     log_params,
                 )
 
-            case (_, str() as current_lang, _, True):
+            case TranscriptChange.PRIORITY_CHANGED:
                 logger.info(
                     f"Transcript source priority changed, re-downloading transcripts for {len(downloads)} items.",
                     extra={
                         **log_params,
-                        "transcript_lang": current_lang,
+                        "transcript_lang": config_transcript_lang,
                         "old_priority": [s.value for s in db_transcript_source_priority]
                         if db_transcript_source_priority
                         else None,
@@ -995,9 +1040,6 @@ class StateReconciler:
                     cookies_path,
                     log_params,
                 )
-
-            case _:
-                pass
 
     async def _handle_existing_feed(
         self,
