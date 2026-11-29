@@ -582,6 +582,18 @@ class UnknownRunError(OperationRefusedError):
         self.run_id = run_id
 
 
+class UnknownRevisionError(OperationRefusedError):
+    """Raised when a request names a config revision that was never recorded.
+
+    Attributes:
+        revision: The revision that was not found.
+    """
+
+    def __init__(self, message: str, revision: str):
+        super().__init__(message)
+        self.revision = revision
+
+
 class InvalidArgumentsError(AnypodError):
     """Raised when a request's arguments are malformed or out of range.
 
