@@ -1,4 +1,4 @@
-"""Sanitize raw ``yt-dlp --dump-json`` output into a committable test snapshot.
+r"""Sanitize raw ``yt-dlp --dump-json`` output into a committable test snapshot.
 
 The repository is public, so snapshots must not carry anything that grants
 access to paid content or identifies the account that fetched them. This
@@ -21,7 +21,6 @@ Copy the cookies file first: yt-dlp rewrites the file it is given.
 import argparse
 import json
 from pathlib import Path, PurePosixPath
-from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 _DROPPED_KEYS = frozenset(
@@ -67,11 +66,16 @@ def _strip_url(value: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, f"/redacted{suffix}", "", ""))
 
 
-def _sanitize(value: Any) -> Any:
+type JsonValue = (
+    dict[str, JsonValue] | list[JsonValue] | str | int | float | bool | None
+)
+
+
+def _sanitize(value: JsonValue) -> JsonValue:
     """Recursively sanitize a yt-dlp info value."""
     match value:
         case dict():
-            out: dict[str, Any] = {}
+            out: dict[str, JsonValue] = {}
             for key, item in value.items():
                 if key in _DROPPED_KEYS:
                     continue
@@ -93,7 +97,9 @@ def _sanitize(value: Any) -> Any:
 
 def main() -> None:
     """Sanitize each JSON line of the input file into the output file."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description="Sanitize yt-dlp --dump-json output into a test snapshot."
+    )
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument(
@@ -108,6 +114,7 @@ def main() -> None:
         if not line.strip():
             continue
         info = _sanitize(json.loads(line))
+        assert isinstance(info, dict)
         if args.drop_description and "description" in info:
             info["description"] = "<redacted>"
         lines.append(json.dumps(info, ensure_ascii=False, sort_keys=True))
