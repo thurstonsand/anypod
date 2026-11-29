@@ -17,7 +17,11 @@ from sqlmodel import col
 from anypod.db import DownloadDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSource
-from anypod.exceptions import DatabaseOperationError, DownloadNotFoundError
+from anypod.exceptions import (
+    DatabaseOperationError,
+    DownloadNotFoundError,
+    DownloadStatusChangedError,
+)
 
 # --- Fixtures ---
 
@@ -222,11 +226,8 @@ async def test_update_download_updates_existing(
     """Test that update_download modifies an existing download."""
     await download_db.upsert_download(sample_download_queued)
 
-    sample_download_queued.status = DownloadStatus.DOWNLOADED
-    sample_download_queued.ext = "mkv"
+    sample_download_queued.title = "Retitled"
     sample_download_queued.filesize = 4096
-    sample_download_queued.retries = 0
-    sample_download_queued.last_error = None
 
     await download_db.update_download(sample_download_queued)
 
@@ -234,8 +235,8 @@ async def test_update_download_updates_existing(
         feed_id=sample_download_queued.feed_id,
         download_id=sample_download_queued.id,
     )
-    assert retrieved.status == DownloadStatus.DOWNLOADED
-    assert retrieved.ext == "mkv"
+    assert retrieved.status == DownloadStatus.QUEUED
+    assert retrieved.title == "Retitled"
     assert retrieved.filesize == 4096
 
 
@@ -259,7 +260,16 @@ async def test_status_transitions(
     assert download.last_error is None  # Preserved from initial UPCOMING
 
     # QUEUED -> DOWNLOADED
-    await download_db.mark_as_downloaded(feed_id, dl_id, "mp4", 1024, duration=987)
+    await download_db.mark_as_downloaded(
+        feed_id,
+        dl_id,
+        ext="mp4",
+        mime_type="video/mp4",
+        filesize=1024,
+        duration=987,
+        download_logs="",
+        thumbnail_ext=None,
+    )
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.DOWNLOADED
     assert download.retries == 0, "Retries should be reset on DOWNLOADED"
@@ -317,7 +327,7 @@ async def test_status_transitions(
     assert before_archive.thumbnail_ext == "jpg"
 
     # QUEUED -> ARCHIVED (from a clean QUEUED state)
-    await download_db.archive_download(feed_id, dl_id)
+    await download_db.archive_download(feed_id, dl_id, DownloadStatus.QUEUED)
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.ARCHIVED
     assert download.retries == 0  # Preserved from last requeue
@@ -347,7 +357,7 @@ async def test_status_transitions(
     assert before_error_archive.thumbnail_ext == "png"
 
     # ERROR -> ARCHIVED
-    await download_db.archive_download(q_feed_id, q_dl_id)
+    await download_db.archive_download(q_feed_id, q_dl_id, DownloadStatus.ERROR)
     download_archived_from_error = await download_db.get_download_by_id(
         q_feed_id, q_dl_id
     )
@@ -364,7 +374,16 @@ async def test_status_transitions(
     with pytest.raises(DatabaseOperationError):
         await download_db.requeue_downloads("bad", "bad")
     with pytest.raises(DownloadNotFoundError):
-        await download_db.mark_as_downloaded("bad", "bad", "mp4", 0)
+        await download_db.mark_as_downloaded(
+            "bad",
+            "bad",
+            ext="mp4",
+            mime_type="video/mp4",
+            filesize=0,
+            duration=60,
+            download_logs="",
+            thumbnail_ext=None,
+        )
     with pytest.raises(DownloadNotFoundError):
         await download_db.skip_download("bad", "bad")
     with pytest.raises(DatabaseOperationError):
@@ -372,13 +391,20 @@ async def test_status_transitions(
             "bad", "bad", from_status=DownloadStatus.SKIPPED
         )
     with pytest.raises(DownloadNotFoundError):
-        await download_db.archive_download("bad", "bad")
+        await download_db.archive_download("bad", "bad", DownloadStatus.QUEUED)
 
     # Test mark_as_downloaded from a non-QUEUED state (e.g., UPCOMING)
     await download_db.upsert_download(sample_download_upcoming)  # dl_id is now UPCOMING
-    with pytest.raises(DownloadNotFoundError):
+    with pytest.raises(DownloadStatusChangedError):
         await download_db.mark_as_downloaded(
-            feed_id, sample_download_upcoming.id, "mp4", 1024
+            feed_id,
+            sample_download_upcoming.id,
+            ext="mp4",
+            mime_type="video/mp4",
+            filesize=1024,
+            duration=60,
+            download_logs="",
+            thumbnail_ext=None,
         )
 
     # Test mark_as_downloaded from ERROR state
@@ -395,13 +421,52 @@ async def test_status_transitions(
     )
     assert error_download.status == DownloadStatus.ERROR
 
-    with pytest.raises(DownloadNotFoundError):
+    with pytest.raises(DownloadStatusChangedError):
         await download_db.mark_as_downloaded(
             sample_download_queued.feed_id,
             sample_download_queued.id,
-            "mp4",
-            1024,
+            ext="mp4",
+            mime_type="video/mp4",
+            filesize=1024,
+            duration=60,
+            download_logs="",
+            thumbnail_ext=None,
         )
+
+
+@pytest.mark.asyncio
+async def test_transitions_leave_a_download_skipped_meanwhile_alone(
+    download_db: DownloadDatabase, sample_download_queued: Download
+):
+    """Updating, downloading, archiving and failing a download removed meanwhile change nothing."""
+    feed_id, dl_id = sample_download_queued.feed_id, sample_download_queued.id
+    await download_db.upsert_download(sample_download_queued)
+    await download_db.skip_download(feed_id, dl_id)
+
+    with pytest.raises(DownloadStatusChangedError):
+        await download_db.update_download(
+            sample_download_queued.model_copy(update={"title": "Stale write"})
+        )
+
+    with pytest.raises(DownloadStatusChangedError):
+        await download_db.mark_as_downloaded(
+            feed_id,
+            dl_id,
+            ext="webm",
+            mime_type="video/webm",
+            filesize=1,
+            duration=1,
+            download_logs="",
+            thumbnail_ext=None,
+        )
+    with pytest.raises(DownloadStatusChangedError):
+        await download_db.archive_download(feed_id, dl_id, DownloadStatus.DOWNLOADED)
+    await download_db.bump_retries(feed_id, dl_id, "failed", max_allowed_errors=1)
+
+    download = await download_db.get_download_by_id(feed_id, dl_id)
+    assert download.status == DownloadStatus.SKIPPED
+    assert download.ext == sample_download_queued.ext
+    assert download.title == sample_download_queued.title
 
 
 @pytest.mark.asyncio
@@ -475,7 +540,16 @@ async def test_set_transcript_metadata_updates_and_preserves_filesize(
     feed_id = sample_download_queued.feed_id
     dl_id = sample_download_queued.id
     await download_db.upsert_download(sample_download_queued)
-    await download_db.mark_as_downloaded(feed_id, dl_id, "mp4", 1024)
+    await download_db.mark_as_downloaded(
+        feed_id,
+        dl_id,
+        ext="mp4",
+        mime_type="video/mp4",
+        filesize=1024,
+        duration=60,
+        download_logs="",
+        thumbnail_ext=None,
+    )
 
     await download_db.set_transcript_metadata(
         feed_id=feed_id,
@@ -1866,7 +1940,16 @@ async def test_database_triggers_update_timestamps(
     await asyncio.sleep(1.2)
 
     # Mark as downloaded to trigger the downloaded_at trigger
-    await download_db.mark_as_downloaded("test_feed", "test_triggers", "mp4", 2048)
+    await download_db.mark_as_downloaded(
+        "test_feed",
+        "test_triggers",
+        ext="mp4",
+        mime_type="video/mp4",
+        filesize=2048,
+        duration=60,
+        download_logs="",
+        thumbnail_ext=None,
+    )
 
     # Check that both updated_at and downloaded_at were set by triggers
     final_retrieved = await download_db.get_download_by_id("test_feed", "test_triggers")
@@ -2066,7 +2149,16 @@ async def test_bump_retries_downloaded_item_does_not_become_error(
     feed_id = sample_download_queued.feed_id
     dl_id = sample_download_queued.id
     await download_db.upsert_download(sample_download_queued)  # Initially QUEUED
-    await download_db.mark_as_downloaded(feed_id, dl_id, "mp4", 1024)
+    await download_db.mark_as_downloaded(
+        feed_id,
+        dl_id,
+        ext="mp4",
+        mime_type="video/mp4",
+        filesize=1024,
+        duration=60,
+        download_logs="",
+        thumbnail_ext=None,
+    )
 
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.DOWNLOADED
@@ -2178,7 +2270,9 @@ async def test_total_downloads_computed_column(
     assert (await feed_db.get_feed_by_id(feed.id)).total_downloads == 2
 
     # Archive one downloaded item - should reduce count
-    await download_db.archive_download(feed.id, "downloaded_video")
+    await download_db.archive_download(
+        feed.id, "downloaded_video", DownloadStatus.DOWNLOADED
+    )
     assert (await feed_db.get_feed_by_id(feed.id)).total_downloads == 1
 
 

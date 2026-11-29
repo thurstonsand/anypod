@@ -459,10 +459,10 @@ sequenceDiagram
   Note over DC,FM: Phase 2: Downloading
   DB->>DC: Pull QUEUED downloads
   DC->>YW: Send for download
-  YW-->>YW: Download media files to tmp location
-  YW->>FM: Move files to permanent storage
-  YW->>DC: Send updated metadata
-  DC->>DB: Mark as DOWNLOADED, update metadata
+  YW-->>YW: Download media into the download's own staging directory
+  DC-->>DC: Convert the media in the staging directory
+  DC->>FM: Move the finished file into place, replacing the served one
+  DC->>DB: Mark as DOWNLOADED only if still QUEUED, update metadata
 
   Note over DC,FM: Phase 3: Pruning
   DB->>DC: Pull downloads to prune (by retention rules)

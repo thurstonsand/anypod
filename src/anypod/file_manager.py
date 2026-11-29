@@ -8,6 +8,7 @@ operations. Notably does not handle file creation, as that is done by yt-dlp.
 from collections.abc import AsyncIterator
 import logging
 from pathlib import Path
+import shutil
 
 import aiofiles
 import aiofiles.os
@@ -73,6 +74,77 @@ class FileManager:
                     "Failed to delete download file.",
                     file_name=f"{download_id}.{ext}",
                 ) from e
+
+    async def new_staging_dir(self, feed_id: str, download_id: str) -> Path:
+        """Create an empty directory to download and convert one download in.
+
+        Args:
+            feed_id: The feed identifier.
+            download_id: The download identifier.
+
+        Returns:
+            The new directory, under the data directory's tmp.
+
+        Raises:
+            FileOperationError: If the directory cannot be created or the
+                identifiers are invalid.
+        """
+        try:
+            return await self._paths.new_staging_dir(feed_id, download_id)
+        except ValueError as e:
+            raise FileOperationError(
+                "Invalid feed or download identifier.",
+                feed_id=feed_id,
+                download_id=download_id,
+            ) from e
+
+    async def delete_staging_dir(self, staging_dir: Path) -> None:
+        """Delete a staging directory and anything left in it.
+
+        Args:
+            staging_dir: A directory from ``new_staging_dir``.
+        """
+        await aiofiles.os.wrap(shutil.rmtree)(staging_dir, ignore_errors=True)
+
+    async def publish_download_file(
+        self, feed: str, download_id: str, staged_file: Path
+    ) -> Path:
+        """Move a finished media file into the feed's served directory.
+
+        The move replaces a served file of the same name atomically, so the
+        file is never missing while it is replaced.
+
+        Args:
+            feed: The feed identifier.
+            download_id: The download identifier.
+            staged_file: The finished file, on the same filesystem as the data directory.
+
+        Returns:
+            The path the file is now served from.
+
+        Raises:
+            FileOperationError: If the identifiers are invalid or the move fails.
+        """
+        ext = staged_file.suffix.lstrip(".")
+        try:
+            served = await self._paths.media_file_path(feed, download_id, ext)
+        except ValueError as e:
+            raise FileOperationError(
+                "Invalid feed or download identifier.",
+                feed_id=feed,
+                download_id=download_id,
+            ) from e
+        try:
+            await aiofiles.os.makedirs(served.parent, exist_ok=True)
+            await aiofiles.os.replace(staged_file, served)
+        except OSError as e:
+            raise FileOperationError(
+                "Failed to move downloaded media into place.",
+                feed_id=feed,
+                download_id=download_id,
+                file_name=str(served),
+            ) from e
+        return served
 
     async def get_download_file_path(
         self, feed: str, download_id: str, ext: str

@@ -456,7 +456,7 @@ async def test_archive_download_success(
     await pruner._archive_download(sample_downloaded_item, "test_feed")
 
     mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed", sample_downloaded_item.id
+        "test_feed", sample_downloaded_item.id, sample_downloaded_item.status
     )
 
 
@@ -516,7 +516,7 @@ async def test_process_single_download_downloaded_file_deleted_successfully(
         "test_feed", "test_dl_id_1", "mp4"
     )
     mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed", sample_downloaded_item.id
+        "test_feed", sample_downloaded_item.id, sample_downloaded_item.status
     )
 
 
@@ -541,7 +541,7 @@ async def test_process_single_download_downloaded_file_not_found_returns_false(
         "test_feed", "test_dl_id_1", "mp4"
     )
     mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed", sample_downloaded_item.id
+        "test_feed", sample_downloaded_item.id, sample_downloaded_item.status
     )
 
 
@@ -560,7 +560,7 @@ async def test_process_single_download_non_downloaded_no_file_deletion(
     assert result is False
     mock_file_manager.delete_download_file.assert_not_called()
     mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed", sample_queued_item.id
+        "test_feed", sample_queued_item.id, sample_queued_item.status
     )
 
 
@@ -579,7 +579,7 @@ async def test_process_single_download_upcoming_no_file_deletion(
     assert result is False
     mock_file_manager.delete_download_file.assert_not_called()
     mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed", sample_upcoming_item.id
+        "test_feed", sample_upcoming_item.id, sample_upcoming_item.status
     )
 
 
@@ -607,7 +607,7 @@ async def test_process_single_download_downloaded_with_image_deletes_both(
         "test_feed", "test_dl_id_1", "jpg"
     )
     mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed", download_with_image.id
+        "test_feed", download_with_image.id, download_with_image.status
     )
 
 
@@ -642,7 +642,7 @@ async def test_process_single_download_downloaded_with_transcript_deletes_all(
         "test_feed", "test_dl_id_1", "en", "vtt"
     )
     mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed", download_with_all.id
+        "test_feed", download_with_all.id, download_with_all.status
     )
 
 
@@ -676,7 +676,7 @@ async def test_process_single_download_transcript_deletion_error_continues(
     )
     # Download should still be archived despite transcript deletion failure
     mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed", download_with_transcript.id
+        "test_feed", download_with_transcript.id, download_with_transcript.status
     )
 
 
@@ -774,7 +774,9 @@ async def test_prune_feed_downloads_individual_failure_continues_processing(
     mock_download_db.get_downloads_to_prune_by_keep_last.return_value = candidates
 
     # Make dl2 fail during archival, others succeed
-    def archive_side_effect(_feed_id: str, download_id: str) -> None:
+    def archive_side_effect(
+        _feed_id: str, download_id: str, _from_status: DownloadStatus
+    ) -> None:
         if download_id == "fail_item":
             raise DatabaseOperationError("Archive failed for fail_item")
 
@@ -829,9 +831,9 @@ async def test_archive_feed_success_with_downloads(
     # Verify archive_download was called for each download
     assert mock_download_db.archive_download.call_count == 3
     expected_calls = [
-        (("test_feed", sample_downloaded_item.id),),
-        (("test_feed", sample_queued_item.id),),
-        (("test_feed", sample_upcoming_item.id),),
+        (("test_feed", sample_downloaded_item.id, DownloadStatus.DOWNLOADED),),
+        (("test_feed", sample_queued_item.id, DownloadStatus.QUEUED),),
+        (("test_feed", sample_upcoming_item.id, DownloadStatus.UPCOMING),),
     ]
     mock_download_db.archive_download.assert_has_calls(expected_calls, any_order=True)
 
@@ -1047,7 +1049,7 @@ async def test_archive_feed_file_deletion_error_continues_archival(
 
     # Download should still be archived
     mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed", sample_downloaded_item.id
+        "test_feed", sample_downloaded_item.id, sample_downloaded_item.status
     )
 
     # Feed should still be disabled

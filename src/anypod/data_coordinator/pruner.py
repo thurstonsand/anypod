@@ -14,6 +14,7 @@ from ..db.types import Download, DownloadStatus
 from ..exceptions import (
     DatabaseOperationError,
     DownloadNotFoundError,
+    DownloadStatusChangedError,
     FileOperationError,
     PruneError,
 )
@@ -244,6 +245,8 @@ class Pruner:
             feed_id: The feed identifier.
 
         Raises:
+            DownloadStatusChangedError: If the download changed status since it
+                was read, such as by being removed; it is left as it is.
             PruneError: If the database archival operation fails.
         """
         log_params: dict[str, Any] = {
@@ -253,7 +256,9 @@ class Pruner:
         logger.debug("Attempting to archive download.", extra=log_params)
 
         try:
-            await self._download_db.archive_download(feed_id, download.id)
+            await self._download_db.archive_download(
+                feed_id, download.id, download.status
+            )
         except (DownloadNotFoundError, DatabaseOperationError) as e:
             raise PruneError(
                 message="Failed to archive download.",
@@ -380,23 +385,16 @@ class Pruner:
                 file_deleted = await self._process_single_download_for_pruning(
                     download, feed_id
                 )
-                archived_count += 1
-                if file_deleted:
-                    files_deleted_count += 1
-
+            except DownloadStatusChangedError as e:
                 logger.info(
-                    "Download archived successfully.",
+                    "Download changed status while being pruned; left as it is.",
                     extra={
                         **log_params,
-                        "keep_last": keep_last,
-                        "prune_before_date": (
-                            prune_before_date.isoformat() if prune_before_date else None
-                        ),
                         "download_id": download.id,
-                        "download_title": download.title,
-                        "file_deleted": file_deleted,
+                        "status": e.actual,
                     },
                 )
+                continue
             except PruneError as e:
                 logger.error(
                     "Failed to process download for pruning.",
@@ -406,6 +404,19 @@ class Pruner:
                         "download_id": download.id,
                     },
                 )
+                continue
+            archived_count += 1
+            if file_deleted:
+                files_deleted_count += 1
+            logger.info(
+                "Download archived successfully.",
+                extra={
+                    **log_params,
+                    "download_id": download.id,
+                    "download_title": download.title,
+                    "file_deleted": file_deleted,
+                },
+            )
 
         logger.debug(
             "Pruning process completed for feed.",
@@ -463,9 +474,12 @@ class Pruner:
             files_deleted_count = 0
 
             for download in all_downloads:
-                file_deleted = await self._process_single_download_for_pruning(
-                    download, feed_id
-                )
+                try:
+                    file_deleted = await self._process_single_download_for_pruning(
+                        download, feed_id
+                    )
+                except DownloadStatusChangedError:
+                    continue
                 archived_count += 1
                 if file_deleted:
                     files_deleted_count += 1

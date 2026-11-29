@@ -208,6 +208,31 @@ class PathManager:
         tmp_dir = await self.feed_tmp_dir(feed_id)
         return tmp_dir / f"tmp_{uuid.uuid4().hex}"
 
+    async def new_staging_dir(self, feed_id: str, download_id: str) -> Path:
+        """Create a new, empty directory to download and convert one download in.
+
+        Args:
+            feed_id: Unique identifier for the feed.
+            download_id: Unique identifier for the download.
+
+        Returns:
+            Path to the new directory, within the feed's tmp directory.
+
+        Raises:
+            ValueError: If feed_id is empty or whitespace-only.
+            FileOperationError: If the directory cannot be created.
+        """
+        path = (
+            await self.feed_tmp_dir(feed_id) / f"{download_id}.{uuid.uuid4().hex[:8]}"
+        )
+        try:
+            await aiofiles.os.makedirs(path)
+        except OSError as e:
+            raise FileOperationError(
+                "Failed to create staging directory.", file_name=str(path)
+            ) from e
+        return path
+
     async def feed_transcripts_dir(self, feed_id: str) -> Path:
         """Return the directory for a feed's transcript files.
 

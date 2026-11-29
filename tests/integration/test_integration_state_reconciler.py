@@ -256,7 +256,16 @@ async def test_feed_removal_archives_downloads(
     media_path = await path_manager.media_file_path("to_remove", "dl1", "mp4")
 
     # Mark first download as downloaded
-    await download_db.mark_as_downloaded(feed.id, "dl1", "mp4", 12)
+    await download_db.mark_as_downloaded(
+        feed.id,
+        "dl1",
+        ext="mp4",
+        mime_type="video/mp4",
+        filesize=12,
+        duration=60,
+        download_logs="",
+        thumbnail_ext=None,
+    )
 
     # Execute reconciliation with empty config (feed removed)
     ready_feeds = await state_reconciler.reconcile_startup_state()

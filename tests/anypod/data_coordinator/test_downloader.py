@@ -80,6 +80,13 @@ def mock_file_manager() -> MagicMock:
     mock.get_transcript_path = AsyncMock(return_value=Path("/transcripts/video.en.vtt"))
     mock.image_exists = AsyncMock(return_value=False)
     mock.get_image_path = AsyncMock(side_effect=FileNotFoundError())
+    mock.new_staging_dir = AsyncMock(return_value=Path("/data/tmp/test_feed/staging"))
+    mock.delete_staging_dir = AsyncMock()
+
+    async def publish(feed: str, download_id: str, staged: Path) -> Path:
+        return Path(f"/data/media/{feed}/{download_id}{staged.suffix}")
+
+    mock.publish_download_file = AsyncMock(side_effect=publish)
 
     return mock
 
@@ -201,16 +208,16 @@ async def test_handle_download_success_updates_db(
     mock_ffprobe.get_duration_seconds_from_file.assert_awaited_once_with(
         downloaded_file
     )
-    mock_download_db.update_download.assert_awaited_once()
-    updated = mock_download_db.update_download.call_args[0][0]
-    assert updated.status == DownloadStatus.DOWNLOADED
-    assert updated.ext == "mp4"
-    assert updated.mime_type == "video/mp4"
-    assert updated.filesize == 1024
-    assert updated.duration == 321
-    assert updated.retries == 0
-    assert updated.last_error is None
-    assert updated.download_logs == logs
+    mock_download_db.mark_as_downloaded.assert_awaited_once_with(
+        sample_download.feed_id,
+        sample_download.id,
+        ext="mp4",
+        mime_type="video/mp4",
+        filesize=1024,
+        duration=321,
+        download_logs=logs,
+        thumbnail_ext=None,
+    )
 
 
 @pytest.mark.asyncio
@@ -229,9 +236,8 @@ async def test_handle_download_success_updates_mime_type_from_final_file(
         sample_download, Path("/path/to/downloaded_video.mp4"), "logs"
     )
 
-    updated = mock_download_db.update_download.call_args[0][0]
-    assert updated.ext == "mp4"
-    assert updated.mime_type == "video/mp4"
+    marked = mock_download_db.mark_as_downloaded.call_args.kwargs
+    assert (marked["ext"], marked["mime_type"]) == ("mp4", "video/mp4")
 
 
 @pytest.mark.asyncio
@@ -247,9 +253,11 @@ async def test_handle_download_success_uses_octet_stream_for_unknown_extension(
         sample_download, Path("/path/to/downloaded_video.unknownext"), "logs"
     )
 
-    updated = mock_download_db.update_download.call_args[0][0]
-    assert updated.ext == "unknownext"
-    assert updated.mime_type == "application/octet-stream"
+    marked = mock_download_db.mark_as_downloaded.call_args.kwargs
+    assert (marked["ext"], marked["mime_type"]) == (
+        "unknownext",
+        "application/octet-stream",
+    )
 
 
 @pytest.mark.asyncio
@@ -264,7 +272,7 @@ async def test_handle_download_success_db_update_fails_raises_downloader_error(
     downloaded_file = Path("/path/to/downloaded_video.mp4")
     logs = "yt-dlp stdout/stderr"
     db_error = DatabaseOperationError("DB boom")
-    mock_download_db.update_download.side_effect = db_error
+    mock_download_db.mark_as_downloaded.side_effect = db_error
 
     with pytest.raises(DownloadError) as exc_info:
         await downloader._handle_download_success(
@@ -293,9 +301,8 @@ async def test_handle_download_success_handles_ffprobe_errors(
 
     await downloader._handle_download_success(sample_download, downloaded_file, logs)
 
-    mock_download_db.update_download.assert_awaited_once()
-    updated = mock_download_db.update_download.call_args[0][0]
-    assert updated.duration == original_duration
+    marked = mock_download_db.mark_as_downloaded.call_args.kwargs
+    assert marked["duration"] == original_duration
 
 
 # --- Tests for _handle_download_failure ---
@@ -380,6 +387,7 @@ async def test_download_artifacts_all_success_flow(
     mock_ytdlp_wrapper.download_media_to_file.assert_called_once_with(
         sample_download,
         sample_feed_config.yt_args,
+        Path("/data/tmp/test_feed/staging"),
         cookies_path=None,
         media_conversion=sample_feed_config.media_conversion,
         prefer_audio=sample_feed_config.prefer_audio,

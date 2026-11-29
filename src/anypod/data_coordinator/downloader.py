@@ -21,6 +21,7 @@ from ..exceptions import (
     DatabaseOperationError,
     DownloadError,
     DownloadNotFoundError,
+    DownloadStatusChangedError,
     FFmpegError,
     FFProbeError,
     FileOperationError,
@@ -107,31 +108,34 @@ class Downloader:
     async def _handle_download_success(
         self,
         download: Download,
-        downloaded_file_path: Path,
+        staged_file: Path,
         logs: str,
     ) -> None:
-        """Process a successfully downloaded file.
+        """Serve a finished media file and mark the download DOWNLOADED.
 
-        Updates the download record to DOWNLOADED status with media metadata
-        (extension, filesize, duration, thumbnail, logs) in a single database upsert.
+        The file is moved into the served directory, replacing a served file of
+        the same name, and the download is then marked DOWNLOADED. A served
+        file at another path, recorded for this download, is deleted after.
 
         Args:
-            download: The Download object to update.
-            downloaded_file_path: Path to the successfully downloaded file.
+            download: The download, as read just before it was fetched.
+            staged_file: The finished media file in the download's staging directory.
             logs: yt-dlp execution logs.
 
         Raises:
-            DownloadError: If file operations or database update fails.
+            DownloadStatusChangedError: If the download left QUEUED while it was
+                fetched; the fetched file is discarded and the row left alone.
+            DownloadError: If file operations or the database update fail.
         """
         log_params: dict[str, Any] = {
             "feed_id": download.feed_id,
             "download_id": download.id,
-            "downloaded_file_path": downloaded_file_path,
+            "staged_file": str(staged_file),
         }
         logger.debug("Download successful, processing file.", extra=log_params)
 
         try:
-            file_stat = await aiofiles.os.stat(downloaded_file_path)
+            file_stat = await aiofiles.os.stat(staged_file)
         except OSError as e:
             raise DownloadError(
                 message="Failed to stat downloaded file.",
@@ -139,45 +143,85 @@ class Downloader:
                 download_id=download.id,
             ) from e
 
-        duration_seconds = await self._probe_download_duration(
-            download, downloaded_file_path
-        )
+        duration_seconds = await self._probe_download_duration(download, staged_file)
 
         try:
             has_thumb = await self.file_manager.image_exists(
                 download.feed_id, download.id, "jpg"
             )
+            served_file = await self.file_manager.publish_download_file(
+                download.feed_id, download.id, staged_file
+            )
         except FileOperationError as e:
             raise DownloadError(
-                message="Failed to check for thumbnail.",
+                message="Failed to put the downloaded file in place.",
                 feed_id=download.feed_id,
                 download_id=download.id,
             ) from e
 
-        download.status = DownloadStatus.DOWNLOADED
-        download.ext = downloaded_file_path.suffix.lstrip(".")
-        download.mime_type = (
-            mimetypes.guess_type(downloaded_file_path.name)[0]
-            or "application/octet-stream"
-        )
-        download.filesize = file_stat.st_size
-        if duration_seconds is not None:
-            download.duration = duration_seconds
-        download.retries = 0
-        download.last_error = None
-        download.download_logs = logs
-        download.thumbnail_ext = "jpg" if has_thumb else None
-
+        ext = served_file.suffix.lstrip(".")
         try:
-            await self.download_db.update_download(download)
+            await self.download_db.mark_as_downloaded(
+                download.feed_id,
+                download.id,
+                ext=ext,
+                mime_type=mimetypes.guess_type(served_file.name)[0]
+                or "application/octet-stream",
+                filesize=file_stat.st_size,
+                duration=duration_seconds
+                if duration_seconds is not None
+                else download.duration,
+                download_logs=logs,
+                thumbnail_ext="jpg" if has_thumb else None,
+            )
+        except DownloadStatusChangedError:
+            logger.info(
+                "Download left QUEUED while it was fetched; discarding the file.",
+                extra=log_params,
+            )
+            await self._delete_media_file(download.feed_id, download.id, ext)
+            raise
         except (DownloadNotFoundError, DatabaseOperationError) as e:
+            # A file at the recorded path stays: it is this download's own,
+            # newly fetched. One at another path would be served by nothing.
+            if ext != download.ext:
+                await self._delete_media_file(download.feed_id, download.id, ext)
             raise DownloadError(
                 message="Failed to update database record to DOWNLOADED.",
                 feed_id=download.feed_id,
                 download_id=download.id,
             ) from e
 
-        logger.info("Successfully downloaded media.", extra=log_params)
+        if download.ext != ext:
+            await self._delete_media_file(download.feed_id, download.id, download.ext)
+        download.status = DownloadStatus.DOWNLOADED
+        download.ext = ext
+        download.thumbnail_ext = "jpg" if has_thumb else None
+        logger.info(
+            "Successfully downloaded media.",
+            extra={**log_params, "downloaded_file_path": str(served_file)},
+        )
+
+    async def _delete_media_file(
+        self, feed_id: str, download_id: str, ext: str
+    ) -> None:
+        """Delete one served media file of a download, if it exists.
+
+        Args:
+            feed_id: The feed identifier.
+            download_id: The download identifier.
+            ext: The file's extension.
+        """
+        try:
+            await self.file_manager.delete_download_file(feed_id, download_id, ext)
+        except FileNotFoundError:
+            return
+        except FileOperationError as e:
+            logger.warning(
+                "Failed to delete a media file of the download.",
+                extra={"feed_id": feed_id, "download_id": download_id, "ext": ext},
+                exc_info=e,
+            )
 
     async def _handle_download_failure(
         self, download: Download, feed_config: FeedConfig, error: Exception
@@ -587,6 +631,8 @@ class Downloader:
             ArtifactDownloadResult with success/failure for each requested artifact.
 
         Raises:
+            DownloadStatusChangedError: If the download left QUEUED while its
+                media was fetched; the fetched file is discarded.
             DownloadError: If a critical error occurs (e.g., database failure).
         """
         log_params: dict[str, Any] = {
@@ -601,102 +647,121 @@ class Downloader:
         # Handle MEDIA download (yt-dlp bundles thumbnail download with media)
         if DownloadArtifact.MEDIA in artifacts:
             try:
-                downloaded_media = await self.ytdlp_wrapper.download_media_to_file(
+                staging_dir = await self.file_manager.new_staging_dir(
+                    download.feed_id, download.id
+                )
+            except FileOperationError as e:
+                raise DownloadError(
+                    message="Failed to create a staging directory.",
+                    feed_id=download.feed_id,
+                    download_id=download.id,
+                ) from e
+            # The media is downloaded and converted in the staging directory
+            # and moved into place only once it is finished, so the file it
+            # replaces stays served throughout.
+            try:
+                try:
+                    downloaded_media = await self.ytdlp_wrapper.download_media_to_file(
+                        download,
+                        feed_config.yt_args,
+                        staging_dir,
+                        cookies_path=cookies_path,
+                        media_conversion=feed_config.media_conversion,
+                        prefer_audio=feed_config.prefer_audio,
+                    )
+                except YtdlpApiError as e:
+                    await self._persist_download_logs(download, e.logs or "")
+                    logger.warning(
+                        "Media artifact download failed.",
+                        extra=log_params,
+                        exc_info=e,
+                    )
+                    media_error = DownloadError(
+                        message="Failed to download media to file.",
+                        feed_id=download.feed_id,
+                        download_id=download.id,
+                    )
+                    media_error.__cause__ = e
+                    return ArtifactDownloadResult(
+                        media_downloaded=False,
+                        thumbnail_downloaded=False
+                        if DownloadArtifact.THUMBNAIL in artifacts
+                        else None,
+                        transcript_downloaded=False
+                        if DownloadArtifact.TRANSCRIPT in artifacts
+                        else None,
+                        errors=[media_error],
+                    )
+
+                final_media_path = downloaded_media.file_path
+                combined_logs = downloaded_media.logs
+
+                thumb_path: Path | None = None
+                try:
+                    thumb_path = await self.file_manager.get_image_path(
+                        download.feed_id, download.id, "jpg"
+                    )
+                except FileNotFoundError, FileOperationError:
+                    thumb_path = None
+
+                try:
+                    processed = await self._media_processor.process(
+                        feed_id=download.feed_id,
+                        download_id=download.id,
+                        source_url=download.source_url,
+                        media_path=downloaded_media.file_path,
+                        preset=feed_config.media_conversion,
+                        embed_thumbnail=feed_config.effective_embed_thumbnail,
+                        thumbnail_path=thumb_path,
+                    )
+                except MediaProcessingError as e:
+                    failure_logs = (
+                        f"{combined_logs}\n\n{e.logs}" if e.logs else combined_logs
+                    )
+                    await self._persist_download_logs(download, failure_logs)
+                    logger.warning(
+                        "Post-download media processing failed.",
+                        extra={
+                            **log_params,
+                            "preset": feed_config.media_conversion.value,
+                        },
+                        exc_info=e,
+                    )
+                    return ArtifactDownloadResult(
+                        media_downloaded=False,
+                        thumbnail_downloaded=False,
+                        transcript_downloaded=False,
+                        errors=[
+                            DownloadError(
+                                message=str(e),
+                                feed_id=download.feed_id,
+                                download_id=download.id,
+                            )
+                        ],
+                    )
+
+                final_media_path = processed.file_path
+                if processed.logs:
+                    combined_logs = (
+                        f"{combined_logs}\n\n{processed.logs}"
+                        if combined_logs
+                        else processed.logs
+                    )
+
+                await self._handle_download_success(
                     download,
-                    feed_config.yt_args,
-                    cookies_path=cookies_path,
-                    media_conversion=feed_config.media_conversion,
-                    prefer_audio=feed_config.prefer_audio,
+                    final_media_path,
+                    combined_logs,
                 )
-            except YtdlpApiError as e:
-                await self._persist_download_logs(download, e.logs or "")
-                logger.warning(
-                    "Media artifact download failed.",
-                    extra=log_params,
-                    exc_info=e,
-                )
-                media_error = DownloadError(
-                    message="Failed to download media to file.",
-                    feed_id=download.feed_id,
-                    download_id=download.id,
-                )
-                media_error.__cause__ = e
-                return ArtifactDownloadResult(
-                    media_downloaded=False,
-                    thumbnail_downloaded=False
-                    if DownloadArtifact.THUMBNAIL in artifacts
-                    else None,
-                    transcript_downloaded=False
-                    if DownloadArtifact.TRANSCRIPT in artifacts
-                    else None,
-                    errors=[media_error],
+                logger.debug(
+                    "Media artifact downloaded successfully.", extra=log_params
                 )
 
-            final_media_path = downloaded_media.file_path
-            combined_logs = downloaded_media.logs
-
-            thumb_path: Path | None = None
-            try:
-                thumb_path = await self.file_manager.get_image_path(
-                    download.feed_id, download.id, "jpg"
-                )
-            except FileNotFoundError, FileOperationError:
-                thumb_path = None
-
-            try:
-                processed = await self._media_processor.process(
-                    feed_id=download.feed_id,
-                    download_id=download.id,
-                    source_url=download.source_url,
-                    media_path=downloaded_media.file_path,
-                    preset=feed_config.media_conversion,
-                    embed_thumbnail=feed_config.effective_embed_thumbnail,
-                    thumbnail_path=thumb_path,
-                )
-            except MediaProcessingError as e:
-                failure_logs = (
-                    f"{combined_logs}\n\n{e.logs}" if e.logs else combined_logs
-                )
-                await self._persist_download_logs(download, failure_logs)
-                logger.warning(
-                    "Post-download media processing failed.",
-                    extra={
-                        **log_params,
-                        "preset": feed_config.media_conversion.value,
-                    },
-                    exc_info=e,
-                )
-                return ArtifactDownloadResult(
-                    media_downloaded=False,
-                    thumbnail_downloaded=False,
-                    transcript_downloaded=False,
-                    errors=[
-                        DownloadError(
-                            message=str(e),
-                            feed_id=download.feed_id,
-                            download_id=download.id,
-                        )
-                    ],
-                )
-
-            final_media_path = processed.file_path
-            if processed.logs:
-                combined_logs = (
-                    f"{combined_logs}\n\n{processed.logs}"
-                    if combined_logs
-                    else processed.logs
-                )
-
-            await self._handle_download_success(
-                download,
-                final_media_path,
-                combined_logs,
-            )
-            logger.debug("Media artifact downloaded successfully.", extra=log_params)
-
-            result.media_downloaded = True
-            if DownloadArtifact.THUMBNAIL in artifacts:
-                result.thumbnail_downloaded = download.thumbnail_ext is not None
+                result.media_downloaded = True
+                if DownloadArtifact.THUMBNAIL in artifacts:
+                    result.thumbnail_downloaded = download.thumbnail_ext is not None
+            finally:
+                await self.file_manager.delete_staging_dir(staging_dir)
 
         # Handle standalone THUMBNAIL download (MEDIA already fetches the thumbnail)
         if (
@@ -796,7 +861,7 @@ class Downloader:
         download: Download,
         feed_config: FeedConfig,
         cookies_path: Path | None,
-    ) -> None:
+    ) -> bool:
         """Download one queued download's media, thumbnail and transcript.
 
         A failure bumps the download's retry count, which moves it to ERROR
@@ -807,6 +872,10 @@ class Downloader:
             feed_config: The configuration for the download's feed.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
 
+        Returns:
+            True once it is downloaded; False if it left QUEUED while it was
+            fetched, such as by being removed, in which case it is left alone.
+
         Raises:
             DownloadError: If the media could not be downloaded.
         """
@@ -814,12 +883,14 @@ class Downloader:
             result = await self.download_artifacts(
                 download, feed_config, DownloadArtifact.ALL, cookies_path
             )
+        except DownloadStatusChangedError:
+            return False
         except DownloadError as e:
             await self._handle_download_failure(download, feed_config, e)
             raise
 
         if result.media_downloaded:
-            return
+            return True
 
         error = (
             result.errors[0]
@@ -872,11 +943,13 @@ class Downloader:
         failure_count = 0
         for download in ready_downloads:
             try:
-                await self.download_one(download, feed_config, cookies_path)
+                downloaded = await self.download_one(
+                    download, feed_config, cookies_path
+                )
             except DownloadError:
                 failure_count += 1
             else:
-                success_count += 1
+                success_count += downloaded
 
         logger.debug(
             "Finished processing queued downloads.",

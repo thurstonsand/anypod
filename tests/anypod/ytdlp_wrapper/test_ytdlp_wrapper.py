@@ -3,6 +3,7 @@
 """Tests for the YtdlpWrapper class and its yt-dlp integration functionality."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -589,12 +590,13 @@ async def test_download_transcript_only_flattens_multiline_cues(
 
 @patch.object(YtdlpCore, "download")
 @pytest.mark.asyncio
-async def test_download_media_to_file_replaces_an_earlier_file(
+async def test_download_media_to_file_downloads_into_the_target_directory(
     mock_ytdlcore_download: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
     ffprobe_mock: MagicMock,
+    tmp_path: Path,
 ):
-    """An earlier file for the download, even with another extension, gives way to the new one."""
+    """yt-dlp writes into the target directory; the served directory is untouched."""
     feed_id = "test_feed_happy"
     download_id = "test_id_happy"
     dummy_download = Download(
@@ -609,64 +611,30 @@ async def test_download_media_to_file_replaces_an_earlier_file(
         duration=60,
         status=DownloadStatus.QUEUED,
     )
-    feed_home_path = ytdlp_wrapper._paths.base_data_dir / feed_id
-    feed_home_path.mkdir(parents=True, exist_ok=True)
-    earlier_file = feed_home_path / f"{download_id}.mp4"
-    earlier_file.write_bytes(b"old media")
-    new_file = feed_home_path / f"{download_id}.mkv"
+    served_dir = ytdlp_wrapper._paths.base_data_dir / feed_id
+    served_dir.mkdir(parents=True, exist_ok=True)
+    served_file = served_dir / f"{download_id}.mp4"
+    served_file.write_bytes(b"old media")
+    target_dir = tmp_path / "staging"
+    target_dir.mkdir()
 
-    async def write_new_file(*_args: object) -> str:
-        assert not earlier_file.exists()
-        new_file.write_bytes(b"new media")
+    async def write_new_file(args: YtdlpArgs, _url: str) -> str:
+        assert f"home:{target_dir}" in args.to_list()
+        (target_dir / f"{download_id}.mkv").write_bytes(b"new")
         return "STDOUT:\nprogress line\n"
 
     mock_ytdlcore_download.side_effect = write_new_file
 
     result = await ytdlp_wrapper.download_media_to_file(
-        dummy_download, ["--format", "bestvideo+bestaudio/best"]
+        dummy_download, ["--format", "bestvideo+bestaudio/best"], target_dir
     )
 
-    assert result.file_path == new_file
+    assert result.file_path == target_dir / f"{download_id}.mkv"
     assert result.logs == "STDOUT:\nprogress line\n"
-    assert sorted(feed_home_path.iterdir()) == [new_file]
-    download_args, _ = mock_ytdlcore_download.call_args
-    assert isinstance(download_args[0], YtdlpArgs)
-    assert download_args[1] == dummy_download.source_url
-    ffprobe_mock.get_duration_seconds_from_file.assert_awaited_once_with(new_file)
-
-
-@patch.object(YtdlpCore, "download")
-@pytest.mark.asyncio
-async def test_download_media_to_file_keeps_the_earlier_file_when_the_download_fails(
-    mock_ytdlcore_download: AsyncMock,
-    ytdlp_wrapper: YtdlpWrapper,
-):
-    """A failed re-download leaves the earlier file where it was."""
-    feed_id = "test_feed_keep"
-    download_id = "test_id_keep"
-    dummy_download = Download(
-        feed_id=feed_id,
-        id=download_id,
-        source_url="http://example.com/video_keep",
-        title="Test Kept Video",
-        published=datetime(2023, 2, 1, 0, 0, 0, tzinfo=UTC),
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=12345,
-        duration=60,
-        status=DownloadStatus.QUEUED,
+    assert served_file.read_bytes() == b"old media"
+    ffprobe_mock.get_duration_seconds_from_file.assert_awaited_once_with(
+        result.file_path
     )
-    feed_home_path = ytdlp_wrapper._paths.base_data_dir / feed_id
-    feed_home_path.mkdir(parents=True, exist_ok=True)
-    earlier_file = feed_home_path / f"{download_id}.mp4"
-    earlier_file.write_bytes(b"old media")
-    mock_ytdlcore_download.side_effect = YtdlpApiError("source gone")
-
-    with pytest.raises(YtdlpApiError):
-        await ytdlp_wrapper.download_media_to_file(dummy_download, [])
-
-    assert earlier_file.read_bytes() == b"old media"
-    assert sorted(feed_home_path.iterdir()) == [earlier_file]
 
 
 @patch.object(YtdlpCore, "download")
@@ -708,7 +676,9 @@ async def test_download_media_to_file_propagates_error_when_no_file(
     mock_ytdlcore_download.side_effect = download_failure
 
     with pytest.raises(YtdlpApiError) as exc_info:
-        await ytdlp_wrapper.download_media_to_file(dummy_download, yt_cli_args)
+        await ytdlp_wrapper.download_media_to_file(
+            dummy_download, yt_cli_args, feed_home_path
+        )
 
     assert exc_info.value is download_failure
     assert exc_info.value.logs == "STDERR:\nerror line\n"

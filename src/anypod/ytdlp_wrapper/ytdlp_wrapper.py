@@ -1065,18 +1065,19 @@ class YtdlpWrapper:
         self,
         download: Download,
         user_yt_cli_args: list[str],
+        target_dir: Path,
         cookies_path: Path | None = None,
         media_conversion: MediaConversionPreset = MediaConversionPreset.OFF,
         prefer_audio: bool = False,
     ) -> DownloadedMedia:
-        """Download the media for a given Download to a target directory.
+        """Download the media for a given Download into ``target_dir``.
 
-        yt-dlp will place the final file in a feed-specific subdirectory within
-        the application's configured data directory, along with the episode thumbnail.
+        The episode thumbnail goes straight to the feed's image directory.
 
         Args:
             download: The Download object containing metadata.
             user_yt_cli_args: User-provided yt-dlp CLI arguments for this feed.
+            target_dir: An empty directory of this download's own for the media file.
             cookies_path: Path to cookies.txt file for authentication, or None if not needed.
             media_conversion: Conversion preset used to select a smart default format when no -f is given.
             prefer_audio: Whether to prefer audio-only streams when choosing a default format.
@@ -1087,14 +1088,12 @@ class YtdlpWrapper:
         Raises:
             YtdlpApiError: If the download fails or the downloaded file is not found.
         """
-        download_temp_dir, download_data_dir = await self._prepare_download_dir(
-            download.feed_id
-        )
+        download_temp_dir, _ = await self._prepare_download_dir(download.feed_id)
 
         log_params: dict[str, Any] = {
             "feed_id": download.feed_id,
             "download_id": download.id,
-            "download_target_dir": str(download_data_dir),
+            "download_target_dir": str(target_dir),
             "source_url": download.source_url,
         }
 
@@ -1116,7 +1115,7 @@ class YtdlpWrapper:
             .output_pl_thumbnail(f"{download.id}.%(ext)s")
             .output(f"{download.id}.%(ext)s")
             .paths_temp(download_temp_dir)
-            .paths_home(download_data_dir)
+            .paths_home(target_dir)
         )
 
         if not YtdlpArgs.has_format_arg(user_yt_cli_args):
@@ -1142,63 +1141,44 @@ class YtdlpWrapper:
 
         url_to_download = download.source_url
 
-        # A file left by an earlier download of this item, such as one a retry
-        # is replacing, would make yt-dlp skip the download or be found below in
-        # place of the new file when its extension differs. It is set aside, and
-        # put back if the new download fails, so a failed retry keeps it.
-        set_aside = [
-            (earlier_file, download_temp_dir / f"{earlier_file.name}.earlier")
-            for earlier_file in await aiofiles.os.wrap(download_data_dir.glob)(
-                f"{download.id}.*"
+        download_logs = await YtdlpCore.download(download_args, url_to_download)
+
+        downloaded_files = list(
+            await aiofiles.os.wrap(target_dir.glob)(f"{download.id}.*")
+        )
+
+        if not downloaded_files:
+            raise YtdlpApiError(
+                message="Downloaded file not found after attempted download. yt-dlp might have filtered.",
+                feed_id=download.feed_id,
+                download_id=download.id,
+                url=url_to_download,
             )
-        ]
-        for earlier_file, aside in set_aside:
-            await aiofiles.os.replace(earlier_file, aside)
-        try:
-            download_logs = await YtdlpCore.download(download_args, url_to_download)
-
-            downloaded_files = list(
-                await aiofiles.os.wrap(download_data_dir.glob)(f"{download.id}.*")
+        if len(downloaded_files) > 1:
+            logger.warning(
+                "Multiple files found after attempting download. Using the first one.",
+                extra={
+                    **log_params,
+                    "files_found": [str(f) for f in downloaded_files],
+                },
             )
 
-            if not downloaded_files:
-                raise YtdlpApiError(
-                    message="Downloaded file not found after attempted download. yt-dlp might have filtered.",
-                    feed_id=download.feed_id,
-                    download_id=download.id,
-                    url=url_to_download,
-                )
-            if len(downloaded_files) > 1:
-                logger.warning(
-                    "Multiple files found after attempting download. Using the first one.",
-                    extra={
-                        **log_params,
-                        "files_found": [str(f) for f in downloaded_files],
-                    },
-                )
+        downloaded_file = downloaded_files[0]
 
-            downloaded_file = downloaded_files[0]
-
-            # Use aiofiles.os.stat for file size check
-            if not await aiofiles.os.path.isfile(downloaded_file):
-                raise YtdlpApiError(
-                    message="Downloaded file is invalid (not a file).",
-                    feed_id=download.feed_id,
-                    download_id=download.id,
-                    url=url_to_download,
-                )
-
-            await self._verify_download_file_integrity(
-                download,
-                downloaded_file,
-                download_logs,
+        # Use aiofiles.os.stat for file size check
+        if not await aiofiles.os.path.isfile(downloaded_file):
+            raise YtdlpApiError(
+                message="Downloaded file is invalid (not a file).",
+                feed_id=download.feed_id,
+                download_id=download.id,
+                url=url_to_download,
             )
-        except BaseException:
-            for earlier_file, aside in set_aside:
-                await aiofiles.os.replace(aside, earlier_file)
-            raise
-        for _, aside in set_aside:
-            await aiofiles.os.remove(aside)
+
+        await self._verify_download_file_integrity(
+            download,
+            downloaded_file,
+            download_logs,
+        )
 
         logger.debug(
             "Download complete.",
