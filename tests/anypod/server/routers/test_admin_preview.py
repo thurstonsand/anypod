@@ -459,6 +459,36 @@ async def test_a_feed_that_does_not_exist_yet_is_previewed_from_its_edit(
 
 
 @pytest.mark.asyncio
+async def test_an_item_the_source_refuses_is_listed_where_the_source_lists_it(
+    server: Server,
+) -> None:
+    """Each item the capture holds is counted and listed in source order, refused ones included."""
+    preview = await _preview(
+        server,
+        "yt",
+        set={"url": "https://www.patreon.com/anypod-snapshot/patreon_newest"},
+        limit=10,
+    )
+
+    assert preview["capture"]["entries"] == len(preview["entries"])
+    assert [(e["download_id"], e["rule"]) for e in preview["entries"]] == [
+        ("176337435-1", "duplicate"),
+        ("176337435", None),
+        ("176338089", None),
+        ("176098860-1", "duplicate"),
+        ("176098860", None),
+        ("176099457", None),
+        ("176033611", "unavailable"),
+        ("175536248", "unavailable"),
+        ("175269493", None),
+        ("175268657-1", "duplicate"),
+        ("175268657", None),
+        ("175206263", "unavailable"),
+        ("175236166", "unavailable"),
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("edit", "effects"),
     [

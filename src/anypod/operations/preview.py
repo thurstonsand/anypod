@@ -108,7 +108,8 @@ class CaptureView(BaseModel):
 
     Attributes:
         captured_at: When it was taken.
-        entries: How many entries yt-dlp extracted from the listed items.
+        entries: How many entries the capture holds, the items yt-dlp could
+            not extract included.
         limit: How many of the source's newest items it listed.
         source_url: The source it was taken from.
         yt_dlp_version: The version of the yt-dlp that took it.
@@ -467,7 +468,7 @@ class PreviewFeed:
             revision=revision,
             capture=CaptureView(
                 captured_at=captured.captured_at,
-                entries=len(captured.entries),
+                entries=len(captured.entries) + len(captured.errors),
                 limit=captured.limit,
                 source_url=captured.source_url,
                 yt_dlp_version=captured.yt_dlp_version,
