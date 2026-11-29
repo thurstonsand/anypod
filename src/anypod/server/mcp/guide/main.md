@@ -28,7 +28,7 @@ Call `get_history` for the feed with `query` set to part of the title. What to d
 
 - `rejected`, rule `before_cursor`: the source listed the entry only after the sync cursor had passed its upload date. `sync_feed` with `since` set to that upload date.
 - `rejected`, rule `filter`: the feed's `yt_args` turned it down. Find a filter that takes it with `preview_feed`.
-- `rejected`, rule `before_since`: it is older than the feed's `since`. Move `since` back with `set_feed`; the next sync takes it.
+- `rejected`, rule `before_since`: it is older than the feed's `since`. Move `since` back with `set_feed`; the next sync takes it. When the event's summary says the entry has no upload date, moving `since` does not help; tell the user.
 - `rejected`, rule `unavailable`: the source refused the entry, and the event says why. For Patreon, read the `patreon` topic.
 - `rejected`, rule `duplicate`: another attachment of the same post was kept. Nothing to fix.
 - `failed`: the event's `error` and `output` say why. Fix the cause, then `retry_downloads`.
