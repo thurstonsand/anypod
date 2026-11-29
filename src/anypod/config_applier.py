@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import logging
 
-from .config import ConfigChange, ConfigStore
+from .config import ConfigChange, ConfigStore, FeedConfig
 from .data_coordinator import DataCoordinator, RunTracker
 from .db import ConfigRevisionDatabase, FeedDatabase, RunDatabase
 from .db.types import ConfigRevision, ConfigSource, Run, RunStatus, RunTrigger
@@ -158,8 +158,8 @@ class ConfigApplier:
             asyncio.get_running_loop().create_future() if purge else None
         )
 
-        async def work(run: RunTracker) -> None:
-            await self._apply_feed(feed_id, trigger, run, purged)
+        async def work(run: RunTracker) -> FeedConfig | None:
+            return await self._apply_feed(feed_id, trigger, run, purged)
 
         return StartedApply(
             run=await self._run_manager.start_apply(feed_id, trigger, work),
@@ -240,7 +240,7 @@ class ConfigApplier:
         trigger: RunTrigger,
         run: RunTracker,
         purged: asyncio.Future[FeedPurge] | None,
-    ) -> None:
+    ) -> FeedConfig | None:
         """Reconcile a feed, align its schedule, rewrite its RSS, and purge it when asked.
 
         A failed reconcile is recorded on the run, which then fails, and the
@@ -251,29 +251,38 @@ class ConfigApplier:
         previous apply failed, even when the row is unchanged, since that
         apply may have failed after updating the row and before the RSS.
 
+        Returns:
+            The feed's config that was reconciled, or None for a feed not in
+            the config.
+
         Raises:
             OperationRefusedError: If a purge finds the feed back in the config.
             DatabaseOperationError: If a database operation fails.
             FileOperationError: If a purge cannot delete the feed's files.
         """
         previously_failed = await self._run_manager.apply_error(feed_id) is not None
+        # reconcile_feed reads the feed's config before its first await, so
+        # this is the config it reconciles even if a write lands meanwhile.
+        feed_config = self._config_store.feeds.get(feed_id)
         try:
             outcome = await self._state_reconciler.reconcile_feed(feed_id)
         except (StateReconciliationError, YtdlpError) as e:
             await run.record_error(e)
             outcome = None
-        await self._align_schedule(feed_id, trigger, reconciled=outcome is not None)
+        self._align_schedule(
+            feed_id, feed_config, trigger, reconciled=outcome is not None
+        )
         if outcome is FeedReconcileOutcome.UPDATED or (
             previously_failed
             and outcome is FeedReconcileOutcome.UNCHANGED
-            and feed_id in self._config_store.feeds
+            and feed_config is not None
         ):
             try:
                 await self._data_coordinator.regenerate_rss(feed_id)
             except RSSGenerationError as e:
                 await run.record_error(e)
         if purged is None:
-            return
+            return feed_config
         # Checked after the last await before the deletion, so a restore saved
         # while this run waited or reconciled keeps the feed's data.
         if feed_id in self._config_store.feeds:
@@ -282,15 +291,19 @@ class ConfigApplier:
                 "Remove it again with purge to delete its data."
             )
         purged.set_result(await self._purge(feed_id))
+        return None
 
-    async def _align_schedule(
-        self, feed_id: str, trigger: RunTrigger, reconciled: bool
+    def _align_schedule(
+        self,
+        feed_id: str,
+        feed_config: FeedConfig | None,
+        trigger: RunTrigger,
+        reconciled: bool,
     ) -> None:
         """Give a feed a scheduled job exactly when its config syncs on one and applied.
 
         A feed that gains a job syncs at once, with the change's trigger.
         """
-        feed_config = self._config_store.feeds.get(feed_id)
         if (
             not reconciled
             or feed_config is None
