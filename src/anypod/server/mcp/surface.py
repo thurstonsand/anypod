@@ -565,7 +565,7 @@ REMOVE_FEED = Tool(
     description=(
         "Retires a feed: removes its block from feeds.yaml and stops syncing it. "
         "Its downloads and RSS keep being served, and adding the block back with "
-        "set_feed restores it."
+        "set_feed restores it, unless `purge` deletes them."
     ),
     annotations=WRITES_DESTRUCTIVE,
     arguments=RemoveFeedArguments,
