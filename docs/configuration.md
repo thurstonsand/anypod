@@ -216,9 +216,9 @@ For ad-hoc content, set `schedule: "manual"`:
 
 1. Configure the feed with `schedule: "manual"` and at least `metadata.title`
 2. POST each URL to `POST /admin/feeds/{feed_id}/downloads` with `{"url": "<video url>"}`
-3. Anypod fetches metadata, queues, downloads, converts, and updates RSS automatically
+3. Anypod fetches metadata, then starts an `import` run that queues, downloads, converts, and updates RSS
 
-If the video was already downloaded, the endpoint responds with `new: false` and skips re-downloading.
+The response is the run, with `download_id` and `new`. If the feed already had the video, `new` is `false`, and a downloaded one is not downloaded again. The same endpoint adds a single URL to a scheduled feed whose source does not list it.
 
 ### yt-dlp Arguments Caveats
 

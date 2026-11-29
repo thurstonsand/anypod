@@ -244,31 +244,34 @@ For the complete list of environment variables, see [docs/configuration.md](docs
 
 Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 
-- `GET /admin/feeds` – list all feeds (enabled and disabled) with sync timestamps, failure counts, and per-status download counts
-- `GET /admin/feeds/{feed_id}/downloads` – list downloads for a feed (supports `?status=`, `?limit=`, `?offset=`)
-- `GET /admin/feeds/{feed_id}/downloads/{download_id}` – retrieve selected fields for a download record (supports `?fields=`)
-- `POST /admin/feeds/{feed_id}/refresh` – trigger immediate feed processing (enqueue + download cycle)
-- `POST /admin/feeds/{feed_id}/requeue` – requeue all `ERROR` downloads for a feed to `QUEUED` and trigger processing
-- `POST /admin/feeds/{feed_id}/downloads/{download_id}/requeue` – requeue a single `ERROR` download to `QUEUED`
-- `POST /admin/feeds/{feed_id}/reset-sync` – reset `last_successful_sync` (`{"sync_time": "2025-01-01T00:00:00Z"}`)
-- `POST /admin/feeds/{feed_id}/downloads` – queue a single URL for manual feeds (`schedule: "manual"`)
-- `POST /admin/feeds/{feed_id}/downloads/{download_id}/refresh-metadata` – re-fetch metadata from `yt-dlp` (body optional; pass `{"refresh_transcript": true}` to force transcript refresh)
-- `DELETE /admin/feeds/{feed_id}/downloads/{download_id}` – delete a download from a manual feed (removes media, thumbnail, transcript, and regenerates RSS)
-- `GET /api/health` – health check
+- `GET /admin/status` – versions, the run in progress, the queue length, and every feed's state
+- `GET /admin/feeds` – every feed (active, disabled or retired) with its last run, next scheduled sync, failure count and per-status download counts
+- `POST /admin/feeds/{feed_id}/sync` – sync a feed now; `{"since": "2026-11-05"}` moves the sync cursor back to that day first
+- `POST /admin/feeds/{feed_id}/retry` – fetch downloads again: `{"download_ids": [...]}` in any status (also restores removed ones), or every `ERROR` download with no body
+- `POST /admin/feeds/{feed_id}/refresh-metadata` – re-fetch metadata for `{"download_ids": [...]}` without downloading media again (`"include_transcript": true` also fetches transcripts)
+- `GET /admin/feeds/{feed_id}/downloads` – list downloads, newest first (supports `?status=`, `?q=`, `?published_after=`, `?published_before=`, `?limit=`, `?offset=`)
+- `GET /admin/feeds/{feed_id}/downloads/{download_id}` – a download's stored columns (supports `?fields=`)
+- `POST /admin/feeds/{feed_id}/downloads` – add one video or post by URL to any feed, scheduled or manual
+- `DELETE /admin/feeds/{feed_id}/downloads/{download_id}?reason=...` – remove a download: deletes its media, thumbnail and transcript, rewrites the RSS, and keeps it `SKIPPED` so later syncs leave it alone
+- `GET /admin/runs` – list runs, newest first (supports `?feed_id=`, `?kind=`, `?status=`, `?since=`, `?limit=`)
+- `GET /admin/runs/{run_id}` – one run's status, phase, current download, counts and errors
+
+Every operation on a feed (sync, retry, metadata refresh, adding a URL) is a run, executed one at a time; a run waiting for another is `queued`. The endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50) and return when the run finishes or the time is up. Errors come back as `{"error": "<what failed and what to send instead>"}`.
 
 Quick `curl` examples:
 
 ```bash
-# Inspect all feeds and download counts
-curl -s http://127.0.0.1:8025/admin/feeds | jq
+# Inspect the server and every feed
+curl -s http://127.0.0.1:8025/admin/status | jq
 
-# Trigger an immediate refresh
-curl -X POST http://127.0.0.1:8025/admin/feeds/my_channel/refresh
+# Sync a feed now and wait up to 30 seconds for it
+curl -s -X POST 'http://127.0.0.1:8025/admin/feeds/my_channel/sync?wait=30' | jq
 
-# Requeue failed episodes
-curl -X POST http://127.0.0.1:8025/admin/feeds/my_channel/requeue
+# Retry failed episodes, then follow the run
+curl -s -X POST http://127.0.0.1:8025/admin/feeds/my_channel/retry | jq -r .run_id
+curl -s 'http://127.0.0.1:8025/admin/runs/run_8f3k2a0b1c?wait=30' | jq
 
-# Submit a URL to a manual feed
+# Add a URL to a feed
 curl -X POST http://127.0.0.1:8025/admin/feeds/manual_drop/downloads \
   -H 'Content-Type: application/json' \
   -d '{"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}'
@@ -361,7 +364,7 @@ URLs outside YouTube, Patreon, and X/Twitter (such as Vimeo, Twitch, SoundCloud,
 
 Anypod tolerates partial failures during feed runs:
 
-- Individual inaccessible videos/posts are retried up to `max_errors` times before moving to `ERROR` status (requeueable via `POST /admin/feeds/{feed_id}/requeue`)
+- Individual inaccessible videos/posts are retried up to `max_errors` times before moving to `ERROR` status (retry them with `POST /admin/feeds/{feed_id}/retry`)
 - After each download, Anypod validates the media with `ffprobe` and deletes unreadable/corrupt files so broken media never reaches RSS subscribers
 - Startup state reconciliation runs asynchronously after the HTTP server starts, so transient upstream errors never block health checks or crash-loop the container
 
