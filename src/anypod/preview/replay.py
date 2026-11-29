@@ -81,6 +81,7 @@ class Outcome:
         download_id: The entry's ID, as a download of it would have.
         title: The entry's title, when known.
         upload_date: The day it was uploaded, when known.
+        duration: Its length in seconds, when the source gives one.
         rule: Why the config does not take it; None when it does.
         format: The format a download fetches, for a selected entry.
     """
@@ -88,6 +89,7 @@ class Outcome:
     download_id: str
     title: str | None
     upload_date: date | None
+    duration: float | None
     rule: Rule | None
     format: EntryFormat | None
 
@@ -339,6 +341,7 @@ async def replay(
             upload_date=date.fromisoformat(entry.upload_date)
             if entry.upload_date
             else None,
+            duration=entry.duration,
             rule=rule,
             format=EntryFormat(
                 ext=info.get("ext", str),
@@ -374,6 +377,7 @@ async def replay(
                     download_id=error.download_id,
                     title=error.title,
                     upload_date=None,
+                    duration=None,
                     rule=rule,
                     format=None,
                 ),
