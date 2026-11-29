@@ -67,6 +67,22 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
 
+      - name: Build for the start check
+        id: check
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: start-check:latest
+          cache-from: type=gha,scope=buildkit-${{ matrix.platform }}
+
+      # Runs the entrypoint's migrations, then imports the whole application.
+      - name: Start the application in the image
+        env:
+          IMAGE_ID: ${{ steps.check.outputs.imageid }}
+        run: docker run --rm "$IMAGE_ID" --help
+
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
