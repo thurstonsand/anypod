@@ -340,7 +340,8 @@ class PreviewFeed:
         Args:
             feed_id: The feed, which may not exist yet when ``edit`` creates it.
             edit: The change to test; None for the feed's current config.
-            limit: How many of the source's newest entries to test.
+            limit: How many of the source's newest videos or posts to test. A post can
+                return several entries.
             recapture: Capture the source again instead of using a stored capture.
             show: Which entries to list.
             trigger: What asked for the preview, for its capture run.
