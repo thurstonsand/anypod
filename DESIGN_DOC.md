@@ -1,12 +1,12 @@
 # Anypod – Design Document
 
-**Last updated:** 2025-06-14
+**Last updated:** 2026-11-29
 
 ---
 
 ## Purpose
 
-Anypod is a thin Python wrapper around **yt-dlp** that converts any yt-dlp–supported source—**video _or_ audio**—into an RSS feed consumable by podcast players. It runs as a long-lived Docker container and is configured solely through YAML.
+Anypod is a thin Python wrapper around **yt-dlp** that converts any yt-dlp–supported source—**video _or_ audio**—into an RSS feed consumable by podcast players. It runs as a long-lived Docker container, configured by a `feeds.yaml` file (which the admin API and MCP tools can also edit while it runs) and by environment variables or CLI flags for server settings.
 
 ---
 
@@ -14,7 +14,7 @@ Anypod is a thin Python wrapper around **yt-dlp** that converts any yt-dlp–sup
 
 - Live-stream capture (only post-VOD downloads)
 - Graphical UI (a JSON-driven admin dashboard can come later)
-- Automatic retry loop beyond manual `--retry-failed`
+- Automatic retry loop beyond the next sync's attempt and manual retry runs (`POST /admin/feeds/{feed_id}/retry`, MCP `retry_downloads`)
 
 ---
 
@@ -24,11 +24,11 @@ Anypod is a thin Python wrapper around **yt-dlp** that converts any yt-dlp–sup
 
 - **Idempotent Operations** – Every scheduled job, download, prune, or feed‑generation step **must** be safe to repeat without side‑effects. This enables retry loops, crash recovery, and manual re‑runs.
 
-- **Graceful Degradation** – When a subsystem reaches a hard limit (disk full, upstream API quota, etc.) the service enters a _degraded_ mode: the offending feature pauses, the rest keeps working, and logs/metrics/`/healthz` make the problem obvious.
+- **Graceful Degradation** – When a subsystem reaches a hard limit (disk full, upstream API quota, etc.) the service enters a _degraded_ mode: the offending feature pauses, the rest keeps working, and logs, run history and `GET /admin/status` make the problem obvious.
 
 - **Atomic State Transitions** – Multi‑step changes (e.g., write file → update DB) complete in a single transaction or within an atomic unit so consumers never observe half‑baked state.
 
-- **Observability First** – Emit structured logs (JSON) and Prometheus metrics for all critical paths. A feature isn't "done" until its behaviour can be seen on a dashboard.
+- **Observability First** – Emit structured logs (JSON) for all critical paths, and record every run, its events and every admin call so its behaviour can be read back. A feature isn't "done" until its behaviour can be seen.
 
 - **Extensibility Path** – Public modules expose clean, focused interfaces; internals stay behind those seams. New storage back‑ends, GC algorithms, or auth methods should plug in without rewrites.
 
@@ -46,46 +46,66 @@ Anypod is a thin Python wrapper around **yt-dlp** that converts any yt-dlp–sup
 
 ```mermaid
 graph TD
-  %% ─────── Config & Scheduling ───────
-  subgraph Config & Scheduler
-    A[YAML feeds.yml]
-    B["Scheduler (per-feed cron)"]
+  %% ─────── Config ───────
+  subgraph Config
+    A[feeds.yaml]
+    CS[ConfigStore]
+    CA[ConfigApplier]
     SR[StateReconciler]
-    A --> SR
-    SR --> B
+    A <--> CS
+    CS --> CA
+    CA --> SR
   end
 
-  B --> DC
-
-  %% ─────── Storage & Coordination ───────
-  subgraph Storage & Coordination
-    direction LR
+  %% ─────── Runs ───────
+  subgraph Runs
+    S["Scheduler (per-feed cron)"]
+    RM["RunManager (one exclusive run at a time)"]
     DC[DataCoordinator]
+    CA --> S
+    CA --> RM
+    S --> RM
+    RM --> DC
+  end
+
+  %% ─────── Storage ───────
+  subgraph Storage
     DB[SQLite Database]
     FM[FileManager]
+    FG[FeedGen]
     DC --> DB
     DC --> FM
+    DC --> FG
     SR --> DB
+    RM --> DB
     FM -- media files --> Disk[Filesystem]
+    FG -- RSS XML --> Disk
   end
 
-  %% ─────── Feed Generation ───────
-  subgraph Feed Generation
-    DC --> FG[FeedGen]
-    FG --> G[FastAPI Static server]
+  %% ─────── Admin (port 8025) ───────
+  subgraph Admin
+    OPS[Operations]
+    PV[Preview]
+    AR["/admin/* router"]
+    MCP["/admin/mcp"]
+    AR --> OPS
+    MCP --> OPS
+    OPS --> CS
+    OPS --> RM
+    OPS --> PV
+    OPS --> DB
   end
 
-  %% ─────── HTTP ───────
-  subgraph HTTP
+  %% ─────── Public (port 8024) ───────
+  subgraph Public
+    G[FastAPI static server]
     G --> I["/feeds/*.xml"]
-    G --> J["/media/*"]
-    G --> K["/errors"]
-    G --> L["/healthz"]
+    G --> J["/media, /images, /transcripts"]
+    G --> H["/api/health"]
   end
 
-  %% Runtime look-ups back to storage via coordinator
-  J -- read media --> DC
-  K -- read errors --> DC
+  J -- read files --> Disk
+  I -- read RSS --> Disk
 ```
 
 ### Layer Responsibilities
@@ -97,19 +117,20 @@ graph TD
 | **`ConfigApplier`**          | Make each config change take effect, feed by feed, as `apply` runs, and record every revision in `config_revision`.                                                                              | One apply run per feed the change added, removed or changed: `reconcile_feed`, then add, reschedule or remove the feed's job; a purge deletes the feed's data after that. Runs the hand-edit watcher from boot. |
 | **`StateReconciler`**        | Synchronize YAML configuration with database state on startup and config changes.                                                                                                                | Reconciles one feed at a time (`reconcile_feed`), inside an apply run. Handles feed creation, retirement and updates; manages retention policy changes; preserves download history. |
 | **`Scheduler`**              | Start a sync run for each feed on its cron schedule.                                                                                                                                             | Async scheduler; cron expressions validated at startup; stateless job store. Jobs carry a feed ID; the run reads its config when it starts.                                   |
-| **`RunManager`**             | Execute every operation on a feed as a run, one at a time, and record it in the `run` table.                                                                                                     | Runs wait as `queued` for the shared feed lock; while running they store their phase, current download, counts and errors.                                                    |
-| **Database Classes**         | Persistent metadata store (status, retries, paths, etc.). Specialized classes for downloads, feeds, runs, calls and config revisions.                                                            | `DownloadDatabase` + `FeedDatabase` + `RunDatabase` + `CallDatabase` + `ConfigRevisionDatabase` + `SqlalchemyCore`; proper state transitions.                                 |
-| **`FileManager`**            | All filesystem interaction: save/read/delete media, atomic RSS writes, directory hygiene, free‑space checks.                                                                                     | Centralized path management; future back‑ends (S3/GCS) become plug‑ins.                                                                                                       |
+| **`RunManager`**             | Execute every operation on a feed as a run, one at a time, and record it in the `run` table.                                                                                                     | Exclusive runs (every kind but `capture`) wait as `queued` for the lock shared by every feed and the maintenance jobs; while running they store their phase, current download, counts and errors.               |
+| **Database Classes**         | Persistent metadata store (status, retries, paths, etc.). Specialized classes for downloads, feeds, runs, calls, config revisions, events and app state.                                         | `DownloadDatabase` + `FeedDatabase` + `RunDatabase` + `CallDatabase` + `ConfigRevisionDatabase` + `EventDatabase` + `AppStateDatabase` + `SqlalchemyCore`; proper state transitions. |
+| **`FileManager`**            | Filesystem interaction for media, images, transcripts and RSS files: publish, read, stream and delete them, staging directories per download attempt, and a feed's purge.                      | Centralized path management; future back‑ends (S3/GCS) become plug‑ins.                                                                                                       |
 | **`YtdlpWrapper`**           | Thin wrapper around `yt-dlp` for fetching media metadata and downloading media content.                                                                                                          | Handler-based system; abstracts `yt-dlp` specifics. Feed fetches run in steps: extract entries (yt-dlp), select (handler post-selection, no network), parse into downloads.   |
-| **`FeedGen`** (rss/)         | Generates RSS XML feed files based on current download metadata.                                                                                                                                 | Persists XML to disk atomically; uses database classes & `FileManager` for storage.                                                                                           |
+| **`FeedGen`** (rss/)         | Generates RSS XML feed files based on current download metadata.                                                                                                                                 | Writes the XML itself, atomically (temporary file, then rename), at the path `PathManager` gives; reads downloads from `DownloadDatabase`.                                    |
 | **DataCoordinator Module**   | Houses services that orchestrate data lifecycle operations using foundational components and `FeedGen`.                                                                                          | Uses database classes, `FileManager`, `YtdlpWrapper`, `FeedGen`. Main class is `DataCoordinator`.                                                                             |
 | ↳ **`DataCoordinator`**      | High-level orchestration of enqueue, download, prune, and feed generation phases.                                                                                                                | Delegates to `Enqueuer`, `Downloader`, `Pruner`, and calls `FeedGen`. Ensures sequence.                                                                                       |
-| ↳ **`Enqueuer`**             | Fetches media metadata in two phases—(1) re-poll existing 'upcoming' entries to transition them to 'queued' when VOD; (2) fetch latest feed media and insert new 'queued' or 'upcoming' entries. | Uses `YtdlpWrapper` for metadata, database classes for DB writes.                                                                                                             |
+| ↳ **`Enqueuer`**             | Fetches media metadata in two phases—(1) fetch the feed's listing and insert new 'queued' or 'upcoming' entries, transitioning listed 'upcoming' ones that are now VOD; (2) re-poll the remaining 'upcoming' entries whose published time has passed. | Uses `YtdlpWrapper` for metadata, database classes for DB writes.                                                                                                             |
 | ↳ **`Downloader`**           | Processes queued downloads: triggers downloads via `YtdlpWrapper`, saves files, verifies integrity with `ffprobe`, and updates database records.                                                 | Uses `YtdlpWrapper`, `FileManager`, database classes. Handles download success/failure and quarantines corrupt files.                                                         |
 | ↳ **`Pruner`**               | Implements retention policies by identifying and removing old/stale downloads and their files.                                                                                                   | Uses database classes for selection, `FileManager` for deletion.                                                                                                              |
 | **Operations (operations/)** | One service per admin job, with typed inputs and results.                                                                                                                                        | Framework-free, so the REST router and other adapters call the same services; refusals and failures are Anypod exceptions.                                                    |
 | **HTTP (FastAPI)**           | Serve RSS feeds, media files, and API endpoints.                                                                                                                                                 | Delegates look-ups to underlying components; zero business logic. The admin router parses requests, calls an operations service, and maps its exceptions to HTTP responses.   |
 | **MCP server (server/mcp/)** | Serve the operations services as MCP tools at `/admin/mcp`, beside the admin router.                                                                                                             | A second thin adapter returning the same result models. Stateless Streamable HTTP; one declaration per tool in `surface.py`, which holds every word a client sees.           |
+| **Preview (preview/)**       | Show what a feed config would select, without changing anything.                                                                                                                                 | `SourceCapturer` captures a source's listing once into `CaptureStore`; `replay` runs a config against the capture offline. Writes nothing a sync reads. See [Preview](#preview). |
 | **Call recording**           | Record every MCP tool call and `/admin` request in the `call` table.                                                                                                                             | Sits outside argument validation, so calls refused before any service runs are recorded too; `list_calls` and `GET /admin/calls` read them.                                    |
 
 ---
@@ -120,9 +141,10 @@ graph TD
 feeds:
   channel:
     url: https://www.youtube.com/@example
-    yt_args: "-f worst[ext=mp4] --playlist-items 1-3"
+    yt_args: "-f worst[ext=mp4]"
     schedule: "0 3 * * *"
     since: "20220101"
+    keep_last: 3
     transcript_lang: en
     transcript_source_priority:
       - creator
@@ -141,7 +163,7 @@ feeds:
       author_email: "john@example.com" # Podcast author email
       image_url: "https://example.com/podcast-art.jpg" # Original podcast artwork URL (min 1400x1400px, will be downloaded and hosted locally)
       podcast_type: "episodic" # Podcast type: "episodic" or "serial"
-      explicit: "no" # Explicit content: "yes", "no", or "clean"
+      explicit: false # Explicit content: true or false (also accepts "yes", "no", "clean"; "clean" means false)
       category: # Apple Podcasts categories (max 2)
         - "Technology" # Main category only
         - "Business > Entrepreneurship" # Main > Sub category
@@ -153,7 +175,7 @@ feeds:
 
 ### Manual submission feeds
 
-Set `schedule: "manual"` when you want to bypass discovery/scheduling and push individual URLs yourself. Manual feeds require `metadata.title` and get episodes through the admin endpoint `POST /admin/feeds/{feed_id}/downloads`, which also works on scheduled feeds. Each submission fetches the URL's metadata, then starts an `import` run that stores the download and takes it through the normal download, prune and RSS phases.
+Set `schedule: "manual"` when you want to bypass discovery/scheduling and push individual URLs yourself. Manual feeds require `metadata.title` and get episodes through the admin endpoint `POST /admin/feeds/{feed_id}/downloads`, which also works on scheduled feeds. Each submission fetches the URL's metadata and stores the download as `queued`, then starts an `import` run that takes it through the normal download, prune and RSS phases. A URL the feed already has, in any status, is left as it is, and its run downloads nothing.
 
 ### Environment Variables
 
@@ -168,20 +190,23 @@ BASE_URL=https://podcasts.example.com  # Base URL for feeds/media (default: http
 CONFIG_FILE=/path/to/feeds.yaml       # Config file path (default: /config/feeds.yaml)
 DATA_DIR=/path/to/data                # Root directory for all application data (default: /data)
 COOKIES_PATH=/path/to/cookies.txt     # Optional cookies.txt file for yt-dlp authentication (default: unset)
+MEDIA_CONVERSION_SCRIPT=/config/convert.sh  # Hook for media_conversion: custom (default: post_process.sh beside CONFIG_FILE)
 TZ=America/New_York                    # Timezone for date parsing (default: system timezone)
 SERVER_HOST=0.0.0.0                   # HTTP server host (default: 0.0.0.0)
 SERVER_PORT=8024                      # HTTP server port (default: 8024)
 ADMIN_SERVER_PORT=8025                 # Admin HTTP server port (default: 8025)
+SINGLE_SERVER_MODE=false               # Serve /admin and /admin/mcp on SERVER_PORT instead (default: false)
 TRUSTED_PROXIES=["192.168.1.0/24"]    # Trusted proxy IPs/networks for reverse proxy support (default: None)
 POT_PROVIDER_URL=http://bgutil-provider:4416  # Optional POT provider URL for YouTube PO tokens (default: None)
 YT_CHANNEL=stable                      # yt-dlp update channel: stable, nightly, master, or version (default: stable)
 YT_DLP_UPDATE_FREQ=12h                 # Minimum interval between yt-dlp --update-to invocations (default: 12h)
 HISTORY_RETENTION=365d                 # How long to keep finished runs and events; null keeps them forever (default: 365d)
+CALL_RETENTION=90d                     # How long to keep recorded admin and MCP calls; null keeps them forever (default: 90d)
 PUID=1000                             # User ID for non-root execution (Docker only)
 PGID=1000                             # Group ID for non-root execution (Docker only)
 ```
 
-_The `yt_args` field is parsed using shell-like syntax and converted to yt-dlp options dictionary, not passed verbatim._
+_The `yt_args` field is split with shell-like syntax into a list of arguments for the `yt-dlp` binary. A `yt_args` that contains an option Anypod reserves (such as `--playlist-items`, set from `keep_last`) is refused._
 
 ---
 
@@ -210,7 +235,7 @@ Every config change takes effect through `ConfigApplier`, whatever made it:
 - **Admin API**: `PATCH`/`PUT`/`DELETE /admin/feeds/{feed_id}` and `PUT`/`PATCH /admin/config` edit the file through `ConfigStore`, record the revision with source `api` and the caller's `reason`, and start one apply run per feed the change added, removed or changed. The response carries the diff, the revision and those runs. An MCP adapter calls the same services with source `mcp`.
 - **Hand edits**: the watcher checks the file's modification time and size every 2 seconds. A valid edit is recorded with source `file` and applied with trigger `file`. An invalid one leaves the last valid config running and sets the config status to `invalid_on_disk`; until the file is fixed, every config write except `PUT /admin/config` is refused.
 
-An apply run reconciles its feed, then gives it a scheduled job exactly when its config syncs on one; a feed that gains a job syncs at once. Apply runs take the same per-feed lock as every other run, so a change never lands in the middle of a sync. A failed reconcile fails the run, and the feed shows `state: apply_failed` with the error until a later apply succeeds. It keeps the scheduled job its config asks for, with no immediate sync, and every run that starts on it, scheduled or requested, applies the config again first under the same lock hold, with everything an apply run does. If that apply fails, the run ends `failed` with the apply's error and does nothing else. So a boot while the source is unreachable is retried by each feed's own schedule. `RunManager` keeps the outcome of each feed's latest apply in this process, by an apply run or inside another run, and reads the latest apply run from the database only for a feed this process has not applied.
+An apply run reconciles its feed, then gives it a scheduled job exactly when its config syncs on one; a feed that gains a job syncs at once. Apply runs take the same lock as every other exclusive run: one lock for the whole server, which the maintenance jobs also take, so only one of them executes at a time and a change never lands in the middle of a sync. A preview's `capture` run does not take it. A failed reconcile fails the run, and the feed shows `state: apply_failed` with the error until a later apply succeeds. It keeps the scheduled job its config asks for, with no immediate sync, and every run that starts on it, scheduled or requested, applies the config again first under the same lock hold, with everything an apply run does. If that apply fails, the run ends `failed` with the apply's error and does nothing else. So a boot while the source is unreachable is retried by each feed's own schedule. `RunManager` keeps the outcome of each feed's latest apply in this process, by an apply run or inside another run, and reads the latest apply run from the database only for a feed this process has not applied.
 
 There is no precondition on writes and no locking between writers: the later writer wins, and every revision's text is kept, so an overwrite can be read back and reversed.
 
@@ -225,62 +250,62 @@ After reconciliation, while the HTTP server is already listening, the scheduler 
 ### Downloads Table
 
 ```sql
-CREATE TABLE downloads (
-  feed                 TEXT NOT NULL,
+CREATE TABLE download (
+  feed_id              TEXT NOT NULL REFERENCES feed (id),
   id                   TEXT NOT NULL,
   source_url           TEXT NOT NULL,
   title                TEXT NOT NULL,
-  published            TEXT NOT NULL,           -- ISO 8601 datetime string
+  published            DATETIME NOT NULL,
   ext                  TEXT NOT NULL,
   mime_type            TEXT NOT NULL,
   filesize             INTEGER NOT NULL,        -- bytes
   duration             INTEGER NOT NULL,        -- seconds
-  status               TEXT NOT NULL,           -- upcoming | queued | downloaded | error | skipped | archived
-  discovered_at        TEXT NOT NULL,           -- ISO 8601 datetime string
-  updated_at           TEXT NOT NULL,           -- ISO 8601 datetime string
+  status               TEXT NOT NULL,           -- UPCOMING | QUEUED | DOWNLOADED | ERROR | SKIPPED | ARCHIVED
+  discovered_at        DATETIME NOT NULL DEFAULT (datetime('now', 'utc')),
+  updated_at           DATETIME NOT NULL DEFAULT (datetime('now', 'utc')),
   remote_thumbnail_url TEXT,                    -- Original thumbnail URL from source
   thumbnail_ext        TEXT,                    -- Hosted thumbnail file extension (always "jpg")
   description          TEXT,                    -- description from source
   quality_info         TEXT,                    -- quality metadata
+  playlist_index       INTEGER,                 -- position in the source's listing, when it has one
   retries              INTEGER NOT NULL DEFAULT 0,
   last_error           TEXT,
   download_logs        TEXT,                    -- yt-dlp execution logs (stdout/stderr)
   transcript_ext       TEXT,                    -- Transcript file extension (e.g., vtt)
   transcript_lang      TEXT,                    -- Transcript language code (ISO 639-1)
   transcript_source    TEXT,                    -- creator | auto | not_available
-  downloaded_at        TEXT,                    -- ISO 8601 datetime string
-  PRIMARY KEY (feed, id)
+  downloaded_at        DATETIME,
+  PRIMARY KEY (feed_id, id)
 );
-CREATE INDEX idx_feed_status ON downloads(feed, status);
-CREATE INDEX idx_feed_published ON downloads(feed, published);
+CREATE INDEX idx_feed_status ON download (feed_id, status);
+CREATE INDEX idx_feed_published ON download (feed_id, published);
 ```
 
 ### Feeds Table
 
 ```sql
-CREATE TABLE feeds (
+CREATE TABLE feed (
   id                        TEXT NOT NULL PRIMARY KEY,
-  is_enabled                INTEGER NOT NULL,        -- boolean as integer
-  source_type               TEXT NOT NULL,           -- channel | playlist | single_video | unknown
-  source_url                TEXT NOT NULL,
+  is_enabled                BOOLEAN NOT NULL DEFAULT 1,
+  source_type               TEXT NOT NULL,           -- CHANNEL | PLAYLIST | SINGLE_VIDEO | MANUAL | UNKNOWN
+  source_url                TEXT,                    -- NULL for a manual feed without a url
   resolved_url              TEXT,                    -- resolved URL for fetching, e.g., a channel's /videos tab URL
 
   -- Time keeping
-  last_successful_sync      TEXT NOT NULL,                                                   -- ISO 8601 datetime string
-  created_at                TEXT NOT NULL DEFAULT STRFTIME('%Y-%m-%dT%H:%M:%f+00:00','now'), -- ISO 8601 datetime string
-  updated_at                TEXT NOT NULL DEFAULT STRFTIME('%Y-%m-%dT%H:%M:%f+00:00','now'), -- ISO 8601 datetime string
-  last_rss_generation       TEXT,                                                            -- ISO 8601 datetime string
+  last_successful_sync      DATETIME NOT NULL DEFAULT (datetime('now', 'utc')), -- the sync cursor
+  created_at                DATETIME NOT NULL DEFAULT (datetime('now', 'utc')),
+  updated_at                DATETIME NOT NULL DEFAULT (datetime('now', 'utc')),
+  last_rss_generation       DATETIME,
 
   -- Error tracking
-  last_failed_sync          TEXT,                    -- ISO 8601 datetime string
+  last_failed_sync          DATETIME,
   consecutive_failures      INTEGER NOT NULL DEFAULT 0,
-  last_error                TEXT,
 
   -- Download tracking
   total_downloads           INTEGER NOT NULL DEFAULT 0, -- Computed: count of downloads with status DOWNLOADED
 
   -- Retention + transcript policies
-  since                     TEXT,                    -- ISO 8601 datetime string
+  since                     DATETIME,
   keep_last                 INTEGER,
   transcript_lang           TEXT,                    -- Preferred transcript language (ISO 639-1)
   transcript_source_priority TEXT,                   -- Comma-separated priority list (creator,auto)
@@ -291,12 +316,14 @@ CREATE TABLE feeds (
   description               TEXT,
   language                  TEXT,
   author                    TEXT,
-  author_email              TEXT,
-  remote_image_url        TEXT,                              -- Original image URL from source (will be downloaded)
+  author_email              TEXT NOT NULL,                     -- empty string when unset
+  remote_image_url          TEXT,                              -- Original image URL from source (will be downloaded)
+  image_ext                 TEXT,                              -- Hosted feed image file extension
   category                  TEXT NOT NULL DEFAULT 'TV & Film', -- Stored as string, parsed into PodcastCategories
-  podcast_type              TEXT NOT NULL DEFAULT 'episodic',  -- Stored as string, parsed into PodcastType
-  explicit                  TEXT NOT NULL DEFAULT 'NO'         -- Stored as string, parsed into PodcastExplicit
+  podcast_type              TEXT NOT NULL DEFAULT 'EPISODIC',  -- EPISODIC | SERIAL
+  explicit                  BOOLEAN NOT NULL DEFAULT 0
 );
+CREATE INDEX ix_feed_is_enabled ON feed (is_enabled);
 ```
 
 ### Run Table
@@ -406,13 +433,13 @@ CREATE TABLE appstate (
 - `ext` and `mime_type` are both **NOT NULL**; absence indicates a metadata-extraction bug.
 - All datetime fields are stored as ISO 8601 strings in TEXT columns.
 - `downloaded_at` is automatically set by database trigger when status changes to DOWNLOADED.
-- `updated_at` is automatically updated by database trigger on any row change.
-- The `feeds` table stores both configuration and runtime state for each feed.
+- `updated_at` is automatically updated by database trigger when one of a fixed list of columns changes (identity, source and media fields, `status`, `retries`, `last_error`); transcript fields, `download_logs`, `playlist_index` and `thumbnail_ext` do not bump it.
+- The `feed` table stores both configuration and runtime state for each feed.
 - The `appstate` table contains a single row with ID "global" used to track application-wide state such as yt-dlp update timestamps for rate limiting.
 
 ### Status Lifecycle
 
-The `status` field in the `downloads` table tracks the state of each download.
+The `status` field in the `download` table tracks the state of each download.
 
 ```mermaid
 ---
@@ -440,15 +467,19 @@ graph TD
         ERR_BH --> |Retry Limit Not Reached| PREV_S{Previous Status}
         PREV_S ----> QUEUED
         ERR_BH --> |Retry Limit Reached| ERROR["ERROR (Max Retries)"]
-        ERROR  --> |Manual Requeue| QUEUED
+        ERROR  --> |Retry Run| QUEUED
     end
 
     subgraph Management & Pruning
         %%direction TB
         DOWNLOADED --> |Pruning Rule| ARCHIVED
-        UPCOMING   --> |Outside 'since'| ARCHIVED
+        UPCOMING   --> |Pruning Rule| ARCHIVED
+        QUEUED     --> |Pruning Rule| ARCHIVED
         ERROR      --> |Pruning Rule| ARCHIVED
-        QUEUED     --> |Manual Skip| SKIPPED
+        QUEUED     --> |Removed| SKIPPED
+        DOWNLOADED --> |Removed| SKIPPED
+        SKIPPED    --> |Retry Run| QUEUED
+        ARCHIVED   --> |Retry Run, or Retention Widened| QUEUED
     end
 
     %% Explicit states
@@ -486,9 +517,12 @@ graph TD
 - **When set:**
   - A new VOD is first discovered.
   - An UPCOMING item transitions to VOD-ready.
-  - An ERROR item is manually re-queued.
+  - A retry run requeues it: every ERROR download of the feed, or the downloads it names, whatever their status (a DOWNLOADED one is fetched again in place instead).
+  - An apply run restores an ARCHIVED download that a wider `since` or `keep_last` brings back into retention.
 - **Transitions to:**
   - **DOWNLOADED** — on successful download.
+  - **ARCHIVED** — if it falls outside `since` or `keep_last` before it is downloaded.
+  - **SKIPPED** — when removed.
   - **ERROR** — if a download attempt exceeds max retries.
   - **(remains QUEUED)** — if a retryable failure occurs (retries bump, but not max).
 
@@ -504,20 +538,20 @@ graph TD
 
 - **When set:** A fetch or download failure has hit the retry limit.
 - **Transitions to:**
-  - **QUEUED** — if manually re-queued for another attempt.
+  - **QUEUED** — when a retry run requeues it for another attempt.
   - **ARCHIVED** — when the pruner applies retention.
 
 **5. SKIPPED**
 
 - **When set:** A user explicitly marks a download as “skip.” Any other state can be transitioned to this one.
 - **Transitions to:**
-  - **QUEUED** - if it is unskipped, automatically transitions back to the queue to be downloaded again
-  - **ARCHIVED** - if it is unskipped but falls out of `since` or `keep_last`, transition to ARCHIVED; we may need a way in the future to be able to "bookmark" downloads so that they never get archived; but for now, leaving that out of scope
+  - **QUEUED** - when a retry run names it. A sync leaves it alone, even when the source still lists it.
 
 **6. ARCHIVED**
 
-- **When set:** Pruner moves UPCOMING, DOWNLOADED, or ERROR items out of active retention (`keep_last` or `since`).
-- **Terminal:** No automatic re-activation.
+- **When set:** Pruner moves UPCOMING, QUEUED, DOWNLOADED, or ERROR items out of active retention (`keep_last` or `since`).
+- **Transitions to:**
+  - **QUEUED** - when a retry run names it, or when an apply run widens `since` or `keep_last` so that it falls back inside retention (queue cause `restored`).
 
 ---
 
@@ -527,19 +561,21 @@ graph TD
 sequenceDiagram
   autonumber
   participant S as Scheduler
+  participant RM as RunManager
   participant DC as DataCoordinator
   participant DB as Database
   participant YW as YtdlpWrapper
   participant FM as FileManager
 
-  S->>DC: sync(feed_id, feed_config, run)
+  S->>RM: start_sync(feed_id, trigger)
+  RM->>DC: sync(feed_id, feed_config, run, since), holding the lock
 
   Note over DC,YW: Phase 1: Enqueuing
-  DB->>DC: Pull existing UPCOMING downloads
-  YW->>DC: Re-fetch metadata for UPCOMING downloads
-  DC->>DB: Transition UPCOMING to QUEUED (if VOD ready)
   YW->>DC: Fetch latest media metadata for feed
-  DC->>DB: Insert new downloads (UPCOMING/QUEUED)
+  DC->>DB: Insert new downloads (UPCOMING/QUEUED), transition listed UPCOMING to QUEUED (if VOD ready)
+  DB->>DC: Pull remaining UPCOMING downloads whose published time has passed
+  YW->>DC: Re-fetch metadata for them
+  DC->>DB: Transition UPCOMING to QUEUED (if VOD ready)
 
   Note over DC,FM: Phase 2: Downloading
   DB->>DC: Pull QUEUED downloads
@@ -560,13 +596,14 @@ sequenceDiagram
   DC->>FM: Delete media files a re-download superseded at another extension
 ```
 
-The `Scheduler` starts a sync run, and the `RunManager` has the `DataCoordinator` carry it out in four distinct phases using specialized services. Each phase and each download is recorded on the run as it happens. A retry, an import and a metadata refresh run the same way with a different first phase:
+The `Scheduler` starts a sync run, and the `RunManager` has the `DataCoordinator` carry it out in four distinct phases using specialized services. Each phase and each download is recorded on the run as it happens. A retry and an import run the same way with a different first phase; a metadata refresh re-fetches the metadata, thumbnails and transcripts of the downloads it names, which keep their status and media, then only rewrites the RSS, without downloading or pruning:
 
 1.  **Enqueuing Phase**: The `Enqueuer` performs a two-stage process:
 
-    - Re-polls existing UPCOMING downloads to check if they're now available as VOD
-    - Fetches latest metadata from the feed source and inserts new downloads
-    - Updates feed metadata in the database
+    - Fetches latest metadata from the feed source, inserts new downloads, and queues the listed UPCOMING ones now available as VOD
+    - Re-polls the remaining UPCOMING downloads whose published time has passed
+
+    Feed metadata is not written here; apply runs write it, through the reconciler.
 
 2.  **Download Phase**: The `Downloader` processes queued downloads:
 
@@ -615,7 +652,7 @@ The `YtdlpWrapper` is designed to provide a consistent interface for fetching me
 3.  **Single Video URLs** (e.g., `https://www.youtube.com/watch?v=VideoID`):
     - Metadata for the single video is fetched.
 
-This resolution logic aims to simplify configuration for the end-user, as they can often provide a general channel URL and Anypod will attempt to find the most relevant video list. The `feed_id` provided in the configuration is used as the primary `source_identifier` for associating downloads with their feed, ensuring consistency.
+This resolution logic aims to simplify configuration for the end-user, as they can often provide a general channel URL and Anypod will attempt to find the most relevant video list. Downloads are keyed by `(feed_id, id)`, where `id` is the source's own ID for the item, so a feed keeps its downloads whichever URL form resolved them.
 
 ---
 
@@ -641,7 +678,6 @@ The `RSSFeedGenerator` module **persists RSS XML files to disk** under the data 
 | `/images/{feed}.jpg`                             | Feed artwork/thumbnail                                                 |
 | `/images/{feed}/{download_id}.jpg`               | Episode thumbnail                                                      |
 | `/transcripts/{feed}/{download_id}.{lang}.{ext}` | Episode transcript file                                                |
-| `/errors`                                        | JSON list of failed downloads                                          |
 | `/api/health`                                    | Health check endpoint returning service status, timestamp, and version |
 
 ### Admin Endpoints (Private/Trusted Access)
@@ -651,7 +687,7 @@ Each endpoint is a thin route over one service in `operations/`. Endpoints that 
 | Path                                                       | Description                                                                                     |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `GET /admin/status`                                        | Versions, the config's revision and status, the running run, the queue length, every feed's state |
-| `GET /admin/feeds`                                         | Every feed's state: active, disabled or retired, with its last run and download counts         |
+| `GET /admin/feeds`                                         | Every feed's state: active, disabled, retired or apply_failed, with its last run and download counts |
 | `GET /admin/feeds/{feed_id}`                               | One feed in full: its YAML block, effective config, inherited keys, sync cursor, recent runs   |
 | `PATCH /admin/feeds/{feed_id}`                             | Set and unset keys in a feed's block (creating the feed); returns the diff and the apply run   |
 | `PUT /admin/feeds/{feed_id}`                               | Replace a feed's block with `yaml` or `config`; returns the diff and the apply run              |
@@ -672,17 +708,11 @@ Each endpoint is a thin route over one service in `operations/`. Endpoints that 
 | `GET /admin/runs/{run_id}`                                 | One run's status, phase, current download, counts and errors                                    |
 | `GET /admin/calls`                                         | Recorded calls, newest first, with a per-name summary (`interface`, `name`, `outcome`, `since`, `limit`) |
 | `GET /admin/events`                                        | The recorded history, newest first (`feed_id`, `download_id`, `run_id`, `type`, `q`, `since`, `until`, `limit`), with `truncated` |
+| `GET /admin/guide`                                         | The operating guide the MCP `read_guide` tool returns, as Markdown (`topic`)                   |
 | `/admin/mcp`                                               | The MCP server (Streamable HTTP): the same operations as tools, holding up to 30 seconds for a run |
 
 A finished run returned by any endpoint carries `events`: its newest 50 events, newest first.
 
----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `POST /admin/feeds/{feed_id}/refresh`                                  | Trigger immediate feed processing (enqueue + download cycle)                               |
-| `POST /admin/feeds/{feed_id}/reset-errors`                             | Reset all ERROR downloads for a feed to QUEUED status                                      |
-| `POST /admin/feeds/{feed_id}/downloads`                                | Queue a single URL for manual feeds                                                        |
-| `GET /admin/feeds/{feed_id}/downloads/{download_id}`                   | Retrieve selected fields for a download record (supports `?fields=` query parameter)       |
-| `POST /admin/feeds/{feed_id}/downloads/{download_id}/refresh-metadata` | Re-fetch metadata from yt-dlp for a specific download; refreshes thumbnail if URL changed  |
-| `DELETE /admin/feeds/{feed_id}/downloads/{download_id}`                | Delete a download from a manual feed with full cleanup (media, thumbnail); regenerates RSS |
 
 ---
 
@@ -718,14 +748,14 @@ uv run anypod [options]
 - `--debug-mode {ytdlp,enqueuer,downloader}` – run specific debug mode instead of full service
 - `--base-url URL` – base URL for feeds/media (default: http://localhost:8024)
 - `--tz TIMEZONE` – timezone for date parsing (default: system timezone)
-- `--ignore-startup-errors` – TODO
-- `--retry-failed` – TODO
+
+Every server setting has a flag: its environment variable in kebab case (`--single-server-mode true`, `--history-retention 30d`). `uv run anypod --help` lists them all.
 
 ### Logging Flags
 
 - `--log-level {DEBUG,INFO,WARNING,ERROR}` – logging level (default: INFO)
-- `--log-format {human,json}` – log output format (default: json)
-- `--log-include-stacktrace` – include stack traces in error logs (default: false)
+- `--log-format {human,json}` – log output format (default: human)
+- `--log-include-stacktrace {true,false}` – include stack traces in error logs (default: false)
 
 ### Environment Variables
 
@@ -737,11 +767,11 @@ All CLI flags can alternatively be set via environment variables using uppercase
 
 | Aspect           | Setting                                                                                               |
 | ---------------- | ----------------------------------------------------------------------------------------------------- |
-| **Image**        | `ghcr.io/thurstonsand/anypod:nightly`                                                                 |
+| **Image**        | `ghcr.io/thurstonsand/anypod:nightly` (from `main`), or `:<version>` for a release tag                |
 | **Base**         | `debian:trixie-slim` with uv-managed Python 3.14                                                      |
-| **User**         | Runs as **root (UID 0)** by default; automatically switches to non-root user (PUID/PGID) if specified |
+| **User**         | Starts as root, fixes ownership of `/data`, then drops to `PUID`/`PGID` (default 1000:1000)            |
 | **Volumes**      | `/config` (the directory, read-write, so config writes can rename over `feeds.yaml`), `/data`, `/cookies` |
-| **Port**         | 8024                                                                                                  |
+| **Ports**        | 8024 (public), 8025 (admin and MCP; keep it private)                                                  |
 | **Health Check** | `curl -f http://localhost:8024/api/health`                                                            |
 | **CI/CD**        | GitHub Actions auto-publishes to GHCR on main branch pushes and version tags                          |
 
@@ -750,21 +780,18 @@ All CLI flags can alternatively be set via environment variables using uppercase
 ## Dependencies & Tooling
 
 - **Package Management:** **uv** with `pyproject.toml` + `uv.lock` for reproducible builds
-- **Core Dependencies:** pydantic, SQLModel, SQLAlchemy, feedgen, yt-dlp (pinned to minimum version), APScheduler
-- **System Dependencies:** ffmpeg and ffprobe (for image format detection and conversion)
+- **Core Dependencies:** pydantic, pydantic-settings, SQLModel, SQLAlchemy with aiosqlite, Alembic, FastAPI and uvicorn, the MCP Python SDK, feedgen, APScheduler, and the yt-dlp package, which parses `yt_args` during config validation and preview replay
+- **System Dependencies:** a self-updating `yt-dlp` binary (`/app/bin/yt-dlp` in the image) that runs every listing and download; ffmpeg and ffprobe for media conversion, thumbnail and subtitle embedding, image conversion, and checking downloads for corruption; deno for yt-dlp's YouTube JavaScript challenges
 - **Development Tools:** ruff (linting/formatting), basedpyright (type checking), pytest ecosystem (testing), pre-commit (git hooks)
 
 ---
 
 ## yt-dlp Date Precision Limitation
 
-yt-dlp only allows for day-level date precision when filtering by date (`YYYYMMDD`):
+yt-dlp compares upload dates at day precision (`YYYYMMDD`). A sync lists its source with a lazy `--break-match-filters "upload_date >= YYYYMMDD"` built from the day of its cursor, so:
 
-yt-dlp's `daterange` parameter only supports YYYYMMDD format, not hour/minute/second precision. This means:
-
-- `fetch_since_date = 2025-06-17T08:00:00Z` becomes `start_date = "20250617"`
-- `fetch_until_date = 2025-06-17T10:00:00Z` becomes `end_date = "20250617"`
-- Both become identical date ranges when passed to yt-dlp
+- `last_successful_sync = 2025-06-17T08:00:00Z` stops the listing at items uploaded before `20250617`
+- Items from earlier on the cursor's day are listed again on the next sync
 - Anypod may often query the same days (depending on how user sets up their cron), so it dedups anything it's seen before.
 
 ---
@@ -780,7 +807,6 @@ yt-dlp's `daterange` parameter only supports YYYYMMDD format, not hour/minute/se
 
 - Admin dashboard (React + shadcn/ui)
 - Automatic retries with jitter
-- Advanced video conversion options beyond yt-dlp's built-in transcoding
 - OAuth device-flow
 - Prometheus `/metrics`
 - Consider restricting feed_id and download_id in `PathManager` to alphanumeric characters only (plus maybe hyphens/underscores) to avoid potential filesystem and URL encoding issues
@@ -795,23 +821,17 @@ yt-dlp's `daterange` parameter only supports YYYYMMDD format, not hour/minute/se
     | **Quota borrow/return**                    | Each feed gets `quota = max_total/N`. Feeds may borrow unused space from others up to `borrow_limit%`. GC first reclaims borrowed space, then local quota, then uses global LRU. | Self‑balancing; high‑volume feeds thrive while small ones keep minimum. | Most complex to implement; needs periodic re‑balancing pass.                                                            |
     | **Archive tier**                           | Move oldest media to a cheap "cold" volume (e.g., S3/Glacier) instead of deleting, while pruning DB rows locally.                                                                | No data loss; total cap becomes _hot‑tier_ only.                        | Requires new storage backend; retrieval latency for old episodes.                                                       |
 - integrate with sponsorblock -- either skip blocked sections, or add chapters to download; yt-dlp has options for it already!
-  - in coordination with this, support delaying downloads so that there is time for sponsorblock to be added
 - add per-source rate limiting
 - issue template include rules on requesting support for new source
-- enable a podcast feed that accepts requests to an endpoint to add individual videos to the feed; basically manually curated
-  - also include manual audio file uploads
+- manual audio file uploads to a manual feed
 - performance testing once both server and cron exist -- does the cron being active cause slow down for the server?
 - allow for download-time quality settings AND feed-time quality settings; you can download in high quality, deliver in low quality (for archival purposes
-- consider async'ifying the code base. e.g. https://github.com/omnilib/aiosqlite)
-  - consider SQLAlchemy as well
 - potentially add support for [websub](https://websubhub.com/)
 
 - Optimization: Consider merging the enqueuer and downloader into a single component. This would allow immediate downloads for videos that are ready, bypassing the QUEUED state. However, this raises the question of how to handle upcoming videos... maybe a dedicated live handler? but might lead to duplicate download logic.
 - Optimize RSS generation by only regenerating feeds when new content is detected since last sync, using feed-level tracking of last sync timestamp and content changes.
 - User-configurable quality settings with API to change quality preferences after initial setup, including separate download-time vs feed-time quality options.
 - Chapter support for podcasts: extract chapter information from source videos and include in RSS feeds using podcast namespace standards.
-- Think about ways to incorporate LLMs into the interface
-- Support Patreon
 - Add automatic podcast category mapping using yt-dlp metadata: map YouTube categories to Apple Podcasts categories, enhance with tag and description analysis, and support channel-specific overrides. Implement priority-based logic in `ytdlp_wrapper/category_mapper.py` to select the best category based on YouTube category, tags, description keywords, and known channel mappings, with a fallback if no match is found.
 - Support "generic source" after looking at overlap from a few sources
 - crop thumbnails so they are the right ratio
