@@ -1,0 +1,204 @@
+# pyright: reportPrivateUsage=false
+
+"""Tests for RunDatabase against a migrated SQLite database."""
+
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from helpers.alembic import run_migrations
+import pytest
+import pytest_asyncio
+
+from anypod.db import RunDatabase
+from anypod.db.sqlalchemy_core import SqlalchemyCore
+from anypod.db.types import Run, RunError, RunKind, RunPhase, RunStatus, RunTrigger
+from anypod.exceptions import DatabaseOperationError, RunNotFoundError
+
+BASE_TIME = datetime(2026, 11, 20, 12, 0, 0, tzinfo=UTC)
+
+
+@pytest_asyncio.fixture
+async def run_db(tmp_path: Path) -> AsyncGenerator[RunDatabase]:
+    """Provides a RunDatabase over a freshly migrated database."""
+    run_migrations(tmp_path / "anypod.db")
+    core = SqlalchemyCore(db_dir=tmp_path)
+    yield RunDatabase(core)
+    await core.close()
+
+
+def _queued_run(
+    run_id: str,
+    feed_id: str = "feed_a",
+    kind: RunKind = RunKind.SYNC,
+    queued_at: datetime = BASE_TIME,
+) -> Run:
+    return Run(
+        id=run_id,
+        feed_id=feed_id,
+        kind=kind,
+        trigger=RunTrigger.API,
+        status=RunStatus.QUEUED,
+        queued_at=queued_at,
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_lifecycle_keeps_progress_and_clears_current_on_finish(
+    run_db: RunDatabase,
+) -> None:
+    """A run goes queued, running with saved progress, then succeeded."""
+    await run_db.create_run(_queued_run("run_1"))
+
+    running = await run_db.start_run("run_1")
+    running.phase = RunPhase.DOWNLOAD
+    running.current_download_id = "vid1"
+    running.current_title = "Episode 1"
+    running.current_started_at = BASE_TIME
+    running.seen_count = 12
+    running.queued_count = 1
+    running.errors = [
+        RunError(phase=RunPhase.ENQUEUE, download_id=None, message="source flaked")
+    ]
+    await run_db.save_progress(running)
+
+    in_progress = await run_db.get_run("run_1")
+    assert in_progress.status == RunStatus.RUNNING
+    assert in_progress.started_at is not None
+    assert in_progress.phase == RunPhase.DOWNLOAD
+    assert in_progress.current_download_id == "vid1"
+    assert in_progress.current_started_at == BASE_TIME
+    assert (in_progress.seen_count, in_progress.queued_count) == (12, 1)
+    assert in_progress.errors == [
+        RunError(phase=RunPhase.ENQUEUE, download_id=None, message="source flaked")
+    ]
+
+    finished = await run_db.finish_run("run_1", RunStatus.SUCCEEDED)
+    assert finished.status == RunStatus.SUCCEEDED
+    assert finished.finished_at is not None
+    assert finished.phase == RunPhase.DOWNLOAD
+    assert finished.current_download_id is None
+    assert finished.seen_count == 12
+
+
+@pytest.mark.asyncio
+async def test_transitions_refuse_runs_in_the_wrong_status(
+    run_db: RunDatabase,
+) -> None:
+    """Starting twice, finishing a queued run, or saving progress after finish fails."""
+    await run_db.create_run(_queued_run("run_1"))
+
+    with pytest.raises(DatabaseOperationError):
+        await run_db.finish_run("run_1", RunStatus.SUCCEEDED)
+
+    running = await run_db.start_run("run_1")
+    with pytest.raises(DatabaseOperationError):
+        await run_db.start_run("run_1")
+    with pytest.raises(DatabaseOperationError):
+        await run_db.finish_run("run_1", RunStatus.INTERRUPTED)
+
+    await run_db.finish_run("run_1", RunStatus.FAILED)
+    with pytest.raises(DatabaseOperationError):
+        await run_db.save_progress(running)
+    assert (await run_db.get_run("run_1")).status == RunStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_unknown_run_raises_not_found(run_db: RunDatabase) -> None:
+    """Reading or starting a run that does not exist raises RunNotFoundError."""
+    with pytest.raises(RunNotFoundError):
+        await run_db.get_run("run_missing")
+    with pytest.raises(RunNotFoundError):
+        await run_db.start_run("run_missing")
+
+
+@pytest.mark.asyncio
+async def test_interrupt_unfinished_runs_leaves_finished_runs_alone(
+    run_db: RunDatabase,
+) -> None:
+    """At boot, queued and running runs become interrupted; finished ones stay."""
+    for run_id in ("run_queued", "run_running", "run_done"):
+        await run_db.create_run(_queued_run(run_id))
+    await run_db.start_run("run_running")
+    await run_db.start_run("run_done")
+    await run_db.finish_run("run_done", RunStatus.SUCCEEDED)
+
+    count = await run_db.interrupt_unfinished_runs()
+
+    assert count == 2
+    statuses = {
+        run_id: (await run_db.get_run(run_id)).status
+        for run_id in ("run_queued", "run_running", "run_done")
+    }
+    assert statuses == {
+        "run_queued": RunStatus.INTERRUPTED,
+        "run_running": RunStatus.INTERRUPTED,
+        "run_done": RunStatus.SUCCEEDED,
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_runs_filters_and_orders_newest_first(run_db: RunDatabase) -> None:
+    """Filters combine, results are newest first, and limit cuts the oldest."""
+    await run_db.create_run(_queued_run("run_old", queued_at=BASE_TIME))
+    await run_db.create_run(
+        _queued_run("run_mid", queued_at=BASE_TIME + timedelta(hours=1))
+    )
+    await run_db.create_run(
+        _queued_run(
+            "run_retry", kind=RunKind.RETRY, queued_at=BASE_TIME + timedelta(hours=2)
+        )
+    )
+    await run_db.create_run(
+        _queued_run(
+            "run_other", feed_id="feed_b", queued_at=BASE_TIME + timedelta(hours=3)
+        )
+    )
+
+    feed_a = await run_db.list_runs(
+        feed_id="feed_a", kind=None, status=None, since=None, limit=10
+    )
+    syncs_since = await run_db.list_runs(
+        feed_id="feed_a",
+        kind=RunKind.SYNC,
+        status=None,
+        since=BASE_TIME + timedelta(minutes=30),
+        limit=10,
+    )
+    newest_two = await run_db.list_runs(
+        feed_id=None, kind=None, status=RunStatus.QUEUED, since=None, limit=2
+    )
+
+    assert [r.id for r in feed_a] == ["run_retry", "run_mid", "run_old"]
+    assert [r.id for r in syncs_since] == ["run_mid"]
+    assert [r.id for r in newest_two] == ["run_other", "run_retry"]
+
+
+@pytest.mark.asyncio
+async def test_last_finished_runs_picks_latest_finish_per_feed(
+    run_db: RunDatabase,
+) -> None:
+    """Each feed maps to the run that finished last; unfinished runs are ignored."""
+    for run_id, feed_id in (
+        ("run_a1", "feed_a"),
+        ("run_a2", "feed_a"),
+        ("run_a3", "feed_a"),
+        ("run_b1", "feed_b"),
+    ):
+        await run_db.create_run(_queued_run(run_id, feed_id=feed_id))
+    for run_id, status in (
+        ("run_a1", RunStatus.SUCCEEDED),
+        ("run_a2", RunStatus.FAILED),
+        ("run_b1", RunStatus.SUCCEEDED),
+    ):
+        await run_db.start_run(run_id)
+        await run_db.finish_run(run_id, status)
+    await run_db.start_run("run_a3")
+
+    last = await run_db.get_last_finished_runs()
+
+    assert {feed_id: run.id for feed_id, run in last.items()} == {
+        "feed_a": "run_a2",
+        "feed_b": "run_b1",
+    }
+    assert await run_db.count_runs(RunStatus.RUNNING) == 1
