@@ -79,6 +79,7 @@ class YtdlpWrapper:
         _yt_channel: YouTube channel (stable, nightly) for yt-dlp self-updates.
         _yt_update_freq: Minimum interval between yt-dlp self-updates.
         _handler_selector: Resolves which source handler should process a URL.
+        _version: The installed yt-dlp version, once read; reset by each update.
     """
 
     def __init__(
@@ -100,6 +101,7 @@ class YtdlpWrapper:
         self._ffmpeg = ffmpeg
         self._ffprobe = ffprobe
         self._handler_selector = handler_selector
+        self._version: str | None = None
         logger.debug(
             "YtdlpWrapper initialized.",
             extra={
@@ -161,11 +163,25 @@ class YtdlpWrapper:
             )
             return False
 
+        self._version = None
         logger.info(
             "yt-dlp self-update check completed.",
             extra={"yt_channel": channel, "ytdlp_logs": logs or None},
         )
         return True
+
+    async def yt_dlp_version(self) -> str:
+        """Return the installed yt-dlp version, read once per update.
+
+        Returns:
+            The version yt-dlp reports.
+
+        Raises:
+            YtdlpApiError: If yt-dlp is missing or cannot report its version.
+        """
+        if self._version is None:
+            self._version = await YtdlpCore.version()
+        return self._version
 
     def _pot_extractor_args(self, args: YtdlpArgs) -> YtdlpArgs:
         """Apply POT provider related extractor args to the given builder.

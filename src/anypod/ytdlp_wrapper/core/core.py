@@ -308,6 +308,45 @@ class YtdlpCore:
         return combined_logs
 
     @staticmethod
+    async def version() -> str:
+        """Return the version of the installed yt-dlp.
+
+        Returns:
+            The version yt-dlp reports, such as ``2026.11.23``.
+
+        Raises:
+            YtdlpApiError: If yt-dlp is missing or exits non-zero.
+        """
+        cmd = YtdlpArgs(["--version"]).to_list()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError as e:
+            raise YtdlpApiError(
+                message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
+            ) from e
+
+        try:
+            stdout, stderr = await proc.communicate()
+        except asyncio.CancelledError:
+            proc.kill()
+            raise
+        finally:
+            await proc.wait()
+
+        if proc.returncode != 0:
+            raise YtdlpApiError(
+                message=(
+                    f"yt-dlp --version failed with exit code {proc.returncode}: "
+                    f"{stderr.decode('utf-8', errors='replace')}"
+                ),
+            )
+        return stdout.decode("utf-8", errors="replace").strip()
+
+    @staticmethod
     async def update(channel: str) -> str:
         """Run a standalone yt-dlp self-update against the given channel.
 

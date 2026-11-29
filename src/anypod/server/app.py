@@ -19,6 +19,7 @@ from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
 from ..file_manager import FileManager
 from ..operations import Operations
+from .errors import register_admin_error_handlers
 from .routers import admin, health, static
 
 logger = logging.getLogger(__name__)
@@ -163,6 +164,7 @@ def create_app(
 
     # Include admin router in single-server mode
     if include_admin:
+        register_admin_error_handlers(app)
         app.include_router(admin.router, tags=["admin"])
 
     logger.debug("FastAPI application created successfully")
@@ -202,6 +204,7 @@ def create_admin_app(
 
     # Register exception handlers
     app.add_exception_handler(HTTPException, log_http_exception)
+    register_admin_error_handlers(app)
 
     # Attach dependencies to app state
     app.state.file_manager = file_manager

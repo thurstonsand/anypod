@@ -1,20 +1,38 @@
 # pyright: reportPrivateUsage=false
 
-"""Integration tests for DataCoordinator process_feed orchestration method.
+"""Integration tests for the DataCoordinator's sync and metadata refresh runs.
 
 Tests focus on happy path scenarios and verify the complete end-to-end
-feed processing pipeline including enqueue, download, prune, and RSS generation.
+feed processing pipeline including enqueue, download, prune, and RSS generation,
+as recorded on the run's tracker.
 """
 
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
 from anypod.config import FeedConfig
-from anypod.data_coordinator import DataCoordinator, Downloader, Enqueuer, Pruner
-from anypod.db import DownloadDatabase, FeedDatabase
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType
+from anypod.data_coordinator import (
+    DataCoordinator,
+    Downloader,
+    Enqueuer,
+    Pruner,
+    RunTracker,
+)
+from anypod.db import DownloadDatabase, FeedDatabase, RunDatabase
+from anypod.db.types import (
+    Download,
+    DownloadStatus,
+    Feed,
+    Run,
+    RunKind,
+    RunPhase,
+    RunStatus,
+    RunTrigger,
+    SourceType,
+)
 from anypod.file_manager import FileManager
 from anypod.rss import RSSFeedGenerator
 from anypod.state_reconciler import MIN_SYNC_DATE
@@ -63,6 +81,22 @@ def data_coordinator(
         feed_db,
         cookies_path=cookies_path,
     )
+
+
+async def start_tracker(run_db: RunDatabase, feed_id: str, kind: RunKind) -> RunTracker:
+    """Record a run on the feed, start it, and return a tracker for it."""
+    run_id = f"run_{uuid4().hex[:10]}"
+    await run_db.create_run(
+        Run(
+            id=run_id,
+            feed_id=feed_id,
+            kind=kind,
+            trigger=RunTrigger.API,
+            status=RunStatus.QUEUED,
+            queued_at=datetime.now(UTC),
+        )
+    )
+    return RunTracker(run_db, await run_db.start_run(run_id))
 
 
 async def create_test_feed(
@@ -115,7 +149,7 @@ async def setup_feed_with_initial_sync(
     """Create and setup a test feed with initial sync timestamp."""
     _ = await create_test_feed(feed_db, feed_id, source_url, source_type, resolved_url)
 
-    # Set an initial last_successful_sync timestamp to enable process_feed
+    # Set an initial last_successful_sync timestamp for the sync to fetch from
     # Use November 10, 2014 at 12:00 to ensure Big Buck Bunny (published 2014-11-10 14:05:55) is in range
     # With hourly cron, this creates a 2-hour window from 12:00-14:00 that includes the video
     initial_sync_time = datetime(2014, 11, 10, 12, 0, 0, tzinfo=UTC)
@@ -143,8 +177,9 @@ async def setup_feed_with_channel_sync(
 
 
 @pytest.mark.asyncio
-async def test_process_feed_complete_success(
+async def test_sync_complete_success(
     data_coordinator: DataCoordinator,
+    run_db: RunDatabase,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     file_manager: FileManager,
@@ -155,7 +190,7 @@ async def test_process_feed_complete_success(
 
     Fresh feed with no existing data should run all phases:
     enqueue → download → prune → RSS generation.
-    Verifies all phase results, database state, files created, and RSS generated.
+    Verifies the run's counts, database state, files created, and RSS generated.
     """
     feed_id = "test_complete_success"
     feed_config = create_feed_config()
@@ -168,46 +203,32 @@ async def test_process_feed_complete_success(
         feed_db, feed_id, feed_config.url, SourceType.SINGLE_VIDEO
     )
 
-    # Process the feed
-    results = await data_coordinator.process_feed(feed_id, feed_config)
+    tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
 
-    # Verify ProcessingResults structure
-    assert results.feed_id == feed_id
-    assert results.overall_success is True
-    assert results.total_duration_seconds > 0
-    assert results.feed_sync_updated is True
-    assert results.fatal_error is None
+    # Sync the feed
+    await data_coordinator.sync(feed_id, feed_config, tracker, since=None)
+    run = tracker.run
 
-    # Verify enqueue phase results
-    assert results.enqueue_result.success is True
-    assert results.enqueue_result.count >= 1, "Should have enqueued at least 1 item"
-    assert results.enqueue_result.duration_seconds > 0
-    assert len(results.enqueue_result.errors) == 0
+    # Verify the run reached the RSS phase without errors
+    assert run.feed_id == feed_id
+    assert run.errors == []
+    assert run.phase == RunPhase.RSS
+    assert run.sync_cursor_after is not None, "Sync cursor should have moved"
+    assert run.sync_cursor_before == datetime(2014, 11, 10, 12, 0, 0, tzinfo=UTC)
 
-    # Verify download phase results
-    assert results.download_result.success is True
-    assert results.download_result.count >= 1, "Should have downloaded at least 1 item"
-    assert results.download_result.duration_seconds > 0
-    assert len(results.download_result.errors) == 0
-
-    # Verify prune phase results (may or may not prune anything)
-    assert results.prune_result.success is True
-    assert results.prune_result.count >= 0, "Prune count should be non-negative"
-    assert results.prune_result.duration_seconds > 0
-    assert len(results.prune_result.errors) == 0
-
-    # Verify RSS generation phase results
-    assert results.rss_generation_result.success is True
-    assert results.rss_generation_result.count == 1, "Should generate 1 feed"
-    assert results.rss_generation_result.duration_seconds > 0
-    assert len(results.rss_generation_result.errors) == 0
+    # Verify the run's counts
+    assert run.seen_count >= 1, "Should have seen at least 1 entry"
+    assert run.queued_count >= 1, "Should have enqueued at least 1 item"
+    assert run.downloaded_count >= 1, "Should have downloaded at least 1 item"
+    assert run.failed_count == 0
+    assert run.archived_count >= 0, "Archive count should be non-negative"
 
     # Verify database state consistency
     downloaded_items = await download_db.get_downloads_by_status(
         DownloadStatus.DOWNLOADED, feed_id=feed_id
     )
     assert len(downloaded_items) >= 1, "Should have downloaded items in database"
-    assert len(downloaded_items) == results.total_downloaded
+    assert len(downloaded_items) == run.downloaded_count
 
     # Verify downloaded files exist
     for downloaded_item in downloaded_items:
@@ -238,8 +259,9 @@ async def test_process_feed_complete_success(
 
 
 @pytest.mark.asyncio
-async def test_process_feed_incremental_processing(
+async def test_sync_incremental_processing(
     data_coordinator: DataCoordinator,
+    run_db: RunDatabase,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     file_manager: FileManager,
@@ -290,20 +312,21 @@ async def test_process_feed_incremental_processing(
     )
     assert len(initial_downloaded) == 1
     initial_download_id = initial_downloaded[0].id
+    tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
 
-    # Process the feed
-    results = await data_coordinator.process_feed(feed_id, feed_config)
+    # Sync the feed
+    await data_coordinator.sync(feed_id, feed_config, tracker, since=None)
+    run = tracker.run
 
-    # Verify overall success
-    assert results.overall_success is True
+    # Verify every phase ran without errors, through RSS generation
+    assert run.errors == []
+    assert run.phase == RunPhase.RSS
 
-    # Verify enqueue phase found no new items (since Big Buck Bunny already exists)
-    assert results.enqueue_result.success is True
-    assert results.enqueue_result.count == 0, "Should not enqueue existing items"
+    # Verify enqueue found no new items (since Big Buck Bunny already exists)
+    assert run.queued_count == 0, "Should not enqueue existing items"
 
     # Verify download phase had nothing to download
-    assert results.download_result.success is True
-    assert results.download_result.count == 0, "Should not download existing items"
+    assert run.downloaded_count == 0, "Should not download existing items"
 
     # Verify existing download is untouched
     final_downloaded = await download_db.get_downloads_by_status(
@@ -316,20 +339,18 @@ async def test_process_feed_incremental_processing(
     # Verify file still exists
     assert dummy_file.exists(), "Existing file should be preserved"
 
-    # RSS generation should still succeed
-    assert results.rss_generation_result.success is True
-
 
 @pytest.mark.asyncio
-async def test_process_feed_idempotency(
+async def test_sync_idempotency(
     data_coordinator: DataCoordinator,
+    run_db: RunDatabase,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     file_manager: FileManager,
 ):
-    """Tests that repeated process_feed calls are idempotent.
+    """Tests that repeated syncs are idempotent.
 
-    Run process_feed twice on same feed - second run should be essentially
+    Sync the same feed twice - the second run should be essentially
     no-op. Verifies stable state and minimal processing.
     """
     feed_id = "test_idempotency"
@@ -344,10 +365,11 @@ async def test_process_feed_idempotency(
     )
 
     # First run - should process normally
-    first_results = await data_coordinator.process_feed(feed_id, feed_config)
-    assert first_results.overall_success is True
-    assert first_results.total_enqueued >= 1
-    assert first_results.total_downloaded >= 1
+    first_tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
+    await data_coordinator.sync(feed_id, feed_config, first_tracker, since=None)
+    assert first_tracker.run.errors == []
+    assert first_tracker.run.queued_count >= 1
+    assert first_tracker.run.downloaded_count >= 1
 
     # Capture state after first run
     first_downloaded = await download_db.get_downloads_by_status(
@@ -361,26 +383,19 @@ async def test_process_feed_idempotency(
         assert await file_manager.download_exists(feed_id, dl.id, dl.ext)
 
     # Second run - should be minimal processing
-    second_results = await data_coordinator.process_feed(feed_id, feed_config)
+    second_tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
+    await data_coordinator.sync(feed_id, feed_config, second_tracker, since=None)
+    second_run = second_tracker.run
 
-    # Verify second run succeeds
-    assert second_results.overall_success is True
+    # Verify second run succeeds through prune and RSS generation
+    assert second_run.errors == []
+    assert second_run.phase == RunPhase.RSS
 
     # Verify minimal enqueue activity (should find no new items)
-    assert second_results.enqueue_result.success is True
-    assert second_results.enqueue_result.count == 0, (
-        "Second run should find no new items"
-    )
+    assert second_run.queued_count == 0, "Second run should find no new items"
 
     # Verify minimal download activity (nothing new to download)
-    assert second_results.download_result.success is True
-    assert second_results.download_result.count == 0, (
-        "Second run should download nothing new"
-    )
-
-    # Verify prune and RSS still execute successfully
-    assert second_results.prune_result.success is True
-    assert second_results.rss_generation_result.success is True
+    assert second_run.downloaded_count == 0, "Second run should download nothing new"
 
     # Verify stable state - same downloads exist
     second_downloaded = await download_db.get_downloads_by_status(
@@ -400,8 +415,9 @@ async def test_process_feed_idempotency(
 
 
 @pytest.mark.asyncio
-async def test_process_feed_with_retention_pruning(
+async def test_sync_with_retention_pruning(
     data_coordinator: DataCoordinator,
+    run_db: RunDatabase,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     file_manager: FileManager,
@@ -459,28 +475,25 @@ async def test_process_feed_with_retention_pruning(
         DownloadStatus.DOWNLOADED, feed_id=feed_id
     )
     assert len(initial_downloaded) == 3
+    tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
 
-    # Process the feed
-    results = await data_coordinator.process_feed(feed_id, feed_config)
+    # Sync the feed
+    await data_coordinator.sync(feed_id, feed_config, tracker, since=None)
+    run = tracker.run
 
-    # Verify overall success
-    assert results.overall_success is True
+    # Verify every phase ran without errors, through RSS generation
+    assert run.errors == []
+    assert run.phase == RunPhase.RSS
 
-    # Verify enqueue phase found and queued new items
-    assert results.enqueue_result.success is True
-    assert results.enqueue_result.count >= 1, "Should enqueue new items from channel"
+    # Verify enqueue found and queued new items
+    assert run.queued_count >= 1, "Should enqueue new items from channel"
 
     # Verify download phase processed new items
-    assert results.download_result.success is True
-    assert results.download_result.count >= 1, "Should download new items"
+    assert run.downloaded_count >= 1, "Should download new items"
 
     # Verify prune phase removed old items (should keep only 1 most recent)
-    assert results.prune_result.success is True
-    # Prune count should be positive since we had 3 old items + new items, keeping only 1
-    assert results.prune_result.count >= 2, "Should have pruned old items"
-
-    # Verify RSS generation succeeded
-    assert results.rss_generation_result.success is True
+    # Archive count should be positive since we had 3 old items + new items, keeping only 1
+    assert run.archived_count >= 2, "Should have pruned old items"
 
     # Verify final state - should have only keep_last=1 downloaded items
     final_downloaded = await download_db.get_downloads_by_status(
@@ -589,6 +602,7 @@ async def test_process_feed_with_retention_pruning(
 )
 async def test_date_filtering_behavior(
     data_coordinator: DataCoordinator,
+    run_db: RunDatabase,
     feed_db: FeedDatabase,
     test_case: str,
     url: str,
@@ -621,33 +635,25 @@ async def test_date_filtering_behavior(
     # Set sync timestamp - this determines the date filtering window
     await feed_db.mark_sync_success(feed_id, sync_time=sync_timestamp)
 
-    # Process the feed
-    results = await data_coordinator.process_feed(feed_id, feed_config)
+    tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
 
-    # Verify overall success
-    assert results.overall_success is True, f"Processing should succeed for {test_case}"
-    assert results.fatal_error is None, f"No fatal errors for {test_case}"
+    # Sync the feed
+    await data_coordinator.sync(feed_id, feed_config, tracker, since=None)
+    run = tracker.run
 
-    # Verify all phases succeed
-    assert results.enqueue_result.success is True, (
-        f"Enqueue should succeed for {test_case}"
-    )
-    assert results.download_result.success is True, (
-        f"Download should succeed for {test_case}"
-    )
-    assert results.prune_result.success is True, f"Prune should succeed for {test_case}"
-    assert results.rss_generation_result.success is True, (
-        f"RSS generation should succeed for {test_case}"
-    )
+    # Verify every phase succeeds, through RSS generation
+    assert run.errors == [], f"Sync should succeed for {test_case}"
+    assert run.phase == RunPhase.RSS, f"Sync should reach RSS for {test_case}"
 
     # The key assertion: verify expected behavior based on URL type and date range
-    assert results.enqueue_result.count == expected_enqueue_count, description
-    assert results.download_result.count == expected_enqueue_count, description
+    assert run.queued_count == expected_enqueue_count, description
+    assert run.downloaded_count == expected_enqueue_count, description
 
 
 @pytest.mark.asyncio
-async def test_refresh_download_metadata_with_thumbnail_refresh(
+async def test_refresh_metadata_with_thumbnail_refresh(
     data_coordinator: DataCoordinator,
+    run_db: RunDatabase,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     file_manager: FileManager,
@@ -688,36 +694,39 @@ async def test_refresh_download_metadata_with_thumbnail_refresh(
     feed_data_dir.mkdir(parents=True, exist_ok=True)
     dummy_file = feed_data_dir / f"{BIG_BUCK_BUNNY_VIDEO_ID}.mp4"
     dummy_file.write_bytes(b"dummy content")
+    tracker = await start_tracker(run_db, feed_id, RunKind.REFRESH_METADATA)
 
-    (
-        updated_download,
-        _,
-        thumbnail_refreshed,
-        transcript_refreshed,
-    ) = await data_coordinator.refresh_download_metadata(
-        feed_id=feed_id,
-        download_id=BIG_BUCK_BUNNY_VIDEO_ID,
-        feed_config=feed_config,
+    await data_coordinator.refresh_metadata(
+        feed_id,
+        feed_config,
+        tracker,
+        [BIG_BUCK_BUNNY_VIDEO_ID],
+        include_transcript=False,
     )
 
-    assert updated_download.title == BIG_BUCK_BUNNY_TITLE
-    assert updated_download.remote_thumbnail_url is not None
-    assert thumbnail_refreshed is True
-    assert transcript_refreshed is None  # No transcript configured
+    # A thumbnail or transcript that failed to download is recorded as an error
+    assert tracker.run.errors == []
+    assert tracker.run.failed_count == 0
 
     refreshed_download = await download_db.get_download_by_id(
         feed_id, BIG_BUCK_BUNNY_VIDEO_ID
     )
+    assert refreshed_download.title == BIG_BUCK_BUNNY_TITLE
+    assert refreshed_download.remote_thumbnail_url is not None
     assert refreshed_download.thumbnail_ext == "jpg"
+    assert refreshed_download.status == DownloadStatus.DOWNLOADED
+    assert refreshed_download.transcript_ext is None  # No transcript configured
 
     assert await file_manager.image_exists(feed_id, BIG_BUCK_BUNNY_VIDEO_ID, "jpg")
 
 
 @pytest.mark.asyncio
-async def test_refresh_download_metadata_thumbnail_unchanged(
+async def test_refresh_metadata_thumbnail_unchanged(
     data_coordinator: DataCoordinator,
+    run_db: RunDatabase,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
+    file_manager: FileManager,
 ):
     """Tests metadata refresh skips thumbnail download when URL unchanged."""
     feed_id = "test_thumbnail_unchanged"
@@ -728,28 +737,36 @@ async def test_refresh_download_metadata_thumbnail_unchanged(
         feed_db, feed_id, feed_config.url, SourceType.SINGLE_VIDEO
     )
 
-    results = await data_coordinator.process_feed(feed_id, feed_config)
-    assert results.overall_success is True
-    assert results.total_downloaded >= 1
+    sync_tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
+    await data_coordinator.sync(feed_id, feed_config, sync_tracker, since=None)
+    assert sync_tracker.run.errors == []
+    assert sync_tracker.run.downloaded_count >= 1
 
     original_download = await download_db.get_download_by_id(
         feed_id, BIG_BUCK_BUNNY_VIDEO_ID
     )
     original_thumbnail_url = original_download.remote_thumbnail_url
     assert original_thumbnail_url is not None
+    assert original_download.thumbnail_ext is not None
+    thumbnail_path = await file_manager.get_image_path(
+        feed_id, BIG_BUCK_BUNNY_VIDEO_ID, original_download.thumbnail_ext
+    )
+    original_thumbnail_mtime = thumbnail_path.stat().st_mtime_ns
+    refresh_tracker = await start_tracker(run_db, feed_id, RunKind.REFRESH_METADATA)
 
-    (
-        updated_download,
-        _,
-        thumbnail_refreshed,
-        transcript_refreshed,
-    ) = await data_coordinator.refresh_download_metadata(
-        feed_id=feed_id,
-        download_id=BIG_BUCK_BUNNY_VIDEO_ID,
-        feed_config=feed_config,
+    await data_coordinator.refresh_metadata(
+        feed_id,
+        feed_config,
+        refresh_tracker,
+        [BIG_BUCK_BUNNY_VIDEO_ID],
+        include_transcript=False,
     )
 
+    assert refresh_tracker.run.errors == []
+    assert refresh_tracker.run.failed_count == 0
+    updated_download = await download_db.get_download_by_id(
+        feed_id, BIG_BUCK_BUNNY_VIDEO_ID
+    )
     assert updated_download.remote_thumbnail_url == original_thumbnail_url
-    # thumbnail_refreshed is None because URL didn't change (not False)
-    assert thumbnail_refreshed is None
-    assert transcript_refreshed is None
+    # The thumbnail is not downloaded again because its URL did not change
+    assert thumbnail_path.stat().st_mtime_ns == original_thumbnail_mtime

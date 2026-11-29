@@ -1,0 +1,415 @@
+"""Operations that start runs on a feed, and the operations that read runs.
+
+Each operation that starts a run checks its request, starts the run, and
+holds for up to ``wait_seconds`` for it to finish before returning it in
+whatever state it reached.
+"""
+
+from datetime import UTC, date, datetime, time
+import logging
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from ..config import ConfigStore
+from ..db import DownloadDatabase, FeedDatabase, RunDatabase
+from ..db.types import RunKind, RunStatus, RunTrigger
+from ..exceptions import (
+    DownloadNotFoundError,
+    ManualSubmissionUnavailableError,
+    ManualSubmissionUnsupportedURLError,
+    OperationRefusedError,
+    RunNotFoundError,
+    UnknownRunError,
+)
+from ..manual_submission_service import ManualSubmissionService
+from ..run_manager import RunManager
+from .feed_checks import (
+    require_downloads,
+    require_known_feed,
+    require_runnable_feed,
+)
+from .run_result import RunResult
+
+logger = logging.getLogger(__name__)
+
+
+class SyncFeed:
+    """Sync a feed now: fetch and download its new entries from the source.
+
+    Attributes:
+        _config_store: Source of every feed's configuration.
+        _feed_db: Feed database.
+        _run_manager: Starts and executes runs.
+    """
+
+    def __init__(
+        self,
+        config_store: ConfigStore,
+        feed_db: FeedDatabase,
+        run_manager: RunManager,
+    ) -> None:
+        self._config_store = config_store
+        self._feed_db = feed_db
+        self._run_manager = run_manager
+
+    async def __call__(
+        self,
+        feed_id: str,
+        since: date | None,
+        trigger: RunTrigger,
+        wait_seconds: float,
+    ) -> RunResult:
+        """Start a sync, rewinding the sync cursor to ``since`` first when given.
+
+        Args:
+            feed_id: The feed to sync.
+            since: Move the sync cursor back to the start of this day (UTC) first,
+                so entries uploaded on or after it are reconsidered.
+            trigger: What asked for the sync.
+            wait_seconds: Seconds to hold for the run to finish.
+
+        Returns:
+            The sync run.
+
+        Raises:
+            UnknownFeedError: If the configuration does not define the feed.
+            OperationRefusedError: If the feed cannot sync now, or ``since`` is
+                after the sync cursor or given for a manual feed.
+            DatabaseOperationError: If a database operation fails.
+        """
+        feed_config, feed = await require_runnable_feed(
+            self._config_store, self._feed_db, feed_id
+        )
+        cursor: datetime | None = None
+        if since is not None:
+            if feed_config.is_manual:
+                raise OperationRefusedError(
+                    f'Feed "{feed_id}" is manual and has no sync cursor. Omit since.'
+                )
+            cursor = datetime.combine(since, time.min, tzinfo=UTC)
+            if cursor > feed.last_successful_sync:
+                raise OperationRefusedError(
+                    f"since is {since.isoformat()}, after the sync cursor "
+                    f"{feed.last_successful_sync.date().isoformat()}; since can only "
+                    "move the cursor back. Omit since to sync from the cursor."
+                )
+
+        run = await self._run_manager.start_sync(feed_id, trigger, since=cursor)
+        return RunResult.from_run(await self._run_manager.wait(run.id, wait_seconds))
+
+
+class RetryDownloads:
+    """Queue downloads to be fetched again, and fetch them.
+
+    Attributes:
+        _config_store: Source of every feed's configuration.
+        _feed_db: Feed database.
+        _download_db: Download database.
+        _run_manager: Starts and executes runs.
+    """
+
+    def __init__(
+        self,
+        config_store: ConfigStore,
+        feed_db: FeedDatabase,
+        download_db: DownloadDatabase,
+        run_manager: RunManager,
+    ) -> None:
+        self._config_store = config_store
+        self._feed_db = feed_db
+        self._download_db = download_db
+        self._run_manager = run_manager
+
+    async def __call__(
+        self,
+        feed_id: str,
+        download_ids: list[str] | None,
+        trigger: RunTrigger,
+        wait_seconds: float,
+    ) -> RunResult:
+        """Start a retry of the named downloads, or of every download in ERROR.
+
+        Named downloads are queued whatever their status, so a retry also
+        replaces a downloaded file or restores a removed or archived download.
+
+        Args:
+            feed_id: The feed whose downloads to retry.
+            download_ids: The downloads to retry; None for every download in ERROR.
+            trigger: What asked for the retry.
+            wait_seconds: Seconds to hold for the run to finish.
+
+        Returns:
+            The retry run.
+
+        Raises:
+            UnknownFeedError: If the configuration does not define the feed.
+            UnknownDownloadError: If a named download does not exist.
+            OperationRefusedError: If the feed cannot run now.
+            DatabaseOperationError: If a database operation fails.
+        """
+        await require_runnable_feed(self._config_store, self._feed_db, feed_id)
+        unique_ids = None if download_ids is None else list(dict.fromkeys(download_ids))
+        if unique_ids is not None:
+            await require_downloads(self._download_db, feed_id, unique_ids)
+
+        run = await self._run_manager.start_retry(feed_id, trigger, unique_ids)
+        return RunResult.from_run(await self._run_manager.wait(run.id, wait_seconds))
+
+
+class RefreshMetadata:
+    """Re-fetch downloads' metadata without downloading their media again.
+
+    Attributes:
+        _config_store: Source of every feed's configuration.
+        _feed_db: Feed database.
+        _download_db: Download database.
+        _run_manager: Starts and executes runs.
+    """
+
+    def __init__(
+        self,
+        config_store: ConfigStore,
+        feed_db: FeedDatabase,
+        download_db: DownloadDatabase,
+        run_manager: RunManager,
+    ) -> None:
+        self._config_store = config_store
+        self._feed_db = feed_db
+        self._download_db = download_db
+        self._run_manager = run_manager
+
+    async def __call__(
+        self,
+        feed_id: str,
+        download_ids: list[str],
+        include_transcript: bool,
+        trigger: RunTrigger,
+        wait_seconds: float,
+    ) -> RunResult:
+        """Start a metadata refresh of the named downloads.
+
+        Args:
+            feed_id: The feed whose downloads to refresh.
+            download_ids: The downloads to refresh.
+            include_transcript: Fetch each transcript even if its metadata is unchanged.
+            trigger: What asked for the refresh.
+            wait_seconds: Seconds to hold for the run to finish.
+
+        Returns:
+            The refresh run.
+
+        Raises:
+            UnknownFeedError: If the configuration does not define the feed.
+            UnknownDownloadError: If a named download does not exist.
+            OperationRefusedError: If the feed cannot run now.
+            DatabaseOperationError: If a database operation fails.
+        """
+        await require_runnable_feed(self._config_store, self._feed_db, feed_id)
+        unique_ids = list(dict.fromkeys(download_ids))
+        await require_downloads(self._download_db, feed_id, unique_ids)
+
+        run = await self._run_manager.start_refresh_metadata(
+            feed_id, trigger, unique_ids, include_transcript
+        )
+        return RunResult.from_run(await self._run_manager.wait(run.id, wait_seconds))
+
+
+class AddDownloadResult(RunResult):
+    """The import run, with the download the URL resolved to.
+
+    Attributes:
+        download_id: The download the URL resolved to.
+        new: Whether the feed did not have this download before.
+    """
+
+    download_id: str
+    new: bool
+
+
+class AddDownload:
+    """Add one video or post to a feed by URL and download it.
+
+    The URL's metadata is fetched before the run starts, so a URL yt-dlp
+    cannot read is refused at once. A download the feed already has is not
+    added twice: a downloaded one is left as it is and any other is queued
+    again.
+
+    Attributes:
+        _config_store: Source of every feed's configuration.
+        _feed_db: Feed database.
+        _download_db: Download database.
+        _manual_submission_service: Fetches the URL's metadata.
+        _run_manager: Starts and executes runs.
+        _cookies_path: Optional cookies file for yt-dlp authentication.
+    """
+
+    def __init__(
+        self,
+        config_store: ConfigStore,
+        feed_db: FeedDatabase,
+        download_db: DownloadDatabase,
+        manual_submission_service: ManualSubmissionService,
+        run_manager: RunManager,
+        cookies_path: Path | None,
+    ) -> None:
+        self._config_store = config_store
+        self._feed_db = feed_db
+        self._download_db = download_db
+        self._manual_submission_service = manual_submission_service
+        self._run_manager = run_manager
+        self._cookies_path = cookies_path
+
+    async def __call__(
+        self,
+        feed_id: str,
+        url: str,
+        trigger: RunTrigger,
+        wait_seconds: float,
+    ) -> AddDownloadResult:
+        """Start an import of the URL into the feed.
+
+        Args:
+            feed_id: The feed receiving the download.
+            url: URL of one video or post that yt-dlp supports.
+            trigger: What asked for the import.
+            wait_seconds: Seconds to hold for the run to finish.
+
+        Returns:
+            The import run, the download ID, and whether the download is new.
+
+        Raises:
+            UnknownFeedError: If the configuration does not define the feed.
+            OperationRefusedError: If the feed cannot run now, or the URL cannot
+                be read or is not downloadable yet.
+            DatabaseOperationError: If a database operation fails.
+        """
+        feed_config, _ = await require_runnable_feed(
+            self._config_store, self._feed_db, feed_id
+        )
+        try:
+            download = await self._manual_submission_service.fetch_submission_download(
+                feed_id=feed_id,
+                feed_config=feed_config,
+                url=url,
+                cookies_path=self._cookies_path,
+            )
+        except ManualSubmissionUnsupportedURLError as e:
+            logger.warning(
+                "Added URL could not be read.",
+                extra={"feed_id": feed_id, "url": url},
+                exc_info=e,
+            )
+            raise OperationRefusedError(
+                f"yt-dlp could not read {url}. Check that it is the URL of one "
+                "video or post and that it is public or covered by the cookies file."
+            ) from e
+        except ManualSubmissionUnavailableError as e:
+            raise OperationRefusedError(
+                f"{url} is not downloadable yet, such as a premiere or live stream "
+                "that has not started. Add it again once it is available."
+            ) from e
+
+        try:
+            await self._download_db.get_download_by_id(feed_id, download.id)
+        except DownloadNotFoundError:
+            new = True
+        else:
+            new = False
+
+        run = await self._run_manager.start_import(feed_id, trigger, download)
+        finished = await self._run_manager.wait(run.id, wait_seconds)
+        return AddDownloadResult(
+            **RunResult.from_run(finished).model_dump(),
+            download_id=download.id,
+            new=new,
+        )
+
+
+class GetRun:
+    """Read one run, holding for a run still going.
+
+    Attributes:
+        _run_manager: Executes runs and lets callers wait on them.
+    """
+
+    def __init__(self, run_manager: RunManager) -> None:
+        self._run_manager = run_manager
+
+    async def __call__(self, run_id: str, wait_seconds: float) -> RunResult:
+        """Return the run once it finishes or ``wait_seconds`` pass.
+
+        Args:
+            run_id: The run identifier.
+            wait_seconds: Seconds to hold for a run still going.
+
+        Returns:
+            The run in whatever state it reached.
+
+        Raises:
+            UnknownRunError: If no run has this ID.
+            DatabaseOperationError: If reading the run fails.
+        """
+        try:
+            run = await self._run_manager.wait(run_id, wait_seconds)
+        except RunNotFoundError as e:
+            raise UnknownRunError(f'No run "{run_id}".', run_id=run_id) from e
+        return RunResult.from_run(run)
+
+
+class RunList(BaseModel):
+    """Runs matching a query, newest first.
+
+    Attributes:
+        runs: The matching runs.
+    """
+
+    runs: list[RunResult]
+
+
+class ListRuns:
+    """List runs, newest first.
+
+    Attributes:
+        _config_store: Source of every feed's configuration.
+        _feed_db: Feed database.
+        _run_db: Run database.
+    """
+
+    def __init__(
+        self, config_store: ConfigStore, feed_db: FeedDatabase, run_db: RunDatabase
+    ) -> None:
+        self._config_store = config_store
+        self._feed_db = feed_db
+        self._run_db = run_db
+
+    async def __call__(
+        self,
+        feed_id: str | None,
+        kind: RunKind | None,
+        status: RunStatus | None,
+        since: datetime | None,
+        limit: int,
+    ) -> RunList:
+        """Return the runs matching every given filter.
+
+        Args:
+            feed_id: Only runs of this feed; None for every feed.
+            kind: Only runs of this kind; None for every kind.
+            status: Only runs in this status; None for every status.
+            since: Only runs requested at or after this time; None for all time.
+            limit: Maximum number of runs to return.
+
+        Returns:
+            The matching runs, most recently requested first.
+
+        Raises:
+            UnknownFeedError: If ``feed_id`` names a feed that does not exist.
+            DatabaseOperationError: If a database query fails.
+        """
+        if feed_id is not None:
+            await require_known_feed(self._config_store, self._feed_db, feed_id)
+        runs = await self._run_db.list_runs(
+            feed_id=feed_id, kind=kind, status=status, since=since, limit=limit
+        )
+        return RunList(runs=[RunResult.from_run(run) for run in runs])

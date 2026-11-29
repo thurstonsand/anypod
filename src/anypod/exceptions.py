@@ -5,11 +5,31 @@ application, organized by functional area and providing structured
 error information for better debugging and error handling.
 """
 
-from typing import Any, Literal
+from typing import Any
 
 
 class AnypodError(Exception):
     """Base class for application-specific errors."""
+
+
+def describe_error(error: BaseException) -> str:
+    """Describe an error and the errors that caused it in one line.
+
+    Args:
+        error: The error to describe.
+
+    Returns:
+        Each message in the cause chain, outermost first, joined by ": ",
+        as one sentence.
+    """
+    messages: list[str] = []
+    current: BaseException | None = error
+    while current is not None:
+        message = (str(current).strip() or type(current).__name__).rstrip(".")
+        if message not in messages:
+            messages.append(message)
+        current = current.__cause__
+    return ": ".join(messages) + "."
 
 
 class ConfigLoadError(AnypodError):
@@ -476,11 +496,19 @@ class YouTubeTranscriptUnavailableError(YouTubeTranscriptError):
         )
 
 
-class FeedNotConfiguredError(AnypodError):
-    """Raised when an operation names a feed the configuration does not define.
+class OperationRefusedError(AnypodError):
+    """Raised when a valid request asks for something Anypod will not do.
+
+    The message is written for the caller: it says what failed and, where
+    there is one, the request that would succeed.
+    """
+
+
+class UnknownFeedError(OperationRefusedError):
+    """Raised when a request names a feed that does not exist.
 
     Attributes:
-        feed_id: The feed identifier that is not configured.
+        feed_id: The feed identifier that was not found.
     """
 
     def __init__(self, message: str, feed_id: str):
@@ -488,75 +516,35 @@ class FeedNotConfiguredError(AnypodError):
         self.feed_id = feed_id
 
 
-class FeedDisabledError(AnypodError):
-    """Raised when an operation needs an enabled feed and the feed is disabled.
-
-    Attributes:
-        feed_id: The disabled feed's identifier.
-    """
-
-    def __init__(self, message: str, feed_id: str):
-        super().__init__(message)
-        self.feed_id = feed_id
-
-
-class FeedNotManualError(AnypodError):
-    """Raised when an operation that only manual feeds support targets a scheduled feed.
-
-    Attributes:
-        feed_id: The scheduled feed's identifier.
-    """
-
-    def __init__(self, message: str, feed_id: str):
-        super().__init__(message)
-        self.feed_id = feed_id
-
-
-class DownloadStatusError(AnypodError):
-    """Raised when a download is not in the status an operation requires.
+class UnknownDownloadError(OperationRefusedError):
+    """Raised when a request names downloads a feed does not have.
 
     Attributes:
         feed_id: The feed identifier.
-        download_id: The download identifier.
-        status: The download's current status value.
+        download_ids: The download identifiers that were not found.
     """
 
-    def __init__(self, message: str, feed_id: str, download_id: str, status: str):
+    def __init__(self, message: str, feed_id: str, download_ids: list[str]):
         super().__init__(message)
         self.feed_id = feed_id
-        self.download_id = download_id
-        self.status = status
+        self.download_ids = download_ids
 
 
-class UnsupportedDownloadFieldsError(AnypodError):
-    """Raised when a request names download fields that do not exist.
-
-    Attributes:
-        fields: The unsupported field names, sorted.
-    """
-
-    def __init__(self, message: str, fields: list[str]):
-        super().__init__(message)
-        self.fields = fields
-
-
-class DownloadFileDeletionError(AnypodError):
-    """Raised when deleting one of a download's files fails.
+class UnknownRunError(OperationRefusedError):
+    """Raised when a request names a run that does not exist.
 
     Attributes:
-        feed_id: The feed identifier.
-        download_id: The download identifier.
-        artifact: Which file failed to delete.
+        run_id: The run identifier that was not found.
     """
 
-    def __init__(
-        self,
-        message: str,
-        feed_id: str,
-        download_id: str,
-        artifact: Literal["media", "thumbnail", "transcript"],
-    ):
+    def __init__(self, message: str, run_id: str):
         super().__init__(message)
-        self.feed_id = feed_id
-        self.download_id = download_id
-        self.artifact = artifact
+        self.run_id = run_id
+
+
+class InvalidArgumentsError(AnypodError):
+    """Raised when a request's arguments are malformed or out of range.
+
+    The message is written for the caller: it names the argument, the value
+    sent, and the form or range expected.
+    """

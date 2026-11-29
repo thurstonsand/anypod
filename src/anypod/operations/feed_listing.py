@@ -17,17 +17,17 @@ class FeedDownloadCounts(BaseModel):
     """Per-status download counts for a single feed.
 
     Attributes:
+        upcoming: Number of upcoming/scheduled downloads.
         queued: Number of queued downloads awaiting download.
         downloaded: Number of completed downloads currently available.
-        upcoming: Number of upcoming/scheduled downloads.
         error: Number of downloads in ERROR state.
         skipped: Number of skipped downloads.
         archived: Number of pruned/archived downloads.
     """
 
+    upcoming: int = 0
     queued: int = 0
     downloaded: int = 0
-    upcoming: int = 0
     error: int = 0
     skipped: int = 0
     archived: int = 0
