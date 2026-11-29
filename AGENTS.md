@@ -27,11 +27,12 @@ For individual lint/type tools, dev server/debug scripts, coverage runs, Docker 
 
 ### Core Components
 
-- **Configuration** (`config/`): Pydantic-based multi-source config (env vars → CLI → YAML)
+- **Configuration** (`config/`): Pydantic-based multi-source config (env vars → CLI → YAML); `ConfigStore` owns reading `feeds.yaml` and holds the current config
 - **Database** (`db/`): Manages download state machine
 - **Data Coordinator** (`data_coordinator/`): Orchestrates download lifecycle (Enqueuer → Downloader → Pruner)
 - **yt-dlp Wrapper** (`ytdlp_wrapper/`): Handler-based system for different sources
 - **RSS Generation** (`rss/`): feedgen-based RSS feed creation
+- **Operations** (`operations/`): One framework-free service per admin job, called by the admin router
 - **Server** (`server/`): FastAPI app serving RSS/media endpoints; see `README.md` for admin API endpoint reference
 - **Scheduler** (`schedule/`): APScheduler-based feed scheduling
 
