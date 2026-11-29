@@ -11,7 +11,7 @@ from datetime import datetime
 import logging
 from typing import Any
 
-from sqlalchemy import and_, delete, func, update
+from sqlalchemy import and_, case, delete, func, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -382,10 +382,12 @@ class DownloadDatabase:
         duration: int,
         download_logs: str,
         thumbnail_ext: str | None,
+        from_status: DownloadStatus,
     ) -> None:
-        """Mark a QUEUED download as DOWNLOADED with its media's metadata.
+        """Mark a download as DOWNLOADED with its media's metadata.
 
-        Resets retries to 0 and last_error to NULL.
+        Applies from QUEUED, or from DOWNLOADED when a download is fetched
+        again in place. Resets retries to 0 and last_error to NULL.
 
         Args:
             feed_id: The feed identifier.
@@ -396,10 +398,11 @@ class DownloadDatabase:
             duration: The media's duration in seconds.
             download_logs: yt-dlp's output for the download.
             thumbnail_ext: The thumbnail's extension, or None without a thumbnail.
+            from_status: The status the caller read the download in before fetching it.
 
         Raises:
             DownloadNotFoundError: If the download is not found.
-            DownloadStatusChangedError: If the download is no longer QUEUED.
+            DownloadStatusChangedError: If the download is no longer in ``from_status``.
             DatabaseOperationError: If the database update fails.
         """
         log_params = {"feed_id": feed_id, "download_id": download_id}
@@ -409,7 +412,7 @@ class DownloadDatabase:
                 session,
                 feed_id,
                 download_id,
-                DownloadStatus.QUEUED,
+                from_status,
                 {
                     "status": DownloadStatus.DOWNLOADED,
                     "retries": 0,
@@ -652,14 +655,19 @@ class DownloadDatabase:
         download_id: str,
         error_message: str,
         max_allowed_errors: int,
+        from_status: DownloadStatus,
     ) -> tuple[int, DownloadStatus, bool]:
-        """Increment the retry count and potentially update status to ERROR.
+        """Record a failed fetch of a download that is still in ``from_status``.
+
+        Increments the retry count, records the error, and moves the download
+        to ERROR once the count reaches ``max_allowed_errors``.
 
         Args:
             feed_id: The feed identifier.
             download_id: The download identifier.
             error_message: The error message to record.
             max_allowed_errors: The maximum number of retries allowed before transitioning to ERROR status.
+            from_status: The status the caller read the download in, before fetching it.
 
         Returns:
             A tuple containing:
@@ -669,53 +677,40 @@ class DownloadDatabase:
 
         Raises:
             DownloadNotFoundError: If the specified download is not found.
+            DownloadStatusChangedError: If the download is no longer in
+                ``from_status``, such as by being removed; nothing is written.
             DatabaseOperationError: If any other database operation fails.
         """
         log_params = {"feed_id": feed_id, "download_id": download_id}
         logger.debug("Attempting to bump retries.", extra=log_params)
-        bumped = {"retries": col(Download.retries) + 1, "last_error": error_message}
-        identity = (col(Download.feed_id) == feed_id, col(Download.id) == download_id)
         async with self._db.session() as session:
-            # Only a download still being fetched can fail into ERROR; the
-            # status is checked in the statement, so one removed, archived or
-            # downloaded meanwhile keeps its status.
-            to_error = await session.execute(
-                update(Download)
-                .where(
-                    *identity,
-                    col(Download.status).in_(
-                        [DownloadStatus.QUEUED, DownloadStatus.UPCOMING]
+            await self._guarded_update(
+                session,
+                feed_id,
+                download_id,
+                from_status,
+                {
+                    "retries": col(Download.retries) + 1,
+                    "last_error": error_message,
+                    "status": case(
+                        (
+                            col(Download.retries) + 1 >= max_allowed_errors,
+                            DownloadStatus.ERROR,
+                        ),
+                        else_=from_status,
                     ),
-                    col(Download.retries) + 1 >= max_allowed_errors,
-                )
-                .values(**bumped, status=DownloadStatus.ERROR)
-                .returning(col(Download.retries), col(Download.status))
+                },
             )
-            row = to_error.one_or_none()
-            transitioned_to_error = row is not None
-            if row is None:
-                kept = await session.execute(
-                    update(Download)
-                    .where(*identity)
-                    .values(**bumped)
-                    .returning(col(Download.retries), col(Download.status))
-                )
-                row = kept.one_or_none()
-            if row is None:
-                raise DownloadNotFoundError(
-                    "Download not found.", feed_id=feed_id, download_id=download_id
-                )
+            bumped = await session.get_one(Download, (feed_id, download_id))
+            retries, status = bumped.retries, bumped.status
             await session.commit()
 
-        retries, status = row
+        transitioned_to_error = (
+            status == DownloadStatus.ERROR and from_status != DownloadStatus.ERROR
+        )
         if transitioned_to_error:
             logger.debug(
                 "Download transitioned to ERROR.",
-                extra={**log_params, "retries": retries},
-            )
-        elif retries >= max_allowed_errors and status == DownloadStatus.DOWNLOADED:
-            logger.warning(
-                "Max retries reached for already DOWNLOADED item. Status remains DOWNLOADED.",
                 extra={**log_params, "retries": retries},
             )
         return retries, status, transitioned_to_error

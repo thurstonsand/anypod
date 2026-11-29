@@ -247,7 +247,7 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `GET /admin/status` – versions, the run in progress, the queue length, and every feed's state
 - `GET /admin/feeds` – every feed (active, disabled or retired) with its last run, next scheduled sync, failure count and per-status download counts
 - `POST /admin/feeds/{feed_id}/sync` – sync a feed now; `{"since": "2026-11-05"}` moves the sync cursor back to that day first
-- `POST /admin/feeds/{feed_id}/retry` – fetch downloads again: `{"download_ids": [...]}` in any status (also restores removed ones), or every `ERROR` download with no body
+- `POST /admin/feeds/{feed_id}/retry` – fetch downloads again: `{"download_ids": [...]}` in any status (also restores removed ones), or every `ERROR` download with no body. A downloaded episode stays in the feed while it is fetched again, and keeps its file if the fetch fails
 - `POST /admin/feeds/{feed_id}/refresh-metadata` – re-fetch metadata for `{"download_ids": [...]}` without downloading media again (`"include_transcript": true` also fetches transcripts)
 - `GET /admin/feeds/{feed_id}/downloads` – list downloads, newest first (supports `?status=`, `?q=`, `?published_after=`, `?published_before=`, `?limit=`, `?offset=`)
 - `GET /admin/feeds/{feed_id}/downloads/{download_id}` – a download's stored columns (supports `?fields=`)

@@ -110,21 +110,25 @@ class Downloader:
         download: Download,
         staged_file: Path,
         logs: str,
-    ) -> None:
+    ) -> str | None:
         """Serve a finished media file and mark the download DOWNLOADED.
 
         The file is moved into the served directory, replacing a served file of
-        the same name, and the download is then marked DOWNLOADED. A served
-        file at another path, recorded for this download, is deleted after.
+        the same name, and the download is then marked DOWNLOADED from the
+        status it was read in: QUEUED, or DOWNLOADED for a re-download.
 
         Args:
             download: The download, as read just before it was fetched.
             staged_file: The finished media file in the download's staging directory.
             logs: yt-dlp execution logs.
 
+        Returns:
+            The extension of the file the download served before, when the new
+            file is at another path; it stays on disk until the caller deletes it.
+
         Raises:
-            DownloadStatusChangedError: If the download left QUEUED while it was
-                fetched; the fetched file is discarded and the row left alone.
+            DownloadStatusChangedError: If the download changed status while it
+                was fetched; the fetched file is discarded and the row left alone.
             DownloadError: If file operations or the database update fail.
         """
         log_params: dict[str, Any] = {
@@ -173,27 +177,27 @@ class Downloader:
                 else download.duration,
                 download_logs=logs,
                 thumbnail_ext="jpg" if has_thumb else None,
+                from_status=download.status,
             )
         except DownloadStatusChangedError:
             logger.info(
-                "Download left QUEUED while it was fetched; discarding the file.",
+                "Download changed status while it was fetched; discarding the file.",
                 extra=log_params,
             )
-            await self._delete_media_file(download.feed_id, download.id, ext)
+            await self.delete_media_file(download.feed_id, download.id, ext)
             raise
         except (DownloadNotFoundError, DatabaseOperationError) as e:
             # A file at the recorded path stays: it is this download's own,
             # newly fetched. One at another path would be served by nothing.
             if ext != download.ext:
-                await self._delete_media_file(download.feed_id, download.id, ext)
+                await self.delete_media_file(download.feed_id, download.id, ext)
             raise DownloadError(
                 message="Failed to update database record to DOWNLOADED.",
                 feed_id=download.feed_id,
                 download_id=download.id,
             ) from e
 
-        if download.ext != ext:
-            await self._delete_media_file(download.feed_id, download.id, download.ext)
+        superseded_ext = download.ext if download.ext != ext else None
         download.status = DownloadStatus.DOWNLOADED
         download.ext = ext
         download.thumbnail_ext = "jpg" if has_thumb else None
@@ -201,10 +205,9 @@ class Downloader:
             "Successfully downloaded media.",
             extra={**log_params, "downloaded_file_path": str(served_file)},
         )
+        return superseded_ext
 
-    async def _delete_media_file(
-        self, feed_id: str, download_id: str, ext: str
-    ) -> None:
+    async def delete_media_file(self, feed_id: str, download_id: str, ext: str) -> None:
         """Delete one served media file of a download, if it exists.
 
         Args:
@@ -225,40 +228,52 @@ class Downloader:
 
     async def _handle_download_failure(
         self, download: Download, feed_config: FeedConfig, error: Exception
-    ) -> None:
+    ) -> bool:
         """Handle failures during the download process for a single item.
 
-        Logs the error and bumps the retry count for the download in the database.
+        Logs the error and bumps the download's retry count. A re-download of
+        a DOWNLOADED download leaves the row as it is, so the episode it
+        already has stays in the feed.
 
         Args:
-            download: The Download object that failed.
+            download: The Download object that failed, as read before it was fetched.
             feed_config: The configuration for the feed.
             error: The exception that occurred.
+
+        Returns:
+            False if the download changed status while it was fetched, such as
+            by being removed, so the failure is not its own; True otherwise.
         """
-        logger.error(
-            "Could not complete download.",
-            exc_info=error,
-            extra={
-                "feed_id": download.feed_id,
-                "download_id": download.id,
-            },
-        )
+        log_params = {"feed_id": download.feed_id, "download_id": download.id}
+        logger.error("Could not complete download.", exc_info=error, extra=log_params)
+        if download.status == DownloadStatus.DOWNLOADED:
+            return True
         try:
             await self.download_db.bump_retries(
                 feed_id=download.feed_id,
                 download_id=download.id,
                 error_message=str(error),
                 max_allowed_errors=feed_config.max_errors,
+                from_status=download.status,
             )
+        except DownloadStatusChangedError:
+            logger.info(
+                "Download changed status while it was fetched; its failure is not recorded.",
+                extra=log_params,
+            )
+            return False
         except (DownloadNotFoundError, DatabaseOperationError) as e:
-            logger.error(
-                "Failed to bump retries.",
-                exc_info=e,
-                extra={"feed_id": download.feed_id, "download_id": download.id},
-            )
+            logger.error("Failed to bump retries.", exc_info=e, extra=log_params)
+        return True
 
     async def _persist_download_logs(self, download: Download, logs: str) -> None:
-        """Persist yt-dlp logs for a download when available."""
+        """Persist a failed fetch's yt-dlp logs on the download.
+
+        A failed re-download of a DOWNLOADED download keeps the logs of the
+        file it still serves.
+        """
+        if download.status == DownloadStatus.DOWNLOADED:
+            return
         log_params = {"feed_id": download.feed_id, "download_id": download.id}
         try:
             await self.download_db.set_download_logs(
@@ -748,7 +763,7 @@ class Downloader:
                         else processed.logs
                     )
 
-                await self._handle_download_success(
+                result.superseded_media_ext = await self._handle_download_success(
                     download,
                     final_media_path,
                     combined_logs,
@@ -861,20 +876,23 @@ class Downloader:
         download: Download,
         feed_config: FeedConfig,
         cookies_path: Path | None,
-    ) -> bool:
-        """Download one queued download's media, thumbnail and transcript.
+    ) -> ArtifactDownloadResult | None:
+        """Download one download's media, thumbnail and transcript.
 
-        A failure bumps the download's retry count, which moves it to ERROR
-        once it reaches the feed's max_errors, and is then raised.
+        The download is QUEUED, or DOWNLOADED to fetch it again in place. A
+        failure of a queued download bumps its retry count, which moves it to
+        ERROR once it reaches the feed's max_errors; a failed re-download
+        leaves its row as it was. The failure is then raised.
 
         Args:
-            download: The queued download.
+            download: The download, as read just before it is fetched.
             feed_config: The configuration for the download's feed.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
 
         Returns:
-            True once it is downloaded; False if it left QUEUED while it was
-            fetched, such as by being removed, in which case it is left alone.
+            The artifacts fetched, once it is downloaded; None if it changed
+            status while it was fetched, such as by being removed, in which
+            case it is left alone.
 
         Raises:
             DownloadError: If the media could not be downloaded.
@@ -884,13 +902,14 @@ class Downloader:
                 download, feed_config, DownloadArtifact.ALL, cookies_path
             )
         except DownloadStatusChangedError:
-            return False
+            return None
         except DownloadError as e:
-            await self._handle_download_failure(download, feed_config, e)
+            if not await self._handle_download_failure(download, feed_config, e):
+                return None
             raise
 
         if result.media_downloaded:
-            return True
+            return result
 
         error = (
             result.errors[0]
@@ -901,7 +920,8 @@ class Downloader:
                 download_id=download.id,
             )
         )
-        await self._handle_download_failure(download, feed_config, error)
+        if not await self._handle_download_failure(download, feed_config, error):
+            return None
         if isinstance(error, DownloadError):
             raise error
         raise DownloadError(
@@ -918,6 +938,9 @@ class Downloader:
         limit: int = -1,
     ) -> tuple[int, int]:
         """Download every ready queued download of a feed.
+
+        This writes no RSS, so a media file a download superseded is deleted
+        at once.
 
         Args:
             feed_id: The unique identifier for the feed whose queued items are to be processed.
@@ -948,8 +971,14 @@ class Downloader:
                 )
             except DownloadError:
                 failure_count += 1
-            else:
-                success_count += downloaded
+                continue
+            if downloaded is None:
+                continue
+            success_count += 1
+            if downloaded.superseded_media_ext is not None:
+                await self.delete_media_file(
+                    feed_id, download.id, downloaded.superseded_media_ext
+                )
 
         logger.debug(
             "Finished processing queued downloads.",
