@@ -216,7 +216,7 @@ async def test_update_download_raises_when_not_found(
     )
 
     with pytest.raises(DownloadNotFoundError):
-        await download_db.update_download(nonexistent_download)
+        await download_db.update_download(nonexistent_download, DownloadStatus.QUEUED)
 
 
 @pytest.mark.asyncio
@@ -229,7 +229,7 @@ async def test_update_download_updates_existing(
     sample_download_queued.title = "Retitled"
     sample_download_queued.filesize = 4096
 
-    await download_db.update_download(sample_download_queued)
+    await download_db.update_download(sample_download_queued, DownloadStatus.QUEUED)
 
     retrieved = await download_db.get_download_by_id(
         feed_id=sample_download_queued.feed_id,
@@ -445,7 +445,8 @@ async def test_transitions_leave_a_download_skipped_meanwhile_alone(
 
     with pytest.raises(DownloadStatusChangedError):
         await download_db.update_download(
-            sample_download_queued.model_copy(update={"title": "Stale write"})
+            sample_download_queued.model_copy(update={"title": "Stale write"}),
+            DownloadStatus.QUEUED,
         )
 
     with pytest.raises(DownloadStatusChangedError):
