@@ -19,7 +19,6 @@ from .config.types import MediaConversionPreset
 from .exceptions import FFmpegError, FFProbeError, MediaProcessingError
 from .ffmpeg import FFmpeg
 from .ffprobe import FFProbe, MediaStreamInfo
-from .path_manager import PathManager
 
 logger = logging.getLogger(__name__)
 
@@ -268,20 +267,19 @@ class MediaProcessor:
     """Process downloaded media according to a feed's conversion preset.
 
     Handles built-in ``light`` and ``optimized`` conversions using FFmpeg/FFProbe
-    inside ``tmp/`` with atomic replacement, as well as isolated execution of a
-    user-provided hook script for ``custom``.
+    with atomic replacement, as well as isolated execution of a user-provided
+    hook script for ``custom``. Every intermediate file is written beside the
+    input, in the download's staging directory.
     """
 
     def __init__(
         self,
         ffmpeg: FFmpeg,
         ffprobe: FFProbe,
-        paths: PathManager,
         custom_script_path: Path,
     ):
         self._ffmpeg = ffmpeg
         self._ffprobe = ffprobe
-        self._paths = paths
         self._custom_script_path = custom_script_path
 
     async def _embed_thumbnail_only(
@@ -310,7 +308,7 @@ class MediaProcessor:
         if streams.has_attached_pic:
             return ProcessedMediaResult(file_path=media_path, converted=False)
 
-        tmp_dir = await self._paths.feed_tmp_dir(feed_id)
+        tmp_dir = media_path.parent
         tmp_output = tmp_dir / f"{download_id}.{uuid.uuid4().hex[:8]}.thumb.{ext}"
 
         is_audio_only = streams.video_codec is None and streams.audio_codec is not None
@@ -418,7 +416,7 @@ class MediaProcessor:
         is_audio_only = streams.video_codec is None and streams.audio_codec is not None
         target_ext = "m4a" if is_audio_only else "mp4"
 
-        tmp_dir = await self._paths.feed_tmp_dir(feed_id)
+        tmp_dir = media_path.parent
         tmp_output = (
             tmp_dir / f"{download_id}.{uuid.uuid4().hex[:8]}.converting.{target_ext}"
         )
@@ -511,7 +509,7 @@ class MediaProcessor:
                 download_id=download_id,
             )
 
-        tmp_dir = await self._paths.feed_tmp_dir(feed_id)
+        tmp_dir = media_path.parent
         stage_dir = tmp_dir / f"hook_{download_id}_{uuid.uuid4().hex[:8]}"
         await aiofiles.os.makedirs(stage_dir, exist_ok=True)
         staged_input = stage_dir / media_path.name
@@ -627,7 +625,8 @@ class MediaProcessor:
             feed_id: Feed identifier.
             download_id: Download identifier.
             source_url: Original source URL of the episode.
-            media_path: Path to the downloaded media file.
+            media_path: Path to the downloaded media file, in a staging
+                directory of its own that also receives every intermediate.
             preset: Conversion preset (off, light, optimized, custom).
             embed_thumbnail: Whether to embed episode thumbnail into MP4/M4A output.
             thumbnail_path: Path to the local JPG thumbnail if available.

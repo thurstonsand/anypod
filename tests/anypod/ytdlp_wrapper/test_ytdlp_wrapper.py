@@ -620,6 +620,7 @@ async def test_download_media_to_file_downloads_into_the_target_directory(
 
     async def write_new_file(args: YtdlpArgs, _url: str) -> str:
         assert f"home:{target_dir}" in args.to_list()
+        assert f"temp:{target_dir / 'partial'}" in args.to_list()
         (target_dir / f"{download_id}.mkv").write_bytes(b"new")
         return "STDOUT:\nprogress line\n"
 
@@ -640,10 +641,8 @@ async def test_download_media_to_file_downloads_into_the_target_directory(
 @patch.object(YtdlpCore, "download")
 @patch("aiofiles.os.path.isfile", return_value=True)
 @patch("aiofiles.os.stat")
-@patch.object(YtdlpWrapper, "_prepare_download_dir")
 @pytest.mark.asyncio
 async def test_download_media_to_file_propagates_error_when_no_file(
-    mock_prep_dl_dir: AsyncMock,
     mock_stat: AsyncMock,
     mock_is_file: AsyncMock,
     mock_ytdlcore_download: AsyncMock,
@@ -667,10 +666,7 @@ async def test_download_media_to_file_propagates_error_when_no_file(
     )
     yt_cli_args: list[str] = []
 
-    feed_temp_path = ytdlp_wrapper._paths.base_tmp_dir / feed_id
     feed_home_path = ytdlp_wrapper._paths.base_data_dir / feed_id
-
-    mock_prep_dl_dir.return_value = (feed_temp_path, feed_home_path)
 
     download_failure = YtdlpApiError("exit code 1", logs="STDERR:\nerror line\n")
     mock_ytdlcore_download.side_effect = download_failure

@@ -106,6 +106,20 @@ class FileManager:
         """
         await aiofiles.os.wrap(shutil.rmtree)(staging_dir, ignore_errors=True)
 
+    async def delete_abandoned_staging_dirs(self) -> int:
+        """Delete every staging directory, left by downloads that never finished.
+
+        Only call this while no download is running, such as at startup
+        before any run is accepted.
+
+        Returns:
+            How many feeds had staging directories to delete.
+        """
+        roots = await self._paths.staging_roots()
+        for root in roots:
+            await aiofiles.os.wrap(shutil.rmtree)(root, ignore_errors=True)
+        return len(roots)
+
     async def publish_download_file(
         self, feed: str, download_id: str, staged_file: Path
     ) -> Path:

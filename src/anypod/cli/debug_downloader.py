@@ -73,7 +73,6 @@ async def run_debug_downloader_mode(
         media_processor = MediaProcessor(
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
-            paths=paths,
             custom_script_path=settings.effective_custom_conversion_script,
         )
         downloader = Downloader(

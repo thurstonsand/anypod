@@ -115,6 +115,10 @@ def _real_downloader(
     )
 
 
+async def _staging_leftovers(paths: PathManager) -> list[Path]:
+    return [left for root in await paths.staging_roots() for left in root.iterdir()]
+
+
 def _passthrough_media(*, media_path: Path, **_kwargs: object) -> ProcessedMediaResult:
     return ProcessedMediaResult(file_path=media_path, converted=False)
 
@@ -215,7 +219,7 @@ async def test_failed_retry_keeps_the_served_file_and_its_neighbours(
         "ep.bonus.mp4",
         "ep.mp4",
     ]
-    assert list((await paths.feed_tmp_dir(FEED_ID)).iterdir()) == []
+    assert await _staging_leftovers(paths) == []
 
 
 @pytest.mark.asyncio
@@ -251,7 +255,7 @@ async def test_retry_into_another_format_replaces_only_its_own_file(
         "ep.bonus.mp4",
         "ep.webm",
     ]
-    assert list((await paths.feed_tmp_dir(FEED_ID)).iterdir()) == []
+    assert await _staging_leftovers(paths) == []
 
 
 @pytest.mark.asyncio
@@ -286,7 +290,7 @@ async def test_download_removed_while_it_is_fetched_stays_skipped(
     )
     assert (tracker.run.downloaded_count, tracker.run.failed_count) == (0, 0)
     assert list((await paths.feed_data_dir(FEED_ID)).iterdir()) == []
-    assert list((await paths.feed_tmp_dir(FEED_ID)).iterdir()) == []
+    assert await _staging_leftovers(paths) == []
 
 
 @pytest.mark.asyncio
