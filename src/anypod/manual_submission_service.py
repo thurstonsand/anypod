@@ -69,7 +69,8 @@ class ManualSubmissionService:
             Parsed :class:`Download` metadata ready for persistence.
 
         Raises:
-            ManualSubmissionUnsupportedURLError: When yt-dlp cannot process the URL.
+            ManualSubmissionUnsupportedURLError: When yt-dlp cannot process the URL
+                or finds no media at it.
             ManualSubmissionUnavailableError: When the URL is not yet downloadable.
         """
         # Normalize URL to handle cases where scheme is omitted
@@ -102,7 +103,7 @@ class ManualSubmissionService:
             ) from e
 
         if not downloads:
-            raise ManualSubmissionUnavailableError(
+            raise ManualSubmissionUnsupportedURLError(
                 "No downloadable media found for URL.",
                 feed_id=feed_id,
                 url=normalized_url,
