@@ -293,19 +293,20 @@ class PathManager:
             ext: File extension without the leading dot (e.g., "vtt").
 
         Returns:
-            Complete path to the transcript file on disk.
+            Complete path to the transcript file on disk. Its directory is not
+            created, so a read of a file that is not there creates nothing.
 
         Raises:
             ValueError: If feed_id, download_id, or lang is empty or whitespace-only.
-            FileOperationError: If the directory cannot be created.
         """
+        if not feed_id or not feed_id.strip():
+            raise ValueError("feed_id cannot be empty or whitespace-only")
         if not download_id or not download_id.strip():
             raise ValueError("download_id cannot be empty or whitespace-only")
         if not lang or not lang.strip():
             raise ValueError("lang cannot be empty or whitespace-only")
 
-        transcripts_dir = await self.feed_transcripts_dir(feed_id)
-        return transcripts_dir / f"{download_id}.{lang}.{ext}"
+        return self.base_transcripts_dir / feed_id / f"{download_id}.{lang}.{ext}"
 
     def transcript_url(
         self, feed_id: str, download_id: str, lang: str, ext: str
@@ -405,16 +406,18 @@ class PathManager:
             ext: File extension without the leading dot.
 
         Returns:
-            Complete path to the media file on disk.
+            Complete path to the media file on disk. Its directory is not
+            created, so a read of a file that is not there creates nothing.
 
         Raises:
             ValueError: If feed_id or download_id is empty or whitespace-only.
         """
+        if not feed_id or not feed_id.strip():
+            raise ValueError("feed_id cannot be empty or whitespace-only")
         if not download_id or not download_id.strip():
             raise ValueError("download_id cannot be empty or whitespace-only")
 
-        feed_dir = await self.feed_data_dir(feed_id)
-        return feed_dir / f"{download_id}.{ext}"
+        return self.base_data_dir / feed_id / f"{download_id}.{ext}"
 
     def media_file_url(self, feed_id: str, download_id: str, ext: str) -> str:
         """Return the HTTP URL for a specific downloaded media file.
@@ -471,11 +474,11 @@ class PathManager:
             ext: File extension without the leading dot.
 
         Returns:
-            Complete path to the image file on disk.
+            Complete path to the image file on disk. Its directory is not
+            created, so a read of a file that is not there creates nothing.
 
         Raises:
             ValueError: If feed_id is empty or whitespace-only, or if download_id is empty or whitespace-only.
-            FileOperationError: If the directory cannot be created.
         """
         if not feed_id or not feed_id.strip():
             raise ValueError("feed_id cannot be empty or whitespace-only")
@@ -483,7 +486,7 @@ class PathManager:
         if download_id is not None and (not download_id or not download_id.strip()):
             raise ValueError("download_id cannot be empty or whitespace-only")
 
+        feed_dir = self.base_images_dir / feed_id
         if download_id is None:
-            return (await self.feed_images_dir(feed_id)) / f"{feed_id}.{ext}"
-        else:
-            return (await self.download_images_dir(feed_id)) / f"{download_id}.{ext}"
+            return feed_dir / f"{feed_id}.{ext}"
+        return feed_dir / "downloads" / f"{download_id}.{ext}"

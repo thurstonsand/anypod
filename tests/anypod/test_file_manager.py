@@ -251,6 +251,7 @@ async def test_get_download_stream_file_operation_error(file_manager: FileManage
     # Setup a dummy downloaded file in the correct location (media subdirectory)
     file_path = await file_manager._paths.media_file_path(feed_id, download_id, ext)
     file_path.parent.mkdir(parents=True, exist_ok=True)
+    file_path.parent.mkdir(parents=True, exist_ok=True)
     with Path.open(file_path, "wb") as f:
         f.write(b"dummy content")
 
@@ -285,6 +286,7 @@ async def test_get_image_path_feed_level(file_manager: FileManager):
 
     # Create the image file
     image_path = await file_manager._paths.image_path(feed_id, None, ext)
+    image_path.parent.mkdir(parents=True, exist_ok=True)
     image_path.write_bytes(b"dummy image content")
 
     result_path = await file_manager.get_image_path(feed_id, None, ext)
@@ -302,6 +304,7 @@ async def test_get_image_path_download_level(file_manager: FileManager):
 
     # Create the image file
     image_path = await file_manager._paths.image_path(feed_id, download_id, ext)
+    image_path.parent.mkdir(parents=True, exist_ok=True)
     image_path.write_bytes(b"dummy image content")
 
     result_path = await file_manager.get_image_path(feed_id, download_id, ext)
@@ -354,6 +357,7 @@ async def test_image_exists_feed_level_true(file_manager: FileManager):
 
     # Create the image file
     image_path = await file_manager._paths.image_path(feed_id, None, ext)
+    image_path.parent.mkdir(parents=True, exist_ok=True)
     image_path.write_bytes(b"dummy image content")
 
     assert await file_manager.image_exists(feed_id, None, ext)
@@ -368,6 +372,7 @@ async def test_image_exists_download_level_true(file_manager: FileManager):
 
     # Create the image file
     image_path = await file_manager._paths.image_path(feed_id, download_id, ext)
+    image_path.parent.mkdir(parents=True, exist_ok=True)
     image_path.write_bytes(b"dummy image content")
 
     assert await file_manager.image_exists(feed_id, download_id, ext)
@@ -414,6 +419,7 @@ async def test_delete_image_feed_level_success(file_manager: FileManager):
 
     # Create the image file
     image_path = await file_manager._paths.image_path(feed_id, None, ext)
+    image_path.parent.mkdir(parents=True, exist_ok=True)
     image_path.write_bytes(b"dummy image content")
 
     assert image_path.exists()
@@ -430,6 +436,7 @@ async def test_delete_image_download_level_success(file_manager: FileManager):
 
     # Create the image file
     image_path = await file_manager._paths.image_path(feed_id, download_id, ext)
+    image_path.parent.mkdir(parents=True, exist_ok=True)
     image_path.write_bytes(b"dummy image content")
 
     assert image_path.exists()
@@ -485,6 +492,7 @@ async def test_delete_image_os_error(file_manager: FileManager):
 
     # Create the image file
     image_path = await file_manager._paths.image_path(feed_id, download_id, ext)
+    image_path.parent.mkdir(parents=True, exist_ok=True)
     image_path.write_bytes(b"dummy image content")
 
     # Remove the file after creating it to simulate a race condition
@@ -510,6 +518,7 @@ async def test_get_transcript_path_success(file_manager: FileManager):
     transcript_path = await file_manager._paths.transcript_path(
         feed_id, download_id, lang, ext
     )
+    transcript_path.parent.mkdir(parents=True, exist_ok=True)
     transcript_path.write_bytes(b"dummy transcript content")
 
     result_path = await file_manager.get_transcript_path(
@@ -571,6 +580,7 @@ async def test_transcript_exists_true(file_manager: FileManager):
     transcript_path = await file_manager._paths.transcript_path(
         feed_id, download_id, lang, ext
     )
+    transcript_path.parent.mkdir(parents=True, exist_ok=True)
     transcript_path.write_bytes(b"dummy transcript content")
 
     assert await file_manager.transcript_exists(feed_id, download_id, lang, ext)
@@ -624,6 +634,7 @@ async def test_delete_transcript_success(file_manager: FileManager):
     transcript_path = await file_manager._paths.transcript_path(
         feed_id, download_id, lang, ext
     )
+    transcript_path.parent.mkdir(parents=True, exist_ok=True)
     transcript_path.write_bytes(b"dummy transcript content")
 
     assert transcript_path.exists()

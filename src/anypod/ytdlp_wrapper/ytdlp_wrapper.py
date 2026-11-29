@@ -902,6 +902,7 @@ class YtdlpWrapper:
             Extension string ("vtt") if transcript was downloaded, None otherwise.
         """
         feed_id = download.feed_id
+        await self._paths.feed_transcripts_dir(feed_id)
         output_path = await self._paths.transcript_path(
             feed_id, download.id, transcript_lang, "vtt"
         )
