@@ -27,8 +27,9 @@ from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..media_processor import default_format_for_preset
 from ..path_manager import PathManager
-from .core import YtdlpArgs, YtdlpCore
+from .core import YtdlpArgs, YtdlpCore, YtdlpInfo
 from .handlers import HandlerSelector, PatreonHandler, YoutubeHandler
+from .handlers.base_handler import SourceHandlerBase
 from .types import DownloadedMedia
 
 logger = logging.getLogger(__name__)
@@ -549,6 +550,200 @@ class YtdlpWrapper:
         logger.debug("Thumbnail downloaded for existing download.", extra=log_params)
         return logs
 
+    def _downloads_info_args(
+        self,
+        handler: SourceHandlerBase,
+        source_type: SourceType,
+        user_yt_cli_args: list[str],
+        fetch_since_date: datetime | None,
+        keep_last: int | None,
+        cookies_path: Path | None,
+    ) -> YtdlpArgs:
+        """Build the yt-dlp arguments that list a feed's entries for enqueuing.
+
+        The feed's own arguments, ``keep_last`` and the sync cursor are all
+        yt-dlp arguments, so yt-dlp applies them while it lists the source:
+        ``keep_last`` as ``--playlist-items`` and the cursor as a lazy
+        ``--break-match-filters`` on the upload date. Neither applies to a
+        single video.
+
+        Args:
+            handler: The source handler for the URL being listed.
+            source_type: The source type of the feed.
+            user_yt_cli_args: User-configured command-line arguments for yt-dlp.
+            fetch_since_date: The cutoff date for fetching videos (inclusive).
+            keep_last: Maximum number of recent playlist items to fetch.
+            cookies_path: Path to cookies.txt file for authentication.
+
+        Returns:
+            The arguments for a downloads metadata extraction.
+        """
+        info_args = YtdlpArgs(user_yt_cli_args).convert_thumbnails("jpg")
+        info_args = self._pot_extractor_args(info_args)
+
+        if source_type != SourceType.SINGLE_VIDEO:
+            if keep_last:
+                info_args.playlist_items(f":{keep_last}")
+            if fetch_since_date:
+                # Use lazy_playlist with break_match_filters for early termination
+                info_args.lazy_playlist()
+                date_filter_expr = self._match_filter_since_date(fetch_since_date)
+                info_args.break_match_filters(date_filter_expr)
+
+        if cookies_path:
+            info_args = info_args.cookies(cookies_path)
+
+        info_args = self._apply_youtube_cookie_args(
+            info_args, handler, user_yt_cli_args, cookies_path
+        )
+        return handler.prepare_downloads_info_args(info_args)
+
+    async def extract_download_entries(
+        self,
+        feed_id: str,
+        source_type: SourceType,
+        source_url: str,
+        resolved_url: str | None,
+        user_yt_cli_args: list[str],
+        fetch_since_date: datetime | None,
+        keep_last: int | None,
+        cookies_path: Path | None,
+    ) -> list[YtdlpInfo]:
+        """List a feed's entries from its source with yt-dlp.
+
+        This is the step that reaches the network. yt-dlp applies the feed's
+        arguments, ``keep_last`` and the sync cursor while it lists, so the
+        returned entries are the ones those select, before the source
+        handler's own post-selection in :meth:`select_download_entries`.
+
+        Args:
+            feed_id: The identifier for the feed.
+            source_type: The source type of the feed.
+            source_url: The original source URL from configuration.
+            resolved_url: The resolved URL to fetch from.
+            user_yt_cli_args: User-configured command-line arguments for yt-dlp.
+            fetch_since_date: The cutoff date for fetching videos (inclusive).
+            keep_last: Maximum number of recent playlist items to fetch.
+            cookies_path: Path to cookies.txt file for authentication.
+
+        Returns:
+            The entries yt-dlp printed, in source order.
+
+        Raises:
+            YtdlpApiError: If yt-dlp fails to execute or encounters an error.
+        """
+        resolved_url = resolved_url or source_url
+        log_config: dict[str, Any] = {
+            "feed_id": feed_id,
+            "source_url": source_url,
+            "source_type": str(source_type),
+            "num_user_yt_cli_args": len(user_yt_cli_args),
+        }
+        if source_type != SourceType.SINGLE_VIDEO:
+            if keep_last:
+                log_config["keep_last"] = keep_last
+            if fetch_since_date:
+                log_config["fetch_since_date_day_aligned"] = fetch_since_date.strftime(
+                    "%Y%m%d"
+                )
+
+        logger.debug("Fetching new downloads metadata for feed.", extra=log_config)
+
+        handler = self._handler_selector.select(resolved_url)
+        info_args = self._downloads_info_args(
+            handler,
+            source_type,
+            user_yt_cli_args,
+            fetch_since_date,
+            keep_last,
+            cookies_path,
+        )
+
+        logger.debug(
+            "Acquiring downloads metadata.",
+            extra=log_config,
+        )
+        downloads_result = await YtdlpCore.extract_downloads_info(
+            info_args, resolved_url
+        )
+        if downloads_result.logs:
+            logger.debug(
+                "yt-dlp downloads metadata logs.",
+                extra={**log_config, "ytdlp_logs": downloads_result.logs},
+            )
+        return downloads_result.payload
+
+    def select_download_entries(
+        self,
+        url: str,
+        entries: list[YtdlpInfo],
+        prefer_audio: bool,
+    ) -> list[YtdlpInfo]:
+        """Apply the source handler's own post-selection to listed entries.
+
+        Runs no yt-dlp and makes no network request, so it works on stored
+        entries as well as freshly listed ones. Today only Patreon selects:
+        a post with several attachments keeps one of them.
+
+        Args:
+            url: The URL the entries were listed from; it picks the source handler.
+            entries: Entries as yt-dlp printed them, in source order.
+            prefer_audio: Prefer audio attachment over video on multi-attachment
+                sources (currently Patreon).
+
+        Returns:
+            The selected entries, in source order.
+        """
+        handler = self._handler_selector.select(url)
+        if isinstance(handler, PatreonHandler):
+            return handler.select_post_entries(entries, prefer_audio=prefer_audio)
+        return entries
+
+    async def parse_downloads(
+        self,
+        feed_id: str,
+        url: str,
+        entries: list[YtdlpInfo],
+        transcript_lang: str | None,
+        transcript_source_priority: list[TranscriptSource] | None,
+    ) -> list[Download]:
+        """Parse selected entries into downloads, skipping ones yt-dlp filtered out.
+
+        Parsing can reach the network: the Patreon handler probes a media URL
+        with ffprobe when an entry carries no duration.
+
+        Args:
+            feed_id: The identifier for the feed.
+            url: The URL the entries were listed from; it picks the source handler.
+            entries: Selected entries, in source order.
+            transcript_lang: Language code for transcripts (e.g., "en"). If provided,
+                determines transcript_source for each download.
+            transcript_source_priority: Ordered list of transcript sources to try.
+                Defaults to [CREATOR, AUTO] if not provided.
+
+        Returns:
+            The parsed downloads, in source order.
+        """
+        handler = self._handler_selector.select(url)
+        parsed_downloads: list[Download] = []
+        for ytdlp_info in entries:
+            try:
+                download = await handler.extract_download_metadata(
+                    feed_id,
+                    ytdlp_info,
+                    transcript_lang,
+                    transcript_source_priority,
+                )
+            except YtdlpDownloadFilteredOutError:
+                # Video was filtered out by yt-dlp, skip it
+                logger.debug(
+                    "Video filtered out by yt-dlp, skipping.",
+                    extra={"feed_id": feed_id},
+                )
+            else:
+                parsed_downloads.append(download)
+        return parsed_downloads
+
     async def fetch_new_downloads_metadata(
         self,
         feed_id: str,
@@ -565,6 +760,10 @@ class YtdlpWrapper:
         prefer_audio: bool = False,
     ) -> list[Download]:
         """Get download metadata for enqueuing. Does not retrieve playlist metadata.
+
+        Lists the source with :meth:`extract_download_entries`, applies the
+        handler's post-selection with :meth:`select_download_entries`, and
+        parses the result with :meth:`parse_downloads`.
 
         Args:
             feed_id: The identifier for the feed.
@@ -589,86 +788,35 @@ class YtdlpWrapper:
             YtdlpApiError: If yt-dlp fails to execute or encounters an error.
         """
         resolved_url = resolved_url or source_url
-        log_config: dict[str, Any] = {
-            "feed_id": feed_id,
-            "source_url": source_url,
-            "source_type": str(source_type),
-            "num_user_yt_cli_args": len(user_yt_cli_args),
-        }
-
-        logger.debug("Fetching new downloads metadata for feed.", extra=log_config)
-
-        info_args = YtdlpArgs(user_yt_cli_args).convert_thumbnails("jpg")
-        info_args = self._pot_extractor_args(info_args)
-
-        # Apply filtering for playlists/channels
-        if source_type != SourceType.SINGLE_VIDEO:
-            if keep_last:
-                info_args.playlist_items(f":{keep_last}")
-                log_config["keep_last"] = keep_last
-            if fetch_since_date:
-                # Use lazy_playlist with break_match_filters for early termination
-                info_args.lazy_playlist()
-                date_filter_expr = self._match_filter_since_date(fetch_since_date)
-                info_args.break_match_filters(date_filter_expr)
-                log_config["fetch_since_date_day_aligned"] = fetch_since_date.strftime(
-                    "%Y%m%d"
-                )
-
-        if cookies_path:
-            info_args = info_args.cookies(cookies_path)
-
-        logger.debug(
-            "Acquiring downloads metadata.",
-            extra=log_config,
+        entries = await self.extract_download_entries(
+            feed_id,
+            source_type,
+            source_url,
+            resolved_url,
+            user_yt_cli_args,
+            fetch_since_date,
+            keep_last,
+            cookies_path,
         )
-
-        handler = self._handler_selector.select(resolved_url)
-        info_args = self._apply_youtube_cookie_args(
-            info_args, handler, user_yt_cli_args, cookies_path
-        )
-        info_args = handler.prepare_downloads_info_args(info_args)
-
-        downloads_result = await YtdlpCore.extract_downloads_info(
-            info_args, resolved_url
-        )
-        if downloads_result.logs:
-            logger.debug(
-                "yt-dlp downloads metadata logs.",
-                extra={**log_config, "ytdlp_logs": downloads_result.logs},
-            )
-
-        ytdlp_infos = downloads_result.payload
-        if isinstance(handler, PatreonHandler):
-            ytdlp_infos = handler.select_post_entries(
-                ytdlp_infos, prefer_audio=prefer_audio
-            )
-
-        if not ytdlp_infos:
+        selected = self.select_download_entries(resolved_url, entries, prefer_audio)
+        if not selected:
             logger.debug(
                 "No new downloads found.",
-                extra=log_config,
+                extra={
+                    "feed_id": feed_id,
+                    "source_url": source_url,
+                    "source_type": str(source_type),
+                },
             )
             return []
 
-        # Parse all downloads from individual video infos
-        parsed_downloads: list[Download] = []
-        for ytdlp_info in ytdlp_infos:
-            try:
-                download = await handler.extract_download_metadata(
-                    feed_id,
-                    ytdlp_info,
-                    transcript_lang,
-                    transcript_source_priority,
-                )
-            except YtdlpDownloadFilteredOutError:
-                # Video was filtered out by yt-dlp, skip it
-                logger.debug(
-                    "Video filtered out by yt-dlp, skipping.",
-                    extra={"feed_id": feed_id},
-                )
-            else:
-                parsed_downloads.append(download)
+        parsed_downloads = await self.parse_downloads(
+            feed_id,
+            resolved_url,
+            selected,
+            transcript_lang,
+            transcript_source_priority,
+        )
 
         logger.debug(
             "Successfully processed downloads metadata.",
