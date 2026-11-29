@@ -43,25 +43,33 @@ def _json(body: bytes) -> Any:
 
 
 def _arguments(scope: Scope, body: bytes) -> dict[str, Any]:
-    """Collect a request's path, query and body values into one mapping."""
-    arguments: dict[str, Any] = dict(scope.get("path_params", {}))
-    query = parse_qsl(scope["query_string"].decode("latin-1"), keep_blank_values=True)
-    for key, value in query:
-        if key not in arguments:
-            arguments[key] = value
-        elif isinstance(arguments[key], list):
-            cast(list[str], arguments[key]).append(value)
+    """Collect a request's path, query and body values into one mapping.
+
+    When a name appears in more than one, the path value is recorded over
+    the query value, and the query value over the body value.
+    """
+    query: dict[str, Any] = {}
+    for key, value in parse_qsl(
+        scope["query_string"].decode("latin-1"), keep_blank_values=True
+    ):
+        if key not in query:
+            query[key] = value
+        elif isinstance(query[key], list):
+            cast(list[str], query[key]).append(value)
         else:
-            arguments[key] = [arguments[key], value]
+            query[key] = [query[key], value]
+    from_body: dict[str, Any] = {}
     if body:
         parsed = _json(body)
         if isinstance(parsed, dict):
-            arguments.update(cast(dict[str, Any], parsed))
+            from_body = cast(dict[str, Any], parsed)
         else:
-            arguments["body"] = (
-                parsed if parsed is not None else body.decode("utf-8", "replace")
-            )
-    return arguments
+            from_body = {
+                "body": parsed
+                if parsed is not None
+                else body.decode("utf-8", "replace")
+            }
+    return from_body | query | dict(scope.get("path_params", {}))
 
 
 def _outcome(status: int, matched_route: bool) -> CallOutcome:
