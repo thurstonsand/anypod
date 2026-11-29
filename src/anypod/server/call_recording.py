@@ -2,7 +2,9 @@
 
 The recorder wraps the whole app, so a request FastAPI refuses before any
 route code runs, such as one with a wrong type or for a route that does not
-exist, is recorded too. Only ``/admin`` requests are recorded.
+exist, is recorded too. Only ``/admin`` requests are recorded, and not the
+MCP endpoint's own HTTP requests (to ``/admin/mcp``, or its trailing-slash
+redirect), whose tool calls the MCP server records.
 """
 
 from collections.abc import Awaitable, Callable, MutableMapping
@@ -20,13 +22,15 @@ from ..db.types import CallInterface, CallOutcome
 from ..exceptions import DatabaseOperationError
 from ..operations import RecordCall
 from .errors import ADMIN_PREFIX, UNEXPECTED_FAILURE
+from .mcp import MCP_PATH
 
 logger = logging.getLogger(__name__)
 
 
 def _is_recorded(path: str) -> bool:
     """Whether a request path is an admin API request."""
-    return path == ADMIN_PREFIX or path.startswith(ADMIN_PREFIX + "/")
+    in_admin = path == ADMIN_PREFIX or path.startswith(ADMIN_PREFIX + "/")
+    return in_admin and path not in (MCP_PATH, MCP_PATH + "/")
 
 
 def _json(body: bytes) -> Any:

@@ -1,0 +1,715 @@
+{
+  "instructions": "Use anypod tools to manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, and find out why an episode is missing, duplicated, late or failing.\n- Call read_guide before proceeding.\n- Start with get_status: it lists every feed_id and what is running or failing.\n- Tools that do work return a run. A run still going when the call returns keeps going; follow it with get_run instead of calling the tool again.",
+  "tools": [
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Reports the state of the server and of every feed: feed IDs, sync state, failures, and what is running now. Start here when you do not know a feed's ID or what is wrong.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "get_status",
+      "outputSchema": {
+        "properties": {
+          "running": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "run_id": {
+                "type": "string"
+              },
+              "feed_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "sync",
+                  "import",
+                  "retry",
+                  "refresh_metadata"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "running",
+                  "succeeded",
+                  "failed",
+                  "interrupted"
+                ]
+              },
+              "phase": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "enqueue",
+                  "download",
+                  "prune",
+                  "rss",
+                  null
+                ]
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "feeds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "feed_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "disabled",
+                    "retired"
+                  ]
+                },
+                "consecutive_failures": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Lists a feed's downloads (its episodes), newest first. Use to find a download_id, to see what is queued or failing, or to spot duplicates. It shows only what anypod stored; for entries anypod saw in the source and did not take, use get_history.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "UPCOMING",
+              "QUEUED",
+              "DOWNLOADED",
+              "ERROR",
+              "SKIPPED",
+              "ARCHIVED"
+            ],
+            "type": "string",
+            "description": "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to download), `DOWNLOADED` (in the RSS), `ERROR` (could not complete the download), `SKIPPED` (removed on purpose), `ARCHIVED` (pruned by `keep_last` or `since`)."
+          },
+          "query": {
+            "description": "Case-insensitive substring of the title.",
+            "type": "string"
+          },
+          "published_after": {
+            "description": "Inclusive.",
+            "format": "date",
+            "type": "string"
+          },
+          "published_before": {
+            "description": "Inclusive.",
+            "format": "date",
+            "type": "string"
+          },
+          "limit": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "feed_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "list_downloads",
+      "outputSchema": {
+        "properties": {
+          "downloads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "download_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "UPCOMING",
+                    "QUEUED",
+                    "DOWNLOADED",
+                    "ERROR",
+                    "SKIPPED",
+                    "ARCHIVED"
+                  ]
+                },
+                "published": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Returns one run's status, progress and errors, waiting up to 30 seconds for a run still going. A run that downloads or transcribes can take hours; check back later instead of calling in a loop.",
+      "inputSchema": {
+        "properties": {
+          "run_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "get_run",
+      "outputSchema": {
+        "properties": {
+          "run_id": {
+            "type": "string"
+          },
+          "feed_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "sync",
+              "import",
+              "retry",
+              "refresh_metadata"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "interrupted"
+            ]
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "enqueue",
+              "download",
+              "prune",
+              "rss",
+              null
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Syncs a feed now: fetches and downloads its new entries from the source.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "since": {
+            "description": "Moves the sync cursor back to this date first, so entries uploaded on or after it are reconsidered.",
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feed_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "sync_feed",
+      "outputSchema": {
+        "properties": {
+          "run_id": {
+            "type": "string"
+          },
+          "feed_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "sync",
+              "import",
+              "retry",
+              "refresh_metadata"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "interrupted"
+            ]
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "enqueue",
+              "download",
+              "prune",
+              "rss",
+              null
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Adds one video or post by URL to a feed. Use for manual feeds, and when a scheduled feed's source does not list an episode that exists.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "url": {
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feed_id",
+          "url"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "add_download",
+      "outputSchema": {
+        "properties": {
+          "run_id": {
+            "type": "string"
+          },
+          "feed_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "sync",
+              "import",
+              "retry",
+              "refresh_metadata"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "interrupted"
+            ]
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "enqueue",
+              "download",
+              "prune",
+              "rss",
+              null
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "download_id": {
+            "type": "string"
+          },
+          "new": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Queues downloads to be fetched again. Use to retry failed downloads, replace a bad file, or restore a removed download.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "download_ids": {
+            "description": "Omit for every download in `ERROR`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "feed_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "retry_downloads",
+      "outputSchema": {
+        "properties": {
+          "run_id": {
+            "type": "string"
+          },
+          "feed_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "sync",
+              "import",
+              "retry",
+              "refresh_metadata"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "interrupted"
+            ]
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "enqueue",
+              "download",
+              "prune",
+              "rss",
+              null
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Re-fetches metadata for existing downloads without downloading the media again. Use when the source changed it after the download.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "download_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "include_transcript": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "feed_id",
+          "download_ids"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "refresh_metadata",
+      "outputSchema": {
+        "properties": {
+          "run_id": {
+            "type": "string"
+          },
+          "feed_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "sync",
+              "import",
+              "retry",
+              "refresh_metadata"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "interrupted"
+            ]
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "enqueue",
+              "download",
+              "prune",
+              "rss",
+              null
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Removes downloads from a feed and its RSS, deletes their media, and keeps later syncs from fetching them again. Use for duplicates and unwanted episodes; retry_downloads restores one.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "download_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "One sentence on why.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feed_id",
+          "download_ids",
+          "reason"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "remove_downloads",
+      "outputSchema": {
+        "properties": {
+          "downloads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "download_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Lists recorded calls to anypod's tools and admin API, newest first. Use to find patterns in how tools are used.",
+      "inputSchema": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "ok",
+              "invalid_arguments",
+              "refused",
+              "error"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "One tool or route, such as `set_feed` or `PATCH /feeds/{feed_id}`.",
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              }
+            ]
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "list_calls",
+      "outputSchema": {
+        "properties": {
+          "calls": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "ok",
+                    "invalid_arguments",
+                    "refused",
+                    "error"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "truncated": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    }
+  ]
+}
