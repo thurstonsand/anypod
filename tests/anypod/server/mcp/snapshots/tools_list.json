@@ -106,54 +106,7 @@
                 "type": [
                   "array",
                   "null"
-                ],
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "at": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string",
-                      "enum": [
-                        "seen",
-                        "rejected",
-                        "upcoming",
-                        "queued",
-                        "downloaded",
-                        "failed",
-                        "archived",
-                        "skipped",
-                        "metadata_refreshed",
-                        "cursor_moved",
-                        "config_applied",
-                        "feed_retired",
-                        "feed_purged",
-                        "request_rejected",
-                        "run_started",
-                        "run_finished"
-                      ]
-                    },
-                    "feed_id": {
-                      "type": "string"
-                    },
-                    "download_id": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "run_id": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "summary": {
-                      "type": "string"
-                    }
-                  }
-                }
+                ]
               }
             }
           },
@@ -283,54 +236,7 @@
                   "type": [
                     "array",
                     "null"
-                  ],
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "at": {
-                        "type": "string"
-                      },
-                      "type": {
-                        "type": "string",
-                        "enum": [
-                          "seen",
-                          "rejected",
-                          "upcoming",
-                          "queued",
-                          "downloaded",
-                          "failed",
-                          "archived",
-                          "skipped",
-                          "metadata_refreshed",
-                          "cursor_moved",
-                          "config_applied",
-                          "feed_retired",
-                          "feed_purged",
-                          "request_rejected",
-                          "run_started",
-                          "run_finished"
-                        ]
-                      },
-                      "feed_id": {
-                        "type": "string"
-                      },
-                      "download_id": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "run_id": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "summary": {
-                        "type": "string"
-                      }
-                    }
-                  }
+                  ]
                 }
               }
             }
@@ -694,54 +600,7 @@
             "type": [
               "array",
               "null"
-            ],
-            "items": {
-              "type": "object",
-              "properties": {
-                "at": {
-                  "type": "string"
-                },
-                "type": {
-                  "type": "string",
-                  "enum": [
-                    "seen",
-                    "rejected",
-                    "upcoming",
-                    "queued",
-                    "downloaded",
-                    "failed",
-                    "archived",
-                    "skipped",
-                    "metadata_refreshed",
-                    "cursor_moved",
-                    "config_applied",
-                    "feed_retired",
-                    "feed_purged",
-                    "request_rejected",
-                    "run_started",
-                    "run_finished"
-                  ]
-                },
-                "feed_id": {
-                  "type": "string"
-                },
-                "download_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "run_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "summary": {
-                  "type": "string"
-                }
-              }
-            }
+            ]
           }
         },
         "type": "object"
@@ -849,54 +708,7 @@
                 "type": [
                   "array",
                   "null"
-                ],
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "at": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string",
-                      "enum": [
-                        "seen",
-                        "rejected",
-                        "upcoming",
-                        "queued",
-                        "downloaded",
-                        "failed",
-                        "archived",
-                        "skipped",
-                        "metadata_refreshed",
-                        "cursor_moved",
-                        "config_applied",
-                        "feed_retired",
-                        "feed_purged",
-                        "request_rejected",
-                        "run_started",
-                        "run_finished"
-                      ]
-                    },
-                    "feed_id": {
-                      "type": "string"
-                    },
-                    "download_id": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "run_id": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "summary": {
-                      "type": "string"
-                    }
-                  }
-                }
+                ]
               }
             }
           },
@@ -1014,54 +826,7 @@
                   "type": [
                     "array",
                     "null"
-                  ],
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "at": {
-                        "type": "string"
-                      },
-                      "type": {
-                        "type": "string",
-                        "enum": [
-                          "seen",
-                          "rejected",
-                          "upcoming",
-                          "queued",
-                          "downloaded",
-                          "failed",
-                          "archived",
-                          "skipped",
-                          "metadata_refreshed",
-                          "cursor_moved",
-                          "config_applied",
-                          "feed_retired",
-                          "feed_purged",
-                          "request_rejected",
-                          "run_started",
-                          "run_finished"
-                        ]
-                      },
-                      "feed_id": {
-                        "type": "string"
-                      },
-                      "download_id": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "run_id": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "summary": {
-                        "type": "string"
-                      }
-                    }
-                  }
+                  ]
                 }
               }
             }
@@ -1166,54 +931,7 @@
                 "type": [
                   "array",
                   "null"
-                ],
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "at": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string",
-                      "enum": [
-                        "seen",
-                        "rejected",
-                        "upcoming",
-                        "queued",
-                        "downloaded",
-                        "failed",
-                        "archived",
-                        "skipped",
-                        "metadata_refreshed",
-                        "cursor_moved",
-                        "config_applied",
-                        "feed_retired",
-                        "feed_purged",
-                        "request_rejected",
-                        "run_started",
-                        "run_finished"
-                      ]
-                    },
-                    "feed_id": {
-                      "type": "string"
-                    },
-                    "download_id": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "run_id": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "summary": {
-                      "type": "string"
-                    }
-                  }
-                }
+                ]
               }
             }
           },
@@ -1303,54 +1021,7 @@
             "type": [
               "array",
               "null"
-            ],
-            "items": {
-              "type": "object",
-              "properties": {
-                "at": {
-                  "type": "string"
-                },
-                "type": {
-                  "type": "string",
-                  "enum": [
-                    "seen",
-                    "rejected",
-                    "upcoming",
-                    "queued",
-                    "downloaded",
-                    "failed",
-                    "archived",
-                    "skipped",
-                    "metadata_refreshed",
-                    "cursor_moved",
-                    "config_applied",
-                    "feed_retired",
-                    "feed_purged",
-                    "request_rejected",
-                    "run_started",
-                    "run_finished"
-                  ]
-                },
-                "feed_id": {
-                  "type": "string"
-                },
-                "download_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "run_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "summary": {
-                  "type": "string"
-                }
-              }
-            }
+            ]
           }
         },
         "type": "object"
@@ -1432,54 +1103,7 @@
             "type": [
               "array",
               "null"
-            ],
-            "items": {
-              "type": "object",
-              "properties": {
-                "at": {
-                  "type": "string"
-                },
-                "type": {
-                  "type": "string",
-                  "enum": [
-                    "seen",
-                    "rejected",
-                    "upcoming",
-                    "queued",
-                    "downloaded",
-                    "failed",
-                    "archived",
-                    "skipped",
-                    "metadata_refreshed",
-                    "cursor_moved",
-                    "config_applied",
-                    "feed_retired",
-                    "feed_purged",
-                    "request_rejected",
-                    "run_started",
-                    "run_finished"
-                  ]
-                },
-                "feed_id": {
-                  "type": "string"
-                },
-                "download_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "run_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "summary": {
-                  "type": "string"
-                }
-              }
-            }
+            ]
           },
           "download_id": {
             "type": "string"
@@ -1568,54 +1192,7 @@
             "type": [
               "array",
               "null"
-            ],
-            "items": {
-              "type": "object",
-              "properties": {
-                "at": {
-                  "type": "string"
-                },
-                "type": {
-                  "type": "string",
-                  "enum": [
-                    "seen",
-                    "rejected",
-                    "upcoming",
-                    "queued",
-                    "downloaded",
-                    "failed",
-                    "archived",
-                    "skipped",
-                    "metadata_refreshed",
-                    "cursor_moved",
-                    "config_applied",
-                    "feed_retired",
-                    "feed_purged",
-                    "request_rejected",
-                    "run_started",
-                    "run_finished"
-                  ]
-                },
-                "feed_id": {
-                  "type": "string"
-                },
-                "download_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "run_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "summary": {
-                  "type": "string"
-                }
-              }
-            }
+            ]
           }
         },
         "type": "object"
@@ -1702,54 +1279,7 @@
             "type": [
               "array",
               "null"
-            ],
-            "items": {
-              "type": "object",
-              "properties": {
-                "at": {
-                  "type": "string"
-                },
-                "type": {
-                  "type": "string",
-                  "enum": [
-                    "seen",
-                    "rejected",
-                    "upcoming",
-                    "queued",
-                    "downloaded",
-                    "failed",
-                    "archived",
-                    "skipped",
-                    "metadata_refreshed",
-                    "cursor_moved",
-                    "config_applied",
-                    "feed_retired",
-                    "feed_purged",
-                    "request_rejected",
-                    "run_started",
-                    "run_finished"
-                  ]
-                },
-                "feed_id": {
-                  "type": "string"
-                },
-                "download_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "run_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "summary": {
-                  "type": "string"
-                }
-              }
-            }
+            ]
           }
         },
         "type": "object"
