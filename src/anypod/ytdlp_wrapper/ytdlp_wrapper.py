@@ -149,8 +149,9 @@ def _sightings(
         cursor: The day yt-dlp's ``--break-match-filters`` compared uploads
             against, or None when the cursor did not apply.
         since: The feed's ``since`` day, if set.
-        listing_urls: The URLs the listing was asked for; an error naming an
-            ID one of them carries is the listing's own.
+        listing_urls: The URLs of a listing that is not itself an entry; an
+            error naming an ID one of them carries is the listing's own. A
+            single video's listing is its entry, so it passes none.
 
     Returns:
         One sighting per entry, in the order yt-dlp reached them; entries
@@ -964,7 +965,9 @@ class YtdlpWrapper:
             {download.id for download in parsed_downloads},
             fetch_since_date.date() if cursor_applied and fetch_since_date else None,
             since.date() if since else None,
-            [source_url, resolved_url],
+            []
+            if source_type == SourceType.SINGLE_VIDEO
+            else [source_url, resolved_url],
         )
 
         logger.debug(
