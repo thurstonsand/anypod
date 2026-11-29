@@ -13,9 +13,10 @@ from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, TypeAdapter
-from sqlalchemy import JSON, Column, Enum, Index, Integer, TypeDecorator
+from sqlalchemy import JSON, Column, Index, Integer, TypeDecorator
 from sqlmodel import Field, SQLModel
 
+from .str_enum_column import str_enum_column
 from .timezone_aware_datetime import TimezoneAwareDatetime
 
 
@@ -102,16 +103,6 @@ class RunErrorsType(TypeDecorator[list[RunError]]):
         return _RUN_ERRORS.validate_python(value)
 
 
-def _enum_values(enum: type[StrEnum]) -> list[str]:
-    """Return an enum's member values, which the column stores instead of names."""
-    return [member.value for member in enum]
-
-
-def _enum_column(enum: type[StrEnum], nullable: bool) -> Column[Any]:
-    """Build a column that stores a StrEnum by value, not by member name."""
-    return Column(Enum(enum, values_callable=_enum_values), nullable=nullable)
-
-
 class Run(SQLModel, table=True):
     """ORM model of one operation on a feed.
 
@@ -141,11 +132,11 @@ class Run(SQLModel, table=True):
 
     id: str = Field(primary_key=True)
     feed_id: str
-    kind: RunKind = Field(sa_column=_enum_column(RunKind, nullable=False))
-    trigger: RunTrigger = Field(sa_column=_enum_column(RunTrigger, nullable=False))
-    status: RunStatus = Field(sa_column=_enum_column(RunStatus, nullable=False))
+    kind: RunKind = Field(sa_column=str_enum_column(RunKind, nullable=False))
+    trigger: RunTrigger = Field(sa_column=str_enum_column(RunTrigger, nullable=False))
+    status: RunStatus = Field(sa_column=str_enum_column(RunStatus, nullable=False))
     phase: RunPhase | None = Field(
-        default=None, sa_column=_enum_column(RunPhase, nullable=True)
+        default=None, sa_column=str_enum_column(RunPhase, nullable=True)
     )
 
     current_download_id: str | None = None
