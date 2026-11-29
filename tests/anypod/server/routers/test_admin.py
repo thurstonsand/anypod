@@ -27,6 +27,8 @@ from anypod.exceptions import (
     FeedNotFoundError,
 )
 from anypod.file_manager import FileManager
+from anypod.manual_submission_service import ManualSubmissionService
+from anypod.operations import Operations
 from anypod.server.routers.admin import router
 
 # Shared test constants
@@ -68,6 +70,12 @@ def mock_manual_feed_runner() -> Mock:
 
 
 @pytest.fixture
+def mock_manual_submission_service() -> Mock:
+    """Create a mock ManualSubmissionService for testing."""
+    return Mock(spec=ManualSubmissionService)
+
+
+@pytest.fixture
 def feed_configs() -> dict[str, FeedConfig]:
     """In-memory feed config mapping used by admin dependencies."""
     return {}
@@ -80,19 +88,24 @@ def app(
     mock_file_manager: Mock,
     mock_data_coordinator: Mock,
     mock_manual_feed_runner: Mock,
+    mock_manual_submission_service: Mock,
     feed_configs: dict[str, FeedConfig],
 ) -> FastAPI:
     """Create a FastAPI app with the admin router and mocked dependencies."""
     app = FastAPI()
     app.include_router(router)
 
-    # Attach mocked dependencies to app state
-    app.state.feed_database = mock_feed_database
-    app.state.download_database = mock_download_database
-    app.state.file_manager = mock_file_manager
-    app.state.data_coordinator = mock_data_coordinator
-    app.state.manual_feed_runner = mock_manual_feed_runner
-    app.state.config_store = config_store_with_feeds(feed_configs)
+    # Attach operations built over mocked dependencies to app state
+    app.state.operations = Operations.create(
+        config_store=config_store_with_feeds(feed_configs),
+        feed_db=mock_feed_database,
+        download_db=mock_download_database,
+        file_manager=mock_file_manager,
+        data_coordinator=mock_data_coordinator,
+        manual_feed_runner=mock_manual_feed_runner,
+        manual_submission_service=mock_manual_submission_service,
+        cookies_path=None,
+    )
 
     return app
 

@@ -7,7 +7,6 @@ the FastAPI application instance with all necessary middleware and routers.
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 import logging
-from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -16,14 +15,10 @@ from fastapi.exception_handlers import http_exception_handler
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
-from ..config import ConfigStore
-from ..data_coordinator import DataCoordinator
 from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
 from ..file_manager import FileManager
-from ..manual_feed_runner import ManualFeedRunner
-from ..manual_submission_service import ManualSubmissionService
-from ..ytdlp_wrapper import YtdlpWrapper
+from ..operations import Operations
 from .routers import admin, health, static
 
 logger = logging.getLogger(__name__)
@@ -103,12 +98,7 @@ def create_app(
     file_manager: FileManager,
     feed_database: FeedDatabase,
     download_database: DownloadDatabase,
-    config_store: ConfigStore,
-    data_coordinator: DataCoordinator,
-    ytdlp_wrapper: YtdlpWrapper,
-    manual_feed_runner: ManualFeedRunner,
-    manual_submission_service: ManualSubmissionService,
-    cookies_path: Path | None = None,
+    operations: Operations,
     shutdown_callback: Callable[[], Awaitable[None]] | None = None,
     include_admin: bool = False,
 ) -> FastAPI:
@@ -121,12 +111,7 @@ def create_app(
         file_manager: The file manager instance.
         feed_database: The feed database instance.
         download_database: The download database instance.
-        config_store: Source of every feed's configuration.
-        data_coordinator: The data coordinator instance.
-        ytdlp_wrapper: The yt-dlp wrapper instance.
-        manual_feed_runner: The manual feed runner instance.
-        manual_submission_service: Service for manual submission metadata fetches.
-        cookies_path: Path to cookies.txt file for authentication.
+        operations: Admin operation services served by the admin routes.
         shutdown_callback: Optional callback function for graceful shutdown.
         include_admin: When true, mount admin routes on this app (single-server mode).
 
@@ -170,12 +155,7 @@ def create_app(
     app.state.file_manager = file_manager
     app.state.feed_database = feed_database
     app.state.download_database = download_database
-    app.state.config_store = config_store
-    app.state.data_coordinator = data_coordinator
-    app.state.ytdlp_wrapper = ytdlp_wrapper
-    app.state.manual_feed_runner = manual_feed_runner
-    app.state.manual_submission_service = manual_submission_service
-    app.state.cookies_path = cookies_path
+    app.state.operations = operations
 
     # Include public routers
     app.include_router(static.router, tags=["static"])
@@ -194,12 +174,7 @@ def create_admin_app(
     file_manager: FileManager,
     feed_database: FeedDatabase,
     download_database: DownloadDatabase,
-    config_store: ConfigStore,
-    data_coordinator: DataCoordinator,
-    ytdlp_wrapper: YtdlpWrapper,
-    manual_feed_runner: ManualFeedRunner,
-    manual_submission_service: ManualSubmissionService,
-    cookies_path: Path | None = None,
+    operations: Operations,
 ) -> FastAPI:
     """Create and configure the admin FastAPI application instance.
 
@@ -208,16 +183,10 @@ def create_admin_app(
     only the admin router.
 
     Args:
-        rss_generator: The RSS feed generator instance.
         file_manager: The file manager instance.
         feed_database: The feed database instance.
         download_database: The download database instance.
-        config_store: Source of every feed's configuration.
-        data_coordinator: The data coordinator instance.
-        ytdlp_wrapper: The yt-dlp wrapper instance.
-        manual_feed_runner: The manual feed runner instance.
-        manual_submission_service: Service for manual submission metadata fetches.
-        cookies_path: Path to cookies.txt file for authentication.
+        operations: Admin operation services served by the admin routes.
 
     Returns:
         Configured FastAPI application instance for admin APIs.
@@ -238,12 +207,7 @@ def create_admin_app(
     app.state.file_manager = file_manager
     app.state.feed_database = feed_database
     app.state.download_database = download_database
-    app.state.config_store = config_store
-    app.state.data_coordinator = data_coordinator
-    app.state.ytdlp_wrapper = ytdlp_wrapper
-    app.state.manual_feed_runner = manual_feed_runner
-    app.state.manual_submission_service = manual_submission_service
-    app.state.cookies_path = cookies_path
+    app.state.operations = operations
 
     # Include admin and health routers
     app.include_router(admin.router, tags=["admin"])

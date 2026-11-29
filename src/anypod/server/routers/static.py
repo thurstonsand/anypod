@@ -9,12 +9,12 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from ...db.types import DownloadStatus
 from ...exceptions import DatabaseOperationError, FileOperationError
 from ...mimetypes import mimetypes
+from ...operations.feed_listing import list_feeds
 from ..dependencies import (
     DownloadDatabaseDep,
     FeedDatabaseDep,
     FileManagerDep,
 )
-from ..feed_listing import list_feeds
 from ..validation import ValidatedExtension, ValidatedFeedId, ValidatedFilename
 
 logger = logging.getLogger(__name__)
