@@ -27,7 +27,7 @@ from .tool import (
     STRING,
     WRITES_ADDITIVE_ONLINE,
     WRITES_DESTRUCTIVE,
-    WRITES_DESTRUCTIVE_IDEMPOTENT,
+    WRITES_DESTRUCTIVE_IDEMPOTENT_ONLINE,
     WRITES_ONLINE,
     Arguments,
     Tool,
@@ -332,7 +332,7 @@ SET_FEED = Tool(
         "Changing url, since or keep_last can add, archive or restore downloads; "
         "preview_feed shows the effect first."
     ),
-    annotations=WRITES_DESTRUCTIVE_IDEMPOTENT,
+    annotations=WRITES_DESTRUCTIVE_IDEMPOTENT_ONLINE,
     arguments=SetFeedArguments,
     output_schema=object_of(
         nullable=False,
@@ -357,7 +357,7 @@ SET_CONFIG = Tool(
         "feeds.yaml. Defaults apply at once; a server setting applies at the next "
         "restart."
     ),
-    annotations=WRITES_DESTRUCTIVE_IDEMPOTENT,
+    annotations=WRITES_DESTRUCTIVE_IDEMPOTENT_ONLINE,
     arguments=SetConfigArguments,
     output_schema=object_of(
         nullable=False,
