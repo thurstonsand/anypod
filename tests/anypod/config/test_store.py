@@ -460,6 +460,14 @@ async def test_valid_hand_edit_is_taken_with_source_file(
         CONFIG.replace("defaults:", "defaults:\n    extra: &r {self: *r}"),
         "[]\n",
         "feeds: [\n",
+        CONFIG.replace(
+            "keep_last: 5",
+            "keep_last: 5\n        metadata: {category: [{main: [Arts]}]}",
+        ),
+        CONFIG.replace(
+            "keep_last: 5",
+            "keep_last: 5\n        metadata: {category: [{main: Arts, sub: [Books]}]}",
+        ),
     ],
 )
 async def test_invalid_hand_edit_keeps_last_good_config(
