@@ -122,6 +122,8 @@ The recorded history: one row for each thing that happened to a feed, appended b
 | `summary`     | TEXT     | NO       | One sentence saying what happened                                      |
 | `detail`      | JSON     | NO       | Facts specific to the type                                             |
 
+Indexes: `(feed_id, at)`, `(download_id, at)`, `(run_id, at)` and `(at)`. A SQLite index ends with the rowid, which is `id`, so the newest page for each filter, ordered by `at` and then `id`, is read in index order; the total that `truncated` reports is counted separately, and only when the page is full.
+
 ---
 
 ## Enums
