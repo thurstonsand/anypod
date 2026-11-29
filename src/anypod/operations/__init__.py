@@ -28,7 +28,8 @@ from .downloads import (
     GetDownload,
     ListDownloads,
     RemovedDownload,
-    RemoveDownload,
+    RemovedDownloads,
+    RemoveDownloads,
 )
 from .feed_listing import FeedDownloadCounts, FeedSummary, list_feeds
 from .run_result import CurrentDownload, RunCounts, RunResult, SyncCursor
@@ -66,7 +67,7 @@ class Operations:
         add_download: Adds one video or post to a feed by URL.
         list_downloads: Lists a feed's downloads.
         get_download: Reads a download's stored columns.
-        remove_download: Removes a download from its feed and RSS.
+        remove_downloads: Removes downloads from their feed and RSS.
         get_run: Reads one run, holding for a run still going.
         list_runs: Lists runs.
     """
@@ -79,7 +80,7 @@ class Operations:
     add_download: AddDownload
     list_downloads: ListDownloads
     get_download: GetDownload
-    remove_download: RemoveDownload
+    remove_downloads: RemoveDownloads
     get_run: GetRun
     list_runs: ListRuns
 
@@ -141,7 +142,7 @@ class Operations:
             ),
             list_downloads=ListDownloads(config_store, feed_db, download_db),
             get_download=GetDownload(config_store, feed_db, download_db),
-            remove_download=RemoveDownload(
+            remove_downloads=RemoveDownloads(
                 config_store, feed_db, download_db, file_manager, data_coordinator
             ),
             get_run=GetRun(run_manager),
@@ -171,8 +172,9 @@ __all__ = [
     "ListRuns",
     "Operations",
     "RefreshMetadata",
-    "RemoveDownload",
+    "RemoveDownloads",
     "RemovedDownload",
+    "RemovedDownloads",
     "RetryDownloads",
     "RunCounts",
     "RunList",

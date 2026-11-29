@@ -22,7 +22,7 @@ from ...operations import (
     DownloadList,
     DownloadRow,
     FeedList,
-    RemovedDownload,
+    RemovedDownloads,
     RunList,
     RunResult,
     Status,
@@ -92,7 +92,7 @@ class RetryRequest(_Request):
         download_ids: Omit for every download in ERROR.
     """
 
-    download_ids: list[str] | None = Field(default=None, min_length=1)
+    download_ids: list[str] | None = None
 
 
 @router.post("/feeds/{feed_id}/retry")
@@ -115,7 +115,7 @@ class RefreshMetadataRequest(_Request):
         include_transcript: Fetch each transcript even if its metadata is unchanged.
     """
 
-    download_ids: list[str] = Field(min_length=1)
+    download_ids: list[str]
     include_transcript: bool = False
 
 
@@ -209,9 +209,9 @@ async def remove_download(
     download_id: str,
     operations: OperationsDep,
     reason: Annotated[str, Query(min_length=1, description="One sentence on why.")],
-) -> RemovedDownload:
+) -> RemovedDownloads:
     """Remove a download from its feed and RSS, delete its media, and keep it skipped."""
-    return await operations.remove_download(feed_id, download_id, reason)
+    return await operations.remove_downloads(feed_id, [download_id], reason)
 
 
 @router.get("/runs")
