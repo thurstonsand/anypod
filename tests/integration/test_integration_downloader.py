@@ -650,7 +650,8 @@ async def test_download_queued_file_properties(
     assert len(stream_data) > 0
 
     # Database should have correct metadata
-    assert download.ext in ["mp4", "webm", "mkv"]  # Common video formats
+    # The selector may pick an audio-only stream.
+    assert download.ext in ["mp4", "webm", "mkv", "m4a"]
     assert download.filesize is not None and download.filesize > 0
     assert download.retries == 0
     assert download.last_error is None
