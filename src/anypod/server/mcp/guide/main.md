@@ -12,7 +12,9 @@ A feed is one block in `feeds.yaml`. An episode is a download. This guide covers
 
 1. `preview_feed` with the edit. Read `entries`, `changes` and `config_effects`, and adjust the edit until the selection is what the user asked for. A result with status `capturing` means the source is still being fetched: call again with the same arguments. Tell the user what `not_replayable` lists, because the preview did not test it.
 2. `set_feed` with the same edit.
-3. `sync_feed`.
+3. `sync_feed`, unless the change gave the feed its schedule: a feed that is new, enabled again or moved from `manual` to a schedule syncs by itself once the change applies. `get_feed` shows that run.
+
+A new feed's first sync reads its source back to `since`, or takes the newest `keep_last` entries. With neither set it takes the whole source.
 
 Skip the preview for keys that cannot change which entries are taken: `metadata`, `schedule`, `transcript_lang`, `media_conversion`, `embed_thumbnail`.
 
@@ -29,13 +31,13 @@ Call `get_history` for the feed with `query` set to part of the title. What to d
 - `rejected`, rule `before_cursor`: the source listed the entry only after the sync cursor had passed its upload date. `sync_feed` with `since` set to that upload date.
 - `rejected`, rule `filter`: the feed's `yt_args` turned it down. Find a filter that takes it with `preview_feed`.
 - `rejected`, rule `before_since`: it is older than the feed's `since`. Move `since` back with `set_feed`; the next sync takes it. When the event's summary says the entry has no upload date, moving `since` does not help; tell the user.
-- `rejected`, rule `unavailable`: the source refused the entry, and the event says why. For Patreon, read the `patreon` topic.
+- `rejected`, rule `unavailable`: the source refused the entry, and the event says why. For Patreon, read the `patreon` topic; for a private YouTube video, the `sources` topic.
 - `rejected`, rule `duplicate`: another attachment of the same post was kept. Nothing to fix.
 - `failed`: the event's `error` and `output` say why. Fix the cause, then `retry_downloads`.
 - `archived`: `keep_last` or `since` pruned it. Raising the limit with `set_feed` restores it.
 - `skipped`: someone removed it. `retry_downloads` brings it back.
 - Many episodes arriving at once, or old ones coming back: look for `cursor_moved` and `config_applied` events just before them. They name the cause and the keys that changed.
-- No events: anypod never saw it, or it is older than the history, which begins the day recording was deployed. `preview_feed` with no edit shows whether the source lists it.
+- No events: anypod never saw it, or it is older than the history, which holds nothing before `recorded_since` in the result. `preview_feed` with no edit shows whether the source lists it.
   - Listed and selected: `sync_feed` takes it. If the sync does not, the entry's upload date is before the sync cursor; sync again with `since` set to that date.
   - Listed and rejected: the result gives the rule. `beyond_keep_last` needs a higher `keep_last`. `not_reached` means a sync stops reading before that entry: if it is older than `since`, move `since` back; if it is newer, `add_download` takes it by URL.
   - Not listed: `add_download` adds it by URL.

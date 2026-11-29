@@ -20,7 +20,7 @@ Quote the expression with double quotes and text values with single quotes. In a
 - Video only: `--match-filters "vcodec & vcodec != 'none'"`. Verified: 87 of 187 on the Patreon capture. Bare `vcodec` gives the same result there, but on sources that report audio-only formats with the text `none` it lets them through.
 - Title matches a pattern: `--match-filters "title ~= '(?i)^ep'"`. Verified.
 - Title does not match: `--match-filters "title !~= '(?i)audio'"`. Verified.
-- Longer than ten minutes: `--match-filters "duration >? 600"`. Verified that without the `?` this rejects every entry on a source that reports no duration, which Patreon does not.
+- Longer than ten minutes: `--match-filters "duration >? 600"`. Patreon reports no duration, and there the same filter without the `?` rejects every entry. Verified.
 
 Prefer a filter on what the media is (`vcodec`, `ext`, `duration`) over a filter on the title. Titles are typed by hand: a title filter for audio duplicates on one Patreon feed would have missed an episode tagged `[ADUIO]`.
 
