@@ -393,20 +393,37 @@ async def _init(
         callback=ytdlp_wrapper.update_yt_dlp,
         run_immediately=True,
     )
-    if (retention := settings.call_retention) is not None:
+    call_retention = settings.call_retention
+    history_retention = settings.history_retention
+    if call_retention is not None or history_retention is not None:
 
-        async def prune_calls() -> bool:
-            deleted = await call_db.delete_calls_before(datetime.now(UTC) - retention)
-            logger.info(
-                "Deleted calls older than the call retention.",
-                extra={"deleted": deleted, "call_retention": str(retention)},
-            )
+        async def prune_records() -> bool:
+            if call_retention is not None:
+                deleted = await call_db.delete_calls_before(
+                    datetime.now(UTC) - call_retention
+                )
+                logger.info(
+                    "Deleted calls older than the call retention.",
+                    extra={"deleted": deleted, "call_retention": str(call_retention)},
+                )
+            if history_retention is not None:
+                cutoff = datetime.now(UTC) - history_retention
+                runs = await run_db.delete_finished_before(cutoff)
+                events = await event_db.delete_before(cutoff)
+                logger.info(
+                    "Deleted runs and events older than the history retention.",
+                    extra={
+                        "deleted_runs": runs,
+                        "deleted_events": events,
+                        "history_retention": str(history_retention),
+                    },
+                )
             return True
 
         scheduler.schedule_maintenance_job(
-            job_id="call_prune",
+            job_id="retention",
             interval=timedelta(days=1),
-            callback=prune_calls,
+            callback=prune_records,
             run_immediately=True,
         )
 

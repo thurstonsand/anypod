@@ -219,7 +219,7 @@ async def test_list_events_since_and_until_are_inclusive(
     assert after == []
 
 
-# --- events_of_runs ---
+# --- events_of_runs and delete_before ---
 
 
 @pytest.mark.asyncio
@@ -263,3 +263,19 @@ async def test_events_of_runs_picks_by_time_not_insertion_order(
     by_run = await event_db.events_of_runs(["run_1"], 1)
 
     assert [e.summary for e in by_run["run_1"]] == ["Later."]
+
+
+@pytest.mark.asyncio
+async def test_delete_before_removes_only_older_events(
+    event_db: EventDatabase,
+) -> None:
+    """Retention deletes events before the cutoff and keeps the rest."""
+    await event_db.record(EventType.CURSOR_MOVED, FEED_ID, "First.")
+    (first,), _ = await _list(event_db)
+    await event_db.record(EventType.CURSOR_MOVED, FEED_ID, "Second.")
+
+    deleted = await event_db.delete_before(first.at + timedelta(microseconds=1))
+
+    remaining, _ = await _list(event_db)
+    assert deleted == 1
+    assert [e.summary for e in remaining] == ["Second."]

@@ -175,6 +175,27 @@ async def test_a_write_whose_caller_is_cancelled_still_finishes(
 
 
 @pytest.mark.asyncio
+async def test_delete_finished_before_keeps_recent_and_unfinished_runs(
+    run_db: RunDatabase,
+) -> None:
+    """Retention deletes runs that finished before the cutoff, never a run still going."""
+    for run_id in ("run_old", "run_going"):
+        await run_db.create_run(_queued_run(run_id))
+        await run_db.start_run(run_id, "rev")
+    old = await run_db.finish_run("run_old", RunStatus.SUCCEEDED)
+    assert old.finished_at is not None
+
+    deleted = await run_db.delete_finished_before(
+        old.finished_at + timedelta(microseconds=1)
+    )
+
+    assert deleted == 1
+    assert (await run_db.get_run("run_going")).status == RunStatus.RUNNING
+    with pytest.raises(RunNotFoundError):
+        await run_db.get_run("run_old")
+
+
+@pytest.mark.asyncio
 async def test_transitions_refuse_runs_in_the_wrong_status(
     run_db: RunDatabase,
 ) -> None:
