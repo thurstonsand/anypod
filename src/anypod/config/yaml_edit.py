@@ -508,6 +508,9 @@ def _block_leaf(block: str, feed_id: str) -> _Leaf:
         target = column + doc.step
         head = [f"{' ' * column}{_scalar(key, None)}:\n"]
         if existing is not None:
+            head = [
+                f"{' ' * column}{_scalar(key, None)}:{_inline_comment(doc, existing)}\n"
+            ]
             old = existing.value
             if isinstance(old, MappingNode) and not old.flow_style and old.value:
                 first_key = cast(list[tuple[Node, Node]], old.value)[0][0]
@@ -645,6 +648,32 @@ def _unset_path(
     return _join(lines[:start], lines[end:])
 
 
+def has_cycle(data: Any) -> bool:
+    """Return whether parsed YAML contains itself, through a recursive alias.
+
+    Args:
+        data: Data parsed from YAML.
+
+    Returns:
+        Whether a mapping or list in ``data`` contains itself.
+    """
+    stack: list[tuple[Any, frozenset[int]]] = [(data, frozenset[int]())]
+    while stack:
+        node, ancestors = stack.pop()
+        identity = id(cast(object, node))
+        if isinstance(node, dict):
+            children = list(cast(dict[Any, Any], node).values())
+        elif isinstance(node, list):
+            children = list(cast(list[Any], node))
+        else:
+            continue
+        if identity in ancestors:
+            return True
+        inside = ancestors | {identity}
+        stack.extend((child, inside) for child in children)
+    return False
+
+
 def _construct(text: str, what: str, feed_id: str | None) -> Any:
     """Return the data of YAML text.
 
@@ -653,10 +682,15 @@ def _construct(text: str, what: str, feed_id: str | None) -> Any:
             build, such as the unquoted date ``2026-13-01``.
     """
     try:
-        return yaml.safe_load(text)
+        data = yaml.safe_load(text)
     # PyYAML raises a plain ValueError for an impossible date or time.
     except (yaml.YAMLError, ValueError) as e:
         raise YamlEditError(f"{what}: {e}", feed_id) from e
+    if has_cycle(data):
+        raise YamlEditError(
+            f"{what}: a YAML alias refers to the mapping that contains it.", feed_id
+        )
+    return data
 
 
 def _load(text: str, feed_id: str | None) -> dict[str, Any]:

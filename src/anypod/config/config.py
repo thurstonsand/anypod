@@ -29,6 +29,7 @@ import yaml
 from ..exceptions import ConfigLoadError
 from .feed_config import FeedConfig
 from .types import FeedMetadataOverrides
+from .yaml_edit import has_cycle
 
 logger = logging.getLogger(__name__)
 SAFE_FEED_ID_PATTERN = r"^[a-zA-Z0-9_-]{1,255}$"
@@ -266,6 +267,12 @@ class DynamicYamlConfigSettingsSource(YamlConfigSettingsSource):
         if miscased:
             raise ConfigLoadError(
                 f"Write the top-level key '{miscased[0]}' as '{miscased[0].lower()}'.",
+                config_file=str(path),
+            )
+        if has_cycle(data):
+            raise ConfigLoadError(
+                "A YAML alias in the configuration file refers to the mapping "
+                "that contains it.",
                 config_file=str(path),
             )
         self.yaml_data = cast(dict[str, Any], data)
