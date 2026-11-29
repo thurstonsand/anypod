@@ -17,7 +17,7 @@ from ...db.types import (
     RunStatus,
     RunTrigger,
 )
-from ...operations import FeedEdit, FeedState
+from ...operations import FeedEdit, FeedState, GuideTopic
 from ...operations.arguments import IsoDate, IsoDateOrDateTime
 from .tool import (
     BOOLEAN,
@@ -61,6 +61,14 @@ _RUN = {
 
 class NoArguments(Arguments):
     """A tool that takes no arguments."""
+
+
+class ReadGuideArguments(Arguments):
+    """Arguments of read_guide."""
+
+    topic: GuideTopic | None = Field(
+        default=None, description="Omit for the main guide."
+    )
 
 
 class GetFeedArguments(Arguments):
@@ -208,6 +216,19 @@ class ListCallsArguments(Arguments):
     since: IsoDateOrDateTime | None = None
     limit: int = Field(default=50, ge=1, le=200)
 
+
+READ_GUIDE = Tool(
+    name="read_guide",
+    description=(
+        "The operating guide for these tools: how to combine them to add or change "
+        "a feed, write yt-dlp filters, and find out why an episode is missing, "
+        "duplicated, late or failing."
+    ),
+    annotations=READ_ONLY,
+    arguments=ReadGuideArguments,
+    output_schema=None,
+    call=lambda operations, arguments: operations.read_guide(arguments.topic),
+)
 
 GET_STATUS = Tool(
     name="get_status",
@@ -505,6 +526,7 @@ LIST_CALLS = Tool(
 )
 
 TOOLS: tuple[Tool[Any], ...] = (
+    READ_GUIDE,
     GET_STATUS,
     GET_FEED,
     LIST_DOWNLOADS,

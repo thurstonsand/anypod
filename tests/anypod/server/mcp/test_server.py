@@ -31,6 +31,15 @@ from anypod.path_manager import PathManager
 from anypod.server.mcp import surface
 
 SNAPSHOT = Path(__file__).parent / "snapshots" / "tools_list.json"
+GUIDE_FILE = (
+    Path(__file__).parents[4]
+    / "src"
+    / "anypod"
+    / "server"
+    / "mcp"
+    / "guide"
+    / "main.md"
+)
 URL = "http://anypod.test/admin/mcp"
 HEADERS = {
     "Accept": "application/json, text/event-stream",
@@ -114,6 +123,23 @@ async def test_tools_list_and_instructions_match_the_committed_snapshot(
     if os.environ.get("ANYPOD_UPDATE_SNAPSHOTS"):
         SNAPSHOT.write_text(json.dumps(listed, indent=2, ensure_ascii=False) + "\n")
     assert listed == json.loads(SNAPSHOT.read_text())
+
+
+@pytest.mark.asyncio
+async def test_read_guide_returns_the_packaged_guide_as_markdown_text(
+    connect: Connect, http: httpx2.AsyncClient
+) -> None:
+    """The main guide is the packaged file; a topic is the same text REST serves."""
+    async with connect() as client:
+        main = await client.call_tool("read_guide", {})
+        config = await client.call_tool("read_guide", {"topic": "config"})
+        unknown = await client.call_tool("read_guide", {"topic": "history"})
+    rest = await http.get("http://anypod.test/admin/guide", params={"topic": "config"})
+
+    assert main.content == [types.TextContent(text=GUIDE_FILE.read_text())]
+    assert main.structured_content is None
+    assert config.content == [types.TextContent(text=rest.text)]
+    assert unknown.is_error
 
 
 @pytest.mark.asyncio
@@ -288,10 +314,10 @@ async def test_add_download_starts_an_import_by_mcp(
             "get_statuss",
             {},
             "invalid_arguments",
-            'No tool "get_statuss". Tools: get_status, get_feed, list_downloads, '
-            "get_config, get_run, set_feed, set_config, remove_feed, sync_feed, "
-            "add_download, retry_downloads, refresh_metadata, remove_downloads, "
-            "list_calls.",
+            'No tool "get_statuss". Tools: read_guide, get_status, get_feed, '
+            "list_downloads, get_config, get_run, set_feed, set_config, remove_feed, "
+            "sync_feed, add_download, retry_downloads, refresh_metadata, "
+            "remove_downloads, list_calls.",
         ),
         (
             "sync_feed",

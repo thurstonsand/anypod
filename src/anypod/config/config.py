@@ -389,7 +389,10 @@ class AppSettings(BaseSettings):
     config_file: Path = Field(
         default=Path("/config/feeds.yaml"),
         validation_alias="CONFIG_FILE",
-        description="Path to the YAML config file.",
+        description=(
+            "Path to the YAML config file. Only the environment variable or the "
+            "command line sets it; the file cannot name itself."
+        ),
     )
     cookies_path: Path | None = Field(
         default=None,

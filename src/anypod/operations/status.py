@@ -16,6 +16,12 @@ from ..ytdlp_wrapper import YtdlpWrapper
 from .feed_listing import FeedDownloadCounts
 from .run_result import RunResult
 
+GUIDE = (
+    "read_guide explains how to change feeds, write filters and diagnose episodes "
+    "with these tools."
+)
+"""Where a session that starts at the status learns how to use the tools."""
+
 
 def anypod_version() -> str:
     """Return the installed Anypod version, or 0.1.0 when it is not installed."""
@@ -211,6 +217,7 @@ class Status(BaseModel):
     Attributes:
         version: The Anypod version.
         yt_dlp_version: The installed yt-dlp version.
+        guide: Which tool explains how to use the others.
         config: The state of ``feeds.yaml``.
         running: The run holding the feed lock, if any.
         queued_runs: How many runs wait for the feed lock.
@@ -219,6 +226,7 @@ class Status(BaseModel):
 
     version: str
     yt_dlp_version: str
+    guide: str
     config: ConfigState
     running: RunResult | None
     queued_runs: int
@@ -265,6 +273,7 @@ class GetStatus:
         return Status(
             version=anypod_version(),
             yt_dlp_version=await self._ytdlp_wrapper.yt_dlp_version(),
+            guide=GUIDE,
             config=ConfigState(
                 revision=store.revision,
                 status=store.status,
