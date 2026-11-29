@@ -245,6 +245,7 @@ Configure global application settings via environment variables. All can also be
 | `CONFIG_FILE`             | `/config/feeds.yaml`           | Config file path                                               |
 | `COOKIES_PATH`            | unset                          | Optional `cookies.txt` file for `yt-dlp` authentication        |
 | `MEDIA_CONVERSION_SCRIPT` | `<config_dir>/post_process.sh` | Executable hook script used by `media_conversion: custom`      |
+| `HISTORY_RETENTION`       | `365d`                         | How long to keep finished runs and the history of events; `null` keeps them forever |
 
 ### Server Settings
 

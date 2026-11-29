@@ -266,8 +266,9 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `GET /admin/runs` – list runs, newest first (supports `?feed_id=`, `?kind=`, `?status=`, `?since=`, `?limit=`)
 - `GET /admin/runs/{run_id}` – one run's status, phase, current download, counts and errors
 - `GET /admin/calls` – recorded MCP tool calls and admin API requests, newest first, with a per-tool summary of outcomes and the most frequent errors (supports `?interface=`, `?name=`, `?outcome=`, `?since=`, `?limit=`)
+- `GET /admin/events` – the recorded history of what anypod saw and did, newest first (supports `?feed_id=`, `?download_id=`, `?run_id=`, `?type=` (repeatable), `?q=`, `?since=`, `?until=`, `?limit=`); answers why an episode is missing, duplicated, late or failing
 
-Every operation on a feed (sync, retry, metadata refresh, adding a URL, applying a config change) is a run, executed one at a time; a run waiting for another is `queued`. The endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50) and return when the run finishes or the time is up. Errors come back as `{"error": "<what failed and what to send instead>"}`.
+Every operation on a feed (sync, retry, metadata refresh, adding a URL, applying a config change) is a run, executed one at a time; a run waiting for another is `queued`. The endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50) and return when the run finishes or the time is up. A finished run carries `events`, the newest 50 things it did. Errors come back as `{"error": "<what failed and what to send instead>"}`.
 
 Config writes go to `feeds.yaml` and take effect without a restart. Each one returns the new `revision`, the `previous_revision`, a unified `diff` of the file, and the apply run of every feed it added, removed or changed, which reconciles the feed and adds, reschedules or removes its scheduled sync. Hand edits of the file are picked up within a few seconds and applied the same way, as revision source `file`. A hand edit that is not valid leaves the last valid config running; `GET /admin/status` shows `config.status: "invalid_on_disk"` with the error, and every config write except `PUT /admin/config` is refused until the file is fixed. A feed whose change could not be applied shows `state: "apply_failed"` with the error.
 
@@ -289,6 +290,9 @@ curl -s -X PATCH 'http://127.0.0.1:8025/admin/feeds/my_channel?wait=30' \
   -H 'Content-Type: application/json' \
   -d '{"set": {"keep_last": 10}, "reason": "Keep more episodes."}' | jq -r .diff
 
+# Why is an episode missing? Read what anypod saw and decided about it
+curl -s 'http://127.0.0.1:8025/admin/events?feed_id=my_channel&q=episode%20title' | jq
+
 # Add a URL to a feed
 curl -X POST http://127.0.0.1:8025/admin/feeds/manual_drop/downloads \
   -H 'Content-Type: application/json' \
@@ -300,6 +304,8 @@ curl -X POST http://127.0.0.1:8025/admin/feeds/manual_drop/downloads \
 The admin server also serves an MCP server named `anypod` at `/admin/mcp` (Streamable HTTP), with tools over the same operations as the admin API. Point any MCP client at it, for example `http://127.0.0.1:8025/admin/mcp`. The server keeps no sessions, so a client keeps working across an Anypod restart, and it does not check the `Host` or `Origin` header, so it works behind a reverse proxy under any hostname. Tools that start a run hold for up to 30 seconds and then return the run, which keeps going.
 
 Every MCP tool call and every `/admin` request is recorded, including ones refused for invalid arguments, so `GET /admin/calls` (or the `list_calls` tool) shows the calls agents get wrong. Calls are kept for `CALL_RETENTION` (default `90d`; `null` keeps them forever).
+
+The `get_history` tool reads the same recorded history as `GET /admin/events`. Runs and events are kept for `HISTORY_RETENTION` (default `365d`; `null` keeps them forever).
 
 Admin endpoints and the MCP server run on a separate server by default with no authentication. Only expose the public server publicly.
 
