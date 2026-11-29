@@ -2,13 +2,8 @@
 
 from pydantic import BaseModel, ValidationError
 import pytest
-from yt_dlp.options import create_parser
 
 from anypod.config import AppSettings, FeedConfig
-from anypod.config.feed_config import (
-    YT_DLP_SHORT_FLAGS,
-    YT_DLP_SHORT_FLAGS_WITH_VALUE,
-)
 
 
 @pytest.mark.parametrize("model", [FeedConfig, AppSettings])
@@ -27,28 +22,33 @@ def test_every_field_has_a_description(model: type[BaseModel]):
         "--break-match-filters 'upload_date>=20250101'",
         "--playlist-items 1-5",
         "-I 1:5",
+        "-wI5",
         "--lazy-playlist",
         "--flat-playlist",
         "--dump-json",
         "-j",
+        "-qj",
         "--skip-download",
         "--no-download",
         "--paths /tmp",
         "--paths=/tmp",
         "-P /tmp",
+        "-qP/tmp",
         "--output '%(id)s.%(ext)s'",
         "-o%(id)s.%(ext)s",
-        "-U",
+        "-qo '%(id)s.%(ext)s'",
         "--update",
+        "-U",
+        "-qU",
+        "--update-to nightly",
         "-f best --flat-playlist",
         "--skip-downlo",
         "--playlist-item=1",
-        "-qj",
-        "-qPo",
+        "-f",
     ],
 )
 def test_yt_args_rejects_reserved_arguments(yt_args: str):
-    """Arguments anypod passes to yt-dlp itself are refused in yt_args."""
+    """Options anypod passes to yt-dlp itself, and arguments yt-dlp cannot parse, are refused."""
     with pytest.raises(ValidationError):
         FeedConfig.model_validate(
             {"url": "https://x.test", "schedule": "@daily", "yt_args": yt_args}
@@ -74,6 +74,12 @@ def test_yt_args_rejects_reserved_arguments(yt_args: str):
             '--postprocessor-args "-movflags +faststart"',
             ["--postprocessor-args", "-movflags +faststart"],
         ),
+        (
+            '--postprocessor-args "-output_ts_offset 1"',
+            ["--postprocessor-args", "-output_ts_offset 1"],
+        ),
+        ("-f bv*+ba/b -S res,ext", ["-f", "bv*+ba/b", "-S", "res,ext"]),
+        ("--no-update --no-lazy-playlist", ["--no-update", "--no-lazy-playlist"]),
     ],
 )
 def test_yt_args_accepts_other_arguments(yt_args: str, expected: list[str]):
@@ -83,14 +89,3 @@ def test_yt_args_accepts_other_arguments(yt_args: str, expected: list[str]):
     )
 
     assert feed.yt_args == expected
-
-
-def test_short_flags_match_yt_dlp():
-    """The validator's short flags, and which take a value, are yt-dlp's own."""
-    options = create_parser()._short_opt.items()  # pyright: ignore[reportPrivateUsage]
-
-    with_value = {flag[1] for flag, option in options if option.takes_value()}
-    without_value = {flag[1] for flag, option in options if not option.takes_value()}
-
-    assert with_value == set(YT_DLP_SHORT_FLAGS_WITH_VALUE)
-    assert without_value == set(YT_DLP_SHORT_FLAGS)

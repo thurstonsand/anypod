@@ -6,6 +6,7 @@ that control how content is fetched and processed.
 """
 
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from optparse import Option, OptParseError
 import os
 import shlex
 from typing import Any, cast
@@ -14,55 +15,53 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import pycountry
 from pydantic import BaseModel, Field, field_validator, model_validator
 import pytimeparse2  # pyright: ignore[reportMissingTypeStubs]
+from yt_dlp.options import create_parser
 
 from ..db.types.transcript_source import TranscriptSource
 from .types import CronExpression, FeedMetadataOverrides, MediaConversionPreset
 
-# yt-dlp arguments anypod passes itself, with their aliases, and the config
-# field that controls each where one exists.
+# yt-dlp options anypod passes itself, and the config field that controls each
+# where one exists.
 _RESERVED_YT_ARGS: dict[str, str | None] = {
     "--break-match-filters": "since",
     "--playlist-items": "keep_last",
-    "-I": "keep_last",
     "--lazy-playlist": None,
     "--flat-playlist": None,
     "--dump-json": None,
-    "-j": None,
     "--skip-download": None,
-    "--no-download": None,
     "--paths": None,
-    "-P": None,
     "--output": None,
-    "-o": None,
-    "-U": None,
     "--update": None,
 }
 
 
-# yt-dlp's short options, split by whether they take a value. A cluster such
-# as -qj sets every flag in it up to the first that takes a value, whose value
-# is the rest of the cluster.
-YT_DLP_SHORT_FLAGS = frozenset("46CFJUceghijknqsvwx")
-YT_DLP_SHORT_FLAGS_WITH_VALUE = frozenset("2INOPRSafoprtu")
+def _reserved_option(args: list[str]) -> str | None:
+    """Return the reserved option that yt-dlp reads from ``args``, or None.
 
+    yt-dlp's own parser reads the arguments, so aliases, abbreviations, short
+    clusters and option values are understood as yt-dlp understands them. Each
+    reserved option is off when its value is falsy, as its default and its
+    negation (such as ``--no-update``) are.
 
-def _reserved_short_flag(arg: str) -> str | None:
-    """Return the first reserved flag in a short-option cluster, or None.
-
-    A token yt-dlp could not read as a cluster, such as the -movflags passed to
-    --postprocessor-args, is the value of an earlier option, so it reserves
-    nothing.
+    Raises:
+        optparse.OptParseError: If yt-dlp cannot parse ``args``.
     """
-    reserved: str | None = None
-    for letter in arg[1:]:
-        flag = f"-{letter}"
-        if letter in YT_DLP_SHORT_FLAGS_WITH_VALUE:
-            return reserved or (flag if flag in _RESERVED_YT_ARGS else None)
-        if letter not in YT_DLP_SHORT_FLAGS:
-            return None
-        if reserved is None and flag in _RESERVED_YT_ARGS:
-            reserved = flag
-    return reserved
+    parser = create_parser()
+    values = parser.parse_known_args(args)[0]
+    for name in _RESERVED_YT_ARGS:
+        option = cast(Option, parser.get_option(name))
+        if getattr(values, cast(str, option.dest)):
+            return name
+    return None
+
+
+def _parses(args: list[str]) -> bool:
+    """Return whether yt-dlp can parse ``args``."""
+    try:
+        _reserved_option(args)
+    except OptParseError:
+        return False
+    return True
 
 
 class FeedConfig(BaseModel):
@@ -258,34 +257,31 @@ class FeedConfig(BaseModel):
             The arguments, unchanged.
 
         Raises:
-            ValueError: If an argument is one anypod reserves.
+            ValueError: If yt-dlp cannot parse the arguments, or they set an
+                option anypod reserves.
         """
-        for arg in args:
-            if arg.startswith("--"):
-                written = arg.split("=", 1)[0]
-                # yt-dlp accepts any unambiguous prefix of a long option.
-                matches = [
-                    name
-                    for name in _RESERVED_YT_ARGS
-                    if name.startswith("--") and name.startswith(written)
-                ]
-                name = (
-                    written
-                    if written in _RESERVED_YT_ARGS
-                    else next(iter(matches), None)
-                )
-            elif arg.startswith("-"):
-                name = _reserved_short_flag(arg)
-            else:
-                name = None
-            if name is None:
-                continue
-            field = _RESERVED_YT_ARGS[name]
-            instead = f" Set {field} instead." if field else ""
-            raise ValueError(
-                f"yt_args cannot contain {arg}: anypod sets {name} itself.{instead}"
-            )
-        return args
+        try:
+            name = _reserved_option(args)
+        except OptParseError as e:
+            reason = str(e).strip().splitlines()[-1].split("error: ", 1)[-1]
+            raise ValueError(f"yt-dlp cannot read yt_args: {reason}") from e
+        if name is None:
+            return args
+        # Name the argument as written: the shortest prefix of args that sets
+        # the option ends in it, or in the value that completes it.
+        end = next(
+            end
+            for end in range(1, len(args) + 1)
+            if _parses(args[:end]) and _reserved_option(args[:end])
+        )
+        start = end - 1
+        while start > 0 and not _parses(args[:start]):
+            start -= 1
+        field = _RESERVED_YT_ARGS[name]
+        instead = f" Set {field} instead." if field else ""
+        raise ValueError(
+            f"yt_args cannot contain {args[start]}: anypod sets {name} itself.{instead}"
+        )
 
     @field_validator("schedule", mode="before")
     @classmethod
