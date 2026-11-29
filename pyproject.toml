@@ -30,6 +30,8 @@ dependencies = [
     "sqlmodel>=0.0.39",
     "uvicorn[standard]>=0.52.3",
     "youtube-transcript-api>=1.2.3",
+    # Only parses yt_args in config validation; the image runs the self-updating /app/bin/yt-dlp for everything else.
+    "yt-dlp>=2026.11.23",
 ]
 
 [dependency-groups]
