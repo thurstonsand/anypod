@@ -383,9 +383,12 @@ class RemoveDownloads:
     async def __call__(
         self, feed_id: str, download_ids: list[str], reason: str
     ) -> RemovedDownloads:
-        """Remove the downloads, rewriting the feed's RSS once.
+        """Remove the downloads one at a time, then rewrite the feed's RSS once.
 
-        Every named download must exist before any is removed.
+        Every named download must exist before any is removed. Each is marked
+        skipped and its files deleted before the next, so the time between a
+        download's status change and its files' deletion does not grow with
+        the number removed.
 
         Args:
             feed_id: The feed identifier.
@@ -410,39 +413,40 @@ class RemoveDownloads:
             self._download_db, feed_id, list(dict.fromkeys(download_ids))
         )
 
-        skipped: list[Download] = []
-        for download in downloads:
-            await self._download_db.skip_download(feed_id, download.id)
-            # A run that finished downloading it just before the skip may have
-            # changed its file; once skipped, no run writes it again.
-            skipped.append(
-                await self._download_db.get_download_by_id(feed_id, download.id)
-            )
-        await self._data_coordinator.regenerate_rss(feed_id)
+        removed: list[RemovedDownload] = []
+        try:
+            for download in downloads:
+                await self._download_db.skip_download(feed_id, download.id)
+                # A run that finished downloading it just before the skip may
+                # have changed its file; once skipped, no run writes it again.
+                skipped = await self._download_db.get_download_by_id(
+                    feed_id, download.id
+                )
+                deleted_files = await self._delete_files(skipped)
+                logger.info(
+                    "Download removed.",
+                    extra={
+                        "feed_id": feed_id,
+                        "download_id": download.id,
+                        "previous_status": download.status,
+                        "reason": reason,
+                        "deleted_files": deleted_files,
+                    },
+                )
+                removed.append(
+                    RemovedDownload(
+                        download_id=download.id,
+                        title=download.title,
+                        status=DownloadStatus.SKIPPED,
+                        previous_status=download.status,
+                        deleted_files=deleted_files,
+                    )
+                )
+        finally:
+            # Downloads removed before a failure must leave the RSS too.
+            await self._data_coordinator.regenerate_rss(feed_id)
         rss_generated_at = datetime.now(UTC)
 
-        removed: list[RemovedDownload] = []
-        for download, current in zip(downloads, skipped, strict=True):
-            deleted_files = await self._delete_files(current)
-            logger.info(
-                "Download removed.",
-                extra={
-                    "feed_id": feed_id,
-                    "download_id": download.id,
-                    "previous_status": download.status,
-                    "reason": reason,
-                    "deleted_files": deleted_files,
-                },
-            )
-            removed.append(
-                RemovedDownload(
-                    download_id=download.id,
-                    title=download.title,
-                    status=DownloadStatus.SKIPPED,
-                    previous_status=download.status,
-                    deleted_files=deleted_files,
-                )
-            )
         return RemovedDownloads(
             feed_id=feed_id,
             reason=reason,
