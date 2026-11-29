@@ -14,6 +14,10 @@ from optparse import Option, OptionParser, OptParseError, Values
 
 from yt_dlp.options import create_parser
 from yt_dlp.utils import POSTPROCESS_WHEN
+from yt_dlp.version import __version__
+
+PARSER_VERSION: str = __version__
+"""The version of the yt-dlp library that parses ``yt_args``."""
 
 POSTPROCESS_STAGES: tuple[str, ...] = POSTPROCESS_WHEN
 """The stages, such as ``pre_process``, at which yt-dlp runs a postprocessor."""

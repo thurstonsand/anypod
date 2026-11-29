@@ -177,6 +177,7 @@ async def test_status_reports_server_and_every_feed(client: httpx.AsyncClient) -
     body = response.json()
     assert body["version"] == version("anypod")
     assert body["yt_dlp_version"] == "2026.11.01"
+    assert body["yt_dlp_parser_version"] == version("yt-dlp")
     assert body["guide"] == (
         "read_guide explains how to change feeds, write filters and diagnose "
         "episodes with these tools."
