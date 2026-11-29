@@ -23,6 +23,7 @@ from ..exceptions import (
 )
 from ..metadata import merge_download_metadata
 from ..ytdlp_wrapper import YtdlpWrapper
+from .types import EnqueueResult
 
 logger = logging.getLogger(__name__)
 
@@ -587,7 +588,7 @@ class Enqueuer:
         feed_config: FeedConfig,
         fetch_since_date: datetime,
         cookies_path: Path | None = None,
-    ) -> tuple[int, datetime]:
+    ) -> tuple[int, int, datetime]:
         """Fetch download metadata for the feed URL within the given date range.
 
         For each download:
@@ -600,7 +601,8 @@ class Enqueuer:
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
 
         Returns:
-            A tuple of (count of downloads newly set to QUEUED status, sync timestamp)
+            A tuple of (count of downloads the source returned, count of downloads
+            newly set to QUEUED status, sync timestamp)
         """
         feed_log_params = {"feed_id": feed.id, "feed_url": feed_config.url}
         logger.debug(
@@ -668,7 +670,7 @@ class Enqueuer:
             "Identified downloads as newly QUEUED from main feed processing.",
             extra={**feed_log_params, "queued_count": queued_count},
         )
-        return queued_count, sync_timestamp
+        return len(all_fetched_downloads), queued_count, sync_timestamp
 
     async def enqueue_new_downloads(
         self,
@@ -676,7 +678,7 @@ class Enqueuer:
         feed_config: FeedConfig,
         fetch_since_date: datetime,
         cookies_path: Path | None = None,
-    ) -> tuple[int, datetime]:
+    ) -> EnqueueResult:
         """Fetch media metadata for a feed and enqueue new downloads.
 
         This method performs two main phases:
@@ -697,7 +699,8 @@ class Enqueuer:
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
 
         Returns:
-            Tuple of (total downloads newly set to QUEUED status, last_successful_sync timestamp from yt-dlp).
+            What the fetch saw, how many downloads it newly set to QUEUED, and the
+            sync timestamp to store as the feed's last successful sync.
 
 
         Raises:
@@ -712,7 +715,7 @@ class Enqueuer:
                 "Manual feed configured for manual submissions only; skipping metadata fetch.",
                 extra=feed_log_params,
             )
-            return 0, datetime.now(UTC)
+            return EnqueueResult(seen=0, queued=0, sync_time=datetime.now(UTC))
 
         # Fetch feed from database to get source_type and resolved_url
         try:
@@ -732,6 +735,7 @@ class Enqueuer:
 
         # Fetch and process all feed downloads first (includes UPCOMING)
         (
+            seen_count,
             queued_from_feed_fetch,
             sync_timestamp,
         ) = await self._fetch_and_process_new_downloads(
@@ -762,7 +766,9 @@ class Enqueuer:
             },
         )
 
-        return total_queued_count, sync_timestamp
+        return EnqueueResult(
+            seen=seen_count, queued=total_queued_count, sync_time=sync_timestamp
+        )
 
     async def refresh_metadata(
         self,

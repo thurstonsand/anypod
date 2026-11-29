@@ -1,10 +1,11 @@
-# pyright: reportPrivateUsage=false
+"""Integration tests for adding downloads by URL end-to-end.
 
-"""Integration tests for manual submission feature end-to-end."""
+Each submission is made with ``wait`` at its maximum, and the import run it
+starts is read again through ``GET /admin/runs/{run_id}`` until it finishes.
+"""
 
-import asyncio
 from datetime import UTC, datetime
-import time
+from typing import Any
 
 from helpers.test_client import ClientProtocol as TestClient
 import pytest
@@ -13,36 +14,33 @@ import pytest_asyncio
 from anypod.config import FeedConfig
 from anypod.config.types import FeedMetadataOverrides
 from anypod.db import DownloadDatabase, FeedDatabase
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType
-from anypod.exceptions import DownloadNotFoundError
-from anypod.manual_feed_runner import ManualFeedRunner
+from anypod.db.types import DownloadStatus, Feed, RunKind, RunStatus, SourceType
 from anypod.path_manager import PathManager
 
 MANUAL_FEED_ID = "manual_test_feed"
-DEFAULT_STATUS_TIMEOUT_SECONDS = 60
+RUN_WAIT_SECONDS = 50
+RUN_POLLS = 6
 
 
-async def _wait_for_download_status(
-    download_db: DownloadDatabase,
-    feed_id: str,
-    download_id: str,
-    expected_status: DownloadStatus,
-    timeout_seconds: int = DEFAULT_STATUS_TIMEOUT_SECONDS,
-) -> Download:
-    """Poll the download status until it matches ``expected_status`` or timeout."""
-    deadline = time.monotonic() + timeout_seconds
-    last_download: Download | None = None
+def _finished_run(client: TestClient, run: dict[str, Any]) -> dict[str, Any]:
+    """Return a run once it finishes, reading it again while it is still going.
 
-    while time.monotonic() < deadline:
-        last_download = await download_db.get_download_by_id(feed_id, download_id)
-        if last_download.status == expected_status:
-            return last_download
-        await asyncio.sleep(1)
+    Args:
+        client: The admin test client.
+        run: The run as an endpoint returned it.
 
-    pytest.fail(
-        f"Download {download_id} did not reach status {expected_status} within "
-        f"{timeout_seconds}s (last status: {last_download.status if last_download else 'unknown'})"
-    )
+    Returns:
+        The finished run.
+    """
+    for _ in range(RUN_POLLS):
+        if run["status"] not in (RunStatus.QUEUED.value, RunStatus.RUNNING.value):
+            return run
+        resp = client.get(
+            f"/admin/runs/{run['run_id']}", params={"wait": RUN_WAIT_SECONDS}
+        )
+        assert resp.status_code == 200
+        run = resp.json()
+    pytest.fail(f"Run {run['run_id']} did not finish; it is {run['status']}.")
 
 
 @pytest.fixture
@@ -101,7 +99,6 @@ def manual_admin_app(
 @pytest.mark.asyncio
 async def test_manual_submission_full_flow(
     manual_admin_app: TestClient,
-    manual_feed_runner: ManualFeedRunner,
     manual_feed_setup: Feed,
     download_db: DownloadDatabase,
     path_manager: PathManager,
@@ -114,22 +111,23 @@ async def test_manual_submission_full_flow(
     # Submit the URL
     resp = manual_admin_app.post(
         f"/admin/feeds/{MANUAL_FEED_ID}/downloads",
+        params={"wait": RUN_WAIT_SECONDS},
         json={"url": test_url},
     )
     assert resp.status_code == 200
     body = resp.json()
     assert body["feed_id"] == MANUAL_FEED_ID
+    assert body["kind"] == RunKind.IMPORT.value
     assert body["new"] is True
-    assert body["status"] == DownloadStatus.QUEUED.value
+    run = _finished_run(manual_admin_app, body)
+    assert run["status"] == RunStatus.SUCCEEDED.value
+    assert run["errors"] == []
+    assert run["counts"]["queued"] == 1
+    assert run["counts"]["downloaded"] == 1
 
     download_id = body["download_id"]
-
-    await manual_feed_runner._run_feed(MANUAL_FEED_ID)
-
-    # Wait for download to complete
-    download = await _wait_for_download_status(
-        download_db, MANUAL_FEED_ID, download_id, DownloadStatus.DOWNLOADED
-    )
+    download = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
+    assert download.status == DownloadStatus.DOWNLOADED
 
     # Verify media file exists
     media_path = await path_manager.media_file_path(
@@ -145,32 +143,30 @@ async def test_manual_submission_full_flow(
 @pytest.mark.asyncio
 async def test_manual_submission_resubmit_downloaded(
     manual_admin_app: TestClient,
-    manual_feed_runner: ManualFeedRunner,
     manual_feed_setup: Feed,
     download_db: DownloadDatabase,
     feed_configs: dict[str, FeedConfig],
 ) -> None:
-    """Resubmitting an already downloaded URL returns appropriate status."""
+    """Resubmitting an already downloaded URL leaves the download as it is."""
     test_url = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 
     # First submission
     resp1 = manual_admin_app.post(
         f"/admin/feeds/{MANUAL_FEED_ID}/downloads",
+        params={"wait": RUN_WAIT_SECONDS},
         json={"url": test_url},
     )
     assert resp1.status_code == 200
+    run1 = _finished_run(manual_admin_app, resp1.json())
+    assert run1["status"] == RunStatus.SUCCEEDED.value
     download_id = resp1.json()["download_id"]
-
-    await manual_feed_runner._run_feed(MANUAL_FEED_ID)
-
-    # Wait for download to complete
-    await _wait_for_download_status(
-        download_db, MANUAL_FEED_ID, download_id, DownloadStatus.DOWNLOADED
-    )
+    first_download = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
+    assert first_download.status == DownloadStatus.DOWNLOADED
 
     # Resubmit same URL
     resp2 = manual_admin_app.post(
         f"/admin/feeds/{MANUAL_FEED_ID}/downloads",
+        params={"wait": RUN_WAIT_SECONDS},
         json={"url": test_url},
     )
     assert resp2.status_code == 200
@@ -178,35 +174,37 @@ async def test_manual_submission_resubmit_downloaded(
     assert body["feed_id"] == MANUAL_FEED_ID
     assert body["download_id"] == download_id
     assert body["new"] is False
-    assert body["status"] == DownloadStatus.DOWNLOADED.value
-    assert "already completed" in body["message"].lower()
+    run2 = _finished_run(manual_admin_app, body)
+    assert run2["status"] == RunStatus.SUCCEEDED.value
+    assert run2["counts"]["queued"] == 0
+    assert run2["counts"]["downloaded"] == 0
+
+    download = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
+    assert download.status == DownloadStatus.DOWNLOADED
+    assert download.downloaded_at == first_download.downloaded_at
 
 
 @pytest.mark.asyncio
 async def test_manual_submission_requeue_error(
     manual_admin_app: TestClient,
-    manual_feed_runner: ManualFeedRunner,
     manual_feed_setup: Feed,
     download_db: DownloadDatabase,
     feed_configs: dict[str, FeedConfig],
 ) -> None:
-    """Resubmitting an errored download requeues it."""
+    """Resubmitting an errored download requeues it and downloads it again."""
     test_url = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 
     # First submission
     resp1 = manual_admin_app.post(
         f"/admin/feeds/{MANUAL_FEED_ID}/downloads",
+        params={"wait": RUN_WAIT_SECONDS},
         json={"url": test_url},
     )
     assert resp1.status_code == 200
+    run1 = _finished_run(manual_admin_app, resp1.json())
+    assert run1["status"] == RunStatus.SUCCEEDED.value
     download_id = resp1.json()["download_id"]
-
-    await manual_feed_runner._run_feed(MANUAL_FEED_ID)
-
-    # Wait for processing
-    download = await _wait_for_download_status(
-        download_db, MANUAL_FEED_ID, download_id, DownloadStatus.DOWNLOADED
-    )
+    download = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
 
     # Manually mark as ERROR for testing
     errored_download = download.model_copy(
@@ -224,18 +222,22 @@ async def test_manual_submission_requeue_error(
     # Resubmit to requeue
     resp2 = manual_admin_app.post(
         f"/admin/feeds/{MANUAL_FEED_ID}/downloads",
+        params={"wait": RUN_WAIT_SECONDS},
         json={"url": test_url},
     )
     assert resp2.status_code == 200
     body = resp2.json()
     assert body["download_id"] == download_id
     assert body["new"] is False
-    assert body["status"] == DownloadStatus.QUEUED.value
-    assert "requeued" in body["message"].lower()
+    run2 = _finished_run(manual_admin_app, body)
+    assert run2["status"] == RunStatus.SUCCEEDED.value
+    assert run2["counts"]["queued"] == 1
+    assert run2["counts"]["downloaded"] == 1
 
-    # Verify it's back in QUEUED state
+    # Verify it was downloaded again
     download = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
-    assert download.status == DownloadStatus.QUEUED
+    assert download.status == DownloadStatus.DOWNLOADED
+    assert download.last_error is None
 
 
 def test_manual_submission_feed_not_configured(
@@ -248,14 +250,14 @@ def test_manual_submission_feed_not_configured(
         json={"url": "https://www.youtube.com/watch?v=test"},
     )
     assert resp.status_code == 404
-    assert "not configured" in resp.json()["detail"].lower()
+    assert "error" in resp.json()
 
 
 def test_manual_submission_feed_disabled(
     manual_admin_app: TestClient,
     feed_configs: dict[str, FeedConfig],
 ) -> None:
-    """Submitting to disabled feed returns 400."""
+    """Submitting to disabled feed returns 409."""
     disabled_feed_id = "disabled_manual"
     disabled_config = FeedConfig(
         enabled=False,
@@ -270,43 +272,64 @@ def test_manual_submission_feed_disabled(
         f"/admin/feeds/{disabled_feed_id}/downloads",
         json={"url": "https://www.youtube.com/watch?v=test"},
     )
-    assert resp.status_code == 400
-    assert "disabled" in resp.json()["detail"].lower()
+    assert resp.status_code == 409
+    assert "error" in resp.json()
 
 
-def test_manual_submission_scheduled_feed_rejects(
+@pytest.mark.asyncio
+async def test_manual_submission_scheduled_feed_accepts(
     manual_admin_app: TestClient,
+    feed_db: FeedDatabase,
+    download_db: DownloadDatabase,
     feed_configs: dict[str, FeedConfig],
 ) -> None:
-    """Submitting to scheduled feed returns 400."""
+    """Submitting to a scheduled feed adds and downloads the URL like a manual feed."""
     scheduled_feed_id = "scheduled_feed"
-    scheduled_config = FeedConfig(
+    feed_configs[scheduled_feed_id] = FeedConfig(
         url="https://www.youtube.com/@example",
         schedule="0 3 * * *",  # type: ignore[arg-type]
     )
-
-    feed_configs[scheduled_feed_id] = scheduled_config
+    await feed_db.upsert_feed(
+        Feed(
+            id=scheduled_feed_id,
+            is_enabled=True,
+            source_type=SourceType.CHANNEL,
+            source_url="https://www.youtube.com/@example",
+            last_successful_sync=datetime(2024, 1, 1, tzinfo=UTC),
+            title="Scheduled Feed",
+        )
+    )
 
     resp = manual_admin_app.post(
         f"/admin/feeds/{scheduled_feed_id}/downloads",
-        json={"url": "https://www.youtube.com/watch?v=test"},
+        params={"wait": RUN_WAIT_SECONDS},
+        json={"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"},
     )
-    assert resp.status_code == 400
-    assert "does not accept manual" in resp.json()["detail"].lower()
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["feed_id"] == scheduled_feed_id
+    assert body["new"] is True
+    run = _finished_run(manual_admin_app, body)
+    assert run["status"] == RunStatus.SUCCEEDED.value
+    download = await download_db.get_download_by_id(
+        scheduled_feed_id, body["download_id"]
+    )
+    assert download.status == DownloadStatus.DOWNLOADED
 
 
 def test_manual_submission_invalid_url(
     manual_admin_app: TestClient,
     manual_feed_setup: Feed,
 ) -> None:
-    """Submitting unsupported URL returns 400."""
+    """Submitting unsupported URL returns 409."""
     # Use a URL that yt-dlp cannot handle
     resp = manual_admin_app.post(
         f"/admin/feeds/{MANUAL_FEED_ID}/downloads",
         json={"url": "https://not-a-video-site.com/invalid"},
     )
-    # Should return 400 (unsupported) or 422 (unavailable)
-    assert resp.status_code in (400, 422)
+    assert resp.status_code == 409
+    assert "error" in resp.json()
 
 
 def test_manual_submission_empty_url(
@@ -319,12 +342,12 @@ def test_manual_submission_empty_url(
         json={"url": ""},
     )
     assert resp.status_code == 422  # Pydantic validation error
+    assert "error" in resp.json()
 
 
 @pytest.mark.asyncio
 async def test_manual_submission_multiple_submissions(
     manual_admin_app: TestClient,
-    manual_feed_runner: ManualFeedRunner,
     manual_feed_setup: Feed,
     download_db: DownloadDatabase,
     feed_configs: dict[str, FeedConfig],
@@ -336,78 +359,81 @@ async def test_manual_submission_multiple_submissions(
     # Submit first URL
     resp1 = manual_admin_app.post(
         f"/admin/feeds/{MANUAL_FEED_ID}/downloads",
+        params={"wait": RUN_WAIT_SECONDS},
         json={"url": url1},
     )
     assert resp1.status_code == 200
+    assert _finished_run(manual_admin_app, resp1.json())["status"] == (
+        RunStatus.SUCCEEDED.value
+    )
     id1 = resp1.json()["download_id"]
 
     # Submit second URL
     resp2 = manual_admin_app.post(
         f"/admin/feeds/{MANUAL_FEED_ID}/downloads",
+        params={"wait": RUN_WAIT_SECONDS},
         json={"url": url2},
     )
     assert resp2.status_code == 200
+    assert _finished_run(manual_admin_app, resp2.json())["status"] == (
+        RunStatus.SUCCEEDED.value
+    )
     id2 = resp2.json()["download_id"]
 
     assert id1 != id2
 
-    await manual_feed_runner._run_feed(MANUAL_FEED_ID)
-
-    # Wait for both downloads to complete
-    download1, download2 = await asyncio.gather(
-        _wait_for_download_status(
-            download_db, MANUAL_FEED_ID, id1, DownloadStatus.DOWNLOADED
-        ),
-        _wait_for_download_status(
-            download_db, MANUAL_FEED_ID, id2, DownloadStatus.DOWNLOADED
-        ),
-    )
-
+    # Verify both downloads completed
+    download1 = await download_db.get_download_by_id(MANUAL_FEED_ID, id1)
+    download2 = await download_db.get_download_by_id(MANUAL_FEED_ID, id2)
     assert download1.status == DownloadStatus.DOWNLOADED
     assert download2.status == DownloadStatus.DOWNLOADED
 
 
 @pytest.mark.asyncio
-async def test_manual_submission_delete_flow(
+async def test_manual_submission_remove_flow(
     manual_admin_app: TestClient,
-    manual_feed_runner: ManualFeedRunner,
     manual_feed_setup: Feed,
     download_db: DownloadDatabase,
     path_manager: PathManager,
     feed_configs: dict[str, FeedConfig],
 ) -> None:
-    """Submit, download, verify, delete, and confirm cleanup for manual feed."""
+    """Submit, download, verify, remove, and confirm cleanup for manual feed."""
     test_url = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 
-    # Submit download request
+    # Submit download request and wait for the import run to download it
     submit_resp = manual_admin_app.post(
         f"/admin/feeds/{MANUAL_FEED_ID}/downloads",
+        params={"wait": RUN_WAIT_SECONDS},
         json={"url": test_url},
     )
     assert submit_resp.status_code == 200
+    submit_run = _finished_run(manual_admin_app, submit_resp.json())
+    assert submit_run["status"] == RunStatus.SUCCEEDED.value
     download_id = submit_resp.json()["download_id"]
 
-    # Run manual feed to process the queued download
-    await manual_feed_runner._run_feed(MANUAL_FEED_ID)
-
-    download = await _wait_for_download_status(
-        download_db, MANUAL_FEED_ID, download_id, DownloadStatus.DOWNLOADED
-    )
+    download = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
+    assert download.status == DownloadStatus.DOWNLOADED
 
     media_path = await path_manager.media_file_path(
         MANUAL_FEED_ID, download_id, download.ext
     )
     assert media_path.exists()
 
-    # Delete the download via admin endpoint
+    # Remove the download via admin endpoint
     delete_resp = manual_admin_app.delete(
-        f"/admin/feeds/{MANUAL_FEED_ID}/downloads/{download_id}"
+        f"/admin/feeds/{MANUAL_FEED_ID}/downloads/{download_id}",
+        params={"reason": "Integration test removal."},
     )
-    assert delete_resp.status_code == 204
+    assert delete_resp.status_code == 200
+    removed = delete_resp.json()
+    assert removed["download_id"] == download_id
+    assert removed["status"] == DownloadStatus.SKIPPED.value
+    assert removed["previous_status"] == DownloadStatus.DOWNLOADED.value
+    assert "media" in removed["deleted_files"]
 
-    # Record should be gone
-    with pytest.raises(DownloadNotFoundError):
-        await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
+    # Record stays, skipped, so later syncs do not fetch it again
+    skipped = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
+    assert skipped.status == DownloadStatus.SKIPPED
 
     # Media file should be deleted
     assert not media_path.exists()

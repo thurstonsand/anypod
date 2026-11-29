@@ -357,7 +357,7 @@ async def test_fetch_and_process_new_feed_downloads_no_new_downloads(
     """Test _fetch_and_process_new_feed_downloads when no new downloads are fetched."""
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = []
 
-    count, _ = await enqueuer._fetch_and_process_new_downloads(
+    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
         MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE
     )
     assert count == 0
@@ -392,7 +392,7 @@ async def test_fetch_and_process_new_feed_downloads_new_vod_download(
         message="Not found", feed_id=FEED_ID, download_id="new_video1"
     )
 
-    count, _ = await enqueuer._fetch_and_process_new_downloads(
+    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
         MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE
     )
 
@@ -415,7 +415,7 @@ async def test_fetch_and_process_new_feed_downloads_new_upcoming_download(
         message="Not found", feed_id=FEED_ID, download_id="new_video_live"
     )
 
-    count, _ = await enqueuer._fetch_and_process_new_downloads(
+    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
         MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE
     )
 
@@ -440,7 +440,7 @@ async def test_fetch_and_process_new_feed_downloads_existing_upcoming_now_vod(
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [fetched_as_vod]
     mock_download_db.get_download_by_id.return_value = existing_upcoming_in_db
 
-    count, _ = await enqueuer._fetch_and_process_new_downloads(
+    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
         MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE
     )
 
@@ -467,7 +467,7 @@ async def test_fetch_and_process_new_feed_downloads_existing_downloaded_ignored(
     ]
     mock_download_db.get_download_by_id.return_value = existing_downloaded_in_db
 
-    count, _ = await enqueuer._fetch_and_process_new_downloads(
+    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
         MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE
     )
 
@@ -491,7 +491,7 @@ async def test_fetch_and_process_new_feed_downloads_existing_error_requeued(
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [fetched_as_queued]
     mock_download_db.get_download_by_id.return_value = existing_error_in_db
 
-    count, _ = await enqueuer._fetch_and_process_new_downloads(
+    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
         MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE
     )
 
@@ -560,7 +560,7 @@ async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
 
     # --- Execute ---
     before_call = datetime.now(UTC)
-    total_queued, last_successful_sync = await enqueuer.enqueue_new_downloads(
+    result = await enqueuer.enqueue_new_downloads(
         FEED_ID, sample_feed_config, FETCH_SINCE_DATE
     )
 
@@ -569,8 +569,10 @@ async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
     # - upcoming1_db -> QUEUED (1)
     # - new_vod_feed -> QUEUED (1)
     # - existing_up3_db -> QUEUED (1)
-    assert total_queued == 3
-    assert before_call <= last_successful_sync
+    # Only the main fetch's entries count as seen, not the upcoming re-fetches.
+    assert result.seen == 3
+    assert result.queued == 3
+    assert before_call <= result.sync_time
 
     # Assert calls for _handle_remaining_upcoming_downloads
     assert mock_download_db.get_downloads_by_status.call_count == 1
@@ -742,12 +744,12 @@ async def test_enqueue_new_downloads_no_upcoming_no_new(
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = []  # No new downloads
 
     before_call = datetime.now(UTC)
-    queued_count, last_successful_sync = await enqueuer.enqueue_new_downloads(
+    result = await enqueuer.enqueue_new_downloads(
         FEED_ID, sample_feed_config, FETCH_SINCE_DATE
     )
 
-    assert queued_count == 0
-    assert before_call <= last_successful_sync
+    assert (result.seen, result.queued) == (0, 0)
+    assert before_call <= result.sync_time
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.UPCOMING, feed_id=FEED_ID
     )
@@ -815,7 +817,7 @@ async def test_enqueue_deduplication_with_same_day_overlapping_windows(
     first_since = datetime(2025, 6, 17, 8, 0, 0, tzinfo=UTC)
 
     before_first_call = datetime.now(UTC)
-    first_count, first_sync = await enqueuer.enqueue_new_downloads(
+    first = await enqueuer.enqueue_new_downloads(
         FEED_ID, sample_feed_config, first_since
     )
 
@@ -824,17 +826,17 @@ async def test_enqueue_deduplication_with_same_day_overlapping_windows(
     second_since = datetime(2025, 6, 17, 9, 0, 0, tzinfo=UTC)
 
     before_second_call = datetime.now(UTC)
-    second_count, second_sync = await enqueuer.enqueue_new_downloads(
+    second = await enqueuer.enqueue_new_downloads(
         FEED_ID, sample_feed_config, second_since
     )
 
     # Deduplication should work correctly
-    assert first_count == 1, "First run should queue the new download"
-    assert second_count == 0, (
+    assert first.queued == 1, "First run should queue the new download"
+    assert second.queued == 0, (
         "Second run should not queue the same download (deduplication)"
     )
-    assert before_first_call <= first_sync
-    assert before_second_call <= second_sync
+    assert before_first_call <= first.sync_time
+    assert before_second_call <= second.sync_time
 
     # Verify ytdlp_wrapper was called twice (once for each run)
     assert mock_ytdlp_wrapper.fetch_new_downloads_metadata.call_count == 2

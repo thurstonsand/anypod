@@ -1,48 +1,136 @@
-"""Feed preconditions shared by operations.
+"""Preconditions operations check before they act, with the refusal for each.
 
-Operations that act on a feed first check that the configuration defines
-it, and often that it is enabled, before touching the database or the
-source.
+An operation that starts a run needs the feed in the config, enabled, and
+set up in the database. An operation that reads needs the feed in the
+database only, so retired feeds stay readable. Each refusal names what the
+caller could send instead.
 """
 
+from collections.abc import Iterable
+
 from ..config import ConfigStore, FeedConfig
-from ..exceptions import FeedDisabledError, FeedNotConfiguredError
+from ..db import DownloadDatabase, FeedDatabase
+from ..db.types import Download, Feed
+from ..exceptions import (
+    DownloadNotFoundError,
+    FeedNotFoundError,
+    OperationRefusedError,
+    UnknownDownloadError,
+    UnknownFeedError,
+)
 
 
-def require_configured_feed(config_store: ConfigStore, feed_id: str) -> FeedConfig:
-    """Return the feed's configuration, requiring the config to define the feed.
+def _quoted(values: Iterable[str]) -> str:
+    """Join values as a comma-separated list of quoted strings."""
+    return ", ".join(f'"{value}"' for value in values)
+
+
+def unknown_feed_error(feed_id: str, feed_ids: Iterable[str]) -> UnknownFeedError:
+    """Build the refusal for a feed ID that does not exist, listing the ones that do.
+
+    Args:
+        feed_id: The feed ID the caller sent.
+        feed_ids: The feed IDs that would be accepted.
+
+    Returns:
+        The refusal to raise.
+    """
+    known = sorted(feed_ids)
+    listing = f"Feeds: {', '.join(known)}." if known else "No feeds are configured."
+    return UnknownFeedError(f'No feed "{feed_id}". {listing}', feed_id=feed_id)
+
+
+async def require_runnable_feed(
+    config_store: ConfigStore, feed_db: FeedDatabase, feed_id: str
+) -> tuple[FeedConfig, Feed]:
+    """Return a feed's config and row, requiring it to be configured, enabled and set up.
 
     Args:
         config_store: Source of every feed's configuration.
+        feed_db: Feed database.
         feed_id: The feed identifier.
 
     Returns:
-        The feed's configuration.
+        The feed's configuration and its database row.
 
     Raises:
-        FeedNotConfiguredError: If the configuration does not define the feed.
+        UnknownFeedError: If the configuration does not define the feed.
+        OperationRefusedError: If the feed is disabled or not yet in the database.
+        DatabaseOperationError: If reading the feed fails.
     """
     feed_config = config_store.feeds.get(feed_id)
     if feed_config is None:
-        raise FeedNotConfiguredError("Feed is not configured.", feed_id=feed_id)
-    return feed_config
+        raise unknown_feed_error(feed_id, config_store.feeds)
+    if not feed_config.enabled:
+        raise OperationRefusedError(
+            f'Feed "{feed_id}" is disabled. Set enabled: true for it in '
+            "feeds.yaml, then try again."
+        )
+    try:
+        feed = await feed_db.get_feed_by_id(feed_id)
+    except FeedNotFoundError as e:
+        raise OperationRefusedError(
+            f'Feed "{feed_id}" is in feeds.yaml but anypod has not set it up '
+            "yet. Try again once startup finishes."
+        ) from e
+    return feed_config, feed
 
 
-def require_enabled_feed(config_store: ConfigStore, feed_id: str) -> FeedConfig:
-    """Return the feed's configuration, requiring the feed to be configured and enabled.
+async def require_known_feed(
+    config_store: ConfigStore, feed_db: FeedDatabase, feed_id: str
+) -> Feed:
+    """Return a feed's database row, configured or retired.
 
     Args:
         config_store: Source of every feed's configuration.
+        feed_db: Feed database.
         feed_id: The feed identifier.
 
     Returns:
-        The feed's configuration.
+        The feed's database row.
 
     Raises:
-        FeedNotConfiguredError: If the configuration does not define the feed.
-        FeedDisabledError: If the feed is disabled.
+        UnknownFeedError: If the database has no such feed.
+        DatabaseOperationError: If reading feeds fails.
     """
-    feed_config = require_configured_feed(config_store, feed_id)
-    if not feed_config.enabled:
-        raise FeedDisabledError("Feed is disabled.", feed_id=feed_id)
-    return feed_config
+    try:
+        return await feed_db.get_feed_by_id(feed_id)
+    except FeedNotFoundError as e:
+        known = {feed.id for feed in await feed_db.get_feeds()} | set(
+            config_store.feeds
+        )
+        raise unknown_feed_error(feed_id, known) from e
+
+
+async def require_downloads(
+    download_db: DownloadDatabase, feed_id: str, download_ids: list[str]
+) -> list[Download]:
+    """Return a feed's downloads by ID, requiring every one to exist.
+
+    Args:
+        download_db: Download database.
+        feed_id: The feed identifier.
+        download_ids: The download identifiers, without repeats.
+
+    Returns:
+        The downloads, in the order of ``download_ids``.
+
+    Raises:
+        UnknownDownloadError: If any of the downloads does not exist.
+        DatabaseOperationError: If reading a download fails.
+    """
+    downloads: list[Download] = []
+    missing: list[str] = []
+    for download_id in download_ids:
+        try:
+            downloads.append(await download_db.get_download_by_id(feed_id, download_id))
+        except DownloadNotFoundError:
+            missing.append(download_id)
+    if missing:
+        noun = "download" if len(missing) == 1 else "downloads"
+        raise UnknownDownloadError(
+            f'No {noun} {_quoted(missing)} in feed "{feed_id}".',
+            feed_id=feed_id,
+            download_ids=missing,
+        )
+    return downloads

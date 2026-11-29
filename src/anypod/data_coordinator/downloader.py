@@ -615,6 +615,12 @@ class Downloader:
                     extra=log_params,
                     exc_info=e,
                 )
+                media_error = DownloadError(
+                    message="Failed to download media to file.",
+                    feed_id=download.feed_id,
+                    download_id=download.id,
+                )
+                media_error.__cause__ = e
                 return ArtifactDownloadResult(
                     media_downloaded=False,
                     thumbnail_downloaded=False
@@ -623,13 +629,7 @@ class Downloader:
                     transcript_downloaded=False
                     if DownloadArtifact.TRANSCRIPT in artifacts
                     else None,
-                    errors=[
-                        DownloadError(
-                            message="Failed to download media to file.",
-                            feed_id=download.feed_id,
-                            download_id=download.id,
-                        )
-                    ],
+                    errors=[media_error],
                 )
 
             final_media_path = downloaded_media.file_path
@@ -741,7 +741,104 @@ class Downloader:
 
         return result
 
-    # TODO: do i need to think about race conditions for retrieve/modify/update?
+    async def get_ready_downloads(
+        self, feed_id: str, feed_config: FeedConfig, limit: int = -1
+    ) -> list[Download]:
+        """Return the feed's queued downloads whose download_delay has passed.
+
+        Args:
+            feed_id: The feed whose queued downloads to return.
+            feed_config: The feed's configuration, for its download_delay.
+            limit: The maximum number of queued downloads to consider; -1 for all.
+
+        Returns:
+            The queued downloads ready to download, newest first.
+
+        Raises:
+            DownloadError: If fetching queued downloads from the database fails.
+        """
+        log_params: dict[str, Any] = {"feed_id": feed_id, "feed_url": feed_config.url}
+        try:
+            queued_downloads = await self.download_db.get_downloads_by_status(
+                DownloadStatus.QUEUED,
+                feed_id,
+                limit,
+            )
+        except DatabaseOperationError as e:
+            raise DownloadError(
+                message="Failed to fetch queued downloads from database.",
+                feed_id=feed_id,
+            ) from e
+
+        if feed_config.download_delay is None:
+            return queued_downloads
+
+        now = datetime.now(UTC)
+        ready_downloads = [
+            dl
+            for dl in queued_downloads
+            if dl.published + feed_config.download_delay <= now
+        ]
+        deferred_count = len(queued_downloads) - len(ready_downloads)
+        if deferred_count > 0:
+            logger.debug(
+                "Deferred downloads due to download_delay.",
+                extra={
+                    **log_params,
+                    "deferred_count": deferred_count,
+                    "download_delay": str(feed_config.download_delay),
+                },
+            )
+        return ready_downloads
+
+    async def download_one(
+        self,
+        download: Download,
+        feed_config: FeedConfig,
+        cookies_path: Path | None,
+    ) -> None:
+        """Download one queued download's media, thumbnail and transcript.
+
+        A failure bumps the download's retry count, which moves it to ERROR
+        once it reaches the feed's max_errors, and is then raised.
+
+        Args:
+            download: The queued download.
+            feed_config: The configuration for the download's feed.
+            cookies_path: Path to cookies.txt file for yt-dlp authentication.
+
+        Raises:
+            DownloadError: If the media could not be downloaded.
+        """
+        try:
+            result = await self.download_artifacts(
+                download, feed_config, DownloadArtifact.ALL, cookies_path
+            )
+        except DownloadError as e:
+            await self._handle_download_failure(download, feed_config, e)
+            raise
+
+        if result.media_downloaded:
+            return
+
+        error = (
+            result.errors[0]
+            if result.errors
+            else DownloadError(
+                "Unknown error",
+                feed_id=download.feed_id,
+                download_id=download.id,
+            )
+        )
+        await self._handle_download_failure(download, feed_config, error)
+        if isinstance(error, DownloadError):
+            raise error
+        raise DownloadError(
+            message="Failed to download media.",
+            feed_id=download.feed_id,
+            download_id=download.id,
+        ) from error
+
     async def download_queued(
         self,
         feed_id: str,
@@ -749,16 +846,7 @@ class Downloader:
         cookies_path: Path | None = None,
         limit: int = -1,
     ) -> tuple[int, int]:
-        """Process and download media items in 'queued' status for a feed.
-
-        Retrieves 'queued' Download objects from the database. For each item:
-        1. It attempts to download the media content using yt-dlp,
-           saving it to a temporary location.
-        2. If successful, the media file is moved to permanent storage via `FileManager`,
-           and the database record is updated (status, ext, filesize) via `DownloadDatabase`.
-        3. If any step fails, the Download's status is managed by `DownloadDatabase.bump_retries`,
-           logging the error and incrementing its retry count.
-        4. Temporary files are cleaned up regardless of the outcome.
+        """Download every ready queued download of a feed.
 
         Args:
             feed_id: The unique identifier for the feed whose queued items are to be processed.
@@ -774,90 +862,21 @@ class Downloader:
         Raises:
             DownloadError: If fetching queued items from the database fails.
         """
-        log_params: dict[str, Any] = {
-            "feed_id": feed_id,
-            "feed_url": feed_config.url,
-        }
-        logger.debug(
-            "Starting download_queued process.",
-            extra=log_params,
-        )
+        log_params: dict[str, Any] = {"feed_id": feed_id, "feed_url": feed_config.url}
+        ready_downloads = await self.get_ready_downloads(feed_id, feed_config, limit)
+        if not ready_downloads:
+            logger.debug("No downloads ready for processing.", extra=log_params)
+            return 0, 0
+
         success_count = 0
         failure_count = 0
-
-        try:
-            queued_downloads = await self.download_db.get_downloads_by_status(
-                DownloadStatus.QUEUED,
-                feed_id,
-                limit,
-            )
-        except DatabaseOperationError as e:
-            raise DownloadError(
-                message="Failed to fetch queued downloads from database.",
-                feed_id=feed_id,
-            ) from e
-
-        if not queued_downloads:
-            logger.debug("No queued downloads found for feed.", extra=log_params)
-            return 0, 0
-
-        # Apply download_delay filtering if configured
-        ready_downloads = queued_downloads
-        if feed_config.download_delay is not None:
-            now = datetime.now(UTC)
-            ready_downloads = [
-                dl
-                for dl in queued_downloads
-                if dl.published + feed_config.download_delay <= now
-            ]
-            deferred_count = len(queued_downloads) - len(ready_downloads)
-            if deferred_count > 0:
-                logger.debug(
-                    "Deferred downloads due to download_delay.",
-                    extra={
-                        **log_params,
-                        "deferred_count": deferred_count,
-                        "download_delay": str(feed_config.download_delay),
-                    },
-                )
-
-        if not ready_downloads:
-            logger.debug(
-                "No downloads ready for processing (all deferred by download_delay).",
-                extra=log_params,
-            )
-            return 0, 0
-
-        logger.debug(
-            "Found queued items for feed. Processing...",
-            extra={**log_params, "num_queued": len(ready_downloads)},
-        )
-
         for download in ready_downloads:
             try:
-                result = await self.download_artifacts(
-                    download, feed_config, DownloadArtifact.ALL, cookies_path
-                )
-            except DownloadError as e:
-                await self._handle_download_failure(download, feed_config, e)
+                await self.download_one(download, feed_config, cookies_path)
+            except DownloadError:
                 failure_count += 1
-                continue
-
-            if result.media_downloaded:
-                success_count += 1
             else:
-                await self._handle_download_failure(
-                    download,
-                    feed_config,
-                    result.errors[0]
-                    if result.errors
-                    else DownloadError(
-                        "Unknown error",
-                        feed_id=download.feed_id,
-                        download_id=download.id,
-                    ),
-                )
-                failure_count += 1
+                success_count += 1
 
         logger.debug(
             "Finished processing queued downloads.",

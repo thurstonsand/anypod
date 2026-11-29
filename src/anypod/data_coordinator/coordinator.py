@@ -1,23 +1,20 @@
-"""Main orchestrator for feed processing operations.
+"""Main orchestrator for the work runs do on a feed.
 
-This module defines the DataCoordinator class, which orchestrates the entire
-feed processing lifecycle including enqueueing, downloading, pruning, and
-RSS generation.
+This module defines the DataCoordinator class, which carries out each kind
+of run (sync, import, retry, metadata refresh) as a sequence of phases:
+enqueue, download, prune, and RSS generation. Every step is reported to the
+run's RunTracker as it happens.
 """
 
-from datetime import UTC, datetime
+from datetime import datetime
 import logging
 from pathlib import Path
-import time
-from typing import Any
 
 from ..config import FeedConfig
 from ..db import DownloadDatabase, FeedDatabase
-from ..db.types import Download
+from ..db.types import Download, DownloadStatus, RunPhase
 from ..exceptions import (
-    CoordinatorExecutionError,
     DatabaseOperationError,
-    DataCoordinatorError,
     DownloadError,
     DownloadNotFoundError,
     EnqueueError,
@@ -29,18 +26,17 @@ from ..rss import RSSFeedGenerator
 from .downloader import Downloader
 from .enqueuer import Enqueuer
 from .pruner import Pruner
-from .types import PhaseResult, ProcessingResults
+from .run_tracker import RunTracker
 
 logger = logging.getLogger(__name__)
 
 
 class DataCoordinator:
-    """Orchestrate the complete feed processing lifecycle.
+    """Carry out runs on a feed through the enqueue, download, prune and RSS phases.
 
-    The DataCoordinator manages the sequence of operations required to process
-    a feed: enqueue new downloads, download queued media, prune old content,
-    and generate RSS feeds. It handles errors gracefully and provides
-    comprehensive result tracking.
+    Each run method expects the caller to hold the feed lock and to finish
+    the run afterwards; it records errors on the run and continues with the
+    next phase where that still makes sense.
 
     Attributes:
         _enqueuer: Service for enqueueing new downloads from feed sources.
@@ -71,516 +67,343 @@ class DataCoordinator:
         self._cookies_path = cookies_path
         logger.debug("DataCoordinator initialized.")
 
-    async def _calculate_fetch_since_date(self, feed_id: str) -> datetime:
-        """Calculate the date to use for fetching new downloads.
-
-        Uses the feed's last_successful_sync timestamp. This method expects
-        that the feed has been successfully synced at least once before.
-        Startup logic elsewhere should guarantee this precondition.
-
-        Args:
-            feed_id: The feed identifier.
-
-        Returns:
-            The datetime to use for fetch_since_date.
-
-        Raises:
-            CoordinatorExecutionError: If the feed is not found in the database
-                or if last_successful_sync is not defined.
-        """
-        try:
-            feed = await self._feed_db.get_feed_by_id(feed_id)
-        except (FeedNotFoundError, DatabaseOperationError) as e:
-            raise CoordinatorExecutionError(
-                f"Cannot retrieve feed for sync date calculation: {e}",
-                feed_id=feed_id,
-            ) from e
-
-        # Use last successful sync timestamp
-        fetch_since_date = feed.last_successful_sync
-        if not fetch_since_date:
-            raise CoordinatorExecutionError(
-                "No last successful sync found for feed. Expected last_successful_sync to be defined.",
-                feed_id=feed_id,
-            )
-
-        logger.debug(
-            "Calculated fetch_since_date for feed.",
-            extra={
-                "feed_id": feed_id,
-                "last_successful_sync": fetch_since_date,
-            },
-        )
-
-        return fetch_since_date
-
-    async def _execute_enqueue_phase(
+    async def _enqueue_from_source(
         self,
         feed_id: str,
         feed_config: FeedConfig,
-        fetch_since_date: datetime,
-    ) -> PhaseResult:
-        """Execute the enqueue phase of feed processing.
+        run: RunTracker,
+        since: datetime | None,
+    ) -> None:
+        """Fetch the feed's new entries from its source and queue them.
+
+        Rewinds the sync cursor to ``since`` first when given. A successful
+        fetch moves the cursor to the time the fetch started; a failed one
+        counts as a sync failure on the feed.
 
         Args:
             feed_id: The feed identifier.
-            feed_config: The feed configuration.
-            fetch_since_date: Date to use for filtering new downloads (from last_successful_sync).
+            feed_config: The feed's configuration.
+            run: The run to record progress on.
+            since: Rewind the sync cursor to this time first; None keeps it.
 
-        Returns:
-            PhaseResult with enqueue phase results.
+        Raises:
+            FeedNotFoundError: If the feed is not in the database.
+            DatabaseOperationError: If reading or updating the feed fails.
         """
-        phase_start = time.time()
-        log_params = {"feed_id": feed_id, "phase": "enqueue"}
+        await run.enter_phase(RunPhase.ENQUEUE)
+        if since is not None:
+            await self._feed_db.rewind_sync_cursor(feed_id, since)
+        cursor = (await self._feed_db.get_feed_by_id(feed_id)).last_successful_sync
 
         try:
-            (
-                enqueued_count,
-                last_successful_sync,
-            ) = await self._enqueuer.enqueue_new_downloads(
-                feed_id,
-                feed_config,
-                fetch_since_date,
-                self._cookies_path,
+            result = await self._enqueuer.enqueue_new_downloads(
+                feed_id, feed_config, cursor, self._cookies_path
             )
         except EnqueueError as e:
-            duration = time.time() - phase_start
             logger.error(
-                "Enqueue phase failed.",
-                extra={**log_params, "duration_seconds": duration},
-                exc_info=e,
+                "Enqueue phase failed.", extra={"feed_id": feed_id}, exc_info=e
             )
+            await run.record_error(e)
+            await run.record_sync_cursor(before=cursor, after=None)
+            await self._feed_db.mark_sync_failure(feed_id)
+            return
 
-            # Mark sync failure when enqueue fails
-            errors: list[Exception] = [e]
-            try:
-                await self._feed_db.mark_sync_failure(feed_id)
-                logger.info(
-                    "Feed sync marked as failure due to enqueue phase failure.",
-                    extra={"feed_id": feed_id},
-                )
-            except (FeedNotFoundError, DatabaseOperationError) as db_e:
-                logger.warning(
-                    "Failed to update feed sync failure status.",
-                    extra={"feed_id": feed_id},
-                    exc_info=db_e,
-                )
-                errors.append(db_e)
+        await run.count(seen=result.seen, queued=result.queued)
+        await self._feed_db.mark_sync_success(feed_id, result.sync_time)
+        await run.record_sync_cursor(before=cursor, after=result.sync_time)
 
-            return PhaseResult(
-                success=False,
-                count=0,
-                errors=errors,
-                duration_seconds=duration,
-            )
-        else:
-            duration = time.time() - phase_start
-            logger.debug(
-                "Enqueue phase completed successfully.",
-                extra={
-                    **log_params,
-                    "enqueued_count": enqueued_count,
-                    "duration_seconds": duration,
-                },
-            )
-
-            # Mark sync success when enqueue succeeds
-            try:
-                await self._feed_db.mark_sync_success(feed_id, last_successful_sync)
-                logger.debug(
-                    "Feed sync status updated to success.",
-                    extra={
-                        "feed_id": feed_id,
-                        "sync_time": last_successful_sync.isoformat(),
-                    },
-                )
-            except (FeedNotFoundError, DatabaseOperationError) as db_e:
-                logger.error(
-                    "Failed to update feed sync success status.",
-                    extra={"feed_id": feed_id},
-                    exc_info=db_e,
-                )
-                return PhaseResult(
-                    success=False,
-                    count=0,
-                    errors=[db_e],
-                    duration_seconds=duration,
-                )
-
-            return PhaseResult(
-                success=True,
-                count=enqueued_count,
-                duration_seconds=duration,
-            )
-
-    async def _execute_download_phase(
-        self, feed_id: str, feed_config: FeedConfig
-    ) -> PhaseResult:
-        """Execute the download phase of feed processing.
+    async def _requeue(
+        self, feed_id: str, run: RunTracker, download_ids: list[str] | None
+    ) -> None:
+        """Queue downloads to be fetched again.
 
         Args:
             feed_id: The feed identifier.
-            feed_config: The feed configuration.
+            run: The run to record progress on.
+            download_ids: These downloads, whatever their status; None for every
+                download of the feed in ERROR.
 
-        Returns:
-            PhaseResult with download phase results.
+        Raises:
+            DatabaseOperationError: If the requeue fails.
         """
-        phase_start = time.time()
-        log_params = {"feed_id": feed_id, "phase": "download"}
-
-        logger.debug("Starting download phase.", extra=log_params)
-
-        try:
-            success_count, failure_count = await self._downloader.download_queued(
-                feed_id, feed_config, self._cookies_path
+        await run.enter_phase(RunPhase.ENQUEUE)
+        if download_ids is None:
+            count = await self._download_db.requeue_downloads(
+                feed_id, download_ids=None, from_status=DownloadStatus.ERROR
             )
+        else:
+            count = await self._download_db.requeue_downloads(feed_id, download_ids)
+        await run.count(queued=count)
+
+    async def _queue_added_download(
+        self, feed_id: str, download: Download, run: RunTracker
+    ) -> None:
+        """Store a download added by URL and queue it unless it is already downloaded.
+
+        Args:
+            feed_id: The feed identifier.
+            download: The download built from the URL's metadata.
+            run: The run to record progress on.
+
+        Raises:
+            DatabaseOperationError: If a database operation fails.
+        """
+        await run.enter_phase(RunPhase.ENQUEUE)
+        log_params = {"feed_id": feed_id, "download_id": download.id}
+        try:
+            existing = await self._download_db.get_download_by_id(feed_id, download.id)
+        except DownloadNotFoundError:
+            await self._download_db.upsert_download(download)
+            await run.count(queued=1)
+            logger.info("Added download queued.", extra=log_params)
+            return
+
+        if existing.status == DownloadStatus.DOWNLOADED:
+            logger.info("Added download is already downloaded.", extra=log_params)
+            return
+
+        download.status = existing.status
+        await self._download_db.upsert_download(download)
+        await self._download_db.requeue_downloads(feed_id, download.id)
+        await run.count(queued=1)
+        logger.info(
+            "Added download requeued.",
+            extra={**log_params, "from_status": existing.status.value},
+        )
+
+    async def _download(
+        self, feed_id: str, feed_config: FeedConfig, run: RunTracker
+    ) -> None:
+        """Download every ready queued download of the feed, one at a time.
+
+        Args:
+            feed_id: The feed identifier.
+            feed_config: The feed's configuration.
+            run: The run to record progress on.
+        """
+        await run.enter_phase(RunPhase.DOWNLOAD)
+        try:
+            ready = await self._downloader.get_ready_downloads(feed_id, feed_config)
         except DownloadError as e:
-            duration = time.time() - phase_start
-            logger.error(
-                "Download phase failed with infrastructure error.",
-                extra={**log_params, "duration_seconds": duration},
-                exc_info=e,
-            )
+            await run.record_error(e)
+            return
 
-            return PhaseResult(
-                success=False,
-                count=0,
-                errors=[e],
-                duration_seconds=duration,
-            )
-        else:
-            duration = time.time() - phase_start
-            logger.debug(
-                "Download phase completed.",
-                extra={
-                    **log_params,
-                    "success_count": success_count,
-                    "failure_count": failure_count,
-                    "duration_seconds": duration,
-                },
-            )
+        for download in ready:
+            await run.start_download(download)
+            try:
+                await self._downloader.download_one(
+                    download, feed_config, self._cookies_path
+                )
+            except DownloadError as e:
+                await run.record_error(e, download_id=download.id)
+                await run.count(failed=1)
+            else:
+                await run.count(downloaded=1)
+            await run.end_download()
 
-            # Consider download phase successful even if some individual downloads failed
-            # The downloader handles individual failures appropriately
-            return PhaseResult(
-                success=True,
-                count=success_count,
-                duration_seconds=duration,
-            )
-
-    async def _execute_prune_phase(
-        self, feed_id: str, feed_config: FeedConfig
-    ) -> PhaseResult:
-        """Execute the prune phase of feed processing.
+    async def _prune(
+        self, feed_id: str, feed_config: FeedConfig, run: RunTracker
+    ) -> None:
+        """Archive downloads that fall outside the feed's keep_last or since.
 
         Args:
             feed_id: The feed identifier.
-            feed_config: The feed configuration.
-
-        Returns:
-            PhaseResult with prune phase results.
+            feed_config: The feed's configuration.
+            run: The run to record progress on.
         """
-        phase_start = time.time()
-        log_params = {"feed_id": feed_id, "phase": "prune"}
-
-        logger.debug("Starting prune phase.", extra=log_params)
-
+        await run.enter_phase(RunPhase.PRUNE)
         try:
-            # Use feed_config.since as prune_before_date (different from fetch_since_date)
-            (
-                archived_count,
-                files_deleted_count,
-            ) = await self._pruner.prune_feed_downloads(
+            archived_count, _ = await self._pruner.prune_feed_downloads(
                 feed_id, feed_config.keep_last, feed_config.since
             )
         except PruneError as e:
-            duration = time.time() - phase_start
-            logger.error(
-                "Prune phase failed.",
-                extra={**log_params, "duration_seconds": duration},
-                exc_info=e,
-            )
+            logger.error("Prune phase failed.", extra={"feed_id": feed_id}, exc_info=e)
+            await run.record_error(e)
+            return
+        await run.count(archived=archived_count)
 
-            return PhaseResult(
-                success=False,
-                count=0,
-                errors=[e],
-                duration_seconds=duration,
-            )
-        else:
-            duration = time.time() - phase_start
-            logger.debug(
-                "Prune phase completed successfully.",
-                extra={
-                    **log_params,
-                    "archived_count": archived_count,
-                    "files_deleted_count": files_deleted_count,
-                    "duration_seconds": duration,
-                },
-            )
-
-            return PhaseResult(
-                success=True,
-                count=archived_count,
-                duration_seconds=duration,
-            )
-
-    async def _execute_rss_generation_phase(self, feed_id: str) -> PhaseResult:
-        """Execute the RSS generation phase of feed processing.
+    async def _generate_rss(self, feed_id: str, run: RunTracker) -> None:
+        """Write the feed's RSS from its downloads.
 
         Args:
             feed_id: The feed identifier.
-
-        Returns:
-            PhaseResult with RSS generation phase results.
+            run: The run to record progress on.
         """
-        phase_start = time.time()
-        log_params = {"feed_id": feed_id, "phase": "rss_generation"}
-
-        logger.debug("Starting RSS generation phase.", extra=log_params)
-
+        await run.enter_phase(RunPhase.RSS)
         try:
-            # Get Feed object from database for RSS generation
-            async with self._feed_db.session() as session:
-                feed = await self._feed_db.get_feed_by_id(feed_id)
-                await self._rss_generator.update_feed(feed_id, feed)
-                await self._feed_db.mark_rss_generated(feed_id)
-                await session.commit()
+            await self.regenerate_rss(feed_id)
         except (RSSGenerationError, FeedNotFoundError, DatabaseOperationError) as e:
-            duration = time.time() - phase_start
             logger.error(
-                "RSS generation phase failed.",
-                extra={**log_params, "duration_seconds": duration},
-                exc_info=e,
+                "RSS generation phase failed.", extra={"feed_id": feed_id}, exc_info=e
             )
+            await run.record_error(e)
 
-            return PhaseResult(
-                success=False,
-                count=0,
-                errors=[e],
-                duration_seconds=duration,
-            )
-        else:
-            duration = time.time() - phase_start
-            logger.debug(
-                "RSS generation phase completed successfully.",
-                extra={**log_params, "duration_seconds": duration},
-            )
-
-            return PhaseResult(
-                success=True,
-                count=1,  # Successfully generated 1 feed
-                duration_seconds=duration,
-            )
-
-    async def regenerate_rss(self, feed_id: str) -> ProcessingResults:
-        """Regenerate RSS for a feed without running other phases.
+    async def regenerate_rss(self, feed_id: str) -> None:
+        """Write the feed's RSS from its downloads and record when it was written.
 
         Args:
             feed_id: The feed identifier.
-
-        Returns:
-            ProcessingResults with only the RSS generation phase populated.
-        """
-        start_time = datetime.now(UTC)
-
-        results = ProcessingResults(
-            feed_id=feed_id,
-            start_time=start_time,
-        )
-
-        results.rss_generation_result = await self._execute_rss_generation_phase(
-            feed_id
-        )
-        results.overall_success = results.rss_generation_result.success
-
-        results.total_duration_seconds = (
-            datetime.now(UTC) - start_time
-        ).total_seconds()
-
-        return results
-
-    async def refresh_download_metadata(
-        self,
-        feed_id: str,
-        download_id: str,
-        feed_config: FeedConfig,
-        refresh_transcript: bool = False,
-    ) -> tuple[Download, list[str], bool | None, bool | None]:
-        """Refresh metadata for a specific download.
-
-        Re-fetches metadata from yt-dlp and updates the database with any
-        metadata changes. Downloads artifacts if needed:
-        - Thumbnail: if URL changed or thumbnail_ext is None with remote_thumbnail_url
-        - Transcript: if refresh_transcript flag or transcript metadata changed
-
-        Args:
-            feed_id: The feed identifier.
-            download_id: The download identifier to refresh.
-            feed_config: The feed configuration.
-            refresh_transcript: Force re-download transcript even if metadata unchanged.
-
-        Returns:
-            A tuple of (updated_download, changed_fields, thumbnail_refreshed,
-            transcript_refreshed) where thumbnail_refreshed/transcript_refreshed is:
-                - True: Artifact was successfully refreshed
-                - False: Artifact refresh was attempted but failed
-                - None: No artifact refresh was needed
 
         Raises:
-            EnqueueError: If the download is not found, metadata fetch fails,
-                or database update fails.
+            RSSGenerationError: If generating the RSS fails.
+            FeedNotFoundError: If the feed is not in the database.
+            DatabaseOperationError: If a database operation fails.
         """
-        log_params: dict[str, Any] = {"feed_id": feed_id, "download_id": download_id}
-        logger.info("Refreshing metadata for download.", extra=log_params)
+        feed = await self._feed_db.get_feed_by_id(feed_id)
+        await self._rss_generator.update_feed(feed_id, feed)
+        await self._feed_db.mark_rss_generated(feed_id)
 
-        try:
-            existing_download = await self._download_db.get_download_by_id(
-                feed_id, download_id
-            )
-        except (DownloadNotFoundError, DatabaseOperationError) as e:
-            raise EnqueueError(
-                "Download not found for metadata refresh.",
-                feed_id=feed_id,
-                download_id=download_id,
-            ) from e
+    async def sync(
+        self,
+        feed_id: str,
+        feed_config: FeedConfig,
+        run: RunTracker,
+        since: datetime | None,
+    ) -> None:
+        """Sync a feed: fetch and queue new entries, download, prune, write RSS.
 
-        (
-            updated_download,
-            changed_fields,
-            thumbnail_url_changed,
-            transcript_metadata_changed,
-        ) = await self._enqueuer.refresh_metadata(
-            existing_download=existing_download,
-            yt_args=feed_config.yt_args,
-            transcript_lang=feed_config.transcript_lang,
-            transcript_source_priority=feed_config.transcript_source_priority,
-            cookies_path=self._cookies_path,
-        )
-
-        (
-            updated_download,
-            thumbnail_refreshed,
-            transcript_refreshed,
-        ) = await self._downloader.refresh_artifacts(
-            download=updated_download,
-            feed_config=feed_config,
-            thumbnail_url_changed=thumbnail_url_changed,
-            transcript_metadata_changed=transcript_metadata_changed,
-            force_transcript=refresh_transcript,
-            cookies_path=self._cookies_path,
-        )
-
-        logger.info("Metadata refresh completed.", extra=log_params)
-        return (
-            updated_download,
-            changed_fields,
-            thumbnail_refreshed,
-            transcript_refreshed,
-        )
-
-    async def process_feed(
-        self, feed_id: str, feed_config: FeedConfig
-    ) -> ProcessingResults:
-        """Process a feed through all phases of the pipeline.
-
-        Executes the complete feed processing workflow:
-        1. Calculate fetch_since_date from last successful sync
-        2. Enqueue new downloads from the feed source
-        3. Download queued media files
-        4. Prune old downloads based on retention policies
-        5. Generate updated RSS feed
-        6. Update feed sync status
-
-        The method uses graceful degradation - if a phase fails, subsequent
-        phases may still execute where appropriate (e.g., RSS generation
-        can proceed even if downloads failed).
+        Each phase runs even when an earlier one failed, so a failed fetch
+        still downloads what is already queued and rewrites the RSS.
 
         Args:
-            feed_id: The unique identifier for the feed to process.
-            feed_config: The configuration object for the feed.
+            feed_id: The feed identifier.
+            feed_config: The feed's configuration.
+            run: The run to record progress on.
+            since: Rewind the sync cursor to this time first; None keeps it.
 
-        Returns:
-            ProcessingResults containing comprehensive results from all phases.
+        Raises:
+            FeedNotFoundError: If the feed is not in the database.
+            DatabaseOperationError: If reading or updating the feed fails.
         """
-        start_time = datetime.now(UTC)
-        log_params: dict[str, Any] = {
-            "feed_id": feed_id,
-            "schedule": (
-                feed_config.schedule.cron_str if feed_config.schedule else "manual"
-            ),
-        }
-        if feed_config.keep_last:
-            log_params["keep_last"] = feed_config.keep_last
-        if feed_config.since:
-            log_params["since"] = feed_config.since.strftime("%Y%m%d")
+        await self._enqueue_from_source(feed_id, feed_config, run, since)
+        await self._download(feed_id, feed_config, run)
+        await self._prune(feed_id, feed_config, run)
+        await self._generate_rss(feed_id, run)
 
-        logger.info("Starting feed processing.", extra=log_params)
+    async def retry(
+        self,
+        feed_id: str,
+        feed_config: FeedConfig,
+        run: RunTracker,
+        download_ids: list[str] | None,
+    ) -> None:
+        """Queue downloads again, then download, prune and write RSS.
 
-        # Initialize results object
-        results = ProcessingResults(
-            feed_id=feed_id,
-            start_time=start_time,
-        )
+        Args:
+            feed_id: The feed identifier.
+            feed_config: The feed's configuration.
+            run: The run to record progress on.
+            download_ids: These downloads, whatever their status; None for every
+                download of the feed in ERROR.
 
-        try:
-            fetch_since_date = await self._calculate_fetch_since_date(feed_id)
-            log_params["from_date"] = fetch_since_date.strftime("%Y%m%d")
+        Raises:
+            DatabaseOperationError: If the requeue fails.
+        """
+        await self._requeue(feed_id, run, download_ids)
+        await self._download(feed_id, feed_config, run)
+        await self._prune(feed_id, feed_config, run)
+        await self._generate_rss(feed_id, run)
 
-            # Phase 1: Enqueue new downloads
-            results.enqueue_result = await self._execute_enqueue_phase(
-                feed_id, feed_config, fetch_since_date
-            )
+    async def add_download(
+        self,
+        feed_id: str,
+        feed_config: FeedConfig,
+        run: RunTracker,
+        download: Download,
+    ) -> None:
+        """Store a download added by URL, then download, prune and write RSS.
 
-            # Track if feed sync was updated successfully
-            results.feed_sync_updated = results.enqueue_result.success
+        Args:
+            feed_id: The feed identifier.
+            feed_config: The feed's configuration.
+            run: The run to record progress on.
+            download: The download built from the URL's metadata.
 
-            # Phase 2: Download queued media (always attempt, even if enqueue failed)
-            results.download_result = await self._execute_download_phase(
-                feed_id, feed_config
-            )
+        Raises:
+            DatabaseOperationError: If storing the download fails.
+        """
+        await self._queue_added_download(feed_id, download, run)
+        await self._download(feed_id, feed_config, run)
+        await self._prune(feed_id, feed_config, run)
+        await self._generate_rss(feed_id, run)
 
-            # Phase 3: Prune old downloads (always attempt)
-            results.prune_result = await self._execute_prune_phase(feed_id, feed_config)
+    async def refresh_metadata(
+        self,
+        feed_id: str,
+        feed_config: FeedConfig,
+        run: RunTracker,
+        download_ids: list[str],
+        include_transcript: bool,
+    ) -> None:
+        """Re-fetch downloads' metadata without their media, then write RSS.
 
-            # Phase 4: Generate RSS feed (always attempt)
-            results.rss_generation_result = await self._execute_rss_generation_phase(
-                feed_id
-            )
+        A changed thumbnail URL fetches the thumbnail again, and changed
+        transcript metadata, or ``include_transcript``, fetches the transcript.
+        The downloads keep their status and media files.
 
-            # Determine overall success
-            # Consider successful if at least RSS generation succeeded
-            results.overall_success = results.rss_generation_result.success
+        Args:
+            feed_id: The feed identifier.
+            feed_config: The feed's configuration.
+            run: The run to record progress on.
+            download_ids: The downloads to refresh.
+            include_transcript: Fetch each transcript even if its metadata is unchanged.
+        """
+        await run.enter_phase(RunPhase.DOWNLOAD)
+        for download_id in download_ids:
+            log_params = {"feed_id": feed_id, "download_id": download_id}
+            try:
+                download = await self._download_db.get_download_by_id(
+                    feed_id, download_id
+                )
+            except DownloadNotFoundError as e:
+                await run.record_error(e, download_id=download_id)
+                await run.count(failed=1)
+                continue
 
-        except (DataCoordinatorError, CoordinatorExecutionError) as e:
-            # Fatal error that prevented processing
-            logger.error(
-                "Fatal error during feed processing.",
-                extra=log_params,
-                exc_info=e,
-            )
-            results.fatal_error = e
-            results.overall_success = False
+            await run.start_download(download)
+            try:
+                (
+                    updated_download,
+                    changed_fields,
+                    thumbnail_url_changed,
+                    transcript_metadata_changed,
+                ) = await self._enqueuer.refresh_metadata(
+                    existing_download=download,
+                    yt_args=feed_config.yt_args,
+                    transcript_lang=feed_config.transcript_lang,
+                    transcript_source_priority=feed_config.transcript_source_priority,
+                    cookies_path=self._cookies_path,
+                )
+                (
+                    _,
+                    thumbnail_refreshed,
+                    transcript_refreshed,
+                ) = await self._downloader.refresh_artifacts(
+                    download=updated_download,
+                    feed_config=feed_config,
+                    thumbnail_url_changed=thumbnail_url_changed,
+                    transcript_metadata_changed=transcript_metadata_changed,
+                    force_transcript=include_transcript,
+                    cookies_path=self._cookies_path,
+                )
+            except (EnqueueError, DownloadError) as e:
+                await run.record_error(e, download_id=download_id)
+                await run.count(failed=1)
+            else:
+                if thumbnail_refreshed is False:
+                    await run.record_error(
+                        "The new thumbnail could not be downloaded.",
+                        download_id=download_id,
+                    )
+                if transcript_refreshed is False:
+                    await run.record_error(
+                        "The transcript could not be downloaded.",
+                        download_id=download_id,
+                    )
+                logger.info(
+                    "Download metadata refreshed.",
+                    extra={**log_params, "updated_fields": changed_fields},
+                )
+            await run.end_download()
 
-        except Exception as e:
-            # Unexpected error
-            logger.error(
-                "Unexpected error during feed processing.",
-                extra=log_params,
-                exc_info=e,
-            )
-            results.fatal_error = e
-            results.overall_success = False
-
-        finally:
-            # Calculate total duration
-            end_time = datetime.now(UTC)
-            results.total_duration_seconds = (end_time - start_time).total_seconds()
-
-            # Log final results
-            logger.info(
-                "Feed processing completed.",
-                extra={**log_params, **results.summary_dict()},
-            )
-
-        return results
+        await self._generate_rss(feed_id, run)

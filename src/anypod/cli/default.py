@@ -16,8 +16,9 @@ from alembic import command as alembic_command
 
 from ..config import AppSettings, ConfigStore, MediaConversionPreset
 from ..data_coordinator import DataCoordinator, Downloader, Enqueuer, Pruner
-from ..db import AppStateDatabase, DownloadDatabase, FeedDatabase
+from ..db import AppStateDatabase, DownloadDatabase, FeedDatabase, RunDatabase
 from ..db.sqlalchemy_core import SqlalchemyCore
+from ..db.types import RunTrigger
 from ..exceptions import (
     ConfigLoadError,
     DatabaseOperationError,
@@ -27,12 +28,12 @@ from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..file_manager import FileManager
 from ..image_downloader import ImageDownloader
-from ..manual_feed_runner import ManualFeedRunner
 from ..manual_submission_service import ManualSubmissionService
 from ..media_processor import MediaProcessor
 from ..operations import Operations
 from ..path_manager import PathManager
 from ..rss import RSSFeedGenerator
+from ..run_manager import RunManager
 from ..schedule import FeedScheduler
 from ..server import create_admin_server, create_server
 from ..state_reconciler import StateReconciler
@@ -118,7 +119,7 @@ def _validate_runtime_paths(settings: AppSettings) -> None:
 
 async def graceful_shutdown(
     scheduler: FeedScheduler | None,
-    manual_feed_runner: ManualFeedRunner | None,
+    run_manager: RunManager | None,
     db_core: SqlalchemyCore | None,
     reconcile_task: asyncio.Task[None] | None = None,
 ) -> None:
@@ -126,7 +127,7 @@ async def graceful_shutdown(
 
     Args:
         scheduler: The feed scheduler instance to shutdown.
-        manual_feed_runner: The manual feed runner instance to shutdown.
+        run_manager: The run manager, whose unfinished runs are interrupted.
         db_core: The database core instance to close.
         reconcile_task: Optional background startup reconciliation task to cancel.
     """
@@ -150,13 +151,13 @@ async def graceful_shutdown(
         except Exception as e:
             logger.error("Error shutting down scheduler.", exc_info=e)
 
-    # Step 2: Cancel manual feed tasks
-    if manual_feed_runner:
+    # Step 2: Interrupt unfinished runs
+    if run_manager:
         try:
-            await manual_feed_runner.shutdown()
-            logger.info("Manual feed runner shutdown completed.")
+            await run_manager.shutdown()
+            logger.info("Run manager shutdown completed.")
         except Exception as e:
-            logger.error("Error shutting down manual feed runner.", exc_info=e)
+            logger.error("Error shutting down run manager.", exc_info=e)
 
     # Step 3: Close database connections
     if db_core:
@@ -172,19 +173,23 @@ async def graceful_shutdown(
 async def _reconcile_and_start_scheduler(
     state_reconciler: StateReconciler,
     scheduler: FeedScheduler,
+    run_manager: RunManager,
     config_store: ConfigStore,
     known_scheduled_feeds: list[str],
 ) -> None:
     """Run upstream startup reconciliation in the background and start the scheduler.
 
     Runs after the HTTP server has started listening so health checks and
-    cached RSS/media endpoints are immediately available. Feeds that were
-    already initialized in SQLite remain scheduled (on their next cron tick)
-    even if upstream metadata refresh transiently fails during startup.
+    cached RSS/media endpoints are immediately available. Each feed that
+    reconciles is scheduled and synced once at once, as a boot run. Feeds
+    that were already initialized in SQLite remain scheduled (on their next
+    cron tick) even if upstream metadata refresh transiently fails during
+    startup.
 
     Args:
         state_reconciler: StateReconciler for upstream feed reconciliation.
         scheduler: FeedScheduler to register jobs on and start.
+        run_manager: Starts each ready feed's boot sync.
         config_store: Source of every feed's configuration.
         known_scheduled_feeds: Enabled, non-manual feed IDs already present in SQLite.
     """
@@ -206,7 +211,8 @@ async def _reconcile_and_start_scheduler(
     feeds = config_store.feeds
     ready_set = set(ready_feeds)
     for feed_id in ready_feeds:
-        scheduler.schedule_feed(feed_id, run_immediately=True)
+        scheduler.schedule_feed(feed_id)
+        await run_manager.start_sync(feed_id, RunTrigger.BOOT, since=None)
 
     # Preserve cron scheduling for already-known DB feeds whose startup fetch
     # failed transiently, so they self-heal on their next cron tick.
@@ -219,7 +225,7 @@ async def _reconcile_and_start_scheduler(
                     "next cron tick without immediate run.",
                     extra={"feed_id": feed_id},
                 )
-                scheduler.schedule_feed(feed_id, run_immediately=False)
+                scheduler.schedule_feed(feed_id)
 
     manual_feed_ids = [
         fid for fid, cfg in feeds.items() if cfg.enabled and cfg.is_manual
@@ -252,7 +258,7 @@ async def _init(
     FeedDatabase,
     DownloadDatabase,
     FeedScheduler,
-    ManualFeedRunner,
+    RunManager,
     Operations,
     StateReconciler,
     list[str],
@@ -289,6 +295,13 @@ async def _init(
     app_state_db = AppStateDatabase(db_core)
     feed_db = FeedDatabase(db_core)
     download_db = DownloadDatabase(db_core)
+    run_db = RunDatabase(db_core)
+    interrupted = await run_db.interrupt_unfinished_runs()
+    if interrupted:
+        logger.warning(
+            "Marked runs left unfinished by the previous process as interrupted.",
+            extra={"interrupted_runs": interrupted},
+        )
 
     # Initialize application components
     ffmpeg = FFmpeg()
@@ -358,29 +371,34 @@ async def _init(
     )
     known_scheduled_feeds = await state_reconciler.reconcile_local_state()
 
-    # Initialize scheduler (feeds will be registered by background reconciliation)
-    feed_semaphore = asyncio.Semaphore(1)
-    manual_feed_runner = ManualFeedRunner(
+    # One run (or maintenance job) holds the feed lock at a time; feeds are
+    # registered on the scheduler by background reconciliation.
+    feed_lock = asyncio.Semaphore(1)
+    run_manager = RunManager(
+        run_db=run_db,
         data_coordinator=data_coordinator,
         config_store=config_store,
-        feed_semaphore=feed_semaphore,
+        feed_lock=feed_lock,
+    )
+    scheduler = FeedScheduler(
+        config_store=config_store,
+        run_manager=run_manager,
+        feed_semaphore=feed_lock,
+        timezone=settings.effective_timezone,
     )
     operations = Operations.create(
         config_store=config_store,
         feed_db=feed_db,
         download_db=download_db,
+        run_db=run_db,
         file_manager=file_manager,
+        path_manager=path_manager,
         data_coordinator=data_coordinator,
-        manual_feed_runner=manual_feed_runner,
+        run_manager=run_manager,
+        scheduler=scheduler,
         manual_submission_service=ManualSubmissionService(ytdlp_wrapper),
+        ytdlp_wrapper=ytdlp_wrapper,
         cookies_path=settings.cookies_path,
-    )
-    scheduler = FeedScheduler(
-        ready_feed_ids=[],
-        config_store=config_store,
-        data_coordinator=data_coordinator,
-        feed_semaphore=feed_semaphore,
-        timezone=settings.effective_timezone,
     )
     scheduler.schedule_maintenance_job(
         job_id="yt_dlp_update",
@@ -395,7 +413,7 @@ async def _init(
         feed_db,
         download_db,
         scheduler,
-        manual_feed_runner,
+        run_manager,
         operations,
         state_reconciler,
         known_scheduled_feeds,
@@ -420,7 +438,7 @@ async def default(config_store: ConfigStore) -> None:
 
     db_core: SqlalchemyCore | None = None
     scheduler: FeedScheduler | None = None
-    manual_feed_runner: ManualFeedRunner | None = None
+    run_manager: RunManager | None = None
     reconcile_task: asyncio.Task[None] | None = None
     try:
         (
@@ -429,7 +447,7 @@ async def default(config_store: ConfigStore) -> None:
             feed_db,
             download_db,
             scheduler,
-            manual_feed_runner,
+            run_manager,
             operations,
             state_reconciler,
             known_scheduled_feeds,
@@ -443,7 +461,7 @@ async def default(config_store: ConfigStore) -> None:
             download_database=download_db,
             operations=operations,
             shutdown_callback=lambda: graceful_shutdown(
-                scheduler, manual_feed_runner, db_core, reconcile_task
+                scheduler, run_manager, db_core, reconcile_task
             ),
             include_admin=settings.single_server_mode,
         )
@@ -505,6 +523,7 @@ async def default(config_store: ConfigStore) -> None:
             _reconcile_and_start_scheduler(
                 state_reconciler,
                 scheduler,
+                run_manager,
                 config_store,
                 known_scheduled_feeds,
             )
@@ -514,4 +533,4 @@ async def default(config_store: ConfigStore) -> None:
         await asyncio.gather(*(s.serve() for s in servers))
     except Exception as e:
         logger.error("Unexpected error during execution.", exc_info=e)
-        await graceful_shutdown(scheduler, manual_feed_runner, db_core, reconcile_task)
+        await graceful_shutdown(scheduler, run_manager, db_core, reconcile_task)

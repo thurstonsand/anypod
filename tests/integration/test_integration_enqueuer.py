@@ -132,12 +132,14 @@ async def test_enqueue_new_downloads_success(
     fetch_since_date = MIN_SYNC_DATE
 
     # Enqueue new downloads
-    queued_count, _ = await enqueuer.enqueue_new_downloads(
-        feed_id=feed_id,
-        feed_config=feed_config,
-        fetch_since_date=fetch_since_date,
-        cookies_path=cookies_path,
-    )
+    queued_count = (
+        await enqueuer.enqueue_new_downloads(
+            feed_id=feed_id,
+            feed_config=feed_config,
+            fetch_since_date=fetch_since_date,
+            cookies_path=cookies_path,
+        )
+    ).queued
 
     # Verify that downloads were queued
     assert queued_count >= 1, f"Expected at least 1 queued download for {url_type}"
@@ -199,12 +201,14 @@ async def test_enqueue_new_downloads_invalid_url(
     fetch_since_date = MIN_SYNC_DATE
 
     # Current behavior: Lenient error handling returns 0 downloads with warnings
-    queued_count, _ = await enqueuer.enqueue_new_downloads(
-        feed_id=feed_id,
-        feed_config=feed_config,
-        fetch_since_date=fetch_since_date,
-        cookies_path=cookies_path,
-    )
+    queued_count = (
+        await enqueuer.enqueue_new_downloads(
+            feed_id=feed_id,
+            feed_config=feed_config,
+            fetch_since_date=fetch_since_date,
+            cookies_path=cookies_path,
+        )
+    ).queued
 
     assert queued_count == 0, (
         "Expected 0 queued downloads for invalid URL with lenient error handling"
@@ -241,12 +245,14 @@ async def test_enqueue_new_downloads_with_date_filter(
     # Use a very recent date to potentially filter out older content
     fetch_since_date = datetime(2025, 1, 1, tzinfo=UTC)
 
-    queued_count, _ = await enqueuer.enqueue_new_downloads(
-        feed_id=feed_id,
-        feed_config=feed_config,
-        fetch_since_date=fetch_since_date,
-        cookies_path=cookies_path,
-    )
+    queued_count = (
+        await enqueuer.enqueue_new_downloads(
+            feed_id=feed_id,
+            feed_config=feed_config,
+            fetch_since_date=fetch_since_date,
+            cookies_path=cookies_path,
+        )
+    ).queued
 
     # Should still work, even if no results due to date filtering
     assert queued_count >= 0
@@ -301,12 +307,14 @@ async def test_enqueue_handles_existing_upcoming_downloads(
     assert upcoming_downloads[0].status == DownloadStatus.UPCOMING
 
     # Run enqueuer - should transition UPCOMING to QUEUED since Big Buck Bunny is a VOD
-    queued_count, _ = await enqueuer.enqueue_new_downloads(
-        feed_id=feed_id,
-        feed_config=feed_config,
-        fetch_since_date=MIN_SYNC_DATE,
-        cookies_path=cookies_path,
-    )
+    queued_count = (
+        await enqueuer.enqueue_new_downloads(
+            feed_id=feed_id,
+            feed_config=feed_config,
+            fetch_since_date=MIN_SYNC_DATE,
+            cookies_path=cookies_path,
+        )
+    ).queued
 
     # Should have at least 1 queued (the transitioned one)
     assert queued_count >= 1
@@ -367,12 +375,14 @@ async def test_enqueue_handles_existing_downloaded_items(
     await download_db.upsert_download(downloaded_item)
 
     # Run enqueuer
-    queued_count, _ = await enqueuer.enqueue_new_downloads(
-        feed_id=feed_id,
-        feed_config=feed_config,
-        fetch_since_date=MIN_SYNC_DATE,
-        cookies_path=cookies_path,
-    )
+    queued_count = (
+        await enqueuer.enqueue_new_downloads(
+            feed_id=feed_id,
+            feed_config=feed_config,
+            fetch_since_date=MIN_SYNC_DATE,
+            cookies_path=cookies_path,
+        )
+    ).queued
 
     # Should NOT have queued the item since it's already DOWNLOADED
     assert queued_count == 0
@@ -411,12 +421,14 @@ async def test_enqueue_multiple_runs_idempotent(
     fetch_since_date = MIN_SYNC_DATE
 
     # First run
-    first_queued_count, _ = await enqueuer.enqueue_new_downloads(
-        feed_id=feed_id,
-        feed_config=feed_config,
-        fetch_since_date=fetch_since_date,
-        cookies_path=cookies_path,
-    )
+    first_queued_count = (
+        await enqueuer.enqueue_new_downloads(
+            feed_id=feed_id,
+            feed_config=feed_config,
+            fetch_since_date=fetch_since_date,
+            cookies_path=cookies_path,
+        )
+    ).queued
     assert first_queued_count >= 1
 
     # Get downloads after first run
@@ -425,12 +437,14 @@ async def test_enqueue_multiple_runs_idempotent(
     )
 
     # Second run - should not queue new items (they already exist)
-    second_queued_count, _ = await enqueuer.enqueue_new_downloads(
-        feed_id=feed_id,
-        feed_config=feed_config,
-        fetch_since_date=fetch_since_date,
-        cookies_path=cookies_path,
-    )
+    second_queued_count = (
+        await enqueuer.enqueue_new_downloads(
+            feed_id=feed_id,
+            feed_config=feed_config,
+            fetch_since_date=fetch_since_date,
+            cookies_path=cookies_path,
+        )
+    ).queued
 
     # Second run should queue 0 new items since they already exist
     assert second_queued_count == 0
@@ -468,12 +482,14 @@ async def test_enqueue_with_impossible_filter(
     fetch_since_date = MIN_SYNC_DATE
 
     # The filter applies to download, not metadata fetch, so downloads are still created
-    queued_count, _ = await enqueuer.enqueue_new_downloads(
-        feed_id=feed_id,
-        feed_config=feed_config,
-        fetch_since_date=fetch_since_date,
-        cookies_path=cookies_path,
-    )
+    queued_count = (
+        await enqueuer.enqueue_new_downloads(
+            feed_id=feed_id,
+            feed_config=feed_config,
+            fetch_since_date=fetch_since_date,
+            cookies_path=cookies_path,
+        )
+    ).queued
 
     # Metadata fetching still works, downloads are created
     assert queued_count == 0
@@ -519,12 +535,14 @@ async def test_enqueue_feed_metadata_partial_overrides(
     fetch_since_date = MIN_SYNC_DATE
 
     # Enqueue new downloads
-    queued_count, _ = await enqueuer.enqueue_new_downloads(
-        feed_id=feed_id,
-        feed_config=feed_config,
-        fetch_since_date=fetch_since_date,
-        cookies_path=cookies_path,
-    )
+    queued_count = (
+        await enqueuer.enqueue_new_downloads(
+            feed_id=feed_id,
+            feed_config=feed_config,
+            fetch_since_date=fetch_since_date,
+            cookies_path=cookies_path,
+        )
+    ).queued
 
     # Verify downloads were processed
     assert queued_count >= 1

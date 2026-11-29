@@ -1,0 +1,304 @@
+"""Execution of every operation on a feed as a run.
+
+The RunManager records a run as queued when it is asked for, runs it in the
+background once it holds the feed lock, and records how it finished. The
+lock is shared with the scheduler's maintenance jobs, so one run works at a
+time and the others wait as queued.
+"""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+import logging
+import secrets
+import string
+
+from .config import ConfigStore, FeedConfig
+from .data_coordinator import DataCoordinator, RunTracker
+from .db import RunDatabase
+from .db.types import Download, Run, RunKind, RunStatus, RunTrigger
+from .logging_config import set_context_id
+
+logger = logging.getLogger(__name__)
+
+type RunWork = Callable[[FeedConfig, RunTracker], Awaitable[None]]
+
+_RUN_ID_ALPHABET = string.ascii_lowercase + string.digits
+
+
+def _new_run_id() -> str:
+    """Return a new random run identifier, such as ``run_8f3k2a0b1c``."""
+    return "run_" + "".join(secrets.choice(_RUN_ID_ALPHABET) for _ in range(10))
+
+
+class RunManager:
+    """Start runs on feeds, execute them one at a time, and let callers wait on them.
+
+    Attributes:
+        _run_db: Database that stores runs.
+        _data_coordinator: Carries out the work of each kind of run.
+        _config_store: Source of each feed's configuration.
+        _feed_lock: Semaphore that one run (or maintenance job) holds at a time.
+        _tasks: Background task of each unfinished run, by run ID.
+        _finished: Event set when each unfinished run finishes or is
+            interrupted, by run ID.
+    """
+
+    def __init__(
+        self,
+        run_db: RunDatabase,
+        data_coordinator: DataCoordinator,
+        config_store: ConfigStore,
+        feed_lock: asyncio.Semaphore,
+    ) -> None:
+        self._run_db = run_db
+        self._data_coordinator = data_coordinator
+        self._config_store = config_store
+        self._feed_lock = feed_lock
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._finished: dict[str, asyncio.Event] = {}
+
+    async def _execute(self, run_id: str, feed_id: str, work: RunWork) -> None:
+        """Wait for the feed lock, do the run's work, and record how it finished.
+
+        The feed's configuration is read once the lock is held, so a run that
+        waited uses the configuration current when it starts.
+
+        Args:
+            run_id: The run identifier.
+            feed_id: The feed the run operates on.
+            work: The run's work.
+        """
+        set_context_id(run_id)
+        log_params = {"run_id": run_id, "feed_id": feed_id}
+        try:
+            async with self._feed_lock:
+                tracker = RunTracker(self._run_db, await self._run_db.start_run(run_id))
+                logger.info("Run started.", extra=log_params)
+                # Any error must still end the run, or its row stays running
+                # until the next restart; the error is recorded on the run.
+                try:
+                    await work(self._config_store.feeds[feed_id], tracker)
+                except Exception as e:
+                    logger.error(
+                        "Run failed with an unexpected error.",
+                        extra=log_params,
+                        exc_info=e,
+                    )
+                    await tracker.record_error(e)
+                status = RunStatus.FAILED if tracker.has_errors else RunStatus.SUCCEEDED
+                run = await self._run_db.finish_run(run_id, status)
+            logger.info(
+                "Run finished.",
+                extra={
+                    **log_params,
+                    "status": run.status,
+                    "seen": run.seen_count,
+                    "queued": run.queued_count,
+                    "downloaded": run.downloaded_count,
+                    "failed": run.failed_count,
+                    "archived": run.archived_count,
+                    "error_count": len(run.errors),
+                },
+            )
+        except asyncio.CancelledError:
+            logger.warning("Run interrupted.", extra=log_params)
+            raise
+        finally:
+            self._tasks.pop(run_id, None)
+            if (finished := self._finished.pop(run_id, None)) is not None:
+                finished.set()
+
+    @staticmethod
+    def _log_task_failure(task: asyncio.Task[None]) -> None:
+        """Log a run task that ended with an error its own handling could not record."""
+        if task.cancelled():
+            return
+        if (error := task.exception()) is not None:
+            logger.error(
+                "Run task failed.", extra={"run_id": task.get_name()}, exc_info=error
+            )
+
+    async def _start(
+        self, feed_id: str, kind: RunKind, trigger: RunTrigger, work: RunWork
+    ) -> Run:
+        """Record a queued run and start it in the background.
+
+        Args:
+            feed_id: The feed the run operates on.
+            kind: What the run does.
+            trigger: What asked for the run.
+            work: The run's work, given the feed's configuration and the tracker.
+
+        Returns:
+            The run as recorded, still queued.
+
+        Raises:
+            DatabaseOperationError: If recording the run fails.
+        """
+        run = Run(
+            id=_new_run_id(),
+            feed_id=feed_id,
+            kind=kind,
+            trigger=trigger,
+            status=RunStatus.QUEUED,
+            queued_at=datetime.now(UTC),
+        )
+        await self._run_db.create_run(run)
+        self._finished[run.id] = asyncio.Event()
+        task = asyncio.create_task(self._execute(run.id, feed_id, work), name=run.id)
+        task.add_done_callback(self._log_task_failure)
+        self._tasks[run.id] = task
+        logger.info(
+            "Run queued.",
+            extra={
+                "run_id": run.id,
+                "feed_id": feed_id,
+                "kind": kind,
+                "trigger": trigger,
+            },
+        )
+        return run
+
+    async def start_sync(
+        self, feed_id: str, trigger: RunTrigger, since: datetime | None
+    ) -> Run:
+        """Start a sync of the feed.
+
+        Args:
+            feed_id: The feed to sync.
+            trigger: What asked for the sync.
+            since: Rewind the sync cursor to this time first; None keeps it.
+
+        Returns:
+            The run, still queued.
+
+        Raises:
+            DatabaseOperationError: If recording the run fails.
+        """
+
+        async def work(feed_config: FeedConfig, run: RunTracker) -> None:
+            await self._data_coordinator.sync(feed_id, feed_config, run, since)
+
+        return await self._start(feed_id, RunKind.SYNC, trigger, work)
+
+    async def start_retry(
+        self, feed_id: str, trigger: RunTrigger, download_ids: list[str] | None
+    ) -> Run:
+        """Start a run that queues downloads again and downloads them.
+
+        Args:
+            feed_id: The feed whose downloads to retry.
+            trigger: What asked for the retry.
+            download_ids: These downloads, whatever their status; None for every
+                download of the feed in ERROR.
+
+        Returns:
+            The run, still queued.
+
+        Raises:
+            DatabaseOperationError: If recording the run fails.
+        """
+
+        async def work(feed_config: FeedConfig, run: RunTracker) -> None:
+            await self._data_coordinator.retry(feed_id, feed_config, run, download_ids)
+
+        return await self._start(feed_id, RunKind.RETRY, trigger, work)
+
+    async def start_import(
+        self, feed_id: str, trigger: RunTrigger, download: Download
+    ) -> Run:
+        """Start a run that stores a download added by URL and downloads it.
+
+        Args:
+            feed_id: The feed receiving the download.
+            trigger: What asked for the import.
+            download: The download built from the URL's metadata.
+
+        Returns:
+            The run, still queued.
+
+        Raises:
+            DatabaseOperationError: If recording the run fails.
+        """
+
+        async def work(feed_config: FeedConfig, run: RunTracker) -> None:
+            await self._data_coordinator.add_download(
+                feed_id, feed_config, run, download
+            )
+
+        return await self._start(feed_id, RunKind.IMPORT, trigger, work)
+
+    async def start_refresh_metadata(
+        self,
+        feed_id: str,
+        trigger: RunTrigger,
+        download_ids: list[str],
+        include_transcript: bool,
+    ) -> Run:
+        """Start a run that re-fetches downloads' metadata.
+
+        Args:
+            feed_id: The feed whose downloads to refresh.
+            trigger: What asked for the refresh.
+            download_ids: The downloads to refresh.
+            include_transcript: Fetch each transcript even if its metadata is unchanged.
+
+        Returns:
+            The run, still queued.
+
+        Raises:
+            DatabaseOperationError: If recording the run fails.
+        """
+
+        async def work(feed_config: FeedConfig, run: RunTracker) -> None:
+            await self._data_coordinator.refresh_metadata(
+                feed_id, feed_config, run, download_ids, include_transcript
+            )
+
+        return await self._start(feed_id, RunKind.REFRESH_METADATA, trigger, work)
+
+    async def wait(self, run_id: str, timeout: float | None) -> Run:
+        """Wait until a run finishes or ``timeout`` seconds pass, then return it.
+
+        Args:
+            run_id: The run to wait on.
+            timeout: Seconds to wait at most; None waits until the run finishes.
+
+        Returns:
+            The run in whatever state it reached.
+
+        Raises:
+            RunNotFoundError: If no run has this ID.
+            DatabaseOperationError: If reading the run fails.
+        """
+        finished = self._finished.get(run_id)
+        if finished is not None:
+            try:
+                async with asyncio.timeout(timeout):
+                    await finished.wait()
+            except TimeoutError:
+                pass
+        return await self._run_db.get_run(run_id)
+
+    async def shutdown(self) -> None:
+        """Cancel every unfinished run and record it as interrupted.
+
+        A run's own task does not record the interruption, because a task
+        cancelled before it first runs never executes any of its code.
+
+        Raises:
+            DatabaseOperationError: If recording the interruptions fails.
+        """
+        tasks = list(self._tasks.values())
+        if not tasks:
+            return
+        logger.info("Interrupting unfinished runs.", extra={"count": len(tasks)})
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await self._run_db.interrupt_unfinished_runs()
+        for finished in self._finished.values():
+            finished.set()
+        self._tasks.clear()
+        self._finished.clear()

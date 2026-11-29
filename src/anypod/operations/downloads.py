@@ -1,8 +1,10 @@
-"""Download-level admin operations: list, inspect, refresh metadata, delete."""
+"""Download-level operations: list a feed's downloads, read one, remove one."""
 
-from datetime import datetime
+from collections.abc import Awaitable, Callable
+from datetime import UTC, date, datetime, time, timedelta
+from functools import partial
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -10,74 +12,107 @@ from ..config import ConfigStore
 from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, FeedDatabase
 from ..db.types import Download, DownloadStatus
-from ..exceptions import (
-    DatabaseOperationError,
-    DownloadFileDeletionError,
-    DownloadNotFoundError,
-    EnqueueError,
-    FeedNotFoundError,
-    FeedNotManualError,
-    FileOperationError,
-    RSSGenerationError,
-    UnsupportedDownloadFieldsError,
-)
+from ..exceptions import InvalidArgumentsError
 from ..file_manager import FileManager
-from .feed_checks import require_configured_feed, require_enabled_feed
+from .feed_checks import require_downloads, require_known_feed
 
 logger = logging.getLogger(__name__)
 
 
 class DownloadSummary(BaseModel):
-    """Summary of a download record returned by the admin listing endpoint.
+    """One download as listed.
 
     Attributes:
-        id: Download identifier.
+        download_id: The download identifier.
         title: Episode title.
-        status: Current download state machine status.
-        published: Published timestamp.
+        status: Where the download is in its lifecycle.
+        published: When the source published it.
+        duration: Media duration in seconds.
         ext: Media file extension.
         filesize: Media size in bytes.
-        duration: Media duration in seconds.
-        retries: Consecutive failure count.
-        last_error: Most recent error message, if any.
-        source_url: Original source URL.
+        discovered_at: When anypod first stored it.
+        downloaded_at: When its media was downloaded.
+        retries: Consecutive failed attempts.
+        last_error: The most recent failure, if any.
+        source_url: The download's URL at its source.
     """
 
-    id: str
+    download_id: str
     title: str
     status: DownloadStatus
     published: datetime
+    duration: int
     ext: str
     filesize: int
-    duration: int
+    discovered_at: datetime | None
+    downloaded_at: datetime | None
     retries: int
     last_error: str | None
     source_url: str
 
+    @classmethod
+    def from_download(cls, download: Download) -> DownloadSummary:
+        """Build the summary from a download's row.
 
-class DownloadListResponse(BaseModel):
-    """Response model for listing downloads belonging to a feed.
+        Args:
+            download: The download's database row.
+
+        Returns:
+            The download as listed.
+        """
+        return cls(
+            download_id=download.id,
+            title=download.title,
+            status=download.status,
+            published=download.published,
+            duration=download.duration,
+            ext=download.ext,
+            filesize=download.filesize,
+            discovered_at=download.discovered_at,
+            downloaded_at=download.downloaded_at,
+            retries=download.retries,
+            last_error=download.last_error,
+            source_url=download.source_url,
+        )
+
+
+class DownloadList(BaseModel):
+    """One page of a feed's downloads, newest first.
 
     Attributes:
         feed_id: The feed identifier.
-        count: Number of downloads returned in this page.
-        downloads: List of download summaries, newest first.
+        downloads: The downloads on this page.
+        total: How many downloads match the filters across all pages.
+        truncated: When more downloads match than are shown, how to see them.
     """
 
     feed_id: str
-    count: int
     downloads: list[DownloadSummary]
+    total: int
+    truncated: str | None
+
+
+def _start_of_day(day: date) -> datetime:
+    """Return midnight UTC at the start of ``day``."""
+    return datetime.combine(day, time.min, tzinfo=UTC)
 
 
 class ListDownloads:
-    """List a feed's downloads, newest first, optionally filtered by status.
+    """List a feed's downloads, newest first, filtered by status, title and date.
 
     Attributes:
+        _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
         _download_db: Download database.
     """
 
-    def __init__(self, feed_db: FeedDatabase, download_db: DownloadDatabase) -> None:
+    def __init__(
+        self,
+        config_store: ConfigStore,
+        feed_db: FeedDatabase,
+        download_db: DownloadDatabase,
+    ) -> None:
+        self._config_store = config_store
         self._feed_db = feed_db
         self._download_db = download_db
 
@@ -85,248 +120,182 @@ class ListDownloads:
         self,
         feed_id: str,
         status: DownloadStatus | None,
+        query: str | None,
+        published_after: date | None,
+        published_before: date | None,
         limit: int,
         offset: int,
-    ) -> DownloadListResponse:
-        """List one page of the feed's downloads.
+    ) -> DownloadList:
+        """Return one page of the feed's downloads.
 
         Args:
             feed_id: The feed identifier.
-            status: Only list downloads in this status; None lists every status.
+            status: Only downloads in this status; None for every status.
+            query: Only downloads whose title contains this, ignoring case.
+            published_after: Only downloads published on or after this day (UTC).
+            published_before: Only downloads published on or before this day (UTC).
             limit: Maximum number of downloads to return.
-            offset: Number of downloads to skip.
+            offset: Number of matching downloads to skip.
 
         Returns:
-            The page of download summaries.
+            The page of downloads and how many match in total.
 
         Raises:
-            FeedNotFoundError: If the feed is not in the database.
+            UnknownFeedError: If the feed does not exist.
             DatabaseOperationError: If a database query fails.
         """
-        logger.debug(
-            "Admin download list request received.",
-            extra={
-                "feed_id": feed_id,
-                "status": status,
-                "limit": limit,
-                "offset": offset,
-            },
-        )
-        await self._feed_db.get_feed_by_id(feed_id)
-        downloads = await self._download_db.get_downloads_for_feed(
-            feed_id=feed_id,
+        await require_known_feed(self._config_store, self._feed_db, feed_id)
+        downloads, total = await self._download_db.list_downloads(
+            feed_id,
             status=status,
+            title_query=query,
+            published_after=(
+                _start_of_day(published_after) if published_after else None
+            ),
+            published_before=(
+                _start_of_day(published_before + timedelta(days=1))
+                if published_before and published_before < date.max
+                else None
+            ),
             limit=limit,
             offset=offset,
         )
-
-        summaries = [
-            DownloadSummary(
-                id=dl.id,
-                title=dl.title,
-                status=dl.status,
-                published=dl.published,
-                ext=dl.ext,
-                filesize=dl.filesize,
-                duration=dl.duration,
-                retries=dl.retries,
-                last_error=dl.last_error,
-                source_url=dl.source_url,
-            )
-            for dl in downloads
-        ]
-        return DownloadListResponse(
+        truncated = (
+            f"{total} downloads match and {len(downloads)} are shown. Narrow by "
+            "status, title or publish date to see the others."
+            if offset + len(downloads) < total
+            else None
+        )
+        return DownloadList(
             feed_id=feed_id,
-            count=len(summaries),
-            downloads=summaries,
+            downloads=[DownloadSummary.from_download(d) for d in downloads],
+            total=total,
+            truncated=truncated,
         )
 
 
-EXCLUDED_FIELD_NAMES = frozenset({"feed", "id"})
-DOWNLOAD_FIELD_NAMES = frozenset(
-    field_name
-    for field_name in Download.model_fields
-    if field_name not in EXCLUDED_FIELD_NAMES
+_HIDDEN_COLUMNS = frozenset({"feed", "feed_id", "id"})
+DOWNLOAD_COLUMNS = tuple(
+    sorted(name for name in Download.model_fields if name not in _HIDDEN_COLUMNS)
 )
 
 
-class DownloadFieldsResponse(BaseModel):
-    """Provide the requested fields for a download record."""
+class DownloadRow(BaseModel):
+    """A download's stored columns.
+
+    Attributes:
+        feed_id: The feed identifier.
+        download_id: The download identifier.
+        download: The requested columns, by name.
+    """
 
     feed_id: str
     download_id: str
     download: dict[str, Any]
 
 
-class GetDownloadFields:
-    """Read selected fields of a download record.
-
-    Attributes:
-        _download_db: Download database.
-    """
-
-    def __init__(self, download_db: DownloadDatabase) -> None:
-        self._download_db = download_db
-
-    async def __call__(
-        self, feed_id: str, download_id: str, fields: list[str] | None
-    ) -> DownloadFieldsResponse:
-        """Return the requested fields of the download.
-
-        Args:
-            feed_id: The feed identifier.
-            download_id: The download identifier.
-            fields: Field names to include; None includes every field.
-
-        Returns:
-            The requested fields, serialized to JSON-compatible values.
-
-        Raises:
-            UnsupportedDownloadFieldsError: If a requested field does not exist.
-            DownloadNotFoundError: If the download does not exist.
-            DatabaseOperationError: If the database query fails.
-        """
-        requested_fields = sorted(DOWNLOAD_FIELD_NAMES) if fields is None else fields
-        invalid_fields = [
-            field for field in requested_fields if field not in DOWNLOAD_FIELD_NAMES
-        ]
-        if invalid_fields:
-            raise UnsupportedDownloadFieldsError(
-                "Unsupported download fields requested.",
-                fields=sorted(invalid_fields),
-            )
-
-        download = await self._download_db.get_download_by_id(feed_id, download_id)
-        filtered_data = download.model_dump(
-            mode="json",
-            include=set(requested_fields),
-            exclude=set(EXCLUDED_FIELD_NAMES),
-        )
-        return DownloadFieldsResponse(
-            feed_id=feed_id,
-            download_id=download_id,
-            download=filtered_data,
-        )
-
-
-class RefreshMetadataResponse(BaseModel):
-    """Response model for metadata refresh operations.
-
-    Attributes:
-        feed_id: The feed identifier.
-        download_id: The download identifier.
-        metadata_changed: Whether any metadata fields were updated.
-        updated_fields: List of field names that were updated.
-        thumbnail_refreshed: Thumbnail refresh result (True=success, False=failed,
-            None=not needed).
-        transcript_refreshed: Transcript refresh result (True=success, False=failed,
-            None=not needed).
-    """
-
-    feed_id: str
-    download_id: str
-    metadata_changed: bool
-    updated_fields: list[str]
-    thumbnail_refreshed: bool | None
-    transcript_refreshed: bool | None
-
-
-class RefreshDownloadMetadata:
-    """Re-fetch a download's metadata from its source and store any changes.
-
-    Keeps the download's status and file paths. Works on a download in any
-    status.
+class GetDownload:
+    """Read a download's stored columns.
 
     Attributes:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
-        _data_coordinator: Coordinator that performs the refresh.
+        _download_db: Download database.
     """
 
     def __init__(
         self,
         config_store: ConfigStore,
         feed_db: FeedDatabase,
-        data_coordinator: DataCoordinator,
+        download_db: DownloadDatabase,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
-        self._data_coordinator = data_coordinator
+        self._download_db = download_db
 
     async def __call__(
-        self, feed_id: str, download_id: str, refresh_transcript: bool
-    ) -> RefreshMetadataResponse:
-        """Refresh the download's metadata, thumbnail, and optionally its transcript.
+        self, feed_id: str, download_id: str, fields: list[str] | None
+    ) -> DownloadRow:
+        """Return the requested columns of the download.
 
         Args:
             feed_id: The feed identifier.
             download_id: The download identifier.
-            refresh_transcript: Re-download the transcript even if its metadata is unchanged.
+            fields: Column names to include; None for every column.
 
         Returns:
-            Which fields changed and which artifacts were refreshed.
+            The requested columns, as JSON-compatible values.
 
         Raises:
-            FeedNotConfiguredError: If the configuration does not define the feed.
-            FeedDisabledError: If the feed is disabled.
-            FeedNotFoundError: If the feed is not in the database.
-            DownloadNotFoundError: If the download does not exist.
-            DatabaseOperationError: If the feed lookup fails.
-            EnqueueError: If the refresh fails for any other reason.
+            InvalidArgumentsError: If ``fields`` is empty or names a column that
+                does not exist.
+            UnknownFeedError: If the feed does not exist.
+            UnknownDownloadError: If the download does not exist.
+            DatabaseOperationError: If a database query fails.
         """
-        log_params = {"feed_id": feed_id, "download_id": download_id}
-        logger.debug("Admin refresh-metadata request received.", extra=log_params)
+        if fields is not None:
+            if not fields:
+                raise InvalidArgumentsError(
+                    "fields is empty; omit it to get every column."
+                )
+            unknown = [field for field in fields if field not in DOWNLOAD_COLUMNS]
+            if unknown:
+                raise InvalidArgumentsError(
+                    f"fields has {', '.join(unknown)}, which "
+                    f"{'is not a column' if len(unknown) == 1 else 'are not columns'} "
+                    f"of a download. Columns: {', '.join(DOWNLOAD_COLUMNS)}."
+                )
 
-        feed_config = require_enabled_feed(self._config_store, feed_id)
-        await self._feed_db.get_feed_by_id(feed_id)
-
-        try:
-            (
-                _,
-                updated_fields,
-                thumbnail_refreshed,
-                transcript_refreshed,
-            ) = await self._data_coordinator.refresh_download_metadata(
-                feed_id=feed_id,
-                download_id=download_id,
-                feed_config=feed_config,
-                refresh_transcript=refresh_transcript,
-            )
-        except EnqueueError as e:
-            if isinstance(e.__cause__, DownloadNotFoundError):
-                raise DownloadNotFoundError(
-                    "Download not found for metadata refresh.",
-                    feed_id=feed_id,
-                    download_id=download_id,
-                ) from e
-            raise
-
-        logger.info(
-            "Download metadata refreshed.",
-            extra={**log_params, "updated_fields": updated_fields},
-        )
-        return RefreshMetadataResponse(
+        await require_known_feed(self._config_store, self._feed_db, feed_id)
+        [download] = await require_downloads(self._download_db, feed_id, [download_id])
+        return DownloadRow(
             feed_id=feed_id,
             download_id=download_id,
-            metadata_changed=len(updated_fields) > 0,
-            updated_fields=updated_fields,
-            thumbnail_refreshed=thumbnail_refreshed,
-            transcript_refreshed=transcript_refreshed,
+            download=download.model_dump(
+                mode="json", include=set(fields or DOWNLOAD_COLUMNS)
+            ),
         )
 
 
-class DeleteDownload:
-    """Delete a manual feed's download with its media, thumbnail, and transcript.
+type DownloadFile = Literal["media", "thumbnail", "transcript"]
 
-    Removes the download row, regenerates the feed's RSS, then deletes the
-    download's files. A file that is already missing is logged and skipped.
+
+class RemovedDownload(BaseModel):
+    """A download removed from its feed.
+
+    Attributes:
+        feed_id: The feed identifier.
+        download_id: The download identifier.
+        title: Episode title.
+        status: The download's status now, SKIPPED.
+        previous_status: The download's status before it was removed.
+        reason: Why it was removed.
+        deleted_files: The download's files that were deleted.
+        rss_generated_at: When the feed's RSS was rewritten without it.
+    """
+
+    feed_id: str
+    download_id: str
+    title: str
+    status: DownloadStatus
+    previous_status: DownloadStatus
+    reason: str
+    deleted_files: list[DownloadFile]
+    rss_generated_at: datetime
+
+
+class RemoveDownload:
+    """Remove a download from its feed and RSS, delete its files, and keep it skipped.
+
+    The row stays, as SKIPPED, so later syncs do not fetch the download
+    again; retrying it restores it.
 
     Attributes:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
         _download_db: Download database.
-        _file_manager: File manager for deleting the download's files.
-        _data_coordinator: Coordinator used to regenerate the RSS feed.
+        _file_manager: Deletes the download's files.
+        _data_coordinator: Rewrites the feed's RSS.
     """
 
     def __init__(
@@ -343,103 +312,109 @@ class DeleteDownload:
         self._file_manager = file_manager
         self._data_coordinator = data_coordinator
 
-    async def __call__(self, feed_id: str, download_id: str) -> None:
-        """Delete the download and its files.
+    async def _delete_files(self, download: Download) -> list[DownloadFile]:
+        """Delete the download's media, thumbnail and transcript where they exist.
 
         Args:
-            feed_id: The manual feed's identifier.
-            download_id: The download identifier.
+            download: The download whose files to delete.
+
+        Returns:
+            The files that were deleted.
 
         Raises:
-            FeedNotConfiguredError: If the configuration does not define the feed.
-            FeedNotManualError: If the feed is not a manual feed.
-            FeedNotFoundError: If the feed is not in the database.
-            DownloadNotFoundError: If the download does not exist.
-            DatabaseOperationError: If a database operation fails.
-            RSSGenerationError: If regenerating the RSS feed fails.
-            DownloadFileDeletionError: If deleting one of the download's files fails.
+            FileOperationError: If deleting a file that exists fails.
         """
-        log_params = {"feed_id": feed_id, "download_id": download_id}
-
-        feed_config = require_configured_feed(self._config_store, feed_id)
-        if not feed_config.is_manual:
-            raise FeedNotManualError(
-                "Download deletion is only supported for manual feeds.",
-                feed_id=feed_id,
-            )
-        await self._feed_db.get_feed_by_id(feed_id)
-        download = await self._download_db.delete_download(feed_id, download_id)
-
-        try:
-            rss_result = await self._data_coordinator.regenerate_rss(feed_id)
-        except (FeedNotFoundError, DatabaseOperationError) as e:
-            raise RSSGenerationError(
-                "Failed to regenerate RSS feed.", feed_id=feed_id
-            ) from e
-        if not rss_result.overall_success:
-            raise RSSGenerationError("Failed to regenerate RSS feed.", feed_id=feed_id)
-
-        try:
-            await self._file_manager.delete_download_file(
-                feed_id, download.id, download.ext
-            )
-        except FileNotFoundError:
-            logger.warning(
-                "Download file missing during deletion; continuing.", extra=log_params
-            )
-        except FileOperationError as e:
-            raise DownloadFileDeletionError(
-                "Failed to delete download file.",
-                feed_id=feed_id,
-                download_id=download_id,
-                artifact="media",
-            ) from e
-
-        if download.thumbnail_ext:
-            try:
-                await self._file_manager.delete_image(
-                    feed_id, download.id, download.thumbnail_ext
-                )
-            except FileNotFoundError:
-                logger.warning(
-                    "Thumbnail missing during deletion; continuing.", extra=log_params
-                )
-            except FileOperationError as e:
-                raise DownloadFileDeletionError(
-                    "Failed to delete thumbnail.",
-                    feed_id=feed_id,
-                    download_id=download_id,
-                    artifact="thumbnail",
-                ) from e
-
-        transcript_deleted = False
-        if download.transcript_lang and download.transcript_ext:
-            try:
-                await self._file_manager.delete_transcript(
-                    feed_id,
+        deletions: list[tuple[DownloadFile, Callable[[], Awaitable[None]]]] = [
+            (
+                "media",
+                partial(
+                    self._file_manager.delete_download_file,
+                    download.feed_id,
                     download.id,
-                    download.transcript_lang,
-                    download.transcript_ext,
+                    download.ext,
+                ),
+            )
+        ]
+        if download.thumbnail_ext:
+            deletions.append(
+                (
+                    "thumbnail",
+                    partial(
+                        self._file_manager.delete_image,
+                        download.feed_id,
+                        download.id,
+                        download.thumbnail_ext,
+                    ),
                 )
-                transcript_deleted = True
+            )
+        if download.transcript_lang and download.transcript_ext:
+            deletions.append(
+                (
+                    "transcript",
+                    partial(
+                        self._file_manager.delete_transcript,
+                        download.feed_id,
+                        download.id,
+                        download.transcript_lang,
+                        download.transcript_ext,
+                    ),
+                )
+            )
+
+        deleted: list[DownloadFile] = []
+        for name, delete in deletions:
+            try:
+                await delete()
             except FileNotFoundError:
-                logger.warning(
-                    "Transcript missing during deletion; continuing.", extra=log_params
-                )
-            except FileOperationError as e:
-                raise DownloadFileDeletionError(
-                    "Failed to delete transcript.",
-                    feed_id=feed_id,
-                    download_id=download_id,
-                    artifact="transcript",
-                ) from e
+                continue
+            deleted.append(name)
+        return deleted
+
+    async def __call__(
+        self, feed_id: str, download_id: str, reason: str
+    ) -> RemovedDownload:
+        """Remove the download.
+
+        Args:
+            feed_id: The feed identifier.
+            download_id: The download identifier.
+            reason: Why the download is removed.
+
+        Returns:
+            The removed download, the files deleted, and when the RSS was rewritten.
+
+        Raises:
+            UnknownFeedError: If the feed does not exist.
+            UnknownDownloadError: If the download does not exist.
+            DatabaseOperationError: If a database operation fails.
+            RSSGenerationError: If rewriting the RSS fails.
+            FileOperationError: If deleting one of the download's files fails.
+        """
+        await require_known_feed(self._config_store, self._feed_db, feed_id)
+        [download] = await require_downloads(self._download_db, feed_id, [download_id])
+
+        await self._download_db.skip_download(feed_id, download_id)
+        await self._data_coordinator.regenerate_rss(feed_id)
+        rss_generated_at = datetime.now(UTC)
+        deleted_files = await self._delete_files(download)
 
         logger.info(
-            "Download deleted for manual feed.",
+            "Download removed.",
             extra={
-                **log_params,
-                "thumbnail_deleted": bool(download.thumbnail_ext),
-                "transcript_deleted": transcript_deleted,
-                "total_duration_seconds": rss_result.total_duration_seconds,
+                "feed_id": feed_id,
+                "download_id": download_id,
+                "previous_status": download.status,
+                "reason": reason,
+                "deleted_files": deleted_files,
             },
+        )
+        return RemovedDownload(
+            feed_id=feed_id,
+            download_id=download_id,
+            title=download.title,
+            status=DownloadStatus.SKIPPED,
+            previous_status=download.status,
+            reason=reason,
+            deleted_files=deleted_files,
+            rss_generated_at=rss_generated_at,
         )

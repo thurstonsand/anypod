@@ -4,10 +4,11 @@
 
 Tests focus on scheduler functionality with real APScheduler backend,
 verifying job scheduling, execution, lifecycle management, and integration
-with DataCoordinator for actual feed processing jobs.
+with the RunManager for actual feed sync runs.
 """
 
 import asyncio
+from asyncio import Semaphore
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,13 +18,21 @@ from unittest.mock import AsyncMock, MagicMock
 from helpers.config_store import config_store_with_feeds
 import pytest
 
-from anypod.config import FeedConfig
+from anypod.config import ConfigStore, FeedConfig
 from anypod.data_coordinator import DataCoordinator, Downloader, Enqueuer, Pruner
-from anypod.data_coordinator.types import PhaseResult, ProcessingResults
-from anypod.db import DownloadDatabase, FeedDatabase
-from anypod.db.types import DownloadStatus, Feed, SourceType
+from anypod.db import DownloadDatabase, FeedDatabase, RunDatabase
+from anypod.db.types import (
+    DownloadStatus,
+    Feed,
+    Run,
+    RunKind,
+    RunStatus,
+    RunTrigger,
+    SourceType,
+)
 from anypod.file_manager import FileManager
 from anypod.rss import RSSFeedGenerator
+from anypod.run_manager import RunManager
 from anypod.schedule import FeedScheduler
 
 # Test constants
@@ -103,24 +112,51 @@ def data_coordinator(
     )
 
 
-@pytest.fixture
-def mock_data_coordinator() -> MagicMock:
-    """Provides a mock DataCoordinator for faster tests."""
-    mock = MagicMock()
-    mock.process_feed = AsyncMock(
-        return_value=ProcessingResults(
-            feed_id="test_feed",
-            start_time=datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC),
-            total_duration_seconds=1.0,
-            overall_success=True,
-            enqueue_result=PhaseResult(success=True, count=1),
-            download_result=PhaseResult(success=True, count=1),
-            prune_result=PhaseResult(success=True, count=0),
-            rss_generation_result=PhaseResult(success=True, count=1),
-            feed_sync_updated=True,
-        )
+def make_sync_run(run_id: str, feed_id: str, status: RunStatus) -> Run:
+    """Build a scheduled sync run's row in the given status."""
+    return Run(
+        id=run_id,
+        feed_id=feed_id,
+        kind=RunKind.SYNC,
+        trigger=RunTrigger.SCHEDULE,
+        status=status,
+        queued_at=MOCK_START_TIME,
     )
+
+
+@pytest.fixture
+def mock_run_manager() -> MagicMock:
+    """Provides a mock RunManager whose sync runs succeed at once."""
+    run_feed_ids: dict[str, str] = {}
+
+    async def start_sync(
+        feed_id: str, trigger: RunTrigger, since: datetime | None
+    ) -> Run:
+        run_id = f"run_{len(run_feed_ids)}"
+        run_feed_ids[run_id] = feed_id
+        return make_sync_run(run_id, feed_id, RunStatus.QUEUED)
+
+    async def wait(run_id: str, timeout: float | None) -> Run:
+        return make_sync_run(run_id, run_feed_ids[run_id], RunStatus.SUCCEEDED)
+
+    mock = MagicMock(spec=RunManager)
+    mock.start_sync = AsyncMock(side_effect=start_sync)
+    mock.wait = AsyncMock(side_effect=wait)
     return mock
+
+
+def create_scheduler(
+    run_manager: MagicMock, feed_configs: dict[str, FeedConfig]
+) -> FeedScheduler:
+    """Create a FeedScheduler over a mock RunManager with every feed scheduled."""
+    scheduler = FeedScheduler(
+        config_store=config_store_with_feeds(feed_configs),
+        run_manager=run_manager,
+        feed_semaphore=Semaphore(1),
+    )
+    for feed_id in feed_configs:
+        scheduler.schedule_feed(feed_id)
+    return scheduler
 
 
 async def create_test_feed(
@@ -165,18 +201,14 @@ def create_feed_config(
 
 @pytest.mark.asyncio
 async def test_scheduler_lifecycle_basic(
-    mock_data_coordinator: MagicMock,
+    mock_run_manager: MagicMock,
 ):
     """Test basic scheduler lifecycle: create, start, stop."""
     feed_configs = {
         "test_feed": create_feed_config(schedule="0 0 * * *")  # Daily schedule
     }
 
-    scheduler = FeedScheduler(
-        ready_feed_ids=["test_feed"],
-        config_store=config_store_with_feeds(feed_configs),
-        data_coordinator=mock_data_coordinator,
-    )
+    scheduler = create_scheduler(mock_run_manager, feed_configs)
 
     # Verify initial state
     assert scheduler.running is False
@@ -195,33 +227,34 @@ async def test_scheduler_lifecycle_basic(
 
 @pytest.mark.asyncio
 async def test_scheduler_job_execution_with_mock(
-    mock_data_coordinator: MagicMock,
+    mock_run_manager: MagicMock,
 ):
-    """Test that scheduled jobs actually execute with mock coordinator."""
+    """Test that scheduled jobs start and wait on sync runs with a mock RunManager."""
     # Use a very frequent schedule for testing
     feed_configs = {
         "frequent_feed": create_feed_config(schedule=CRON_EVERY_SECOND)  # Every second
     }
 
-    scheduler = FeedScheduler(
-        ready_feed_ids=["frequent_feed"],
-        config_store=config_store_with_feeds(feed_configs),
-        data_coordinator=mock_data_coordinator,
-    )
+    scheduler = create_scheduler(mock_run_manager, feed_configs)
 
     await scheduler.start()
 
     try:
-        # Wait for job to execute
+        # Wait for job to start a run and wait on it
         await wait_for_condition(
-            condition=lambda: mock_data_coordinator.process_feed.call_count > 0,
-            timeout_message=f"Expected at least 1 call, got {mock_data_coordinator.process_feed.call_count}",
+            condition=lambda: mock_run_manager.wait.call_count > 0,
+            timeout_message=f"Expected at least 1 call, got {mock_run_manager.wait.call_count}",
         )
 
-        # Verify it was called with correct parameters
-        call_args = mock_data_coordinator.process_feed.call_args_list[0]
-        assert call_args[0][0] == "frequent_feed"  # feed_id
-        assert call_args[0][1] == feed_configs["frequent_feed"]  # feed_config
+        # Verify the sync was started as a scheduled sync of the feed
+        call_args = mock_run_manager.start_sync.call_args_list[0]
+        assert call_args.args == ("frequent_feed", RunTrigger.SCHEDULE)
+        assert call_args.kwargs == {"since": None}
+
+        # Verify the job waited on the run it started, until it finished
+        wait_args = mock_run_manager.wait.call_args_list[0]
+        assert wait_args.args == ("run_0",)
+        assert wait_args.kwargs == {"timeout": None}
 
     finally:
         await scheduler.stop()
@@ -230,7 +263,7 @@ async def test_scheduler_job_execution_with_mock(
 
 @pytest.mark.asyncio
 async def test_scheduler_multiple_feeds(
-    mock_data_coordinator: MagicMock,
+    mock_run_manager: MagicMock,
 ):
     """Test scheduler with multiple feeds having different schedules."""
     feed_configs = {
@@ -238,18 +271,14 @@ async def test_scheduler_multiple_feeds(
         "feed2": create_feed_config(schedule=CRON_EVERY_2_SECONDS),  # Every 2 seconds
     }
 
-    scheduler = FeedScheduler(
-        ready_feed_ids=["feed1", "feed2"],
-        config_store=config_store_with_feeds(feed_configs),
-        data_coordinator=mock_data_coordinator,
-    )
+    scheduler = create_scheduler(mock_run_manager, feed_configs)
 
     await scheduler.start()
 
     try:
         # Wait for both feeds to be called at least once
         def both_feeds_called() -> bool:
-            call_args_list = mock_data_coordinator.process_feed.call_args_list
+            call_args_list = mock_run_manager.start_sync.call_args_list
             feed_ids_called = {call[0][0] for call in call_args_list}
             return "feed1" in feed_ids_called and "feed2" in feed_ids_called
 
@@ -260,8 +289,8 @@ async def test_scheduler_multiple_feeds(
             timeout_message="Both feeds were not called within timeout",
         )
 
-        # Verify both feeds were processed
-        call_args_list = mock_data_coordinator.process_feed.call_args_list
+        # Verify both feeds were synced
+        call_args_list = mock_run_manager.start_sync.call_args_list
         feed_ids_called = {call[0][0] for call in call_args_list}
 
         assert "feed1" in feed_ids_called, (
@@ -284,18 +313,14 @@ async def test_scheduler_multiple_feeds(
 
 @pytest.mark.asyncio
 async def test_scheduler_graceful_shutdown_wait_for_jobs(
-    mock_data_coordinator: MagicMock,
+    mock_run_manager: MagicMock,
 ):
     """Test graceful shutdown with wait_for_jobs parameter."""
     feed_configs = {
         "test_feed": create_feed_config(schedule=CRON_EVERY_SECOND)  # Every second
     }
 
-    scheduler = FeedScheduler(
-        ready_feed_ids=["test_feed"],
-        config_store=config_store_with_feeds(feed_configs),
-        data_coordinator=mock_data_coordinator,
-    )
+    scheduler = create_scheduler(mock_run_manager, feed_configs)
 
     await scheduler.start()
 
@@ -312,36 +337,22 @@ async def test_scheduler_graceful_shutdown_wait_for_jobs(
 
 @pytest.mark.asyncio
 async def test_scheduler_shutdown_no_wait(
-    mock_data_coordinator: MagicMock,
+    mock_run_manager: MagicMock,
 ):
     """Test shutdown without waiting for jobs."""
 
-    # Mock a slow-running job
-    async def slow_process_feed(*args, **kwargs):  # type: ignore
+    # Mock a slow-running sync run
+    async def slow_wait(run_id: str, timeout: float | None) -> Run:
         await asyncio.sleep(3)  # Simulate longer work
-        return ProcessingResults(
-            feed_id="slow_feed",
-            start_time=datetime.now(UTC),
-            total_duration_seconds=3.0,
-            overall_success=True,
-            enqueue_result=PhaseResult(success=True, count=1),
-            download_result=PhaseResult(success=True, count=1),
-            prune_result=PhaseResult(success=True, count=0),
-            rss_generation_result=PhaseResult(success=True, count=1),
-            feed_sync_updated=True,
-        )
+        return make_sync_run(run_id, "slow_feed", RunStatus.SUCCEEDED)
 
-    mock_data_coordinator.process_feed.side_effect = slow_process_feed
+    mock_run_manager.wait.side_effect = slow_wait
 
     feed_configs = {
         "slow_feed": create_feed_config(schedule=CRON_EVERY_SECOND)  # Every second
     }
 
-    scheduler = FeedScheduler(
-        ready_feed_ids=["slow_feed"],
-        config_store=config_store_with_feeds(feed_configs),
-        data_coordinator=mock_data_coordinator,
-    )
+    scheduler = create_scheduler(mock_run_manager, feed_configs)
 
     await scheduler.start()
 
@@ -362,32 +373,30 @@ async def test_scheduler_shutdown_no_wait(
 
 @pytest.mark.asyncio
 async def test_scheduler_job_failure_handling(
-    mock_data_coordinator: MagicMock,
+    mock_run_manager: MagicMock,
 ):
     """Test scheduler handles job failures gracefully."""
 
-    # Mock a failing job
-    async def failing_process_feed(*args, **kwargs):  # type: ignore
-        raise Exception("Process feed failed")
+    # Mock a sync that cannot be started
+    async def failing_start_sync(
+        feed_id: str, trigger: RunTrigger, since: datetime | None
+    ) -> Run:
+        raise Exception("Start sync failed")
 
-    mock_data_coordinator.process_feed.side_effect = failing_process_feed
+    mock_run_manager.start_sync.side_effect = failing_start_sync
 
     feed_configs = {
         "failing_feed": create_feed_config(schedule=CRON_EVERY_SECOND)  # Every second
     }
 
-    scheduler = FeedScheduler(
-        ready_feed_ids=["failing_feed"],
-        config_store=config_store_with_feeds(feed_configs),
-        data_coordinator=mock_data_coordinator,
-    )
+    scheduler = create_scheduler(mock_run_manager, feed_configs)
 
     await scheduler.start()
 
     try:
         # Wait for job to execute and fail
         await wait_for_condition(
-            condition=lambda: mock_data_coordinator.process_feed.call_count > 0,
+            condition=lambda: mock_run_manager.start_sync.call_count > 0,
             max_wait_time=10,
             check_interval=0.5,
             timeout_message="Failing job was not attempted within timeout",
@@ -397,7 +406,7 @@ async def test_scheduler_job_failure_handling(
         assert scheduler.running is True
 
         # Verify the failing job was attempted
-        assert mock_data_coordinator.process_feed.call_count >= 1
+        assert mock_run_manager.start_sync.call_count >= 1
 
     finally:
         await scheduler.stop()
@@ -405,17 +414,22 @@ async def test_scheduler_job_failure_handling(
 
 
 @pytest.mark.asyncio
-async def test_scheduler_with_real_data_coordinator_and_file_download(
-    data_coordinator: DataCoordinator,
+async def test_scheduler_with_real_run_manager_and_file_download(
+    run_manager: RunManager,
+    run_db: RunDatabase,
+    config_store: ConfigStore,
+    feed_configs: dict[str, FeedConfig],
+    feed_lock: Semaphore,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     file_manager: FileManager,
 ):
-    """Test scheduler with real DataCoordinator that actually downloads files.
+    """Test scheduler with a real RunManager and DataCoordinator that download files.
 
-    This test verifies that the scheduler triggers successful feed processing that results
-    in actual file downloads and database records. Uses a sync timestamp from the same day
-    as Big Buck Bunny to ensure the video is included in yt-dlp's day-level date filtering.
+    This test verifies that the scheduler starts a scheduled sync run that succeeds
+    and results in actual file downloads and database records. Uses a sync timestamp
+    from the same day as Big Buck Bunny to ensure the video is included in yt-dlp's
+    day-level date filtering.
     """
     feed_id = "real_download_test_feed"
 
@@ -427,24 +441,30 @@ async def test_scheduler_with_real_data_coordinator_and_file_download(
     initial_sync_time = datetime(2014, 11, 10, 12, 0, 0, tzinfo=UTC)
     await feed_db.mark_sync_success(feed_id, sync_time=initial_sync_time)
 
-    feed_configs = {
-        feed_id: create_feed_config(
-            url=BIG_BUCK_BUNNY_SHORT_URL,
-            schedule=CRON_EVERY_SECOND,  # Every second
-        )
-    }
-
-    scheduler = FeedScheduler(
-        ready_feed_ids=[feed_id],
-        config_store=config_store_with_feeds(feed_configs),
-        data_coordinator=data_coordinator,
+    feed_configs[feed_id] = create_feed_config(
+        url=BIG_BUCK_BUNNY_SHORT_URL,
+        schedule=CRON_EVERY_SECOND,  # Every second
     )
+
+    scheduler = FeedScheduler(config_store, run_manager, feed_lock)
+    scheduler.schedule_feed(feed_id)
 
     await scheduler.start()
 
     try:
-        # Wait for successful download completion
+        # Wait for a scheduled sync run to succeed with the download on disk
         async def download_completed() -> bool:
+            runs = await run_db.list_runs(
+                feed_id=feed_id,
+                kind=RunKind.SYNC,
+                status=RunStatus.SUCCEEDED,
+                since=None,
+                limit=1,
+            )
+            if not runs:
+                return False
+            assert runs[0].trigger == RunTrigger.SCHEDULE
+            assert runs[0].errors == []
             # Check if feed was processed successfully
             updated_feed = await feed_db.get_feed_by_id(feed_id)
             if updated_feed.last_successful_sync > initial_sync_time:

@@ -349,6 +349,22 @@ class APSchedulerCore:
         """
         return [job.id for job in self._scheduler.get_jobs()]  # type: ignore
 
+    def get_next_run_time(self, job_id: str) -> datetime | None:
+        """Return when a job runs next.
+
+        Args:
+            job_id: The job identifier.
+
+        Returns:
+            The job's next run time, or None if there is no such job, it is
+            paused, or the scheduler has not started yet.
+        """
+        job = self._scheduler.get_job(job_id)  # type: ignore
+        if job is None:
+            return None
+        # A job added before the scheduler starts has no next_run_time yet.
+        return getattr(job, "next_run_time", None)  # type: ignore
+
     @property
     def running(self) -> bool:
         """Check if the scheduler is currently running.

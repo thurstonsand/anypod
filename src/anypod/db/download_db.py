@@ -907,40 +907,58 @@ class DownloadDatabase:
             )
         return count
 
-    @handle_feed_db_errors("get downloads for feed")
-    async def get_downloads_for_feed(
+    @handle_feed_db_errors("list downloads for feed")
+    async def list_downloads(
         self,
         feed_id: str,
         *,
-        status: DownloadStatus | None = None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> list[Download]:
-        """Retrieve downloads for a feed, newest first, with optional status filter.
+        status: DownloadStatus | None,
+        title_query: str | None,
+        published_after: datetime | None,
+        published_before: datetime | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[Download], int]:
+        """Return one page of a feed's downloads, newest first, and how many match.
 
         Args:
             feed_id: Feed identifier to query.
-            status: Optional status filter. When None, returns downloads of any status.
-            limit: Maximum number of records to return.
-            offset: Number of records to skip for pagination.
+            status: Only downloads in this status; None for every status.
+            title_query: Only downloads whose title contains this, ignoring case.
+            published_after: Only downloads published at or after this time.
+            published_before: Only downloads published before this time.
+            limit: Maximum number of downloads to return.
+            offset: Number of matching downloads to skip.
 
         Returns:
-            List of Download objects ordered newest first.
+            The page of downloads, newest first, and the number of downloads
+            matching the filters across all pages.
 
         Raises:
             DatabaseOperationError: If the database query fails.
         """
+        where: list[ColumnElement[bool]] = [col(Download.feed_id) == feed_id]
+        if status is not None:
+            where.append(col(Download.status) == status)
+        if title_query:
+            where.append(col(Download.title).icontains(title_query, autoescape=True))
+        if published_after is not None:
+            where.append(col(Download.published) >= published_after)
+        if published_before is not None:
+            where.append(col(Download.published) < published_before)
+
         async with self._db.session() as session:
-            stmt = select(Download).where(col(Download.feed_id) == feed_id)
-            if status is not None:
-                stmt = stmt.where(col(Download.status) == status)
-            stmt = (
-                stmt.order_by(col(Download.published).desc())
+            page = await session.execute(
+                select(Download)
+                .where(*where)
+                .order_by(col(Download.published).desc())
                 .limit(limit)
                 .offset(offset)
             )
-            results = await session.execute(stmt)
-            return list(results.scalars().all())
+            total = await session.execute(
+                select(func.count(col(Download.id))).where(*where)
+            )
+            return list(page.scalars().all()), total.scalar_one()
 
     @handle_db_errors("count downloads by feed and status")
     async def count_downloads_by_feed_and_status(

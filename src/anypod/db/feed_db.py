@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from ..config.types import PodcastCategories, PodcastType
-from ..exceptions import FeedNotFoundError, NotFoundError
+from ..exceptions import DatabaseOperationError, FeedNotFoundError, NotFoundError
 from .decorators import handle_db_errors, handle_feed_db_errors
 from .sqlalchemy_core import SqlalchemyCore
 from .types import Feed, SourceType
@@ -195,6 +195,34 @@ class FeedDatabase:
                 raise FeedNotFoundError("Feed not found.", feed_id=feed_id) from e
             await session.commit()
         logger.warning("Feed sync failure marked.", extra=log_params)
+
+    @handle_feed_db_errors("rewind sync cursor")
+    async def rewind_sync_cursor(self, feed_id: str, cursor: datetime) -> None:
+        """Move last_successful_sync back to ``cursor`` so the next fetch starts there.
+
+        Args:
+            feed_id: The feed identifier.
+            cursor: The new sync cursor, which must not be later than the current one.
+
+        Raises:
+            FeedNotFoundError: If the feed is not found.
+            DatabaseOperationError: If ``cursor`` is later than the current cursor
+                or the database operation fails.
+        """
+        log_params = {"feed_id": feed_id, "cursor": cursor.isoformat()}
+        logger.debug("Attempting to rewind sync cursor for feed.", extra=log_params)
+        async with self._db.session() as session:
+            feed = await session.get(Feed, feed_id)
+            if feed is None:
+                raise FeedNotFoundError("Feed not found.", feed_id=feed_id)
+            if cursor > feed.last_successful_sync:
+                raise DatabaseOperationError(
+                    "A sync cursor can only move back.", feed_id=feed_id
+                )
+            feed.last_successful_sync = cursor
+            session.add(feed)
+            await session.commit()
+        logger.info("Feed sync cursor rewound.", extra=log_params)
 
     @handle_feed_db_errors("mark RSS generated")
     async def mark_rss_generated(self, feed_id: str) -> None:

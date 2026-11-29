@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from helpers.alembic import run_migrations
 import pytest
@@ -2182,11 +2183,11 @@ async def test_total_downloads_computed_column(
 
 
 @pytest.mark.asyncio
-async def test_get_downloads_for_feed_and_grouped_status_counts(
+async def test_list_downloads_and_grouped_status_counts(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
 ) -> None:
-    """Admin listing queries return newest-first slices and grouped status counts."""
+    """Listing filters combine, pages newest first, and counts every match."""
     base_time = datetime(2025, 1, 10, 12, 0, tzinfo=UTC)
     for fid in ("admin_feed_1", "admin_feed_2"):
         await feed_db.upsert_feed(
@@ -2199,18 +2200,18 @@ async def test_get_downloads_for_feed_and_grouped_status_counts(
             )
         )
 
-    for dl_id, fid, status, offset_days in [
-        ("d1", "admin_feed_1", DownloadStatus.DOWNLOADED, 1),
-        ("d2", "admin_feed_1", DownloadStatus.ERROR, 2),
-        ("d3", "admin_feed_1", DownloadStatus.DOWNLOADED, 3),
-        ("d4", "admin_feed_2", DownloadStatus.QUEUED, 1),
+    for dl_id, fid, status, offset_days, title in [
+        ("d1", "admin_feed_1", DownloadStatus.DOWNLOADED, 1, "Ep. 083 Intro"),
+        ("d2", "admin_feed_1", DownloadStatus.ERROR, 2, "Ep. 084 Main"),
+        ("d3", "admin_feed_1", DownloadStatus.DOWNLOADED, 3, "ep. 084 100% Bonus"),
+        ("d4", "admin_feed_2", DownloadStatus.QUEUED, 1, "Ep. 084 Main"),
     ]:
         await download_db.upsert_download(
             Download(
                 feed_id=fid,
                 id=dl_id,
                 source_url=f"https://example.com/{dl_id}",
-                title=dl_id,
+                title=title,
                 published=base_time + timedelta(days=offset_days),
                 ext="mp4",
                 mime_type="video/mp4",
@@ -2220,13 +2221,29 @@ async def test_get_downloads_for_feed_and_grouped_status_counts(
             )
         )
 
-    all_f1 = await download_db.get_downloads_for_feed("admin_feed_1")
-    assert [d.id for d in all_f1] == ["d3", "d2", "d1"]
+    async def list_ids(**filters: Any) -> tuple[list[str], int]:
+        arguments: dict[str, Any] = {
+            "status": None,
+            "title_query": None,
+            "published_after": None,
+            "published_before": None,
+            "limit": 10,
+            "offset": 0,
+            **filters,
+        }
+        page, total = await download_db.list_downloads("admin_feed_1", **arguments)
+        return [d.id for d in page], total
 
-    err_f1 = await download_db.get_downloads_for_feed(
-        "admin_feed_1", status=DownloadStatus.ERROR, limit=10
-    )
-    assert [d.id for d in err_f1] == ["d2"]
+    assert await list_ids() == (["d3", "d2", "d1"], 3)
+    assert await list_ids(limit=1, offset=1) == (["d2"], 3)
+    assert await list_ids(status=DownloadStatus.ERROR) == (["d2"], 1)
+    assert await list_ids(title_query="EP. 084") == (["d3", "d2"], 2)
+    assert await list_ids(title_query="100%") == (["d3"], 1)
+    assert await list_ids(title_query="4%") == ([], 0)
+    assert await list_ids(
+        published_after=base_time + timedelta(days=2),
+        published_before=base_time + timedelta(days=3),
+    ) == (["d2"], 1)
 
     counts = await download_db.count_downloads_by_feed_and_status()
     assert counts["admin_feed_1"] == {

@@ -10,12 +10,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 import logging
-import time
 
 from ..config import ConfigStore
-from ..data_coordinator import DataCoordinator
-from ..data_coordinator.types import ProcessingResults
-from ..logging_config import set_context_id
+from ..db.types import Run, RunStatus, RunTrigger
+from ..run_manager import RunManager
 from .apscheduler_core import APSchedulerCore
 
 logger = logging.getLogger(__name__)
@@ -35,60 +33,47 @@ class _MaintenanceJobResult:
 class FeedScheduler:
     """Manage scheduled feed processing using APScheduler.
 
-    The FeedScheduler class provides comprehensive scheduling functionality
-    for periodic feed processing, including job lifecycle management,
-    graceful shutdown, and event monitoring.
+    Each feed job starts a scheduled sync run through the RunManager and
+    waits for it, so a feed's next tick never overlaps its running sync.
+    Maintenance jobs hold the same feed lock as runs.
 
     Attributes:
         _scheduler: APSchedulerCore instance.
         _config_store: Source of each feed's configuration.
-        _global_feed_semaphore: Global semaphore to limit concurrent feed processing.
+        _run_manager: Starts and executes sync runs.
+        _feed_semaphore: The feed lock shared with the RunManager.
     """
 
     def __init__(
         self,
-        ready_feed_ids: list[str],
         config_store: ConfigStore,
-        data_coordinator: DataCoordinator,
-        feed_semaphore: asyncio.Semaphore | None = None,
+        run_manager: RunManager,
+        feed_semaphore: asyncio.Semaphore,
         timezone: tzinfo | str = UTC,
     ):
         self._scheduler = APSchedulerCore(timezone=timezone)
         self._config_store = config_store
-        self._feed_semaphore = feed_semaphore or asyncio.Semaphore(1)
-        self._data_coordinator = data_coordinator
-
-        for ready_feed_id in ready_feed_ids:
-            self.schedule_feed(ready_feed_id)
+        self._feed_semaphore = feed_semaphore
+        self._run_manager = run_manager
 
         # Register event listeners
-        self._scheduler.add_job_completed_listener(
-            ProcessingResults, self._job_completed_callback
-        )
+        self._scheduler.add_job_completed_listener(Run, self._job_completed_callback)
         self._scheduler.add_job_completed_listener(
             _MaintenanceJobResult, self._maintenance_job_completed_callback
         )
         self._scheduler.add_job_failed_listener(self._job_failed_callback)
         self._scheduler.add_job_missed_listener(self._job_missed_callback)
 
-        logger.debug(
-            "FeedScheduler initialized.",
-            extra={"ready_feed_count": len(ready_feed_ids)},
-        )
+        logger.debug("FeedScheduler initialized.")
 
-    def schedule_feed(
-        self,
-        feed_id: str,
-        run_immediately: bool = True,
-    ) -> None:
+    def schedule_feed(self, feed_id: str) -> None:
         """Schedule (or reschedule) a single feed job on its configured cron schedule.
 
-        The job carries only the feed ID; it reads the feed's configuration
-        from the config store each time it runs.
+        The job carries only the feed ID; the sync run it starts reads the
+        feed's configuration when it begins.
 
         Args:
             feed_id: Unique feed identifier.
-            run_immediately: If True, run once immediately after scheduling.
         """
         feed_config = self._config_store.feeds[feed_id]
         assert feed_config.schedule is not None, "Manual feeds should not be scheduled"
@@ -97,12 +82,10 @@ class FeedScheduler:
             cron_expression=feed_config.schedule,
             # TODO: evaluate if we want jitter
             jitter=0,
-            callback=FeedScheduler._process_feed_with_context,
-            run_immediately=run_immediately,
-            data_coordinator=self._data_coordinator,
+            callback=FeedScheduler._sync_feed,
+            run_immediately=False,
+            run_manager=self._run_manager,
             feed_id=feed_id,
-            config_store=self._config_store,
-            feed_semaphore=self._feed_semaphore,
         )
 
     def schedule_maintenance_job(
@@ -169,10 +152,16 @@ class FeedScheduler:
         """
         return self._scheduler.running
 
-    @property
-    def feed_semaphore(self) -> asyncio.Semaphore:
-        """Return the shared feed semaphore used for manual triggers."""
-        return self._feed_semaphore
+    def next_run_at(self, feed_id: str) -> datetime | None:
+        """Return when a feed's scheduled sync runs next.
+
+        Args:
+            feed_id: The feed identifier.
+
+        Returns:
+            The next scheduled sync time, or None if the feed has no scheduled job.
+        """
+        return self._scheduler.get_next_run_time(FeedScheduler._feed_to_job_id(feed_id))
 
     def get_scheduled_feed_ids(self) -> list[str]:
         """Get list of currently scheduled feed IDs.
@@ -217,71 +206,39 @@ class FeedScheduler:
         return None
 
     @staticmethod
-    async def _process_feed_with_context(
-        data_coordinator: DataCoordinator,
-        feed_id: str,
-        config_store: ConfigStore,
-        feed_semaphore: asyncio.Semaphore,
-    ) -> ProcessingResults:
-        """Process a feed with context ID set for logging.
-
-        The feed's configuration is read from the store once the semaphore is
-        held, so a run that waited behind another feed uses the current config.
+    async def _sync_feed(run_manager: RunManager, feed_id: str) -> Run:
+        """Start a scheduled sync of the feed and wait for it to finish.
 
         Args:
-            data_coordinator: The DataCoordinator instance.
+            run_manager: Starts and executes the sync run.
             feed_id: The feed identifier.
-            config_store: Source of the feed's configuration.
-            feed_semaphore: The global feed processing semaphore.
 
         Returns:
-            ProcessingResults from the DataCoordinator.
+            The finished run.
         """
-        # Generate unique context ID for this job execution
-        timestamp = int(time.time())
-        context_id = f"{feed_id}-{timestamp}"
-
-        # Set context ID for automatic log correlation
-        set_context_id(context_id)
-
-        logger.debug(
-            "Starting scheduled feed processing job.",
-            extra={
-                "feed_id": feed_id,
-            },
-        )
-
-        # Execute the main feed processing logic with global rate limiting
-        async with feed_semaphore:
-            logger.debug(
-                "Acquired global feed processing semaphore.",
-                extra={
-                    "feed_id": feed_id,
-                },
-            )
-            feed_config = config_store.feeds[feed_id]
-            return await data_coordinator.process_feed(feed_id, feed_config)
+        run = await run_manager.start_sync(feed_id, RunTrigger.SCHEDULE, since=None)
+        return await run_manager.wait(run.id, timeout=None)
 
     @staticmethod
     def _job_completed_callback(
-        job_id: str, scheduled_run_time: datetime, retval: ProcessingResults
+        job_id: str, scheduled_run_time: datetime, retval: Run
     ) -> None:
         """Handle job completion events.
 
         Args:
             job_id: The job identifier.
             scheduled_run_time: The scheduled run time of the job.
-            retval: The ProcessingResults from the job execution.
+            retval: The finished sync run.
         """
-        feed_id = FeedScheduler._job_to_feed_id(job_id)
         log_params = {
             "job_id": job_id,
-            "feed_id": feed_id,
+            "feed_id": retval.feed_id,
+            "run_id": retval.id,
+            "status": retval.status,
             "scheduled_run_time": scheduled_run_time.isoformat(),
-            **retval.summary_dict(),
         }
 
-        if retval.overall_success:
+        if retval.status == RunStatus.SUCCEEDED:
             logger.debug(
                 "Scheduled feed processing job completed successfully.",
                 extra=log_params,

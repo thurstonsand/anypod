@@ -1,455 +1,240 @@
-"""Admin endpoints for maintenance operations (private/local-only).
+"""Admin endpoints (private/local-only), shaped around the jobs an operator does.
 
 This router exposes administration endpoints intended for trusted access only.
 It should be served from a separate FastAPI app bound to a private interface
 or port, and not exposed on the public internet.
 
-Each endpoint is a REST adapter over one service in ``anypod.operations``:
-it parses the request, calls the service, and maps the service's result or
-exception to the HTTP response.
+Each endpoint is a REST adapter over one service in ``anypod.operations``: it
+parses the request, calls the service, and returns its result. Refusals and
+failures are Anypod exceptions, which the app's exception handlers turn into
+responses. An endpoint that starts a run takes ``wait``, the seconds to hold
+for the run to finish before returning it.
 """
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
-from ...db.types import DownloadStatus
-from ...exceptions import (
-    DatabaseOperationError,
-    DownloadFileDeletionError,
-    DownloadNotFoundError,
-    DownloadStatusError,
-    EnqueueError,
-    FeedDisabledError,
-    FeedNotConfiguredError,
-    FeedNotFoundError,
-    FeedNotManualError,
-    ManualSubmissionError,
-    ManualSubmissionUnavailableError,
-    RSSGenerationError,
-    UnsupportedDownloadFieldsError,
-)
+from ...db.types import DownloadStatus, RunKind, RunStatus, RunTrigger
 from ...operations import (
-    DownloadFieldsResponse,
-    DownloadListResponse,
-    FeedListResponse,
-    ManualDownloadResponse,
-    RefreshFeedResponse,
-    RefreshMetadataResponse,
-    RequeueResponse,
-    ResetSyncResponse,
+    AddDownloadResult,
+    DownloadList,
+    DownloadRow,
+    FeedList,
+    RemovedDownload,
+    RunList,
+    RunResult,
+    Status,
 )
+from ...operations.arguments import IsoDate, IsoDateOrDateTime
 from ..dependencies import OperationsDep
-from ..validation import ValidatedFeedId
 
 router = APIRouter(prefix="/admin")
 
-type _CommonError = (
-    FeedNotConfiguredError
-    | FeedDisabledError
-    | FeedNotFoundError
-    | DownloadNotFoundError
-    | DownloadStatusError
-    | UnsupportedDownloadFieldsError
-    | DatabaseOperationError
-)
-_COMMON_ERRORS = (
-    FeedNotConfiguredError,
-    FeedDisabledError,
-    FeedNotFoundError,
-    DownloadNotFoundError,
-    DownloadStatusError,
-    UnsupportedDownloadFieldsError,
-    DatabaseOperationError,
-)
+MAX_WAIT_SECONDS = 50
+
+Wait = Annotated[
+    int,
+    Query(
+        ge=0,
+        le=MAX_WAIT_SECONDS,
+        description="Seconds to hold for the run to finish before returning it.",
+    ),
+]
 
 
-def _http_error(error: _CommonError) -> HTTPException:
-    """Map an exception every admin endpoint reports the same way to its HTTP error.
+class _Request(BaseModel):
+    """Base for request bodies, which refuse parameters they do not declare."""
 
-    Args:
-        error: The exception raised by an operation.
+    model_config = ConfigDict(extra="forbid")
 
-    Returns:
-        The HTTPException to raise in its place.
+
+@router.get("/status")
+async def get_status(operations: OperationsDep) -> Status:
+    """Report the state of the server and of every feed."""
+    return await operations.get_status()
+
+
+@router.get("/feeds")
+async def list_feeds(operations: OperationsDep) -> FeedList:
+    """Report the state of every feed, configured or retired."""
+    return await operations.list_feeds()
+
+
+class SyncRequest(_Request):
+    """Body of a sync request.
+
+    Attributes:
+        since: Moves the sync cursor back to this date first, so entries
+            uploaded on or after it are reconsidered.
     """
-    match error:
-        case FeedNotConfiguredError():
-            return HTTPException(status_code=404, detail="Feed not configured")
-        case FeedDisabledError():
-            return HTTPException(status_code=400, detail="Feed is disabled")
-        case FeedNotFoundError():
-            return HTTPException(status_code=404, detail="Feed not found")
-        case DownloadNotFoundError():
-            return HTTPException(status_code=404, detail="Download not found")
-        case DownloadStatusError(status=status):
-            return HTTPException(
-                status_code=400,
-                detail=f"Download is not in ERROR status (current: {status})",
-            )
-        case UnsupportedDownloadFieldsError(fields=fields):
-            return HTTPException(
-                status_code=400,
-                detail=f"Unsupported field(s) requested: {', '.join(fields)}",
-            )
-        case DatabaseOperationError():
-            return HTTPException(status_code=500, detail="Database error")
+
+    since: IsoDate | None = None
 
 
-@router.get("/feeds", response_model=FeedListResponse)
-async def list_admin_feeds(operations: OperationsDep) -> FeedListResponse:
-    """List all feeds in the database with sync state and download counts.
+@router.post("/feeds/{feed_id}/sync")
+async def sync_feed(
+    feed_id: str,
+    operations: OperationsDep,
+    wait: Wait = 0,
+    payload: SyncRequest | None = None,
+) -> RunResult:
+    """Sync a feed now: fetch and download its new entries from the source."""
+    since = payload.since if payload else None
+    return await operations.sync_feed(feed_id, since, RunTrigger.API, wait)
 
-    Includes both enabled and disabled/paused feeds, sharing the underlying
-    query helper with the public ``GET /feeds`` listing.
 
-    Raises:
-        HTTPException: 500 on database errors.
+class RetryRequest(_Request):
+    """Body of a retry request.
+
+    Attributes:
+        download_ids: Omit for every download in ERROR.
     """
-    try:
-        return await operations.list_feeds()
-    except _COMMON_ERRORS as e:
-        raise _http_error(e) from e
+
+    download_ids: list[str] | None = Field(default=None, min_length=1)
 
 
-def _normalize_download_status(value: Any) -> Any:
-    """Normalize string status query parameters to uppercase enum values."""
-    if isinstance(value, str):
-        return value.strip().upper()
-    return value
+@router.post("/feeds/{feed_id}/retry")
+async def retry_downloads(
+    feed_id: str,
+    operations: OperationsDep,
+    wait: Wait = 0,
+    payload: RetryRequest | None = None,
+) -> RunResult:
+    """Queue downloads to be fetched again, whatever their status."""
+    download_ids = payload.download_ids if payload else None
+    return await operations.retry_downloads(feed_id, download_ids, RunTrigger.API, wait)
 
 
-@router.get("/feeds/{feed_id}/downloads", response_model=DownloadListResponse)
-async def list_feed_downloads(
-    feed_id: ValidatedFeedId,
+class RefreshMetadataRequest(_Request):
+    """Body of a metadata refresh request.
+
+    Attributes:
+        download_ids: The downloads to refresh.
+        include_transcript: Fetch each transcript even if its metadata is unchanged.
+    """
+
+    download_ids: list[str] = Field(min_length=1)
+    include_transcript: bool = False
+
+
+@router.post("/feeds/{feed_id}/refresh-metadata")
+async def refresh_metadata(
+    feed_id: str,
+    payload: RefreshMetadataRequest,
+    operations: OperationsDep,
+    wait: Wait = 0,
+) -> RunResult:
+    """Re-fetch downloads' metadata without downloading their media again."""
+    return await operations.refresh_metadata(
+        feed_id,
+        payload.download_ids,
+        payload.include_transcript,
+        RunTrigger.API,
+        wait,
+    )
+
+
+def _uppercase(value: Any) -> Any:
+    """Accept a download status in any case."""
+    return value.strip().upper() if isinstance(value, str) else value
+
+
+@router.get("/feeds/{feed_id}/downloads")
+async def list_downloads(
+    feed_id: str,
     operations: OperationsDep,
     status: Annotated[
-        DownloadStatus | None,
-        BeforeValidator(_normalize_download_status),
-        Query(
-            description="Optional status filter (case-insensitive, e.g. queued, downloaded, error).",
-        ),
+        DownloadStatus | None, BeforeValidator(_uppercase), Query()
     ] = None,
-    limit: Annotated[
-        int,
-        Query(
-            ge=1,
-            le=500,
-            description="Maximum number of downloads to return (1-500).",
-        ),
-    ] = 50,
-    offset: Annotated[
-        int,
-        Query(
-            ge=0,
-            description="Number of downloads to skip for pagination.",
-        ),
-    ] = 0,
-) -> DownloadListResponse:
-    """List downloads for a feed, newest first, with optional status filtering.
-
-    Args:
-        feed_id: The feed identifier (validated and sanitized).
-        operations: Admin operation services.
-        status: Optional DownloadStatus filter.
-        limit: Maximum number of records to return.
-        offset: Pagination offset.
-
-    Raises:
-        HTTPException: 404 if feed does not exist; 500 on database errors.
-    """
-    try:
-        return await operations.list_downloads(feed_id, status, limit, offset)
-    except _COMMON_ERRORS as e:
-        raise _http_error(e) from e
-
-
-@router.post(
-    "/feeds/{feed_id}/refresh",
-    response_model=RefreshFeedResponse,
-    status_code=202,
-)
-async def refresh_feed(
-    feed_id: ValidatedFeedId,
-    operations: OperationsDep,
-) -> RefreshFeedResponse:
-    """Manually trigger feed processing outside of its normal schedule.
-
-    Immediately enqueues the feed for metadata fetching, downloading,
-    pruning, and RSS generation. The processing runs asynchronously
-    in the background. Works for both scheduled (cron) and manual feeds.
-
-    Args:
-        feed_id: The feed identifier (validated and sanitized).
-        operations: Admin operation services.
-
-    Raises:
-        HTTPException: 404 if feed not found or not configured;
-            400 if feed is disabled; 500 on database errors.
-    """
-    try:
-        return await operations.refresh_feed(feed_id)
-    except _COMMON_ERRORS as e:
-        raise _http_error(e) from e
-
-
-@router.post("/feeds/{feed_id}/requeue", response_model=RequeueResponse)
-async def requeue_error_downloads(
-    feed_id: ValidatedFeedId,
-    operations: OperationsDep,
-) -> RequeueResponse:
-    """Requeue all downloads in ERROR status for the specified feed.
-
-    Validates the feed exists. Re-queues all downloads currently in ERROR
-    for that feed and triggers the processing pipeline. The operation is
-    idempotent.
-
-    Args:
-        feed_id: The feed identifier (validated and sanitized).
-        operations: Admin operation services.
-
-    Raises:
-        HTTPException: 404 if feed not found or not configured;
-            400 if feed is disabled; 500 on database errors.
-    """
-    try:
-        return await operations.requeue_error_downloads(feed_id)
-    except _COMMON_ERRORS as e:
-        raise _http_error(e) from e
-
-
-@router.post(
-    "/feeds/{feed_id}/downloads/{download_id}/requeue", response_model=RequeueResponse
-)
-async def requeue_download(
-    feed_id: ValidatedFeedId,
-    download_id: str,
-    operations: OperationsDep,
-) -> RequeueResponse:
-    """Requeue a single ERROR download and trigger processing.
-
-    Validates the download exists and is in ERROR status. Re-queues the
-    download and triggers the processing pipeline.
-
-    Args:
-        feed_id: The feed identifier (validated and sanitized).
-        download_id: The download identifier to requeue.
-        operations: Admin operation services.
-
-    Raises:
-        HTTPException: 404 if feed or download not found or not configured;
-            400 if feed is disabled or download is not in ERROR status;
-            500 on database errors.
-    """
-    try:
-        return await operations.requeue_download(feed_id, download_id)
-    except _COMMON_ERRORS as e:
-        raise _http_error(e) from e
-
-
-class ResetSyncRequest(BaseModel):
-    """Request model for resetting a feed's last_successful_sync timestamp.
-
-    Attributes:
-        sync_time: The ISO 8601 timestamp to set as the last successful sync time.
-    """
-
-    sync_time: AwareDatetime = Field(
-        ...,
-        description="ISO 8601 timestamp with timezone to set as last_successful_sync.",
+    q: Annotated[
+        str | None,
+        Query(description="Case-insensitive substring of the title."),
+    ] = None,
+    published_after: Annotated[IsoDate | None, Query(description="Inclusive.")] = None,
+    published_before: Annotated[IsoDate | None, Query(description="Inclusive.")] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> DownloadList:
+    """List a feed's downloads (its episodes), newest first."""
+    return await operations.list_downloads(
+        feed_id, status, q, published_after, published_before, limit, offset
     )
 
 
-@router.post("/feeds/{feed_id}/reset-sync", response_model=ResetSyncResponse)
-async def reset_sync_timestamp(
-    feed_id: ValidatedFeedId,
-    payload: ResetSyncRequest,
-    operations: OperationsDep,
-) -> ResetSyncResponse:
-    """Reset the last_successful_sync timestamp for a feed.
-
-    Sets the feed's last_successful_sync to the provided timestamp, allowing
-    the enqueuer to rediscover content published after that time. This also
-    resets consecutive_failures to 0.
-
-    Args:
-        feed_id: The feed identifier (validated and sanitized).
-        payload: Request body containing the sync_time timestamp.
-        operations: Admin operation services.
-
-    Raises:
-        HTTPException: 404 if feed not found; 500 on database errors.
-    """
-    try:
-        return await operations.reset_sync(feed_id, payload.sync_time)
-    except _COMMON_ERRORS as e:
-        raise _http_error(e) from e
-
-
-class ManualDownloadRequest(BaseModel):
-    """Request schema for manual video submissions."""
-
-    url: str = Field(
-        ...,
-        min_length=1,
-        description="Video URL supported by yt-dlp.",
-    )
-
-
-@router.post("/feeds/{feed_id}/downloads", response_model=ManualDownloadResponse)
-async def submit_manual_download(
-    feed_id: ValidatedFeedId,
-    payload: ManualDownloadRequest,
-    operations: OperationsDep,
-) -> ManualDownloadResponse:
-    """Accept a single video URL for manual processing."""
-    try:
-        return await operations.submit_download(feed_id, payload.url)
-    except FeedNotManualError as e:
-        raise HTTPException(
-            status_code=400, detail="Feed does not accept manual submissions"
-        ) from e
-    except ManualSubmissionUnavailableError as e:
-        raise HTTPException(
-            status_code=422,
-            detail="The provided URL is not yet available as downloadable media. This may be a scheduled premiere or live stream that hasn't started yet.",
-        ) from e
-    except ManualSubmissionError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Unable to process URL. Please verify it's a valid URL supported by yt-dlp and that the content is accessible.",
-        ) from e
-    except _COMMON_ERRORS as e:
-        raise _http_error(e) from e
-
-
-@router.get(
-    "/feeds/{feed_id}/downloads/{download_id}",
-    response_model=DownloadFieldsResponse,
-)
-async def get_download_fields(
-    feed_id: ValidatedFeedId,
+@router.get("/feeds/{feed_id}/downloads/{download_id}")
+async def get_download(
+    feed_id: str,
     download_id: str,
     operations: OperationsDep,
-    fields: str | None = Query(
-        default=None,
-        description=(
-            "Comma-separated list of download fields to include. "
-            "Defaults to all columns."
-        ),
-    ),
-) -> DownloadFieldsResponse:
-    """Retrieve selected fields for a download record."""
-    requested_fields: list[str] | None = None
-    if fields:
-        requested_fields = [
-            field.strip() for field in fields.split(",") if field.strip()
-        ]
-        if not requested_fields:
-            raise HTTPException(status_code=400, detail="No fields specified")
-
-    try:
-        return await operations.get_download_fields(
-            feed_id, download_id, requested_fields
-        )
-    except _COMMON_ERRORS as e:
-        raise _http_error(e) from e
+    fields: Annotated[
+        str | None,
+        Query(description="Comma-separated columns to include; omit for all."),
+    ] = None,
+) -> DownloadRow:
+    """Return a download's stored columns."""
+    requested = (
+        None
+        if fields is None
+        else [field.strip() for field in fields.split(",") if field.strip()]
+    )
+    return await operations.get_download(feed_id, download_id, requested)
 
 
-class RefreshMetadataRequest(BaseModel):
-    """Request model for metadata refresh operations.
+class AddDownloadRequest(_Request):
+    """Body of a request to add a download by URL.
 
     Attributes:
-        refresh_transcript: Force re-download transcript even if metadata unchanged.
+        url: URL of one video or post.
     """
 
-    refresh_transcript: bool = False
+    url: str = Field(min_length=1, json_schema_extra={"format": "uri"})
 
 
-@router.post(
-    "/feeds/{feed_id}/downloads/{download_id}/refresh-metadata",
-    response_model=RefreshMetadataResponse,
-)
-async def refresh_download_metadata(
-    feed_id: ValidatedFeedId,
+@router.post("/feeds/{feed_id}/downloads")
+async def add_download(
+    feed_id: str,
+    payload: AddDownloadRequest,
+    operations: OperationsDep,
+    wait: Wait = 0,
+) -> AddDownloadResult:
+    """Add one video or post by URL to a feed, scheduled or manual."""
+    return await operations.add_download(feed_id, payload.url, RunTrigger.API, wait)
+
+
+@router.delete("/feeds/{feed_id}/downloads/{download_id}")
+async def remove_download(
+    feed_id: str,
     download_id: str,
     operations: OperationsDep,
-    payload: RefreshMetadataRequest | None = None,
-) -> RefreshMetadataResponse:
-    """Re-fetch metadata for a specific download from yt-dlp.
-
-    Updates database metadata fields. Preserves the download's status
-    and file paths.
-    Can be called on any download status (QUEUED, DOWNLOADED, etc.).
-
-    Args:
-        feed_id: The feed identifier (validated and sanitized).
-        download_id: The download identifier.
-        operations: Admin operation services.
-        payload: Optional request body with refresh options (defaults to
-            ``refresh_transcript=False`` when omitted).
-
-    Raises:
-        HTTPException: 404 if feed or download not found; 400 if feed is disabled
-            or not configured; 500 on database or yt-dlp errors.
-    """
-    refresh_transcript = payload.refresh_transcript if payload is not None else False
-    try:
-        return await operations.refresh_download_metadata(
-            feed_id, download_id, refresh_transcript
-        )
-    except EnqueueError as e:
-        raise HTTPException(status_code=500, detail="Failed to refresh metadata") from e
-    except _COMMON_ERRORS as e:
-        raise _http_error(e) from e
+    reason: Annotated[str, Query(min_length=1, description="One sentence on why.")],
+) -> RemovedDownload:
+    """Remove a download from its feed and RSS, delete its media, and keep it skipped."""
+    return await operations.remove_download(feed_id, download_id, reason)
 
 
-_FILE_DELETION_DETAILS = {
-    "media": "Failed to delete download file",
-    "thumbnail": "Failed to delete thumbnail",
-    "transcript": "Failed to delete transcript",
-}
-
-
-@router.delete(
-    "/feeds/{feed_id}/downloads/{download_id}",
-    status_code=204,
-)
-async def delete_download(
-    feed_id: ValidatedFeedId,
-    download_id: str,
+@router.get("/runs")
+async def list_runs(
     operations: OperationsDep,
-) -> Response:
-    """Delete a download from a manual feed with full cleanup.
+    feed_id: str | None = None,
+    kind: RunKind | None = None,
+    status: RunStatus | None = None,
+    since: Annotated[
+        IsoDateOrDateTime | None,
+        Query(description="Only runs requested at or after this time."),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> RunList:
+    """List runs, newest first."""
+    return await operations.list_runs(feed_id, kind, status, since, limit)
 
-    Args:
-        feed_id: Feed identifier for the manual feed.
-        download_id: Identifier of the download to remove.
-        operations: Admin operation services.
 
-    Returns:
-        Empty 204 response on success.
-
-    Raises:
-        HTTPException: 404 for missing feed or download, 400 for non-manual feed,
-            500 for filesystem or database failures, or RSS regeneration failures.
-    """
-    try:
-        await operations.delete_download(feed_id, download_id)
-    except FeedNotManualError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Download deletion is only supported for manual feeds",
-        ) from e
-    except RSSGenerationError as e:
-        raise HTTPException(
-            status_code=500, detail="Failed to regenerate RSS feed"
-        ) from e
-    except DownloadFileDeletionError as e:
-        raise HTTPException(
-            status_code=500, detail=_FILE_DELETION_DETAILS[e.artifact]
-        ) from e
-    except _COMMON_ERRORS as e:
-        raise _http_error(e) from e
-    return Response(status_code=204)
+@router.get("/runs/{run_id}")
+async def get_run(
+    run_id: str,
+    operations: OperationsDep,
+    wait: Wait = 0,
+) -> RunResult:
+    """Return one run's status, progress and errors."""
+    return await operations.get_run(run_id, wait)
