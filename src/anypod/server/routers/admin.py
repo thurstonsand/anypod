@@ -44,6 +44,9 @@ from ...operations import (
     FeedWriteResult,
     GuideTopic,
     History,
+    Preview,
+    PreviewCapturing,
+    PreviewShow,
     RemovedDownloads,
     RevisionList,
     RunList,
@@ -195,6 +198,57 @@ async def remove_feed(
         feed_id, purge, ConfigSource.API, reason, wait
     )
     note_run(request, result.run.run_id)
+    return result
+
+
+class PreviewRequest(_Request):
+    """Body of a preview request: an edit to test, or none, and what to test.
+
+    Attributes:
+        set: Keys to set, as in a ``PATCH`` of the feed.
+        unset: Keys to remove, so their defaults apply.
+        yaml: The feed's whole block as YAML, as in a ``PUT`` of the feed. Not
+            combinable with ``set`` or ``unset``.
+        limit: How many of the source's newest entries to test.
+        recapture: ``true`` fetches the source again instead of using the cache.
+        show: ``changes``: only entries whose outcome differs from the current
+            config.
+    """
+
+    set: dict[str, Any] | None = None
+    unset: list[str] | None = None
+    yaml: str | None = None
+    limit: int = Field(default=50, ge=1, le=500)
+    recapture: bool = False
+    show: PreviewShow = PreviewShow.ALL
+
+
+@router.post("/feeds/{feed_id}/preview")
+async def preview_feed(
+    request: Request,
+    feed_id: str,
+    operations: OperationsDep,
+    wait: Wait = 0,
+    payload: PreviewRequest | None = None,
+) -> Preview | PreviewCapturing:
+    """Test what a feed's config, or an edit to it, selects from its source."""
+    payload = payload or PreviewRequest()
+    edit = (
+        None
+        if payload.set is None and payload.unset is None and payload.yaml is None
+        else FeedEdit(set=payload.set, unset=payload.unset, yaml=payload.yaml)
+    )
+    result = await operations.preview_feed(
+        feed_id,
+        edit,
+        payload.limit,
+        payload.recapture,
+        payload.show,
+        RunTrigger.API,
+        wait,
+    )
+    if isinstance(result, PreviewCapturing):
+        note_run(request, result.run.run_id)
     return result
 
 

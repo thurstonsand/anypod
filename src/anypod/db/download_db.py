@@ -938,6 +938,32 @@ class DownloadDatabase:
                 )
             return download
 
+    @handle_feed_db_errors("retrieve downloads by ID")
+    async def get_downloads_by_ids(
+        self, feed_id: str, download_ids: list[str]
+    ) -> dict[str, Download]:
+        """Retrieve those of a feed's downloads that have one of ``download_ids``.
+
+        Args:
+            feed_id: The feed identifier.
+            download_ids: The download identifiers to look for.
+
+        Returns:
+            Each download found, by its identifier; an identifier with no
+            download is absent.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            results = await session.execute(
+                select(Download).where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.id).in_(download_ids),
+                )
+            )
+            return {download.id: download for download in results.scalars().all()}
+
     @handle_download_db_errors(
         "delete download", feed_id_from="feed_id", download_id_from="download_id"
     )

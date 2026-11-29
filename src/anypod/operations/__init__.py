@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ..config import ConfigStore
 from ..config_applier import ConfigApplier
-from ..data_coordinator import DataCoordinator
+from ..data_coordinator import DataCoordinator, Pruner
 from ..db import (
     CallDatabase,
     ConfigRevisionDatabase,
@@ -25,6 +25,7 @@ from ..db import (
 from ..file_manager import FileManager
 from ..manual_submission_service import ManualSubmissionService
 from ..path_manager import PathManager
+from ..preview import CaptureStore, SourceCapturer
 from ..run_manager import RunManager
 from ..schedule import FeedScheduler
 from ..ytdlp_wrapper import YtdlpWrapper
@@ -71,6 +72,18 @@ from .feeds import (
 )
 from .guide import GuideTopic, ReadGuide
 from .history import EventResult, GetHistory, History
+from .preview import (
+    CaptureErrorCount,
+    CaptureView,
+    Preview,
+    PreviewCapturing,
+    PreviewChanges,
+    PreviewEntry,
+    PreviewFeed,
+    PreviewShow,
+    PreviewStatus,
+    PreviewSummary,
+)
 from .run_result import CurrentDownload, RunCounts, RunResult, SyncCursor
 from .runs import (
     AddDownload,
@@ -117,6 +130,8 @@ class Operations:
         get_download: Reads a download's stored columns.
         remove_downloads: Removes downloads from their feed and RSS.
         get_run: Reads one run, holding for a run still going.
+        preview_feed: Tests what a feed's config, or an edit to it, selects
+            from its source.
         list_runs: Lists runs.
         record_call: Records a call an adapter received.
         list_calls: Lists recorded calls.
@@ -141,6 +156,7 @@ class Operations:
     get_download: GetDownload
     remove_downloads: RemoveDownloads
     get_run: GetRun
+    preview_feed: PreviewFeed
     list_runs: ListRuns
     record_call: RecordCall
     list_calls: ListCalls
@@ -184,7 +200,8 @@ class Operations:
             scheduler: Schedules each feed's syncs.
             config_applier: Records config changes and starts their apply runs.
             manual_submission_service: Fetches the metadata of URLs added to feeds.
-            ytdlp_wrapper: Reports the installed yt-dlp version.
+            ytdlp_wrapper: Reports the installed yt-dlp version, and captures
+                and replays sources for previews.
             cookies_path: Optional cookies file for yt-dlp authentication.
 
         Returns:
@@ -193,6 +210,7 @@ class Operations:
         list_feeds = ListFeeds(
             config_store, feed_db, download_db, run_db, scheduler, path_manager
         )
+        captures = CaptureStore(path_manager.preview_captures_dir)
         return cls(
             get_status=GetStatus(config_store, list_feeds, run_db, ytdlp_wrapper),
             list_feeds=list_feeds,
@@ -234,6 +252,16 @@ class Operations:
                 data_coordinator,
             ),
             get_run=GetRun(run_manager, event_db),
+            preview_feed=PreviewFeed(
+                config_store,
+                feed_db,
+                download_db,
+                run_manager,
+                Pruner(feed_db, download_db, file_manager),
+                ytdlp_wrapper,
+                captures,
+                SourceCapturer(ytdlp_wrapper, captures, cookies_path),
+            ),
             list_runs=ListRuns(config_store, feed_db, run_db, event_db),
             get_history=GetHistory(config_store, feed_db, event_db),
             record_call=RecordCall(call_db),
@@ -249,6 +277,8 @@ __all__ = [
     "CallList",
     "CallResult",
     "CallSummary",
+    "CaptureErrorCount",
+    "CaptureView",
     "ConfigState",
     "ConfigView",
     "ConfigWriteResult",
@@ -282,6 +312,14 @@ __all__ = [
     "ListFeeds",
     "ListRuns",
     "Operations",
+    "Preview",
+    "PreviewCapturing",
+    "PreviewChanges",
+    "PreviewEntry",
+    "PreviewFeed",
+    "PreviewShow",
+    "PreviewStatus",
+    "PreviewSummary",
     "PurgeCounts",
     "ReadGuide",
     "RecordCall",
