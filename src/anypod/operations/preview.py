@@ -40,6 +40,7 @@ from ..exceptions import (
 )
 from ..preview import (
     Capture,
+    CaptureEntryError,
     CaptureStore,
     Decision,
     EntryFormat,
@@ -232,6 +233,9 @@ class PreviewCapturing(BaseModel):
     run: RunResult
 
 
+_USAGE_ERROR = 2
+
+
 def _plural(count: int, noun: str) -> str:
     """Return ``count`` with ``noun``, pluralised."""
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
@@ -291,6 +295,8 @@ class PreviewFeed:
         _lock: Serializes deciding whether to start a capture.
         _started: The capture run each source's latest call started and no
             call has picked up yet, by source URL.
+        _unretryable: The capture runs that failed in a way another capture
+            of the same source and options fails again.
     """
 
     def __init__(
@@ -314,6 +320,7 @@ class PreviewFeed:
         self._capturer = capturer
         self._lock = asyncio.Lock()
         self._started: dict[str, str] = {}
+        self._unretryable: set[str] = set()
 
     async def __call__(
         self,
@@ -554,9 +561,13 @@ class PreviewFeed:
                 del self._started[source_url]
         if run is not None and run.status is not RunStatus.SUCCEEDED:
             error = run.errors[-1].message if run.errors else f"the run {run.status}"
+            retry = (
+                ""
+                if run.id in self._unretryable
+                else " Call preview_feed again to retry it."
+            )
             raise OperationRefusedError(
-                f"The capture of {source_url} failed: {error} Call preview_feed "
-                "again to retry it."
+                f"The capture of {source_url} failed: {error}{retry}"
             )
         capture = await self._store.load(source_url)
         if (
@@ -604,9 +615,16 @@ class PreviewFeed:
             async def seen() -> None:
                 await tracker.count(seen=1)
 
-            await self._capturer.capture(
-                feed_id, source_url, source, source_args, limit, seen
-            )
+            try:
+                await self._capturer.capture(
+                    feed_id, source_url, source, source_args, limit, seen
+                )
+            except (CaptureEntryError, YtdlpProcessError) as e:
+                # An entry the listing cannot place, or options yt-dlp
+                # refuses to parse (exit 2), fail every capture alike.
+                if isinstance(e, CaptureEntryError) or e.exit_status == _USAGE_ERROR:
+                    self._unretryable.add(tracker.run_id)
+                raise
 
         run = await self._run_manager.start_capture(feed_id, trigger, work)
         return run.id

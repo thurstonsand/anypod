@@ -255,6 +255,7 @@ class YtdlpCore:
             YtdlpRunResult containing playlist metadata and raw yt-dlp logs.
 
         Raises:
+            YtdlpProcessError: If yt-dlp exits with an error.
             YtdlpApiError: If extraction fails or an unexpected error occurs.
         """
         cli_cmd_prefix = (
@@ -289,12 +290,12 @@ class YtdlpCore:
             proc.kill()
             raise
         finally:
-            await proc.wait()
+            returncode = await proc.wait()
 
         logger.debug(
             "yt-dlp process completed.",
             extra={
-                "exit_code": proc.returncode,
+                "exit_code": returncode,
                 "stdout_length": len(stdout) if stdout else 0,
                 "stderr_length": len(stderr) if stderr else 0,
                 "has_stdout": bool(stdout),
@@ -305,9 +306,10 @@ class YtdlpCore:
         stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
         combined_logs = _format_run_output(stdout_text, stderr_text)
 
-        if proc.returncode != 0 and proc.returncode != 101:
-            raise YtdlpApiError(
-                message=f"yt-dlp completed with error {proc.returncode}: {stderr_text}",
+        if returncode != 0 and returncode != _CANCELLED:
+            raise YtdlpProcessError(
+                f"yt-dlp completed with error {returncode}: {stderr_text}",
+                exit_status=returncode if returncode > 0 else None,
                 url=url,
                 logs=combined_logs,
             )
