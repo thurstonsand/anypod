@@ -130,7 +130,7 @@ class AnypodSnapshotIE(InfoExtractor):
     """Serves a snapshot's listing and its items."""
 
     _VALID_URL = (
-        r"https?://(?:www\.)?(?:patreon\.com|youtube\.com|x\.com)"
+        r"https?://(?:www\.)?(?P<host>patreon\.com|youtube\.com|x\.com)"
         r"/anypod-snapshot/(?P<name>[\w-]+)(?:/(?:item|posts)/(?P<item>[\w-]+))?"
     )
 
@@ -141,7 +141,7 @@ class AnypodSnapshotIE(InfoExtractor):
         top, items = _source(name)
         if item_id is None:
             base = url.split("?")[0]
-            patreon = "patreon.com" in base
+            patreon = match.group("host") == "patreon.com"
             return self.playlist_result(
                 (
                     cast(
