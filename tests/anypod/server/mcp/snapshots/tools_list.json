@@ -733,6 +733,55 @@
               }
             }
           },
+          "revision": {
+            "type": "string"
+          },
+          "capture": {
+            "type": "object",
+            "properties": {
+              "captured_at": {
+                "type": "string"
+              },
+              "entries": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "source_url": {
+                "type": "string"
+              },
+              "yt_dlp_version": {
+                "type": "string"
+              },
+              "errors": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "summary": {
+            "type": "object",
+            "properties": {
+              "selected": {
+                "type": "integer"
+              },
+              "rejected": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          },
           "entries": {
             "type": "array",
             "items": {
@@ -742,6 +791,12 @@
                   "type": "string"
                 },
                 "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "upload_date": {
                   "type": [
                     "string",
                     "null"
@@ -768,7 +823,71 @@
                     "not_reached",
                     null
                   ]
+                },
+                "format": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "ext": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "vcodec": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "acodec": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "existing_status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "UPCOMING",
+                    "QUEUED",
+                    "DOWNLOADED",
+                    "ERROR",
+                    "SKIPPED",
+                    "ARCHIVED",
+                    null
+                  ]
                 }
+              }
+            }
+          },
+          "stopped": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "download_id": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "upload_date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           },
@@ -794,6 +913,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "diff": {
+            "type": "string"
           },
           "not_replayable": {
             "type": "array",
