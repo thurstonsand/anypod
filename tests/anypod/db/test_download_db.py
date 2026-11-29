@@ -470,6 +470,22 @@ async def test_transitions_leave_a_download_skipped_meanwhile_alone(
 
 
 @pytest.mark.asyncio
+async def test_insert_download_if_absent_inserts_once(
+    download_db: DownloadDatabase, sample_download_queued: Download
+):
+    """Only the first insert of a download ID inserts; later ones change nothing."""
+    first = await download_db.insert_download_if_absent(sample_download_queued)
+    changed = sample_download_queued.model_copy(update={"title": "Changed"})
+    second = await download_db.insert_download_if_absent(changed)
+
+    assert (first, second) == (True, False)
+    stored = await download_db.get_download_by_id(
+        sample_download_queued.feed_id, sample_download_queued.id
+    )
+    assert stored.title == sample_download_queued.title
+
+
+@pytest.mark.asyncio
 async def test_set_thumbnail_extension_sets_and_clears(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
