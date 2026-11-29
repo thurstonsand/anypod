@@ -420,11 +420,21 @@ async def test_a_filter_yt_dlp_cannot_parse_is_refused_with_its_message(
 async def test_prefer_audio_shows_the_audio_a_download_fetches(server: Server) -> None:
     """The format is the one a download chooses, which prefer_audio makes audio only."""
     preview = await _preview(server, "yt", set={"prefer_audio": True})
+    # A download limit that a rejected entry ahead does not use up.
+    limited = await _preview(
+        server,
+        "yt",
+        set={"prefer_audio": True, "yt_args": f"--max-downloads 1 {LONG_ONLY}"},
+    )
 
     assert preview["summary"] == {"selected": 2, "rejected": {}}
     assert [
         (e["format"]["ext"], e["format"]["vcodec"]) for e in preview["entries"]
     ] == [("m4a", "none"), ("m4a", "none")]
+    assert [
+        (e["download_id"], e["format"] and e["format"]["ext"])
+        for e in limited["entries"]
+    ] == [("fa4l_jhT_zE", None), ("i5mxp19n7m8", "m4a")]
 
 
 @pytest.mark.asyncio

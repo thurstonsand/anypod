@@ -303,7 +303,6 @@ async def replay(
                 arguments.args,
                 config.since if listed else None,
                 config.prefer_audio,
-                config.media_conversion,
                 listing_path,
                 [
                     _stored(entry)
@@ -311,6 +310,25 @@ async def replay(
                     if keep
                 ],
             )
+    taken = replayed.taken if replayed is not None else {}
+    if taken:
+        async with store.listing(
+            capture,
+            [
+                keep and entry.download_id in taken
+                for entry, keep in zip(capture.entries, kept, strict=True)
+            ],
+        ) as listing_path:
+            chosen = await ytdlp_wrapper.choose_download_formats(
+                capture.source_type,
+                capture.fetch_url,
+                arguments.args,
+                config.media_conversion,
+                config.prefer_audio,
+                listing_path,
+            )
+        if chosen is not None:
+            taken = {download_id: chosen[download_id] for download_id in taken}
     sightings = (
         {sighting.download_id: sighting for sighting in replayed.sightings}
         if replayed is not None
@@ -334,7 +352,7 @@ async def replay(
             rule = PreviewRule.NOT_REACHED
         else:
             rule = sighting.rejection.rule if sighting.rejection else None
-        info = replayed.taken.get(entry.download_id) if replayed else None
+        info = taken.get(entry.download_id)
         outcome = Outcome(
             download_id=entry.download_id,
             title=entry.title,

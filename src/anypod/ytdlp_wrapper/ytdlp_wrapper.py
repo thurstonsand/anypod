@@ -948,7 +948,6 @@ class YtdlpWrapper:
         user_yt_cli_args: list[str],
         since: datetime | None,
         prefer_audio: bool,
-        media_conversion: MediaConversionPreset,
         listing_path: Path,
         stored: list[YtdlpInfo],
     ) -> SourceReplay:
@@ -971,11 +970,6 @@ class YtdlpWrapper:
         makes before ``since``, such as ``--dateafter``; the first of them
         ``since`` rejects is where the listing stopped.
 
-        A download adds a default format to the feed's arguments when they
-        give none; when it does, a third listing chooses each taken entry's
-        format with it, so a taken entry carries the format a download of it
-        fetches.
-
         Args:
             source_type: The source type of the feed.
             source_url: The feed's ``url``.
@@ -985,9 +979,7 @@ class YtdlpWrapper:
                 replay cannot run offline.
             since: The feed's ``since``.
             prefer_audio: Prefer audio attachment over video on multi-attachment
-                sources (currently Patreon), and audio-only formats.
-            media_conversion: The feed's conversion preset, which picks the
-                default format.
+                sources (currently Patreon).
             listing_path: The stored listing, every entry extracted in full.
             stored: The entries the listing holds, in its order.
 
@@ -1017,28 +1009,6 @@ class YtdlpWrapper:
             for info in selection.selected
             if info.get("ext", str)
         }
-        if taken and (
-            preset_fmt := _download_format(
-                user_yt_cli_args, media_conversion, prefer_audio
-            )
-        ):
-            downloaded = (
-                self._downloads_info_args(
-                    handler, source_type, user_yt_cli_args, None, None, None
-                )
-                .no_clean_info_json()
-                .no_match_filters()
-                .format(preset_fmt)
-            )
-            chosen = {
-                info.required("id", str): info
-                for info in (
-                    await YtdlpCore.replay_downloads_info(
-                        downloaded, listing_path, fetch_url
-                    )
-                ).payload.entries
-            }
-            taken = {download_id: chosen[download_id] for download_id in taken}
         listed = source_type != SourceType.SINGLE_VIDEO
         cursor = since.date() if listed and since else None
         sighted = {
@@ -1092,6 +1062,64 @@ class YtdlpWrapper:
                 stopped_at = download_id
         sightings.extend(sighted.values())
         return SourceReplay(sightings=sightings, taken=taken, stopped_at=stopped_at)
+
+    async def choose_download_formats(
+        self,
+        source_type: SourceType,
+        fetch_url: str,
+        user_yt_cli_args: list[str],
+        media_conversion: MediaConversionPreset,
+        prefer_audio: bool,
+        listing_path: Path,
+    ) -> dict[str, YtdlpInfo] | None:
+        """Choose, offline, the format a download of each stored entry fetches.
+
+        A download adds the conversion preset's default format to the feed's
+        arguments when they give none, so the format a listing chose is not
+        the one a download fetches. yt-dlp chooses again with that default,
+        and with no match filters, which the entries already passed.
+
+        Args:
+            source_type: The source type of the feed.
+            fetch_url: The URL the entries were listed from; it picks the
+                source handler.
+            user_yt_cli_args: The ``yt_args`` to test, without the options a
+                replay cannot run offline.
+            media_conversion: The feed's conversion preset.
+            prefer_audio: Whether the feed prefers audio-only streams.
+            listing_path: A stored listing of only the entries to choose for,
+                since the feed's arguments may stop it early, as
+                ``--max-downloads`` does.
+
+        Returns:
+            Each entry with the format a download fetches, by ID; None when a
+            download adds no format, so the listing's choice is a download's.
+
+        Raises:
+            YtdlpProcessError: If yt-dlp failed as a whole on these
+                arguments, or was killed.
+            YtdlpApiError: If yt-dlp is missing.
+        """
+        preset_fmt = _download_format(user_yt_cli_args, media_conversion, prefer_audio)
+        if preset_fmt is None:
+            return None
+        args = (
+            self._downloads_info_args(
+                self._handler_selector.select(fetch_url),
+                source_type,
+                user_yt_cli_args,
+                None,
+                None,
+                None,
+            )
+            .no_clean_info_json()
+            .no_match_filters()
+            .format(preset_fmt)
+        )
+        listing = (
+            await YtdlpCore.replay_downloads_info(args, listing_path, fetch_url)
+        ).payload
+        return {info.required("id", str): info for info in listing.entries}
 
     async def parse_downloads(
         self,
