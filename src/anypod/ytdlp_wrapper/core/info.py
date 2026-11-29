@@ -27,6 +27,14 @@ class YtdlpInfo:
             return NotImplemented
         return self._info_dict == other._info_dict
 
+    def to_dict(self) -> dict[str, Any]:
+        """Return the metadata dictionary as yt-dlp printed it.
+
+        Returns:
+            The underlying dictionary, not a copy.
+        """
+        return self._info_dict
+
     def get_raw(self, field_name: str) -> Any | None:
         """Retrieves a field's value directly from the dictionary without any type checking or validation by this class.
 
@@ -91,6 +99,10 @@ class YtdlpInfo:
                 field_name=field_name,
             )
         return field
+
+    def is_collection(self) -> bool:
+        """Return whether this is a playlist or a multi-video, whose entries are its videos."""
+        return self.get("_type", str) in ("playlist", "multi_video")
 
     def entries(self) -> list[YtdlpInfo | None] | None:
         """Extract and wrap entries from a playlist or collection.
