@@ -597,7 +597,9 @@ ADD_DOWNLOAD = Tool(
     name="add_download",
     description=(
         "Adds one video or post by URL to a feed. Use for manual feeds, and when "
-        "a scheduled feed's source does not list an episode that exists."
+        "a scheduled feed's source does not list an episode that exists. The "
+        "feed's `since` and `keep_last` still apply: an episode outside them is "
+        "archived by the same run."
     ),
     annotations=WRITES_ADDITIVE_ONLINE,
     arguments=AddDownloadArguments,
