@@ -18,6 +18,26 @@ import pytimeparse2  # pyright: ignore[reportMissingTypeStubs]
 from ..db.types.transcript_source import TranscriptSource
 from .types import CronExpression, FeedMetadataOverrides, MediaConversionPreset
 
+# yt-dlp arguments anypod passes itself, with their aliases, and the config
+# field that controls each where one exists.
+_RESERVED_YT_ARGS: dict[str, str | None] = {
+    "--break-match-filters": "since",
+    "--playlist-items": "keep_last",
+    "-I": "keep_last",
+    "--lazy-playlist": None,
+    "--flat-playlist": None,
+    "--dump-json": None,
+    "-j": None,
+    "--skip-download": None,
+    "--no-download": None,
+    "--paths": None,
+    "-P": None,
+    "--output": None,
+    "-o": None,
+    "-U": None,
+    "--update": None,
+}
+
 
 class FeedConfig(BaseModel):
     """Configuration for a single podcast feed.
@@ -36,74 +56,116 @@ class FeedConfig(BaseModel):
 
     enabled: bool = Field(
         default=True,
-        description="Whether the feed is enabled. If disabled, the feed will not be processed.",
+        description=(
+            "`false` pauses syncing and keeps the feed's downloads and RSS. Turning "
+            "it back on resets the sync cursor to `since`."
+        ),
     )
     url: str | None = Field(
         default=None,
-        description="Feed source URL (exclude for manual feeds)",
+        description=(
+            "The source to follow: a YouTube channel, channel tab or playlist, a "
+            "Patreon creator page, or anything else yt-dlp can list. Leave out only "
+            "when `schedule` is `manual`. Changing it keeps the feed's downloads and "
+            "resets the sync cursor to `since`, so the next sync reconsiders "
+            "everything in range."
+        ),
         min_length=1,
     )
     yt_args: list[str] = Field(
         default_factory=list[str],
-        description="Command-line arguments for yt-dlp, parsed from user-provided string in config.",
+        description=(
+            "Extra yt-dlp arguments, as one string. Use for filters "
+            "(`--match-filters`), format choice (`-f`, `-S`) and extractor options. "
+            "anypod reserves the following: `--break-match-filters`, "
+            "`--lazy-playlist`, `--playlist-items`, `--flat-playlist`, "
+            "`--dump-json`, `--skip-download`, `--paths`, `--output`, `-U`."
+        ),
     )
     schedule: CronExpression | None = Field(
         ...,
         description=(
-            "Cron schedule expression (supports seconds) or the string 'manual' to disable scheduling."
+            "When to sync: a cron expression such as `0 3 * * *`, a shortcut such as "
+            "`@daily`, or `manual` for a feed that only gets episodes through "
+            "add_download."
         ),
     )
     keep_last: int | None = Field(
-        None, ge=1, description="Prune policy - number of latest downloads to keep"
+        None,
+        ge=1,
+        description=(
+            "Keep only the newest N downloads; older ones are archived and their "
+            "media deleted. Raising it restores archived downloads up to the new N."
+        ),
     )
     since: datetime | None = Field(
         None,
-        description="Date in YYYYMMDD format; downloads older than this date are ignored",
+        description=(
+            "Take only entries published on or after this date. Moving it earlier "
+            "restores archived downloads in the new range; moving it later archives "
+            "the ones that fall out."
+        ),
     )
     max_errors: int = Field(
         default=3,
         ge=1,
-        description="Max attempts for downloading media before marking as ERROR.",
+        description=(
+            "Attempts before a failing download is marked `ERROR` and left alone "
+            "until retried."
+        ),
     )
     transcript_lang: str | None = Field(
         default=None,
-        description="Language code for downloading subtitles/transcripts (e.g., 'en'). If None, transcripts are not downloaded.",
+        description=(
+            "Download transcripts in this language, such as `en`. Unset or `null` "
+            "means no transcripts."
+        ),
     )
     transcript_source_priority: list[TranscriptSource] | None = Field(
         default=None,
-        description="Ordered list of transcript sources to try (e.g., ['creator', 'auto']). First available source wins.",
+        description=(
+            "Which transcripts to try, in order: `creator` (uploaded by the "
+            "creator), `auto` (machine-generated)."
+        ),
     )
     download_delay: timedelta | None = Field(
         default=None,
         description=(
-            "Delay downloads after video publication. If None (default), downloads "
-            "immediately. Accepts duration strings: '1h', '24h', '3d', '1w'. "
-            "Allows metadata to stabilize before downloading."
+            "Wait this long after publication before downloading, such as `24h` or "
+            "`3d`, so titles and descriptions the creator edits afterwards are "
+            "picked up."
         ),
     )
     media_conversion: MediaConversionPreset = Field(
         default=MediaConversionPreset.LIGHT,
         description=(
-            "Post-download media conversion preset: 'off', 'light' (default), "
-            "'optimized', or 'custom'."
+            "What to do to media after download: `off`, `light`, `optimized`, or "
+            "`custom` (the server's own script)."
         ),
     )
     embed_thumbnail: bool | None = Field(
         default=None,
         description=(
-            "Embed episode artwork into MP4/M4A media files. Defaults to true for "
-            "'light' and 'optimized' presets and false for 'off' and 'custom'."
+            "Embed the episode artwork in the media file. On by default for `light` "
+            "and `optimized`."
         ),
     )
     prefer_audio: bool = Field(
         default=False,
         description=(
-            "Prefer audio-only streams/attachments when available (e.g., Patreon "
-            "video+audio posts or YouTube audio-only podcasts)."
+            "When a source offers both, take audio instead of video: the audio "
+            "attachment on a Patreon post with both, or the audio-only stream on "
+            "YouTube."
         ),
     )
     metadata: FeedMetadataOverrides | None = Field(
-        None, description="Podcast metadata overrides"
+        None,
+        description=(
+            "Overrides for what the RSS says about the podcast. Anything unset comes "
+            "from the source. `image_url` must be at least 1400\N{MULTIPLICATION SIGN}1400. `category` "
+            "takes up to two Apple Podcasts categories. A manual feed needs at least "
+            "`metadata.title`."
+        ),
     )
 
     @field_validator("media_conversion", mode="before")
@@ -157,6 +219,45 @@ class FeedConfig(BaseModel):
                 raise TypeError(
                     f"yt_args must be a string or list of strings, got {type(other).__name__}"
                 )
+
+    @field_validator("yt_args", mode="after")
+    @classmethod
+    def reject_reserved_yt_args(cls, args: list[str]) -> list[str]:
+        """Reject yt-dlp arguments that anypod sets itself.
+
+        Args:
+            args: The parsed yt-dlp arguments.
+
+        Returns:
+            The arguments, unchanged.
+
+        Raises:
+            ValueError: If an argument is one anypod reserves.
+        """
+        for arg in args:
+            if arg.startswith("--"):
+                written = arg.split("=", 1)[0]
+                # yt-dlp accepts any unambiguous prefix of a long option.
+                matches = [
+                    name
+                    for name in _RESERVED_YT_ARGS
+                    if name.startswith("--") and name.startswith(written)
+                ]
+                name = (
+                    written
+                    if written in _RESERVED_YT_ARGS
+                    else next(iter(matches), None)
+                )
+            else:
+                name = arg[:2] if arg[:2] in _RESERVED_YT_ARGS else None
+            if name is None:
+                continue
+            field = _RESERVED_YT_ARGS[name]
+            instead = f" Set {field} instead." if field else ""
+            raise ValueError(
+                f"yt_args cannot contain {arg}: anypod sets {name} itself.{instead}"
+            )
+        return args
 
     @field_validator("schedule", mode="before")
     @classmethod
