@@ -1,0 +1,53 @@
+# Operating anypod
+
+A feed is one block in `feeds.yaml`. An episode is a download. This guide covers how the tools combine; each tool's description says what it does.
+
+## Ground rules
+
+- Change config, downloads and media only through these tools, even when you have a shell. The RSS is generated from the database, so a row or file changed behind its back leaves the feed serving something the database does not describe.
+- To learn what happened, read `get_history`. Do not infer it from the current state.
+- People edit `feeds.yaml` by hand too. Change keys with `set` and `unset`, which leave the rest of a block as written. Before a `yaml` edit, read the block with `get_feed`, because `yaml` replaces all of it.
+
+## Changing a feed
+
+1. `preview_feed` with the edit. Read `entries` and `changes`, and adjust the edit until the selection is what the user asked for.
+2. `set_feed` with the same edit.
+3. `sync_feed`.
+
+Skip the preview for keys that cannot change which entries are taken: `metadata`, `schedule`, `transcript_lang`, `media_conversion`, `embed_thumbnail`.
+
+When a filter needs explaining to the next reader, send the block as `yaml` with a comment above the key.
+
+## When the work is done
+
+An episode is delivered when its download is `DOWNLOADED`. A run that is `queued` or `running` has delivered nothing yet; tell the user it is running and check it later.
+
+## An episode is missing, extra, late or failing
+
+Call `get_history` for the feed with `query` set to part of the title. What to do depends on the events:
+
+- `rejected`, rule `before_cursor`: the source listed the entry only after the sync cursor had passed its upload date. `sync_feed` with `since` set to that upload date.
+- `rejected`, rule `filter`: the feed's `yt_args` turned it down. Find a filter that takes it with `preview_feed`.
+- `rejected`, rule `duplicate`: another attachment of the same post was kept. Nothing to fix.
+- `failed`: the event's `error` and `output` say why. Fix the cause, then `retry_downloads`.
+- `archived`: `keep_last` or `since` pruned it. Raising the limit with `set_feed` restores it.
+- `skipped`: someone removed it. `retry_downloads` brings it back.
+- No events: anypod never saw it, or it is older than the history, which begins the day recording was deployed. `preview_feed` with no edit shows whether the source lists it.
+  - Listed and selected: `sync_feed` takes it. If the sync does not, the entry's upload date is before the sync cursor; sync again with `since` set to that date.
+  - Listed and rejected: the result gives the rule.
+  - Not listed: `add_download` adds it by URL.
+
+No event does not mean no rejection. A sync stops reading the source at the first entry older than the sync cursor, so an older entry behind it leaves no event. A filter on a field the source's listing already carries, such as a YouTube title, drops an entry before anypod sees it. `preview_feed` shows both.
+
+Two downloads for one episode: find a filter in `preview_feed` that keeps one, apply it with `set_feed`, then pass the downloads listed under `no_longer_selected` to `remove_downloads`.
+
+A feed whose every sync fails (`consecutive_failures` in `get_status`) usually has expired cookies or a source that moved. A filter does not cause that.
+
+`purge` on `remove_feed` cannot be undone. Use it only when the user asks to delete the feed's episodes.
+
+## Topics
+
+- `filters`: read before writing or changing `yt_args`.
+- `patreon`: read for any feed whose source is Patreon.
+- `sources`: read when adding a feed or pointing one at a new URL.
+- `config`: what each config field means and what changing it does.

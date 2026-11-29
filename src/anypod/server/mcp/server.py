@@ -212,13 +212,18 @@ class McpServer:
                     result = _error_result(error)
                 else:
                     outcome, error = CallOutcome.OK, None
-                    structured = value.model_dump(mode="json")
-                    if isinstance(structured.get("run_id"), str):
-                        run_id = structured["run_id"]
-                    result = types.CallToolResult(
-                        content=[types.TextContent(text=json.dumps(structured))],
-                        structured_content=structured,
-                    )
+                    if isinstance(value, str):
+                        result = types.CallToolResult(
+                            content=[types.TextContent(text=value)]
+                        )
+                    else:
+                        structured = value.model_dump(mode="json")
+                        if isinstance(structured.get("run_id"), str):
+                            run_id = structured["run_id"]
+                        result = types.CallToolResult(
+                            content=[types.TextContent(text=json.dumps(structured))],
+                            structured_content=structured,
+                        )
         await self._record(
             ctx, at, started, params.name, arguments, outcome, error, run_id
         )

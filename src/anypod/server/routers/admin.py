@@ -41,6 +41,7 @@ from ...operations import (
     FeedList,
     FeedRemoval,
     FeedWriteResult,
+    GuideTopic,
     RemovedDownloads,
     RevisionList,
     RunList,
@@ -68,6 +69,7 @@ Wait = Annotated[
 Reason = Annotated[str | None, Query(min_length=1, description="One sentence on why.")]
 
 YAML_MEDIA_TYPE = "application/yaml"
+MARKDOWN_MEDIA_TYPE = "text/markdown"
 
 
 class _Request(BaseModel):
@@ -511,3 +513,20 @@ async def list_calls(
 ) -> CallList:
     """List recorded calls to anypod's tools and admin API, newest first."""
     return await operations.list_calls(interface, name, outcome, since, limit)
+
+
+@router.get(
+    "/guide",
+    response_class=Response,
+    responses={200: {"content": {MARKDOWN_MEDIA_TYPE: {"schema": {"type": "string"}}}}},
+)
+async def read_guide(
+    operations: OperationsDep,
+    topic: Annotated[
+        GuideTopic | None, Query(description="Omit for the main guide.")
+    ] = None,
+) -> Response:
+    """Return the operating guide for anypod's MCP tools, or one topic, as Markdown."""
+    return Response(
+        content=await operations.read_guide(topic), media_type=MARKDOWN_MEDIA_TYPE
+    )

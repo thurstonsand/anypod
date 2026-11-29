@@ -5,6 +5,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+import re
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -21,8 +22,11 @@ from helpers.admin_seed import (
 import httpx
 import pytest
 import pytest_asyncio
+import yaml
 
-from anypod.config import FeedConfig
+from anypod.config import AppSettings, FeedConfig
+from anypod.config.config import load_settings_from_text
+from anypod.config.types import FeedMetadataOverrides
 from anypod.data_coordinator import RunTracker
 from anypod.db import DownloadDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
@@ -109,6 +113,12 @@ async def test_unknown_feed_lists_the_feed_ids(
         ),
         (
             "GET",
+            "/guide",
+            {"params": {"topic": "history"}},
+            'topic is "history"; expected one of filters, patreon, sources or config.',
+        ),
+        (
+            "GET",
             "/runs",
             {"params": {"since": "yesterday"}},
             'since is "yesterday"; expected a date such as 2026-11-05 or a date-time '
@@ -163,6 +173,10 @@ async def test_status_reports_server_and_every_feed(client: httpx.AsyncClient) -
     assert response.status_code == 200
     body = response.json()
     assert body["yt_dlp_version"] == "2026.11.01"
+    assert body["guide"] == (
+        "read_guide explains how to change feeds, write filters and diagnose "
+        "episodes with these tools."
+    )
     assert body["running"] is None
     assert body["queued_runs"] == 0
     feeds = {feed["feed_id"]: feed for feed in body["feeds"]}
@@ -683,3 +697,92 @@ async def test_list_runs_filters_by_feed_and_kind_newest_first(
         sync["run_id"],
     ]
     assert [r["run_id"] for r in retries] == [retry["run_id"]]
+
+
+# --- Guide ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("params", "first_line"),
+    [
+        ({}, "# Operating anypod"),
+        ({"topic": "filters"}, "# Filters in yt_args"),
+        ({"topic": "patreon"}, "# Patreon feeds"),
+        ({"topic": "sources"}, "# Sources"),
+        ({"topic": "config"}, "# Config fields"),
+    ],
+)
+async def test_guide_returns_the_main_guide_or_a_topic_as_markdown(
+    client: httpx.AsyncClient, params: dict[str, str], first_line: str
+) -> None:
+    """Without a topic the guide is the main guide; each topic is its own page."""
+    response = await client.get("/guide", params=params)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/markdown; charset=utf-8"
+    assert response.text.splitlines()[0] == first_line
+
+
+@pytest.mark.asyncio
+async def test_config_guide_describes_every_config_field_and_setting(
+    client: httpx.AsyncClient,
+) -> None:
+    """The config topic carries the description of every field, and none is blank."""
+    response = await client.get("/guide", params={"topic": "config"})
+
+    fields = [
+        *FeedConfig.model_fields.items(),
+        *FeedMetadataOverrides.model_fields.items(),
+        *(
+            (name, field)
+            for name, field in AppSettings.model_fields.items()
+            if name != "feeds"
+        ),
+    ]
+    undescribed = [
+        name
+        for name, field in fields
+        if not field.description or field.description not in response.text
+    ]
+    assert undescribed == []
+    lines = response.text.splitlines()
+    assert (
+        "- `max_errors` (default `3`): Attempts before a failing download is marked "
+        "`ERROR` and left alone until retried."
+    ) in lines
+    assert "  - `metadata.title`: Podcast title" in lines
+
+
+@pytest.mark.asyncio
+async def test_config_guide_shows_each_default_in_a_form_the_config_accepts(
+    client: httpx.AsyncClient,
+) -> None:
+    """A default the config topic shows, written back into feeds.yaml, is that default."""
+    response = await client.get("/guide", params={"topic": "config"})
+
+    shown = dict(
+        re.findall(
+            r"^- `(\w+)` \((?:`\w+`, )?default `([^`]+)`\)",
+            response.text,
+            re.MULTILINE,
+        )
+    )
+    assert {"max_errors", "call_retention", "yt_dlp_update_freq"} <= set(shown)
+    misread: list[str] = []
+    for name, text in shown.items():
+        value = yaml.safe_load(text)
+        if name in FeedConfig.model_fields:
+            field = FeedConfig.model_fields[name]
+            config = FeedConfig.model_validate(
+                {"url": "https://example.com/c", "schedule": "@daily", name: value}
+            )
+            read = getattr(config, name)
+        else:
+            field = AppSettings.model_fields[name]
+            read = getattr(
+                load_settings_from_text(f"{name}: {text}\nfeeds: {{}}\n"), name
+            )
+        if read != field.get_default(call_default_factory=True):
+            misread.append(name)
+    assert misread == []
