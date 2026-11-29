@@ -180,6 +180,10 @@ class DataCoordinator:
             feed_id: The feed identifier.
             feed_config: The feed's configuration.
             run: The run to record progress on.
+
+        Raises:
+            DownloadNotFoundError: If a listed download is deleted meanwhile.
+            DatabaseOperationError: If reading a download fails.
         """
         await run.enter_phase(RunPhase.DOWNLOAD)
         try:
@@ -188,7 +192,20 @@ class DataCoordinator:
             await run.record_error(e)
             return
 
-        for download in ready:
+        for listed in ready:
+            # A download removed or otherwise changed since the list was read,
+            # such as during an earlier download of this run, is left alone.
+            download = await self._download_db.get_download_by_id(feed_id, listed.id)
+            if download.status != DownloadStatus.QUEUED:
+                logger.info(
+                    "Download is no longer queued; not downloading it.",
+                    extra={
+                        "feed_id": feed_id,
+                        "download_id": download.id,
+                        "status": download.status,
+                    },
+                )
+                continue
             await run.start_download(download)
             try:
                 await self._downloader.download_one(

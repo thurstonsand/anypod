@@ -752,6 +752,44 @@ async def test_remove_download_keeps_it_skipped_and_deletes_its_media(
 
 
 @pytest.mark.asyncio
+async def test_remove_download_is_refused_while_a_run_downloads_it(
+    client: httpx.AsyncClient, coordinator: MagicMock
+) -> None:
+    """The download a run is fetching now cannot be removed; any other can."""
+    gate = asyncio.Event()
+
+    async def retry(
+        feed_id: str, feed_config: FeedConfig, run: RunTracker, ids: list[str] | None
+    ) -> None:
+        await run.enter_phase(RunPhase.DOWNLOAD)
+        await run.start_download(
+            _download("ep2", DownloadStatus.QUEUED, "Episode Two", CURSOR)
+        )
+        await gate.wait()
+
+    coordinator.retry.side_effect = retry
+    run_id = (await client.post(f"/feeds/{SCHEDULED}/retry")).json()["run_id"]
+    async with asyncio.timeout(5):
+        while (await client.get(f"/runs/{run_id}")).json()["current"] is None:
+            await asyncio.sleep(0.01)
+
+    busy = await client.delete(
+        f"/feeds/{SCHEDULED}/downloads/ep2", params={"reason": "Bad upload."}
+    )
+    other = await client.delete(
+        f"/feeds/{SCHEDULED}/downloads/ep3", params={"reason": "Bad upload."}
+    )
+    gate.set()
+
+    assert busy.status_code == 409
+    assert busy.json() == {
+        "error": f'Download "ep2" is being downloaded by run {run_id}. Remove it '
+        f"once get_run with run_id {run_id} shows the run finished."
+    }
+    assert other.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_remove_download_requires_a_reason(client: httpx.AsyncClient) -> None:
     """A removal without a reason is refused."""
     response = await client.delete(f"/feeds/{SCHEDULED}/downloads/ep1")
