@@ -255,6 +255,7 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `DELETE /admin/feeds/{feed_id}/downloads/{download_id}?reason=...` – remove a download: deletes its media, thumbnail and transcript, rewrites the RSS, and keeps it `SKIPPED` so later syncs leave it alone
 - `GET /admin/runs` – list runs, newest first (supports `?feed_id=`, `?kind=`, `?status=`, `?since=`, `?limit=`)
 - `GET /admin/runs/{run_id}` – one run's status, phase, current download, counts and errors
+- `GET /admin/calls` – recorded MCP tool calls and admin API requests, newest first, with a per-tool summary of outcomes and the most frequent errors (supports `?interface=`, `?name=`, `?outcome=`, `?since=`, `?limit=`)
 
 Every operation on a feed (sync, retry, metadata refresh, adding a URL) is a run, executed one at a time; a run waiting for another is `queued`. The endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50) and return when the run finishes or the time is up. Errors come back as `{"error": "<what failed and what to send instead>"}`.
 
@@ -277,9 +278,15 @@ curl -X POST http://127.0.0.1:8025/admin/feeds/manual_drop/downloads \
   -d '{"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}'
 ```
 
-Admin endpoints run on a separate server by default with no authentication. Only expose the public server publicly.
+### MCP server
 
-When `SINGLE_SERVER_MODE=true`, admin routes are mounted on the main server under `/admin/`. Use this only when external access control (e.g., Cloudflare Access, Nginx/Caddy auth) protects `/admin/`. See [docs/configuration.md](docs/configuration.md#single-server-mode) for details.
+The admin server also serves an MCP server named `anypod` at `/admin/mcp` (Streamable HTTP), with tools over the same operations as the admin API. Point any MCP client at it, for example `http://127.0.0.1:8025/admin/mcp`. The server keeps no sessions, so a client keeps working across an Anypod restart, and it does not check the `Host` or `Origin` header, so it works behind a reverse proxy under any hostname. Tools that start a run hold for up to 30 seconds and then return the run, which keeps going.
+
+Every MCP tool call and every `/admin` request is recorded, including ones refused for invalid arguments, so `GET /admin/calls` (or the `list_calls` tool) shows the calls agents get wrong. Calls are kept for `CALL_RETENTION` (default `90d`; `null` keeps them forever).
+
+Admin endpoints and the MCP server run on a separate server by default with no authentication. Only expose the public server publicly.
+
+When `SINGLE_SERVER_MODE=true`, admin routes and the MCP server are mounted on the main server under `/admin/`. Use this only when external access control (e.g., Cloudflare Access, Nginx/Caddy auth) protects `/admin/`. See [docs/configuration.md](docs/configuration.md#single-server-mode) for details.
 
 ## Reverse proxies
 
