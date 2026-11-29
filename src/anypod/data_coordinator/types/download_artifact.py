@@ -44,12 +44,16 @@ class ArtifactDownloadResult:
         thumbnail_downloaded: Thumbnail download result.
         transcript_downloaded: Transcript download result.
         errors: List of errors that occurred during download attempts.
+        superseded_media_ext: Extension of the media file the download served
+            before, at another path than its new file and still on disk; the
+            caller deletes it once the feed's RSS no longer links to it.
     """
 
     media_downloaded: bool | None = None
     thumbnail_downloaded: bool | None = None
     transcript_downloaded: bool | None = None
     errors: list[AnypodError] = field(default_factory=list)
+    superseded_media_ext: str | None = None
 
     @property
     def all_succeeded(self) -> bool:

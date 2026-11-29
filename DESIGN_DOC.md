@@ -416,6 +416,8 @@ graph TD
 - **When set:** A media file has been fetched and stored successfully.
 - **Transitions to:**
   - **ARCHIVED** — later pruned per retention rules.
+  - **SKIPPED** — when removed.
+  - **(remains DOWNLOADED)** — when retried: it is fetched again in place, and a failed fetch leaves its row and file as they were.
 
 **4. ERROR**
 
@@ -464,7 +466,7 @@ sequenceDiagram
   YW-->>YW: Download media into the download's own staging directory
   DC-->>DC: Convert the media in the staging directory
   DC->>FM: Move the finished file into place, replacing the served one
-  DC->>DB: Mark as DOWNLOADED only if still QUEUED, update metadata
+  DC->>DB: Mark as DOWNLOADED only if still in the status it was read in, update metadata
 
   Note over DC,FM: Phase 3: Pruning
   DB->>DC: Pull downloads to prune (by retention rules)
@@ -474,6 +476,7 @@ sequenceDiagram
   Note over DC,DB: Phase 4: RSS Generation
   DB->>DC: Pull DOWNLOADED downloads for feed
   DC-->>DC: Generate RSS XML, persist to disk
+  DC->>FM: Delete media files a re-download superseded at another extension
 ```
 
 The `Scheduler` starts a sync run, and the `RunManager` has the `DataCoordinator` carry it out in four distinct phases using specialized services. Each phase and each download is recorded on the run as it happens. A retry, an import and a metadata refresh run the same way with a different first phase:
