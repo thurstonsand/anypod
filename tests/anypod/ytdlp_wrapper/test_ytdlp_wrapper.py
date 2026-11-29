@@ -636,6 +636,40 @@ async def test_download_media_to_file_replaces_an_earlier_file(
 
 
 @patch.object(YtdlpCore, "download")
+@pytest.mark.asyncio
+async def test_download_media_to_file_keeps_the_earlier_file_when_the_download_fails(
+    mock_ytdlcore_download: AsyncMock,
+    ytdlp_wrapper: YtdlpWrapper,
+):
+    """A failed re-download leaves the earlier file where it was."""
+    feed_id = "test_feed_keep"
+    download_id = "test_id_keep"
+    dummy_download = Download(
+        feed_id=feed_id,
+        id=download_id,
+        source_url="http://example.com/video_keep",
+        title="Test Kept Video",
+        published=datetime(2023, 2, 1, 0, 0, 0, tzinfo=UTC),
+        ext="mp4",
+        mime_type="video/mp4",
+        filesize=12345,
+        duration=60,
+        status=DownloadStatus.QUEUED,
+    )
+    feed_home_path = ytdlp_wrapper._paths.base_data_dir / feed_id
+    feed_home_path.mkdir(parents=True, exist_ok=True)
+    earlier_file = feed_home_path / f"{download_id}.mp4"
+    earlier_file.write_bytes(b"old media")
+    mock_ytdlcore_download.side_effect = YtdlpApiError("source gone")
+
+    with pytest.raises(YtdlpApiError):
+        await ytdlp_wrapper.download_media_to_file(dummy_download, [])
+
+    assert earlier_file.read_bytes() == b"old media"
+    assert sorted(feed_home_path.iterdir()) == [earlier_file]
+
+
+@patch.object(YtdlpCore, "download")
 @patch("aiofiles.os.path.isfile", return_value=True)
 @patch("aiofiles.os.stat")
 @patch.object(YtdlpWrapper, "_prepare_download_dir")

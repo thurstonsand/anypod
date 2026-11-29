@@ -1144,50 +1144,61 @@ class YtdlpWrapper:
 
         # A file left by an earlier download of this item, such as one a retry
         # is replacing, would make yt-dlp skip the download or be found below in
-        # place of the new file when its extension differs.
-        for earlier_file in await aiofiles.os.wrap(download_data_dir.glob)(
-            f"{download.id}.*"
-        ):
-            await aiofiles.os.remove(earlier_file)
-
-        download_logs = await YtdlpCore.download(download_args, url_to_download)
-
-        downloaded_files = list(
-            await aiofiles.os.wrap(download_data_dir.glob)(f"{download.id}.*")
-        )
-
-        if not downloaded_files:
-            raise YtdlpApiError(
-                message="Downloaded file not found after attempted download. yt-dlp might have filtered.",
-                feed_id=download.feed_id,
-                download_id=download.id,
-                url=url_to_download,
+        # place of the new file when its extension differs. It is set aside, and
+        # put back if the new download fails, so a failed retry keeps it.
+        set_aside = [
+            (earlier_file, download_temp_dir / f"{earlier_file.name}.earlier")
+            for earlier_file in await aiofiles.os.wrap(download_data_dir.glob)(
+                f"{download.id}.*"
             )
-        if len(downloaded_files) > 1:
-            logger.warning(
-                "Multiple files found after attempting download. Using the first one.",
-                extra={
-                    **log_params,
-                    "files_found": [str(f) for f in downloaded_files],
-                },
+        ]
+        for earlier_file, aside in set_aside:
+            await aiofiles.os.replace(earlier_file, aside)
+        try:
+            download_logs = await YtdlpCore.download(download_args, url_to_download)
+
+            downloaded_files = list(
+                await aiofiles.os.wrap(download_data_dir.glob)(f"{download.id}.*")
             )
 
-        downloaded_file = downloaded_files[0]
+            if not downloaded_files:
+                raise YtdlpApiError(
+                    message="Downloaded file not found after attempted download. yt-dlp might have filtered.",
+                    feed_id=download.feed_id,
+                    download_id=download.id,
+                    url=url_to_download,
+                )
+            if len(downloaded_files) > 1:
+                logger.warning(
+                    "Multiple files found after attempting download. Using the first one.",
+                    extra={
+                        **log_params,
+                        "files_found": [str(f) for f in downloaded_files],
+                    },
+                )
 
-        # Use aiofiles.os.stat for file size check
-        if not await aiofiles.os.path.isfile(downloaded_file):
-            raise YtdlpApiError(
-                message="Downloaded file is invalid (not a file).",
-                feed_id=download.feed_id,
-                download_id=download.id,
-                url=url_to_download,
+            downloaded_file = downloaded_files[0]
+
+            # Use aiofiles.os.stat for file size check
+            if not await aiofiles.os.path.isfile(downloaded_file):
+                raise YtdlpApiError(
+                    message="Downloaded file is invalid (not a file).",
+                    feed_id=download.feed_id,
+                    download_id=download.id,
+                    url=url_to_download,
+                )
+
+            await self._verify_download_file_integrity(
+                download,
+                downloaded_file,
+                download_logs,
             )
-
-        await self._verify_download_file_integrity(
-            download,
-            downloaded_file,
-            download_logs,
-        )
+        except BaseException:
+            for earlier_file, aside in set_aside:
+                await aiofiles.os.replace(aside, earlier_file)
+            raise
+        for _, aside in set_aside:
+            await aiofiles.os.remove(aside)
 
         logger.debug(
             "Download complete.",
