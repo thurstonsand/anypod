@@ -5,9 +5,33 @@ cron schedules with validation.
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, tzinfo
+from typing import Any
 
+from apscheduler.triggers.cron import CronTrigger  # type: ignore
 from croniter import croniter
+
+_FIELD_NAMES = {
+    "minute": "minute",
+    "hour": "hour",
+    "day": "day-of-month",
+    "month": "month",
+    "day_of_week": "day-of-week",
+    "second": "second",
+}
+_CRON_HELP = (
+    'Use five fields (minute hour day month weekday), such as "0 3 * * *", or '
+    'a shortcut such as "@daily".'
+)
+
+
+def _trigger_accepts(name: str, value: int | str | None) -> bool:
+    """Return whether APScheduler's cron trigger accepts ``value`` for one field."""
+    try:
+        CronTrigger(**{name: value})  # type: ignore
+    except ValueError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -60,7 +84,13 @@ class CronExpression:
     def __post_init__(self):
         # Use object.__setattr__ to bypass frozen restriction during init
         _set = object.__setattr__
-        _set(self, "_itr", croniter(self.cron_str))
+        try:
+            _set(self, "_itr", croniter(self.cron_str))
+        except ValueError as e:
+            raise ValueError(
+                f'"{self.cron_str}" is not a cron expression anypod understands. '
+                f"{_CRON_HELP}"
+            ) from e
         match self._itr.expressions:
             case (minute, hour, day, month, day_of_week):
                 _set(self, "minute", minute)
@@ -82,6 +112,65 @@ class CronExpression:
                 )
             case _:
                 raise ValueError(f"Invalid cron expression: {self.cron_str}")
+        self._require_schedulable()
+
+    def _require_schedulable(self) -> None:
+        """Refuse an expression croniter reads but anypod's scheduler cannot run.
+
+        croniter accepts extensions such as ``L`` and ``W`` in the day of the
+        month that APScheduler's trigger rejects, and keeps the ``#`` of a
+        weekday such as ``1#2`` aside, where the conversion to APScheduler's
+        weekday numbering would drop it.
+
+        Raises:
+            ValueError: Naming the field the scheduler cannot run.
+        """
+        fields = {
+            "minute": self.minute,
+            "hour": self.hour,
+            "day": self.day,
+            "month": self.month,
+            "day_of_week": self.apscheduler_day_of_week,
+            "second": self.second,
+        }
+        unrunnable = "day_of_week" if "#" in str(self.day_of_week) else None
+        if unrunnable is None:
+            try:
+                self.trigger(UTC, jitter=0)
+            except ValueError:
+                unrunnable = next(
+                    name
+                    for name, value in fields.items()
+                    if not _trigger_accepts(name, value)
+                )
+        if unrunnable is not None:
+            written = self.cron_str.split()[list(fields).index(unrunnable)]
+            raise ValueError(
+                f'"{self.cron_str}" has "{written}" in its {_FIELD_NAMES[unrunnable]} '
+                "field, which anypod's scheduler cannot run. Use numbers, ranges "
+                "such as 1-5, lists such as 1,15, and steps such as */2."
+            )
+
+    def trigger(self, timezone: tzinfo | str, jitter: int) -> Any:
+        """Build the APScheduler trigger that runs on this schedule.
+
+        Args:
+            timezone: The timezone the schedule is read in.
+            jitter: Seconds of random delay to add to each run.
+
+        Returns:
+            The trigger.
+        """
+        return CronTrigger(  # type: ignore
+            minute=self.minute,
+            hour=self.hour,
+            day=self.day,
+            month=self.month,
+            day_of_week=self.apscheduler_day_of_week,
+            second=self.second,
+            jitter=jitter,
+            timezone=timezone,
+        )
 
     def next(self, start_time: datetime) -> datetime:
         """Get the next datetime that matches the cron expression.
