@@ -682,9 +682,10 @@ class ConfigStore:
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
-            file_stat = self._path.stat()
         except OSError as e:
             raise ConfigWriteError(
                 f"Failed to write {self._path}: {e}", config_file=str(self._path)
             ) from e
-        self._seen = (file_stat.st_mtime_ns, file_stat.st_size)
+        # The next check reads the file back rather than trusting a stamp taken
+        # now, which could belong to a save that landed after the rename.
+        self._seen = None

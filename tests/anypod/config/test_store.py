@@ -526,6 +526,40 @@ async def test_unreadable_file_is_retried_once_readable(
     assert store.status is ConfigStatus.OK
 
 
+@pytest.mark.asyncio
+async def test_hand_save_landing_just_after_a_write_is_taken(
+    store: ConfigStore, config_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A save that lands while the store finishes its own write is still delivered."""
+    real_fsync = os.fsync
+
+    def fsync_then_hand_save(fd: int) -> None:
+        real_fsync(fd)
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            hand_edit_other_since(config_path)
+
+    monkeypatch.setattr(os, "fsync", fsync_then_hand_save)
+    store.edit(set_keep_last(9), ConfigSource.API)
+    monkeypatch.setattr(os, "fsync", real_fsync)
+
+    change = await asyncio.wait_for(anext(store.watch(NO_WATCH)), timeout=1)
+
+    assert change.source is ConfigSource.FILE
+    assert change.diff.feeds_changed == {"other": frozenset({"since"})}
+    assert store.feeds["channel"].keep_last == 9
+
+
+@pytest.mark.asyncio
+async def test_own_write_is_not_delivered_as_a_hand_edit(store: ConfigStore):
+    """The store's own write produces no watch event."""
+    store.edit(set_keep_last(9), ConfigSource.API)
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(anext(store.watch(NO_WATCH)), timeout=0.1)
+
+    assert store.status is ConfigStatus.OK
+
+
 # --- settings ---
 
 
