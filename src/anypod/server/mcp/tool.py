@@ -11,7 +11,8 @@ docstrings and enum docstrings never reach the schema.
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, cast
+import json
+from typing import Any, Self, cast
 
 import mcp_types as types
 from pydantic import BaseModel, ConfigDict
@@ -25,11 +26,36 @@ class Arguments(BaseModel):
     """Base for a tool's arguments, validated as JSON against exactly the listed types.
 
     Arguments a tool does not declare are refused, and so is a value of
-    another type, such as ``"20"`` for an integer. A null counts as omitting
-    the argument, since some hosts send null for every argument left unset.
+    another type, such as ``"20"`` for an integer.
     """
 
     model_config = ConfigDict(extra="forbid", strict=True)
+
+    @classmethod
+    def from_call(cls, arguments: Mapping[str, Any]) -> Self:
+        """Validate the arguments of one call.
+
+        A null for an optional argument counts as omitting it, since some
+        hosts send null for every argument left unset; a null for a required
+        argument is refused like any other wrong type.
+
+        Args:
+            arguments: The arguments as the client sent them.
+
+        Returns:
+            The validated arguments.
+
+        Raises:
+            ValidationError: If the arguments do not match the tool's.
+        """
+        given = {
+            name: value
+            for name, value in arguments.items()
+            if value is not None
+            or name not in cls.model_fields
+            or cls.model_fields[name].is_required()
+        }
+        return cls.model_validate_json(json.dumps(given))
 
 
 class _InputSchema(GenerateJsonSchema):

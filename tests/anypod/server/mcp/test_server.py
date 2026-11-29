@@ -257,6 +257,12 @@ async def test_add_download_starts_an_import_by_mcp(
             "Parameters: feed_id, since.",
         ),
         (
+            "sync_feed",
+            {"feed_id": None},
+            "invalid_arguments",
+            "feed_id is null; expected a string.",
+        ),
+        (
             "get_statuss",
             {},
             "invalid_arguments",
@@ -349,14 +355,28 @@ async def test_a_call_the_sdk_refuses_before_the_tool_runs_is_answered_and_recor
 async def test_a_null_argument_counts_as_omitting_it(
     connect: Connect, coordinator: MagicMock
 ) -> None:
-    """A host that sends null for an unset argument gets the omitted behavior."""
+    """A host that sends null for an unset optional argument gets its default."""
     async with connect() as client:
         retried = await client.call_tool(
             "retry_downloads", {"feed_id": SCHEDULED, "download_ids": None}
         )
+        refreshed = await client.call_tool(
+            "refresh_metadata",
+            {"feed_id": SCHEDULED, "download_ids": ["ep1"], "include_transcript": None},
+        )
+        listed = await client.call_tool("list_calls", {"limit": None})
 
-    assert retried.structured_content["kind"] == "retry"
+    assert (retried.is_error, refreshed.is_error, listed.is_error) == (
+        False,
+        False,
+        False,
+    )
     assert coordinator.retry.await_args.args[3] is None
+    assert refreshed.structured_content["kind"] == "refresh_metadata"
+    assert [call["arguments"] for call in listed.structured_content["calls"]] == [
+        {"feed_id": SCHEDULED, "download_ids": ["ep1"], "include_transcript": None},
+        {"feed_id": SCHEDULED, "download_ids": None},
+    ]
 
 
 @pytest.mark.asyncio
