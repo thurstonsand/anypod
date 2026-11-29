@@ -176,6 +176,6 @@ async def refusals_recorded(
         raise
     except OperationRefusedError as e:
         await event_db.append(
-            events.request_rejected(feed_id, operation, str(e), source_url)
+            events.request_rejected(feed_id, operation, str(e), source_url, None)
         )
         raise
