@@ -209,7 +209,8 @@ class PreviewRequest(_Request):
         unset: Keys to remove, so their defaults apply.
         yaml: The feed's whole block as YAML, as in a ``PUT`` of the feed. Not
             combinable with ``set`` or ``unset``.
-        limit: How many of the source's newest entries to test.
+        limit: How many of the source's newest videos or posts to test. A post can
+            return several entries.
         recapture: ``true`` fetches the source again instead of using the cache.
         show: ``changes``: only entries whose outcome differs from the current
             config.
