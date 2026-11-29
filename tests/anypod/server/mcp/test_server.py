@@ -22,13 +22,11 @@ from mcp.client.streamable_http import streamable_http_client
 import mcp_types as types
 import pytest
 import pytest_asyncio
-from pytest_mock import MockerFixture
 
 from anypod.config import FeedConfig
 from anypod.data_coordinator import RunTracker
 from anypod.db.types import DownloadStatus
-from anypod.exceptions import FileOperationError
-from anypod.file_manager import FileManager
+from anypod.exceptions import RSSGenerationError
 from anypod.path_manager import PathManager
 from anypod.server.mcp import surface
 
@@ -173,51 +171,23 @@ async def test_session_syncs_lists_removes_and_retries(
 
 
 @pytest.mark.asyncio
-async def test_a_removal_that_fails_part_way_still_rewrites_the_rss(
-    connect: Connect,
-    coordinator: MagicMock,
-    path_manager: PathManager,
-    mocker: MockerFixture,
+async def test_a_removal_whose_rss_rewrite_fails_deletes_no_file(
+    connect: Connect, coordinator: MagicMock, path_manager: PathManager
 ) -> None:
-    """Downloads removed before the failure stay removed; later ones are untouched."""
-    for download_id in ("ep1", "ep3"):
-        media = await path_manager.media_file_path(SCHEDULED, download_id, "mp4")
-        media.parent.mkdir(parents=True, exist_ok=True)
-        media.write_bytes(b"media")
-    delete = FileManager.delete_download_file
-
-    async def fail_on_ep3(self: FileManager, feed: str, download_id: str, ext: str):
-        if download_id == "ep3":
-            raise FileOperationError("Disk refused.", feed_id=feed)
-        await delete(self, feed, download_id, ext)
-
-    mocker.patch.object(FileManager, "delete_download_file", fail_on_ep3)
+    """The published RSS still links the media, so the media stays on disk."""
+    media = await path_manager.media_file_path(SCHEDULED, "ep1", "mp4")
+    media.parent.mkdir(parents=True, exist_ok=True)
+    media.write_bytes(b"media")
+    coordinator.regenerate_rss.side_effect = RSSGenerationError("Disk full.")
 
     async with connect() as client:
         removed = await client.call_tool(
             "remove_downloads",
-            {
-                "feed_id": SCHEDULED,
-                "download_ids": ["ep1", "ep3", "ep2"],
-                "reason": "Duplicates.",
-            },
-        )
-        skipped = await client.call_tool(
-            "list_downloads", {"feed_id": SCHEDULED, "status": "SKIPPED"}
-        )
-        failed = await client.call_tool(
-            "list_downloads", {"feed_id": SCHEDULED, "status": "ERROR"}
+            {"feed_id": SCHEDULED, "download_ids": ["ep1"], "reason": "Duplicate."},
         )
 
     assert removed.is_error
-    assert [d["download_id"] for d in skipped.structured_content["downloads"]] == [
-        "ep3",
-        "ep1",
-    ]
-    assert [d["download_id"] for d in failed.structured_content["downloads"]] == ["ep2"]
-    assert not (await path_manager.media_file_path(SCHEDULED, "ep1", "mp4")).exists()
-    assert (await path_manager.media_file_path(SCHEDULED, "ep3", "mp4")).exists()
-    coordinator.regenerate_rss.assert_awaited_once_with(SCHEDULED)
+    assert media.read_bytes() == b"media"
 
 
 @pytest.mark.asyncio
