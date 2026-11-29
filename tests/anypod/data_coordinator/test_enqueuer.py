@@ -17,6 +17,7 @@ from anypod.exceptions import (
     DownloadNotFoundError,
     EnqueueError,
     YtdlpApiError,
+    YtdlpFieldMissingError,
 )
 from anypod.ytdlp_wrapper.ytdlp_wrapper import YtdlpWrapper
 
@@ -478,6 +479,29 @@ async def test_fetch_and_process_new_feed_downloads_existing_downloaded_ignored(
 
 
 @pytest.mark.asyncio
+async def test_fetch_and_process_new_feed_downloads_existing_skipped_stays_skipped(
+    enqueuer: Enqueuer,
+    mock_ytdlp_wrapper: MagicMock,
+    mock_download_db: MagicMock,
+    sample_feed_config: FeedConfig,
+):
+    """A removed (SKIPPED) download the source still lists is not queued again."""
+    existing_skipped_in_db = create_download("video_removed", DownloadStatus.SKIPPED)
+    fetched_as_queued = create_download("video_removed", DownloadStatus.QUEUED)
+
+    mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [fetched_as_queued]
+    mock_download_db.get_download_by_id.return_value = existing_skipped_in_db
+
+    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
+        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE
+    )
+
+    assert count == 0
+    mock_download_db.upsert_download.assert_not_called()
+    mock_download_db.requeue_downloads.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_fetch_and_process_new_feed_downloads_existing_error_requeued(
     enqueuer: Enqueuer,
     mock_ytdlp_wrapper: MagicMock,
@@ -689,6 +713,27 @@ async def test_enqueue_new_downloads_db_error_on_get_upcoming(
         )
     assert "Could not fetch upcoming downloads from DB" in str(exc_info.value)
     assert exc_info.value.feed_id == FEED_ID
+
+
+@pytest.mark.asyncio
+async def test_enqueue_new_downloads_malformed_source_metadata_is_an_enqueue_error(
+    enqueuer: Enqueuer,
+    mock_download_db: MagicMock,
+    mock_feed_db: MagicMock,
+    mock_ytdlp_wrapper: MagicMock,
+    sample_feed_config: FeedConfig,
+):
+    """Metadata yt-dlp returns but anypod cannot parse fails the fetch like an API error."""
+    mock_feed_db.get_feed_by_id.return_value = MOCK_FEED
+    mock_download_db.get_downloads_by_status.return_value = []
+    mock_ytdlp_wrapper.fetch_new_downloads_metadata.side_effect = (
+        YtdlpFieldMissingError("upload_date")
+    )
+
+    with pytest.raises(EnqueueError):
+        await enqueuer.enqueue_new_downloads(
+            FEED_ID, sample_feed_config, FETCH_SINCE_DATE
+        )
 
 
 @pytest.mark.asyncio
