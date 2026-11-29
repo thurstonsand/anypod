@@ -13,7 +13,7 @@ for the run to finish before returning it.
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from ...db.types import (
@@ -36,6 +36,7 @@ from ...operations import (
     Status,
 )
 from ...operations.arguments import IsoDate, IsoDateOrDateTime
+from ..call_recording import note_run
 from ..dependencies import OperationsDep
 
 router = APIRouter(prefix="/admin")
@@ -83,6 +84,7 @@ class SyncRequest(_Request):
 
 @router.post("/feeds/{feed_id}/sync")
 async def sync_feed(
+    request: Request,
     feed_id: str,
     operations: OperationsDep,
     wait: Wait = 0,
@@ -90,7 +92,9 @@ async def sync_feed(
 ) -> RunResult:
     """Sync a feed now: fetch and download its new entries from the source."""
     since = payload.since if payload else None
-    return await operations.sync_feed(feed_id, since, RunTrigger.API, wait)
+    run = await operations.sync_feed(feed_id, since, RunTrigger.API, wait)
+    note_run(request, run.run_id)
+    return run
 
 
 class RetryRequest(_Request):
@@ -105,6 +109,7 @@ class RetryRequest(_Request):
 
 @router.post("/feeds/{feed_id}/retry")
 async def retry_downloads(
+    request: Request,
     feed_id: str,
     operations: OperationsDep,
     wait: Wait = 0,
@@ -112,7 +117,9 @@ async def retry_downloads(
 ) -> RunResult:
     """Queue downloads to be fetched again, whatever their status."""
     download_ids = payload.download_ids if payload else None
-    return await operations.retry_downloads(feed_id, download_ids, RunTrigger.API, wait)
+    run = await operations.retry_downloads(feed_id, download_ids, RunTrigger.API, wait)
+    note_run(request, run.run_id)
+    return run
 
 
 class RefreshMetadataRequest(_Request):
@@ -129,19 +136,22 @@ class RefreshMetadataRequest(_Request):
 
 @router.post("/feeds/{feed_id}/refresh-metadata")
 async def refresh_metadata(
+    request: Request,
     feed_id: str,
     payload: RefreshMetadataRequest,
     operations: OperationsDep,
     wait: Wait = 0,
 ) -> RunResult:
     """Re-fetch downloads' metadata without downloading their media again."""
-    return await operations.refresh_metadata(
+    run = await operations.refresh_metadata(
         feed_id,
         payload.download_ids,
         payload.include_transcript,
         RunTrigger.API,
         wait,
     )
+    note_run(request, run.run_id)
+    return run
 
 
 def _uppercase(value: Any) -> Any:
@@ -202,13 +212,16 @@ class AddDownloadRequest(_Request):
 
 @router.post("/feeds/{feed_id}/downloads")
 async def add_download(
+    request: Request,
     feed_id: str,
     payload: AddDownloadRequest,
     operations: OperationsDep,
     wait: Wait = 0,
 ) -> AddDownloadResult:
     """Add one video or post by URL to a feed, scheduled or manual."""
-    return await operations.add_download(feed_id, payload.url, RunTrigger.API, wait)
+    run = await operations.add_download(feed_id, payload.url, RunTrigger.API, wait)
+    note_run(request, run.run_id)
+    return run
 
 
 @router.delete("/feeds/{feed_id}/downloads/{download_id}")
@@ -240,12 +253,15 @@ async def list_runs(
 
 @router.get("/runs/{run_id}")
 async def get_run(
+    request: Request,
     run_id: str,
     operations: OperationsDep,
     wait: Wait = 0,
 ) -> RunResult:
     """Return one run's status, progress and errors."""
-    return await operations.get_run(run_id, wait)
+    run = await operations.get_run(run_id, wait)
+    note_run(request, run.run_id)
+    return run
 
 
 @router.get("/calls")
