@@ -39,20 +39,30 @@ _RESERVED_YT_ARGS: dict[str, str | None] = {
 }
 
 
-# yt-dlp's short options that take a value. A cluster such as -qj sets every
-# flag in it up to the first of these, whose value is the rest of the cluster.
+# yt-dlp's short options, split by whether they take a value. A cluster such
+# as -qj sets every flag in it up to the first that takes a value, whose value
+# is the rest of the cluster.
+YT_DLP_SHORT_FLAGS = frozenset("46CFJUceghijknqsvwx")
 YT_DLP_SHORT_FLAGS_WITH_VALUE = frozenset("2INOPRSafoprtu")
 
 
 def _reserved_short_flag(arg: str) -> str | None:
-    """Return the first reserved flag in a short-option cluster, or None."""
+    """Return the first reserved flag in a short-option cluster, or None.
+
+    A token yt-dlp could not read as a cluster, such as the -movflags passed to
+    --postprocessor-args, is the value of an earlier option, so it reserves
+    nothing.
+    """
+    reserved: str | None = None
     for letter in arg[1:]:
         flag = f"-{letter}"
-        if flag in _RESERVED_YT_ARGS:
-            return flag
         if letter in YT_DLP_SHORT_FLAGS_WITH_VALUE:
+            return reserved or (flag if flag in _RESERVED_YT_ARGS else None)
+        if letter not in YT_DLP_SHORT_FLAGS:
             return None
-    return None
+        if reserved is None and flag in _RESERVED_YT_ARGS:
+            reserved = flag
+    return reserved
 
 
 class FeedConfig(BaseModel):

@@ -5,7 +5,10 @@ import pytest
 from yt_dlp.options import create_parser
 
 from anypod.config import AppSettings, FeedConfig
-from anypod.config.feed_config import YT_DLP_SHORT_FLAGS_WITH_VALUE
+from anypod.config.feed_config import (
+    YT_DLP_SHORT_FLAGS,
+    YT_DLP_SHORT_FLAGS_WITH_VALUE,
+)
 
 
 @pytest.mark.parametrize("model", [FeedConfig, AppSettings])
@@ -67,6 +70,10 @@ def test_yt_args_rejects_reserved_arguments(yt_args: str):
         ("--max-downloads 3", ["--max-downloads", "3"]),
         ("-fj", ["-fj"]),
         ("-qf bestaudio", ["-qf", "bestaudio"]),
+        (
+            '--postprocessor-args "-movflags +faststart"',
+            ["--postprocessor-args", "-movflags +faststart"],
+        ),
     ],
 )
 def test_yt_args_accepts_other_arguments(yt_args: str, expected: list[str]):
@@ -78,13 +85,12 @@ def test_yt_args_accepts_other_arguments(yt_args: str, expected: list[str]):
     assert feed.yt_args == expected
 
 
-def test_short_flags_with_value_match_yt_dlp():
-    """The validator's list of value-taking short flags is yt-dlp's own."""
-    parser = create_parser()
-    with_value = {
-        flag[1]
-        for flag, option in parser._short_opt.items()  # pyright: ignore[reportPrivateUsage]
-        if option.takes_value()
-    }
+def test_short_flags_match_yt_dlp():
+    """The validator's short flags, and which take a value, are yt-dlp's own."""
+    options = create_parser()._short_opt.items()  # pyright: ignore[reportPrivateUsage]
+
+    with_value = {flag[1] for flag, option in options if option.takes_value()}
+    without_value = {flag[1] for flag, option in options if not option.takes_value()}
 
     assert with_value == set(YT_DLP_SHORT_FLAGS_WITH_VALUE)
+    assert without_value == set(YT_DLP_SHORT_FLAGS)
