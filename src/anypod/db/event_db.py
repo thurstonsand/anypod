@@ -11,7 +11,7 @@ from itertools import batched
 import logging
 from typing import Any
 
-from sqlalchemy import delete, func, or_
+from sqlalchemy import delete, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, select
@@ -269,6 +269,9 @@ class EventDatabase:
             where.append(col(Event.at) <= until)
 
         async with self._db.session() as session:
+            # pysqlite starts no transaction for a SELECT; one read transaction
+            # makes the count describe the same rows as the page.
+            await session.execute(text("BEGIN"))
             page = (
                 await session.execute(
                     select(Event)
