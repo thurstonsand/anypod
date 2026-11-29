@@ -93,10 +93,11 @@ graph TD
 | Layer                        | Responsibility                                                                                                                                                                                   | Key Points                                                                                                                                                                    |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`AppSettings` (config/)**  | Parse & validate YAML into strongly‑typed models.                                                                                                                                                | Environment‑variable overrides; default value injection; early failure on schema mismatch.                                                                                    |
-| **`ConfigStore` (config/)**  | Loads settings from `feeds.yaml` and holds the current validated config.                                                                                                                         | The only entry point that loads the config; scheduler jobs, the manual runner, the reconciler and admin operations read feed config through it when they start.               |
+| **`ConfigStore` (config/)**  | Loads settings from `feeds.yaml` and holds the current validated config.                                                                                                                         | The only entry point that loads the config; runs, the reconciler and admin operations read feed config through it when they start.               |
 | **`StateReconciler`**        | Synchronize YAML configuration with database state on startup and config changes.                                                                                                                | Reconciles one feed at a time (`reconcile_feed`); startup loops over it. Handles feed creation/removal/updates; manages retention policy changes; preserves download history. |
-| **`Scheduler`**              | Trigger periodic `DataCoordinator.process_feed` jobs per‑feed cron schedule.                                                                                                                     | Async scheduler; cron expressions validated at startup; stateless job store. Jobs carry a feed ID and read its config from the `ConfigStore` when they run.                   |
-| **Database Classes**         | Persistent metadata store (status, retries, paths, etc.). Specialized classes for downloads and feeds.                                                                                           | `DownloadDatabase` + `FeedDatabase` + `SqlalchemyCore`; proper state transitions.                                                                                             |
+| **`Scheduler`**              | Start a sync run for each feed on its cron schedule.                                                                                                                                             | Async scheduler; cron expressions validated at startup; stateless job store. Jobs carry a feed ID; the run reads its config when it starts.                                   |
+| **`RunManager`**             | Execute every operation on a feed as a run, one at a time, and record it in the `run` table.                                                                                                     | Runs wait as `queued` for the shared feed lock; while running they store their phase, current download, counts and errors.                                                    |
+| **Database Classes**         | Persistent metadata store (status, retries, paths, etc.). Specialized classes for downloads, feeds and runs.                                                                                     | `DownloadDatabase` + `FeedDatabase` + `RunDatabase` + `SqlalchemyCore`; proper state transitions.                                                                             |
 | **`FileManager`**            | All filesystem interaction: save/read/delete media, atomic RSS writes, directory hygiene, free‑space checks.                                                                                     | Centralized path management; future back‑ends (S3/GCS) become plug‑ins.                                                                                                       |
 | **`YtdlpWrapper`**           | Thin wrapper around `yt-dlp` for fetching media metadata and downloading media content.                                                                                                          | Handler-based system; abstracts `yt-dlp` specifics. Feed fetches run in steps: extract entries (yt-dlp), select (handler post-selection, no network), parse into downloads.   |
 | **`FeedGen`** (rss/)         | Generates RSS XML feed files based on current download metadata.                                                                                                                                 | Persists XML to disk atomically; uses database classes & `FileManager` for storage.                                                                                           |
@@ -149,7 +150,7 @@ feeds:
 
 ### Manual submission feeds
 
-Set `schedule: "manual"` when you want to bypass discovery/scheduling and push individual URLs yourself. Manual feeds require `metadata.title` and uses the admin endpoint `POST /admin/feeds/{feed_id}/downloads`. Each submission stores the download, requeues it through the normal coordinator pipeline, and triggers a background task that shares the scheduler semaphore so manual work never overlaps with scheduled jobs.
+Set `schedule: "manual"` when you want to bypass discovery/scheduling and push individual URLs yourself. Manual feeds require `metadata.title` and get episodes through the admin endpoint `POST /admin/feeds/{feed_id}/downloads`, which also works on scheduled feeds. Each submission fetches the URL's metadata, then starts an `import` run that stores the download and takes it through the normal download, prune and RSS phases.
 
 ### Environment Variables
 
@@ -277,6 +278,36 @@ CREATE TABLE feeds (
   explicit                  TEXT NOT NULL DEFAULT 'NO'         -- Stored as string, parsed into PodcastExplicit
 );
 ```
+
+### Run Table
+
+```sql
+CREATE TABLE run (
+  id                   TEXT NOT NULL PRIMARY KEY,   -- such as run_8f3k2a0b1c
+  feed_id              TEXT NOT NULL,
+  kind                 TEXT NOT NULL,               -- sync, import, retry, refresh_metadata
+  trigger              TEXT NOT NULL,               -- schedule, api, boot
+  status               TEXT NOT NULL,               -- queued, running, succeeded, failed, interrupted
+  phase                TEXT,                        -- enqueue, download, prune, rss
+  current_download_id  TEXT,                        -- the download being worked on
+  current_title        TEXT,
+  current_started_at   TEXT,
+  seen_count           INTEGER NOT NULL DEFAULT 0,
+  queued_count         INTEGER NOT NULL DEFAULT 0,
+  downloaded_count     INTEGER NOT NULL DEFAULT 0,
+  failed_count         INTEGER NOT NULL DEFAULT 0,
+  archived_count       INTEGER NOT NULL DEFAULT 0,
+  errors               TEXT NOT NULL DEFAULT '[]',  -- JSON list of {phase, download_id, message}
+  config_revision      TEXT,                        -- null until config revisions exist
+  sync_cursor_before   TEXT,
+  sync_cursor_after    TEXT,
+  queued_at            TEXT NOT NULL,
+  started_at           TEXT,
+  finished_at          TEXT
+);
+```
+
+A run is one operation on a feed. `RunManager` records it `queued` when it is asked for, `running` once it holds the feed lock, and `succeeded` or `failed` (any recorded error fails it) when it ends. Runs still `queued` or `running` at startup, or cancelled at shutdown, become `interrupted`.
 
 ### AppState Table
 
@@ -416,7 +447,7 @@ sequenceDiagram
   participant YW as YtdlpWrapper
   participant FM as FileManager
 
-  S->>DC: process_feed(feed_config)
+  S->>DC: sync(feed_id, feed_config, run)
 
   Note over DC,YW: Phase 1: Enqueuing
   DB->>DC: Pull existing UPCOMING downloads
@@ -443,7 +474,7 @@ sequenceDiagram
   DC-->>DC: Generate RSS XML, persist to disk
 ```
 
-The `Scheduler` triggers the `DataCoordinator` to process a feed, which is done with four distinct phases using specialized services:
+The `Scheduler` starts a sync run, and the `RunManager` has the `DataCoordinator` carry it out in four distinct phases using specialized services. Each phase and each download is recorded on the run as it happens. A retry, an import and a metadata refresh run the same way with a different first phase:
 
 1.  **Enqueuing Phase**: The `Enqueuer` performs a two-stage process:
 
@@ -520,8 +551,23 @@ The `RSSFeedGenerator` module **persists RSS XML files to disk** under the data 
 
 ### Admin Endpoints (Private/Trusted Access)
 
-| Path                                                                   | Description                                                                                |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+Each endpoint is a thin route over one service in `operations/`. Endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50, default 0) and return the run once it finishes or the time is up; a run returned unfinished carries a `note`. Errors are `{"error": "<sentence>"}` with status 422 (invalid arguments), 404 (unknown feed, download or run), 409 (refused) or 500.
+
+| Path                                                       | Description                                                                                     |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `GET /admin/status`                                        | Versions, the running run, the queue length, and every feed's state                            |
+| `GET /admin/feeds`                                         | Every feed's state: active, disabled or retired, with its last run and download counts         |
+| `POST /admin/feeds/{feed_id}/sync`                         | Start a sync run; `{"since": "2026-11-05"}` moves the sync cursor back first                    |
+| `POST /admin/feeds/{feed_id}/retry`                        | Start a retry run of `download_ids` (any status), or of every `ERROR` download                  |
+| `POST /admin/feeds/{feed_id}/refresh-metadata`             | Start a run that re-fetches `download_ids`' metadata; `include_transcript` fetches transcripts  |
+| `GET /admin/feeds/{feed_id}/downloads`                     | List downloads, newest first (`status`, `q`, `published_after`, `published_before`, `limit`, `offset`) |
+| `GET /admin/feeds/{feed_id}/downloads/{download_id}`       | A download's stored columns (`fields`)                                                          |
+| `POST /admin/feeds/{feed_id}/downloads`                    | Start an import run of one URL on any feed; returns the run, `download_id` and `new`            |
+| `DELETE /admin/feeds/{feed_id}/downloads/{download_id}`    | Remove a download (`reason` required): deletes its files, rewrites RSS, leaves the row `SKIPPED` |
+| `GET /admin/runs`                                          | List runs, newest first (`feed_id`, `kind`, `status`, `since`, `limit`)                         |
+| `GET /admin/runs/{run_id}`                                 | One run's status, phase, current download, counts and errors                                    |
+
+---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `POST /admin/feeds/{feed_id}/refresh`                                  | Trigger immediate feed processing (enqueue + download cycle)                               |
 | `POST /admin/feeds/{feed_id}/reset-errors`                             | Reset all ERROR downloads for a feed to QUEUED status                                      |
 | `POST /admin/feeds/{feed_id}/downloads`                                | Queue a single URL for manual feeds                                                        |
