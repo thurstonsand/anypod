@@ -295,9 +295,10 @@ class ConfigStore:
     def __init__(self, settings: AppSettings) -> None:
         self._settings = settings
         self._boot_settings = settings
-        self._path = settings.config_file.expanduser().resolve()
-        self._writable = os.access(self._path.parent, os.W_OK) and not _is_mount_point(
-            self._path
+        self._path = settings.config_file.expanduser()
+        target = self._path.resolve()
+        self._writable = os.access(target.parent, os.W_OK) and not _is_mount_point(
+            target
         )
         self._status = ConfigStatus.OK
         self._error: str | None = None
@@ -647,17 +648,23 @@ class ConfigStore:
     def _write(self, text: str) -> None:
         """Replace the file with ``text`` atomically: temp file, fsync, rename.
 
+        A symlinked path is resolved here, at each write, so the rename
+        replaces the file the link points to now and the link itself stays.
+        Reads go through the link, so a link switched to another file is
+        followed.
+
         Raises:
             ConfigWriteError: If writing fails.
         """
-        directory = self._path.parent
+        target = self._path.resolve()
+        directory = target.parent
         try:
             try:
-                mode = stat.S_IMODE(self._path.stat().st_mode)
+                mode = stat.S_IMODE(target.stat().st_mode)
             except FileNotFoundError:
                 mode = 0o644
             fd, temp_name = tempfile.mkstemp(
-                dir=directory, prefix=f".{self._path.name}.", suffix=".tmp"
+                dir=directory, prefix=f".{target.name}.", suffix=".tmp"
             )
             temp = Path(temp_name)
             try:
@@ -666,7 +673,7 @@ class ConfigStore:
                     temp_file.flush()
                     os.fsync(temp_file.fileno())
                 temp.chmod(mode)
-                temp.replace(self._path)
+                temp.replace(target)
             except BaseException:
                 temp.unlink(missing_ok=True)
                 raise
