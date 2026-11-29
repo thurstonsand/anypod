@@ -130,6 +130,27 @@ def _unprinted_rejection(
 _URL_DELIMITERS = re.compile(r"[/?&=#.:]")
 
 
+def _download_format(
+    user_yt_cli_args: list[str],
+    media_conversion: MediaConversionPreset,
+    prefer_audio: bool,
+) -> str | None:
+    """Return the format selector a download adds to the feed's own arguments.
+
+    Args:
+        user_yt_cli_args: The feed's ``yt_args``.
+        media_conversion: The feed's conversion preset.
+        prefer_audio: Whether the feed prefers audio-only streams.
+
+    Returns:
+        The preset's default ``--format``, or None when the feed gives its
+        own or the preset defers to yt-dlp's default.
+    """
+    if YtdlpArgs.has_format_arg(user_yt_cli_args):
+        return None
+    return default_format_for_preset(media_conversion, prefer_audio=prefer_audio)
+
+
 def _sightings(
     listing: SourceListing,
     selection: EntrySelection,
@@ -927,6 +948,7 @@ class YtdlpWrapper:
         user_yt_cli_args: list[str],
         since: datetime | None,
         prefer_audio: bool,
+        media_conversion: MediaConversionPreset,
         listing_path: Path,
         stored: list[YtdlpInfo],
     ) -> SourceReplay:
@@ -949,6 +971,11 @@ class YtdlpWrapper:
         makes before ``since``, such as ``--dateafter``; the first of them
         ``since`` rejects is where the listing stopped.
 
+        A download adds a default format to the feed's arguments when they
+        give none; when it does, a third listing chooses each taken entry's
+        format with it, so a taken entry carries the format a download of it
+        fetches.
+
         Args:
             source_type: The source type of the feed.
             source_url: The feed's ``url``.
@@ -958,7 +985,9 @@ class YtdlpWrapper:
                 replay cannot run offline.
             since: The feed's ``since``.
             prefer_audio: Prefer audio attachment over video on multi-attachment
-                sources (currently Patreon).
+                sources (currently Patreon), and audio-only formats.
+            media_conversion: The feed's conversion preset, which picks the
+                default format.
             listing_path: The stored listing, every entry extracted in full.
             stored: The entries the listing holds, in its order.
 
@@ -988,6 +1017,28 @@ class YtdlpWrapper:
             for info in selection.selected
             if info.get("ext", str)
         }
+        if taken and (
+            preset_fmt := _download_format(
+                user_yt_cli_args, media_conversion, prefer_audio
+            )
+        ):
+            downloaded = (
+                self._downloads_info_args(
+                    handler, source_type, user_yt_cli_args, None, None, None
+                )
+                .no_clean_info_json()
+                .no_match_filters()
+                .format(preset_fmt)
+            )
+            chosen = {
+                info.required("id", str): info
+                for info in (
+                    await YtdlpCore.replay_downloads_info(
+                        downloaded, listing_path, fetch_url
+                    )
+                ).payload.entries
+            }
+            taken = {download_id: chosen[download_id] for download_id in taken}
         listed = source_type != SourceType.SINGLE_VIDEO
         cursor = since.date() if listed and since else None
         sighted = {
@@ -1515,12 +1566,10 @@ class YtdlpWrapper:
             .paths_home(target_dir)
         )
 
-        if not YtdlpArgs.has_format_arg(user_yt_cli_args):
-            preset_fmt = default_format_for_preset(
-                media_conversion, prefer_audio=prefer_audio
-            )
-            if preset_fmt:
-                download_args = download_args.format(preset_fmt)
+        if preset_fmt := _download_format(
+            user_yt_cli_args, media_conversion, prefer_audio
+        ):
+            download_args = download_args.format(preset_fmt)
 
         download_args = self._pot_extractor_args(download_args)
 

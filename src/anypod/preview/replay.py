@@ -60,7 +60,7 @@ RULES: tuple[Rule, ...] = (
 
 
 class EntryFormat(BaseModel):
-    """The format yt-dlp chose for a selected entry.
+    """The format a download of a selected entry fetches, as yt-dlp chose it.
 
     Attributes:
         ext: The file extension.
@@ -82,7 +82,7 @@ class Outcome:
         title: The entry's title, when known.
         upload_date: The day it was uploaded, when known.
         rule: Why the config does not take it; None when it does.
-        format: The format yt-dlp chose, for a selected entry.
+        format: The format a download fetches, for a selected entry.
     """
 
     download_id: str
@@ -301,6 +301,7 @@ async def replay(
                 arguments.args,
                 config.since if listed else None,
                 config.prefer_audio,
+                config.media_conversion,
                 listing_path,
                 [
                     _stored(entry)
@@ -379,6 +380,4 @@ async def replay(
             )
         )
     placed.sort(key=lambda item: item[0])
-    return Replay(
-        outcomes=[outcome for _, outcome in placed], stopped_at=stop_outcome
-    )
+    return Replay(outcomes=[outcome for _, outcome in placed], stopped_at=stop_outcome)
