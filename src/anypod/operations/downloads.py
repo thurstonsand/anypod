@@ -1,4 +1,4 @@
-"""Download-level operations: list a feed's downloads, read one, remove one."""
+"""Download-level operations: list a feed's downloads, read one, remove some."""
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
@@ -264,37 +264,47 @@ class RemovedDownload(BaseModel):
     """A download removed from its feed.
 
     Attributes:
-        feed_id: The feed identifier.
         download_id: The download identifier.
         title: Episode title.
         status: The download's status now, SKIPPED.
         previous_status: The download's status before it was removed.
-        reason: Why it was removed.
         deleted_files: The download's files that were deleted.
-        rss_generated_at: When the feed's RSS was rewritten without it.
     """
 
-    feed_id: str
     download_id: str
     title: str
     status: DownloadStatus
     previous_status: DownloadStatus
-    reason: str
     deleted_files: list[DownloadFile]
+
+
+class RemovedDownloads(BaseModel):
+    """Downloads removed from one feed, and the rewrite of its RSS without them.
+
+    Attributes:
+        feed_id: The feed identifier.
+        reason: Why they were removed.
+        downloads: The removed downloads, in the order they were named.
+        rss_generated_at: When the feed's RSS was rewritten without them.
+    """
+
+    feed_id: str
+    reason: str
+    downloads: list[RemovedDownload]
     rss_generated_at: datetime
 
 
-class RemoveDownload:
-    """Remove a download from its feed and RSS, delete its files, and keep it skipped.
+class RemoveDownloads:
+    """Remove downloads from their feed and RSS, delete their files, and keep them skipped.
 
-    The row stays, as SKIPPED, so later syncs do not fetch the download
-    again; retrying it restores it.
+    The rows stay, as SKIPPED, so later syncs do not fetch the downloads
+    again; retrying one restores it.
 
     Attributes:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
         _download_db: Download database.
-        _file_manager: Deletes the download's files.
+        _file_manager: Deletes the downloads' files.
         _data_coordinator: Rewrites the feed's RSS.
     """
 
@@ -371,53 +381,71 @@ class RemoveDownload:
         return deleted
 
     async def __call__(
-        self, feed_id: str, download_id: str, reason: str
-    ) -> RemovedDownload:
-        """Remove the download.
+        self, feed_id: str, download_ids: list[str], reason: str
+    ) -> RemovedDownloads:
+        """Remove the downloads, rewriting the feed's RSS once.
+
+        Every named download must exist before any is removed.
 
         Args:
             feed_id: The feed identifier.
-            download_id: The download identifier.
-            reason: Why the download is removed.
+            download_ids: The download identifiers.
+            reason: Why the downloads are removed.
 
         Returns:
-            The removed download, the files deleted, and when the RSS was rewritten.
+            The removed downloads, the files deleted, and when the RSS was rewritten.
 
         Raises:
+            InvalidArgumentsError: If ``download_ids`` is empty.
             UnknownFeedError: If the feed does not exist.
-            UnknownDownloadError: If the download does not exist.
+            UnknownDownloadError: If any of the downloads does not exist.
             DatabaseOperationError: If a database operation fails.
             RSSGenerationError: If rewriting the RSS fails.
-            FileOperationError: If deleting one of the download's files fails.
+            FileOperationError: If deleting one of the downloads' files fails.
         """
+        if not download_ids:
+            raise InvalidArgumentsError("download_ids has 0 items; the minimum is 1.")
         await require_known_feed(self._config_store, self._feed_db, feed_id)
-        [download] = await require_downloads(self._download_db, feed_id, [download_id])
+        downloads = await require_downloads(
+            self._download_db, feed_id, list(dict.fromkeys(download_ids))
+        )
 
-        await self._download_db.skip_download(feed_id, download_id)
-        # A run that finished downloading it just before the skip may have
-        # changed its file; once skipped, no run writes it again.
-        skipped = await self._download_db.get_download_by_id(feed_id, download_id)
+        skipped: list[Download] = []
+        for download in downloads:
+            await self._download_db.skip_download(feed_id, download.id)
+            # A run that finished downloading it just before the skip may have
+            # changed its file; once skipped, no run writes it again.
+            skipped.append(
+                await self._download_db.get_download_by_id(feed_id, download.id)
+            )
         await self._data_coordinator.regenerate_rss(feed_id)
         rss_generated_at = datetime.now(UTC)
-        deleted_files = await self._delete_files(skipped)
 
-        logger.info(
-            "Download removed.",
-            extra={
-                "feed_id": feed_id,
-                "download_id": download_id,
-                "previous_status": download.status,
-                "reason": reason,
-                "deleted_files": deleted_files,
-            },
-        )
-        return RemovedDownload(
+        removed: list[RemovedDownload] = []
+        for download, current in zip(downloads, skipped, strict=True):
+            deleted_files = await self._delete_files(current)
+            logger.info(
+                "Download removed.",
+                extra={
+                    "feed_id": feed_id,
+                    "download_id": download.id,
+                    "previous_status": download.status,
+                    "reason": reason,
+                    "deleted_files": deleted_files,
+                },
+            )
+            removed.append(
+                RemovedDownload(
+                    download_id=download.id,
+                    title=download.title,
+                    status=DownloadStatus.SKIPPED,
+                    previous_status=download.status,
+                    deleted_files=deleted_files,
+                )
+            )
+        return RemovedDownloads(
             feed_id=feed_id,
-            download_id=download_id,
-            title=download.title,
-            status=DownloadStatus.SKIPPED,
-            previous_status=download.status,
             reason=reason,
-            deleted_files=deleted_files,
+            downloads=removed,
             rss_generated_at=rss_generated_at,
         )

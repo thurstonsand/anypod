@@ -274,7 +274,8 @@ async def test_unknown_feed_lists_the_feed_ids(
             "POST",
             f"/feeds/{SCHEDULED}/retry",
             {"json": {"download_ids": []}},
-            "download_ids has 0 items; the minimum is 1.",
+            "download_ids has 0 items; the minimum is 1. Omit it to retry every "
+            "download in ERROR.",
         ),
         (
             "GET",
@@ -803,9 +804,16 @@ async def test_remove_download_keeps_it_skipped_and_deletes_its_media(
 
     assert response.status_code == 200
     body = response.json()
-    assert (body["status"], body["previous_status"]) == ("SKIPPED", "DOWNLOADED")
     assert body["reason"] == "Duplicate of ep3."
-    assert body["deleted_files"] == ["media"]
+    assert body["downloads"] == [
+        {
+            "download_id": "ep1",
+            "title": "Episode One",
+            "status": "SKIPPED",
+            "previous_status": "DOWNLOADED",
+            "deleted_files": ["media"],
+        }
+    ]
     assert not media.exists()
     assert row.json()["download"] == {"status": "SKIPPED"}
     coordinator.regenerate_rss.assert_awaited_once_with(SCHEDULED)

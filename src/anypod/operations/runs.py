@@ -15,6 +15,7 @@ from ..config import ConfigStore
 from ..db import DownloadDatabase, FeedDatabase, RunDatabase
 from ..db.types import RunKind, RunStatus, RunTrigger
 from ..exceptions import (
+    InvalidArgumentsError,
     ManualSubmissionUnavailableError,
     ManualSubmissionUnsupportedURLError,
     OperationRefusedError,
@@ -142,11 +143,17 @@ class RetryDownloads:
             The retry run.
 
         Raises:
+            InvalidArgumentsError: If ``download_ids`` is empty.
             UnknownFeedError: If the configuration does not define the feed.
             UnknownDownloadError: If a named download does not exist.
             OperationRefusedError: If the feed cannot run now.
             DatabaseOperationError: If a database operation fails.
         """
+        if download_ids == []:
+            raise InvalidArgumentsError(
+                "download_ids has 0 items; the minimum is 1. Omit it to retry "
+                "every download in ERROR."
+            )
         await require_runnable_feed(self._config_store, self._feed_db, feed_id)
         unique_ids = None if download_ids is None else list(dict.fromkeys(download_ids))
         if unique_ids is not None:
@@ -199,11 +206,14 @@ class RefreshMetadata:
             The refresh run.
 
         Raises:
+            InvalidArgumentsError: If ``download_ids`` is empty.
             UnknownFeedError: If the configuration does not define the feed.
             UnknownDownloadError: If a named download does not exist.
             OperationRefusedError: If the feed cannot run now.
             DatabaseOperationError: If a database operation fails.
         """
+        if not download_ids:
+            raise InvalidArgumentsError("download_ids has 0 items; the minimum is 1.")
         await require_runnable_feed(self._config_store, self._feed_db, feed_id)
         unique_ids = list(dict.fromkeys(download_ids))
         await require_downloads(self._download_db, feed_id, unique_ids)
