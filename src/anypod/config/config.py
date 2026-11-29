@@ -309,6 +309,7 @@ class AppSettings(BaseSettings):
         config_file: Path to the YAML config file.
         cookies_path: Path to the cookies.txt file for yt-dlp authentication.
         pot_provider_url: URL for bgutil POT provider HTTP server used by yt-dlp.
+        call_retention: How long recorded calls are kept; None keeps them forever.
         feeds: Configuration for all podcast feeds.
     """
 
@@ -428,6 +429,15 @@ class AppSettings(BaseSettings):
         validation_alias="YT_DLP_UPDATE_FREQ",
         description=(
             "Minimum interval between yt-dlp self-updates (e.g., '12h', '1d', or '0' to disable)."
+        ),
+    )
+
+    call_retention: timedelta | None = Field(
+        default=timedelta(days=90),
+        validation_alias="CALL_RETENTION",
+        description=(
+            "How long recorded MCP tool calls and admin API requests are kept "
+            "(e.g., '90d'), or null to keep them forever."
         ),
     )
 
@@ -589,6 +599,51 @@ class AppSettings(BaseSettings):
         if v < timedelta(0):
             raise ValueError(f"yt_dlp_update_freq must be non-negative, got {v}")
         return v
+
+    @field_validator("call_retention", mode="before")
+    @classmethod
+    def parse_call_retention(cls, v: Any) -> timedelta | None:
+        """Parse call_retention from a duration string (e.g., '90d'), or null.
+
+        Args:
+            v: Value to parse: a duration string, a timedelta, None, or the
+                string 'null' (how an environment variable says None).
+
+        Returns:
+            The retention period, or None to keep calls forever.
+
+        Raises:
+            ValueError: If the value is not a positive duration or null.
+        """
+        match v:
+            case None:
+                return None
+            case str() as s if s.strip().lower() == "null":
+                return None
+            case str() as s:
+                seconds = cast(
+                    int | float | None,
+                    pytimeparse2.parse(s.strip()),  # pyright: ignore[reportUnknownMemberType]
+                )
+                if seconds is None:
+                    raise ValueError(
+                        f"call_retention is '{s}'; expected a duration such as "
+                        "'90d' or null."
+                    )
+                retention = timedelta(seconds=seconds)
+            case timedelta():
+                retention = v
+            case _:
+                raise ValueError(
+                    f"call_retention is {v!r}; expected a duration such as '90d' "
+                    "or null."
+                )
+        if retention <= timedelta(0):
+            raise ValueError(
+                f"call_retention is {v!r}; it must be positive, or null to keep "
+                "calls forever."
+            )
+        return retention
 
     @field_validator("feeds", mode="before")
     @classmethod
