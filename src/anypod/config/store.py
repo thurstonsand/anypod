@@ -25,6 +25,7 @@ from typing import Any, cast
 from pydantic import ValidationError
 import yaml
 
+from ..db.types.config_source import ConfigSource
 from ..exceptions import (
     ConfigLoadError,
     FileOperationError,
@@ -78,14 +79,6 @@ class ConfigStatus(StrEnum):
 
     OK = "ok"
     INVALID_ON_DISK = "invalid_on_disk"
-
-
-class ConfigSource(StrEnum):
-    """Who made a config change."""
-
-    API = "api"
-    MCP = "mcp"
-    FILE = "file"
 
 
 class SettingSource(StrEnum):
