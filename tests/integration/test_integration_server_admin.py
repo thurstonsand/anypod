@@ -424,13 +424,13 @@ async def test_add_download_endpoint_downloads(
 
 
 @pytest.mark.asyncio
-async def test_add_download_requeues_existing_download(
+async def test_add_download_of_a_failed_download_changes_nothing_until_retried(
     admin_test_app: TestClient,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     feed_configs: dict[str, FeedConfig],
 ):
-    """Adding a failed download's URL again queues it and downloads it."""
+    """Adding a failed download's URL again leaves it as it is; retrying it downloads it."""
     feed_id = "manual"
     await _create_manual_feed(feed_db, feed_configs, feed_id)
 
@@ -445,13 +445,13 @@ async def test_add_download_requeues_existing_download(
     download_id = resp.json()["download_id"]
 
     downloaded = await download_db.get_download_by_id(feed_id, download_id)
-    errored = downloaded.model_copy(
-        update={
-            "status": DownloadStatus.ERROR,
-            "last_error": "Simulated failure",
-        }
+    await seed_download(
+        download_db,
+        downloaded.model_copy(
+            update={"status": DownloadStatus.ERROR, "last_error": "Simulated failure"}
+        ),
     )
-    await seed_download(download_db, errored)
+    errored = await download_db.get_download_by_id(feed_id, download_id)
 
     resp2 = admin_test_app.post(
         f"/admin/feeds/{feed_id}/downloads",
@@ -463,6 +463,19 @@ async def test_add_download_requeues_existing_download(
     assert body["download_id"] == download_id
     assert body["new"] is False
     run = _finished_run(admin_test_app, body)
+    assert run["status"] == RunStatus.SUCCEEDED.value
+    assert run["counts"]["queued"] == 0
+    assert run["counts"]["downloaded"] == 0
+    assert await download_db.get_download_by_id(feed_id, download_id) == errored
+
+    resp3 = admin_test_app.post(
+        f"/admin/feeds/{feed_id}/retry",
+        params={"wait": RUN_WAIT_SECONDS},
+        json={"download_ids": [download_id]},
+    )
+    assert resp3.status_code == 200
+    run = _finished_run(admin_test_app, resp3.json())
+    assert run["kind"] == RunKind.RETRY.value
     assert run["status"] == RunStatus.SUCCEEDED.value
     assert run["counts"]["queued"] == 1
     assert run["counts"]["downloaded"] == 1
