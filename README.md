@@ -339,7 +339,7 @@ The tools:
 - `get_config` – Returns feeds.yaml, the defaults every feed inherits, and the server settings. Use before changing defaults or settings, and to read an earlier revision of the file.
 - `get_run` – Returns one run's status, progress and errors, waiting up to 20 seconds for a run still going. A run that downloads or transcribes can take hours; check back later instead of calling in a loop.
 - `preview_feed` – Tests what a feed would select from its source. With no edit it tests the feed's current config; with an edit it tests that change. Works for new feeds as well. Use before set_feed changes url, yt_args, since or keep_last, and to check whether the source lists an episode at all. Caches the source for 6 hours.
-- `set_feed` – Creates or changes a feed in feeds.yaml, applied without a restart. Changing url, since or keep_last can add, archive or restore downloads; preview_feed shows the effect first.
+- `set_feed` – Creates or changes a feed in feeds.yaml, applied without a restart. Changing url, since or keep_last can add, archive or restore downloads; preview_feed shows the effect first. A new scheduled feed starts its first sync by itself.
 - `set_config` – Changes the defaults every feed inherits, or a server setting, in feeds.yaml. Defaults apply at once; a server setting applies at the next restart.
 - `remove_feed` – Retires a feed: removes its block from feeds.yaml and stops syncing it. Its downloads and RSS keep being served, and adding the block back with set_feed restores it, unless `purge` deletes them.
 - `sync_feed` – Syncs a feed now: fetches and downloads its new entries from the source.
