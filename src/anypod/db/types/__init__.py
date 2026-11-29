@@ -2,6 +2,8 @@
 
 from .app_state import AppState
 from .call import Call, CallInterface, CallOutcome
+from .config_revision import ConfigRevision
+from .config_source import ConfigSource
 from .download import Download
 from .download_status import DownloadStatus
 from .feed import Feed
@@ -14,6 +16,8 @@ __all__ = [
     "Call",
     "CallInterface",
     "CallOutcome",
+    "ConfigRevision",
+    "ConfigSource",
     "Download",
     "DownloadStatus",
     "Feed",
