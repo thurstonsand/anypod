@@ -2,6 +2,9 @@
 """Tests for low-level yt-dlp subprocess handling."""
 
 import asyncio
+import json
+from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -141,6 +144,76 @@ async def test_cancelled_download_stops_yt_dlp_and_everything_it_started():
         download.cancel()
         with pytest.raises(asyncio.CancelledError):
             await download
+
+        async with asyncio.timeout(5):
+            await disconnected.wait()
+
+
+class _EntryRejectedError(Exception):
+    pass
+
+
+@pytest.mark.asyncio
+async def test_an_entry_callback_error_reaches_the_caller_and_stops_yt_dlp(
+    tmp_path: Path,
+):
+    """An exception from on_entry while yt-dlp still runs is the one raised.
+
+    The info JSON's first entry is printed at once; its second points at a
+    local server that never answers. The callback rejects the first entry
+    only once yt-dlp is waiting on that server, so yt-dlp is still running.
+    """
+    connected = asyncio.Event()
+    disconnected = asyncio.Event()
+
+    async def hold(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        connected.set()
+        while await reader.read(1024):
+            pass
+        disconnected.set()
+        writer.close()
+
+    server = await asyncio.start_server(hold, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    info_json = tmp_path / "listing.info.json"
+    info_json.write_text(
+        json.dumps(
+            {
+                "_type": "playlist",
+                "id": "listing",
+                "title": "Listing",
+                "extractor": "generic",
+                "extractor_key": "Generic",
+                "entries": [
+                    {
+                        "id": "first",
+                        "title": "First",
+                        "url": f"http://127.0.0.1:{port}/first.mp4",
+                        "ext": "mp4",
+                        "extractor": "generic",
+                        "extractor_key": "Generic",
+                        "webpage_url": f"http://127.0.0.1:{port}/first.mp4",
+                    },
+                    {
+                        "_type": "url",
+                        "url": f"http://127.0.0.1:{port}/second.mp4",
+                        "ie_key": "Generic",
+                    },
+                ],
+            }
+        )
+    )
+
+    async def reject(entry: dict[str, Any]) -> None:
+        await connected.wait()
+        raise _EntryRejectedError(entry["id"])
+
+    async with server:
+        with pytest.raises(_EntryRejectedError):
+            async with asyncio.timeout(30):
+                await YtdlpCore.process_info_json(
+                    YtdlpArgs().no_clean_info_json().load_info_json(info_json), reject
+                )
 
         async with asyncio.timeout(5):
             await disconnected.wait()
