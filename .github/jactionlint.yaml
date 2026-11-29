@@ -14,8 +14,9 @@ ignores:
     file: .github/workflows/main-pipeline.yml
     job: docker-build
     reason: >-
-      Only runs on main read or write this buildkit cache scope: pull requests build in their own
-      ref's scope, which main never reads, so no unreviewed code can seed the published image.
+      Only runs on main and on v* tags, which only maintainers push, read or write this buildkit
+      cache scope: pull requests build in their own ref's scope, which neither main nor a tag ever
+      reads, so no unreviewed code can seed the published image.
   - rule: checkout-static-credentials
     file: .github/workflows/update-dockerfile-deps.yml
     job: update-and-commit
