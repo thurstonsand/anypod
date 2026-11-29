@@ -38,6 +38,7 @@ from ..ffprobe import FFProbe
 from ..media_processor import default_format_for_preset
 from ..path_manager import PathManager
 from .core import SourceListing, YtdlpArgs, YtdlpCore, YtdlpInfo
+from .core.source_options import cookie_jar, parse_options
 from .feed_rules import keep_last_items, since_filter
 from .handlers import HandlerSelector, PatreonHandler, YoutubeHandler
 from .handlers.base_handler import SourceHandlerBase
@@ -708,7 +709,8 @@ class YtdlpWrapper:
         yt-dlp arguments, so yt-dlp applies them while it lists the source:
         ``keep_last`` as ``--playlist-items`` and the cursor as a lazy
         ``--break-match-filters`` on the upload date. Neither applies to a
-        single video.
+        single video. The cookies file is the one :func:`cookie_jar` names,
+        passed last.
 
         Args:
             handler: The source handler for the URL being listed.
@@ -716,7 +718,7 @@ class YtdlpWrapper:
             user_yt_cli_args: User-configured command-line arguments for yt-dlp.
             fetch_since_date: The cutoff date for fetching videos (inclusive).
             keep_last: Maximum number of recent playlist items to fetch.
-            cookies_path: Path to cookies.txt file for authentication.
+            cookies_path: The server's cookies file, if one is configured.
 
         Returns:
             The arguments for a downloads metadata extraction.
@@ -732,8 +734,9 @@ class YtdlpWrapper:
                 info_args.lazy_playlist()
                 info_args.break_match_filters(since_filter(fetch_since_date))
 
-        if cookies_path:
-            info_args = info_args.cookies(cookies_path)
+        jar = cookie_jar(cookies_path, parse_options(user_yt_cli_args).options)
+        if jar is not None:
+            info_args = info_args.cookies(jar)
 
         info_args = self._apply_youtube_cookie_args(
             info_args, handler, user_yt_cli_args, cookies_path
