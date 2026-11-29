@@ -1,14 +1,17 @@
 """Core yt-dlp wrapper functionality and typed data access."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+import contextlib
 from dataclasses import dataclass
 from datetime import date
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import secrets
+import signal
 from typing import Any, cast
 
 from ...exceptions import YtdlpApiError, YtdlpDataError, YtdlpProcessError
@@ -233,6 +236,54 @@ def _json_lines(text: str) -> list[YtdlpInfo]:
     return entries
 
 
+@contextlib.asynccontextmanager
+async def _ytdlp_process(
+    cmd: list[str], url: str | None, line_limit: int = 64 * 1024
+) -> AsyncGenerator[asyncio.subprocess.Process]:
+    """Run yt-dlp with its output piped, and wait for it and its pipes to close.
+
+    yt-dlp runs as the leader of a process group of its own. If the caller
+    fails or is cancelled while it runs, the whole group is killed: killing
+    only yt-dlp would leave the processes it started, such as ffmpeg, or
+    yt-dlp itself when launched through ``uv run``, running and holding the
+    output pipes open.
+
+    Args:
+        cmd: The command, starting with the yt-dlp executable.
+        url: The URL being processed, for the error when yt-dlp is missing.
+        line_limit: The longest line the output streams read; asyncio's default.
+
+    Yields:
+        The running process.
+
+    Raises:
+        YtdlpApiError: If the yt-dlp executable is not found.
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=line_limit,
+            process_group=0,
+        )
+    except FileNotFoundError as e:
+        raise YtdlpApiError(
+            message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
+            url=url,
+        ) from e
+    try:
+        yield proc
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        raise
+    finally:
+        # Reading both pipes to EOF, not only waiting for yt-dlp to exit,
+        # returns only once asyncio has closed the process's transports.
+        await proc.communicate()
+
+
 class YtdlpCore:
     """Static methods for core yt-dlp operations.
 
@@ -272,25 +323,10 @@ class YtdlpCore:
             "Running yt-dlp for playlist metadata extraction", extra={"cmd": cmd}
         )
 
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except FileNotFoundError as e:
-            raise YtdlpApiError(
-                message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
-                url=url,
-            ) from e
-
-        try:
+        async with _ytdlp_process(cmd, url) as proc:
             stdout, stderr = await proc.communicate()
-        except asyncio.CancelledError:
-            proc.kill()
-            raise
-        finally:
-            returncode = await proc.wait()
+        returncode = proc.returncode
+        assert returncode is not None
 
         logger.debug(
             "yt-dlp process completed.",
@@ -422,25 +458,8 @@ class YtdlpCore:
             "Running yt-dlp for filtered downloads extraction", extra={"cmd": cmd}
         )
 
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except FileNotFoundError as e:
-            raise YtdlpApiError(
-                message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
-                url=url,
-            ) from e
-
-        try:
+        async with _ytdlp_process(cmd, url) as proc:
             stdout, stderr = await proc.communicate()
-        except asyncio.CancelledError:
-            proc.kill()
-            raise
-        finally:
-            await proc.wait()
 
         logger.debug(
             "yt-dlp process completed.",
@@ -523,18 +542,6 @@ class YtdlpCore:
         """
         cmd = args.quiet().no_warnings().dump_json().skip_download().to_list()
         logger.debug("Running yt-dlp over an info JSON", extra={"cmd": cmd})
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                limit=_MAX_LINE_BYTES,
-            )
-        except FileNotFoundError as e:
-            raise YtdlpApiError(
-                message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
-            ) from e
-        assert proc.stdout is not None and proc.stderr is not None
 
         async def read_entries(stdout: asyncio.StreamReader) -> None:
             while line := await stdout.readline():
@@ -548,15 +555,11 @@ class YtdlpCore:
                     continue
                 await on_entry(entry)
 
-        try:
+        async with _ytdlp_process(cmd, None, line_limit=_MAX_LINE_BYTES) as proc:
+            assert proc.stdout is not None and proc.stderr is not None
             _, stderr = await asyncio.gather(
                 read_entries(proc.stdout), proc.stderr.read()
             )
-        except BaseException:
-            proc.kill()
-            raise
-        finally:
-            await proc.wait()
 
         stderr_text = stderr.decode("utf-8", errors="replace")
         assert proc.returncode is not None
@@ -587,26 +590,8 @@ class YtdlpCore:
 
         logger.debug("Running yt-dlp for download", extra={"cmd": cmd})
 
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except FileNotFoundError as e:
-            raise YtdlpApiError(
-                message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
-                url=url,
-            ) from e
-
-        try:
+        async with _ytdlp_process(cmd, url) as proc:
             stdout, stderr = await proc.communicate()
-        except asyncio.CancelledError:
-            # Ensure subprocess cleanup on cancellation
-            proc.kill()
-            raise
-        finally:
-            await proc.wait()
 
         stdout_text = stdout.decode("utf-8", errors="replace") if stdout else ""
         stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
@@ -633,24 +618,8 @@ class YtdlpCore:
             YtdlpApiError: If yt-dlp is missing or exits non-zero.
         """
         cmd = YtdlpArgs(["--version"]).to_list()
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except FileNotFoundError as e:
-            raise YtdlpApiError(
-                message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
-            ) from e
-
-        try:
+        async with _ytdlp_process(cmd, None) as proc:
             stdout, stderr = await proc.communicate()
-        except asyncio.CancelledError:
-            proc.kill()
-            raise
-        finally:
-            await proc.wait()
 
         if proc.returncode != 0:
             raise YtdlpApiError(
@@ -680,24 +649,8 @@ class YtdlpCore:
 
         logger.debug("Running standalone yt-dlp self-update.", extra={"cmd": cmd})
 
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except FileNotFoundError as e:
-            raise YtdlpApiError(
-                message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
-            ) from e
-
-        try:
+        async with _ytdlp_process(cmd, None) as proc:
             stdout, stderr = await proc.communicate()
-        except asyncio.CancelledError:
-            proc.kill()
-            raise
-        finally:
-            await proc.wait()
 
         stdout_text = stdout.decode("utf-8", errors="replace") if stdout else ""
         stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
