@@ -1,13 +1,15 @@
-"""Sentences that describe pydantic validation errors in Anypod's own words.
+"""Sentences that describe validation and YAML errors in Anypod's own words.
 
-Request arguments and config values are both checked by pydantic; its errors
-are rewritten here, such as ``limit is 500; the maximum is 100.``, before any
-caller sees them.
+Request arguments and config values are both checked by pydantic, and config
+text is parsed by PyYAML; their errors are rewritten here, such as ``limit is
+500; the maximum is 100.``, before any caller sees them.
 """
 
 from collections.abc import Mapping, Sequence
 import json
 from typing import Any
+
+from yaml.error import Mark, MarkedYAMLError
 
 _DATE_EXAMPLE = "2026-11-05"
 _DATE_TIME_EXAMPLE = "2026-11-05T14:00:00Z"
@@ -139,3 +141,29 @@ def describe_invalid_arguments(
     elif unknown:
         sentences.append("It takes no parameters.")
     return " ".join(dict.fromkeys(sentences))
+
+
+def _position(mark: Mark) -> str:
+    """Name a place in YAML text, counting lines and columns from 1."""
+    return f"line {mark.line + 1}, column {mark.column + 1}"
+
+
+def describe_yaml_error(error: BaseException) -> str:
+    """Say where YAML text fails to parse and why, as one sentence.
+
+    Args:
+        error: What PyYAML raised: a YAMLError, or the ValueError it raises for
+            an impossible date such as the unquoted ``2026-13-01``.
+
+    Returns:
+        The sentence, such as ``expected ',' or ']', but got '<stream end>' at
+        line 3, column 1 (while parsing a flow sequence from line 2, column 10).``
+    """
+    if isinstance(error, MarkedYAMLError) and error.problem_mark is not None:
+        sentence = f"{error.problem} at {_position(error.problem_mark)}"
+        if error.context is not None and error.context_mark is not None:
+            sentence += f" ({error.context} from {_position(error.context_mark)})"
+        return f"{sentence}."
+    if isinstance(error, ValueError):
+        return f"it holds a date or time that does not exist ({error})."
+    return f"{error}."

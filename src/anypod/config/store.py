@@ -33,7 +33,7 @@ from ..exceptions import (
     OperationRefusedError,
     UnknownFeedError,
 )
-from ..validation_sentences import describe_invalid_arguments
+from ..validation_sentences import describe_invalid_arguments, describe_yaml_error
 from . import yaml_edit
 from .config import AppSettings, load_settings_from_text
 from .feed_config import FeedConfig
@@ -498,7 +498,7 @@ class ConfigStore:
             message = (
                 str(e)
                 if e.__cause__ is None
-                else f"{self._path.name} is not valid YAML: {e.__cause__}"
+                else f"{self._path.name} is not valid YAML: {describe_yaml_error(e.__cause__)}"
             )
             raise ConfigValidationError(message, config_file=str(self._path)) from e
         except ValidationError as e:

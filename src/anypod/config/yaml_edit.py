@@ -26,6 +26,7 @@ from yaml.events import MappingStartEvent, NodeEvent
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from ..exceptions import OperationRefusedError
+from ..validation_sentences import describe_yaml_error
 
 _NULL_TAG = "tag:yaml.org,2002:null"
 _NO_WRAP = 2**31 - 1
@@ -350,7 +351,8 @@ def _parse(text: str, feed_id: str | None) -> _Doc:
         ]
     except yaml.YAMLError as e:
         raise YamlEditError(
-            f"feeds.yaml is not valid YAML, so it cannot be edited by key: {e}",
+            "feeds.yaml is not valid YAML, so it cannot be edited by key: "
+            f"{describe_yaml_error(e)}",
             feed_id,
         ) from e
     lines = text.splitlines(keepends=True)
@@ -516,7 +518,9 @@ def _block_leaf(block: str, feed_id: str) -> _Leaf:
     try:
         node = _compose("".join(body))
     except yaml.YAMLError as e:
-        raise YamlEditError(f"yaml is not valid YAML: {e}", feed_id) from e
+        raise YamlEditError(
+            f"yaml is not valid YAML: {describe_yaml_error(e)}", feed_id
+        ) from e
     if not isinstance(node, MappingNode):
         raise YamlEditError(
             "yaml must be a mapping of the feed's keys, without the feed ID line.",
@@ -705,7 +709,7 @@ def _construct(text: str, what: str, feed_id: str | None) -> Any:
         data = yaml.safe_load(text)
     # PyYAML raises a plain ValueError for an impossible date or time.
     except (yaml.YAMLError, ValueError) as e:
-        raise YamlEditError(f"{what}: {e}", feed_id) from e
+        raise YamlEditError(f"{what}: {describe_yaml_error(e)}", feed_id) from e
     if has_cycle(data):
         raise YamlEditError(
             f"{what}: a YAML alias refers to the mapping that contains it.", feed_id
