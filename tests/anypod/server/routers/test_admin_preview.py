@@ -571,15 +571,22 @@ async def test_options_a_replay_cannot_run_are_listed_and_leave_their_files_alon
             "picks",
             {},
             409,
-            'Feed "picks" is manual: it has no url, so there is no source to '
-            "preview. Set url to preview a source.",
+            'Feed "picks" is manual: no sync lists its source, so there is '
+            "nothing to preview. Set a schedule to preview its source.",
+        ),
+        (
+            "picks",
+            {"set": {"url": YOUTUBE}},
+            409,
+            'Feed "picks" is manual: no sync lists its source, so there is '
+            "nothing to preview. Set a schedule to preview its source.",
         ),
     ],
 )
 async def test_a_preview_needs_a_feed_with_a_source(
     server: Server, feed_id: str, body: dict[str, Any], status: int, error: str
 ) -> None:
-    """An unknown feed with no edit, and a manual feed, are refused."""
+    """An unknown feed with no edit, and a manual feed with or without a url, are refused."""
     response = await server.admin.post(f"/feeds/{feed_id}/preview", json=body)
 
     assert response.status_code == status
