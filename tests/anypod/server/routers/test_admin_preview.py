@@ -692,11 +692,14 @@ async def test_preview_feed_tool_returns_the_preview(server: Server) -> None:
     async with server.mcp() as client:
         result = await client.call_tool(
             "preview_feed",
-            {"feed_id": "yt", "set": {"yt_args": LONG_ONLY}, "show": "rejected"},
+            {"feed_id": "yt", "set": {"yt_args": LONG_ONLY}},
         )
 
+    # The client checks the result against the tool's outputSchema.
     assert result.structured_content is not None
     assert result.structured_content["status"] == "ready"
     assert [
-        (e["download_id"], e["rule"]) for e in result.structured_content["entries"]
-    ] == [("fa4l_jhT_zE", "filter")]
+        (e["download_id"], e["rule"], e["existing_status"])
+        for e in result.structured_content["entries"]
+    ] == [("fa4l_jhT_zE", "filter", "DOWNLOADED"), ("i5mxp19n7m8", None, None)]
+    assert result.structured_content["entries"][1]["format"]["ext"] is not None
