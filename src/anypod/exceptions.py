@@ -157,6 +157,18 @@ class RunNotFoundError(NotFoundError):
         self.run_id = run_id
 
 
+class ConfigRevisionNotFoundError(NotFoundError):
+    """Raised when a config revision was never recorded.
+
+    Attributes:
+        revision: The revision that was not found.
+    """
+
+    def __init__(self, message: str, revision: str):
+        super().__init__(message)
+        self.revision = revision
+
+
 class FileOperationError(DataCoordinatorError):
     """Raised when a file operation fails within the DataCoordinator.
 

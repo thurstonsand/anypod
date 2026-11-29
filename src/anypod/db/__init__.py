@@ -1,5 +1,6 @@
 from .app_state_db import AppStateDatabase
 from .call_db import CallDatabase
+from .config_revision_db import ConfigRevisionDatabase
 from .download_db import DownloadDatabase
 from .feed_db import FeedDatabase
 from .run_db import RunDatabase
@@ -7,6 +8,7 @@ from .run_db import RunDatabase
 __all__ = [
     "AppStateDatabase",
     "CallDatabase",
+    "ConfigRevisionDatabase",
     "DownloadDatabase",
     "FeedDatabase",
     "RunDatabase",
