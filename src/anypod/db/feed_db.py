@@ -20,7 +20,7 @@ from ..exceptions import DatabaseOperationError, FeedNotFoundError, NotFoundErro
 from . import events
 from .decorators import handle_db_errors, handle_feed_db_errors
 from .sqlalchemy_core import SqlalchemyCore
-from .types import CursorCause, Download, Feed, SourceType
+from .types import CursorCause, Download, Event, Feed, SourceType
 
 logger = logging.getLogger(__name__)
 
@@ -54,20 +54,47 @@ class FeedDatabase:
 
     # --- CRUD Operations ---
     @handle_feed_db_errors("upsert feed", feed_id_from="feed.id")
-    async def upsert_feed(self, feed: Feed) -> None:
+    async def upsert_feed(
+        self,
+        feed: Feed,
+        cursor_cause: CursorCause | None = None,
+        run_id: str | None = None,
+    ) -> None:
         """Insert or update a feed in the feeds table.
 
-        If a feed with the same id exists, it will be updated.
+        If a feed with the same id exists, it will be updated. An update that
+        moves the existing feed's sync cursor writes ``cursor_moved`` with
+        ``cursor_cause`` in the same transaction, and needs one.
 
         Args:
             feed: The Feed object to insert or update.
+            cursor_cause: Why the update moves the sync cursor; None for an
+                insert or an update that leaves the cursor where it is.
+            run_id: The run making the change, if any.
 
         Raises:
-            DatabaseOperationError: If the database operation fails.
+            DatabaseOperationError: If the update moves the cursor without a
+                cause, or the database operation fails.
         """
         log_params = {"feed_id": feed.id}
         logger.debug("Attempting to upsert feed record.", extra=log_params)
         async with self._db.session() as session:
+            before = (
+                await session.execute(
+                    select(Feed.last_successful_sync).where(col(Feed.id) == feed.id)
+                )
+            ).scalar_one_or_none()
+            if before is not None and before != feed.last_successful_sync:
+                if cursor_cause is None:
+                    raise DatabaseOperationError(
+                        "An update that moves the sync cursor needs its cause.",
+                        feed_id=feed.id,
+                    )
+                session.add(
+                    events.cursor_moved(
+                        feed.id, before, feed.last_successful_sync, cursor_cause, run_id
+                    )
+                )
             data = feed.model_dump_for_insert()
 
             stmt = insert(Feed).values(**data)
@@ -79,31 +106,36 @@ class FeedDatabase:
             await session.commit()
         logger.debug("Upsert feed record execution complete.", extra=log_params)
 
-    @handle_feed_db_errors("delete feed")
-    async def delete_feed(self, feed_id: str) -> int:
-        """Delete a feed and every one of its downloads, in one transaction.
+    @handle_feed_db_errors("purge feed")
+    async def purge_feed(self, feed_id: str, files: int, run_id: str) -> int:
+        """Delete a feed's row, downloads and history, and write ``feed_purged``.
+
+        One transaction, so a failure leaves the feed as it was and the purge
+        can be asked for again; ``feed_purged`` is all that remains of the
+        feed's history. A feed without a row has only its history deleted.
 
         Args:
             feed_id: The feed identifier.
+            files: How many of the feed's files the purge deleted first.
+            run_id: The apply run purging it.
 
         Returns:
             Number of downloads deleted.
 
         Raises:
-            FeedNotFoundError: If the feed is not found.
             DatabaseOperationError: If the database operation fails.
         """
         async with self._db.session() as session:
             downloads = await session.execute(
                 delete(Download).where(col(Download.feed_id) == feed_id)
             )
-            feeds = await session.execute(delete(Feed).where(col(Feed.id) == feed_id))
-            if self._db.as_cursor_result(feeds).rowcount == 0:
-                raise FeedNotFoundError("Feed not found.", feed_id=feed_id)
-            await session.commit()
+            await session.execute(delete(Feed).where(col(Feed.id) == feed_id))
+            await session.execute(delete(Event).where(col(Event.feed_id) == feed_id))
             deleted = self._db.as_cursor_result(downloads).rowcount
+            session.add(events.feed_purged(feed_id, deleted, files, run_id))
+            await session.commit()
         logger.debug(
-            "Feed deleted.", extra={"feed_id": feed_id, "downloads_deleted": deleted}
+            "Feed purged.", extra={"feed_id": feed_id, "downloads_deleted": deleted}
         )
         return deleted
 
@@ -300,32 +332,29 @@ class FeedDatabase:
             await session.commit()
         logger.debug("RSS generation marked for feed.", extra=log_params)
 
-    @handle_feed_db_errors("set feed enabled")
-    async def set_feed_enabled(self, feed_id: str, enabled: bool) -> None:
-        """Set is_enabled to the provided value.
+    @handle_feed_db_errors("retire feed")
+    async def retire_feed(self, feed_id: str, run_id: str | None) -> None:
+        """Disable a feed the config no longer lists, and write ``feed_retired``.
 
         Args:
             feed_id: The feed identifier.
-            enabled: Whether the feed should be enabled.
+            run_id: The run retiring it, if any.
 
         Raises:
             FeedNotFoundError: If the feed is not found.
             DatabaseOperationError: If the database operation fails.
         """
-        log_params = {"feed_id": feed_id, "enabled": enabled}
-        logger.debug("Attempting to set feed enabled status.", extra=log_params)
         async with self._db.session() as session:
-            stmt = (
-                update(Feed).where(col(Feed.id) == feed_id).values(is_enabled=enabled)
-            )
+            stmt = update(Feed).where(col(Feed.id) == feed_id).values(is_enabled=False)
             try:
                 self._db.assert_exactly_one_row_affected(
                     await session.execute(stmt), feed_id=feed_id
                 )
             except NotFoundError as e:
                 raise FeedNotFoundError("Feed not found.", feed_id=feed_id) from e
+            session.add(events.feed_retired(feed_id, run_id))
             await session.commit()
-        logger.debug("Feed enabled status updated.", extra=log_params)
+        logger.debug("Feed retired.", extra={"feed_id": feed_id})
 
     @handle_feed_db_errors("update feed metadata")
     async def update_feed_metadata(

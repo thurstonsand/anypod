@@ -15,8 +15,15 @@ import pytest_asyncio
 from anypod.config.types import PodcastCategories
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, EventType, Feed, SourceType
-from anypod.exceptions import FeedNotFoundError
+from anypod.db.types import (
+    CursorCause,
+    Download,
+    DownloadStatus,
+    EventType,
+    Feed,
+    SourceType,
+)
+from anypod.exceptions import DatabaseOperationError, FeedNotFoundError
 
 # --- Fixtures ---
 
@@ -185,7 +192,7 @@ async def test_upsert_feed_updates_existing(feed_db: FeedDatabase, sample_feed: 
         is_enabled=False,  # Changed
         source_type=SourceType.PLAYLIST,  # Changed
         source_url="https://www.youtube.com/playlist?list=PLupdated",  # Changed
-        last_successful_sync=datetime.min.replace(tzinfo=UTC),
+        last_successful_sync=sample_feed.last_successful_sync,
         title="Updated Feed Title",  # Changed
         subtitle="Updated Subtitle",  # Changed
         description="Updated description",  # Changed
@@ -245,34 +252,108 @@ async def test_upsert_feed_with_none_timestamps(
     assert time_diff_updated < 5, "updated_at should be close to current time"
 
 
-# --- Tests for FeedDatabase.delete_feed ---
+@pytest.mark.asyncio
+async def test_upsert_feed_that_moves_the_cursor_records_its_cause(
+    feed_db: FeedDatabase, event_db: EventDatabase, sample_feed: Feed
+):
+    """An update that moves an existing feed's cursor writes cursor_moved with its cause."""
+    sample_feed.last_successful_sync = datetime(2026, 11, 29, 4, tzinfo=UTC)
+    await feed_db.upsert_feed(sample_feed)
+    reset = sample_feed.model_copy(
+        update={"last_successful_sync": datetime(2026, 1, 1, tzinfo=UTC)}
+    )
+
+    await feed_db.upsert_feed(reset, CursorCause.URL_CHANGED, "run_apply")
+
+    assert (
+        await feed_db.get_feed_by_id(sample_feed.id)
+    ).last_successful_sync == datetime(2026, 1, 1, tzinfo=UTC)
+    events, _ = await event_db.list_events(
+        feed_id=sample_feed.id,
+        download_id=None,
+        run_id=None,
+        query=None,
+        types=None,
+        since=None,
+        until=None,
+        limit=10,
+    )
+    assert [(e.type, e.run_id, e.detail) for e in events] == [
+        (
+            EventType.CURSOR_MOVED,
+            "run_apply",
+            {
+                "from": "2026-11-29T04:00:00+00:00",
+                "to": "2026-01-01T00:00:00+00:00",
+                "cause": "url_changed",
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio
-async def test_delete_feed_deletes_its_downloads_and_spares_other_feeds(
+async def test_upsert_feed_refuses_to_move_the_cursor_without_a_cause(
+    feed_db: FeedDatabase, sample_feed: Feed
+):
+    """An update that moves the cursor without saying why changes nothing."""
+    sample_feed.last_successful_sync = datetime(2026, 11, 29, 4, tzinfo=UTC)
+    await feed_db.upsert_feed(sample_feed)
+    reset = sample_feed.model_copy(
+        update={"last_successful_sync": datetime(2026, 1, 1, tzinfo=UTC)}
+    )
+
+    with pytest.raises(DatabaseOperationError):
+        await feed_db.upsert_feed(reset)
+
+    assert (
+        await feed_db.get_feed_by_id(sample_feed.id)
+    ).last_successful_sync == datetime(2026, 11, 29, 4, tzinfo=UTC)
+
+
+# --- Tests for FeedDatabase.purge_feed ---
+
+
+@pytest.mark.asyncio
+async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
+    event_db: EventDatabase,
     sample_feed: Feed,
     minimal_feed: Feed,
     sample_downloads: list[Download],
 ):
-    """A deleted feed takes its downloads with it; another feed's stay."""
+    """A purge deletes the feed's row, downloads and events; another feed's stay."""
     await feed_db.upsert_feed(sample_feed)
     await feed_db.upsert_feed(minimal_feed)
     for download in sample_downloads:
         await seed_download(download_db, download)
     kept = sample_downloads[0].model_copy(update={"feed_id": minimal_feed.id})
     await seed_download(download_db, kept)
+    for feed in (sample_feed, minimal_feed):
+        await event_db.record(EventType.SEEN, feed.id, "Seen in the source.")
 
-    deleted = await feed_db.delete_feed(sample_feed.id)
+    deleted = await feed_db.purge_feed(sample_feed.id, 7, "run_purge")
+    again = await feed_db.purge_feed(sample_feed.id, 0, "run_again")
 
-    assert deleted == 3
+    assert (deleted, again) == (3, 0)
     assert [feed.id for feed in await feed_db.get_feeds()] == [minimal_feed.id]
     assert (
         await download_db.get_download_by_id(minimal_feed.id, kept.id)
     ).id == kept.id
-    with pytest.raises(FeedNotFoundError):
-        await feed_db.delete_feed(sample_feed.id)
+    events, _ = await event_db.list_events(
+        feed_id=None,
+        download_id=None,
+        run_id=None,
+        query=None,
+        types=None,
+        since=None,
+        until=None,
+        limit=50,
+    )
+    assert sorted(
+        (e.feed_id, e.type, e.run_id) for e in events if e.feed_id == sample_feed.id
+    ) == [(sample_feed.id, EventType.FEED_PURGED, "run_again")]
+    assert [e.type for e in events if e.feed_id == minimal_feed.id] == [EventType.SEEN]
 
 
 # --- Tests for FeedDatabase.get_feed_by_id ---
@@ -497,43 +578,42 @@ async def test_mark_rss_generated_not_found(feed_db: FeedDatabase):
     assert exc_info.value.feed_id == "non_existent_feed"
 
 
-# --- Tests for FeedDatabase.set_feed_enabled ---
+# --- Tests for FeedDatabase.retire_feed ---
 
 
 @pytest.mark.asyncio
-async def test_set_feed_enabled(feed_db: FeedDatabase, sample_feed: Feed):
-    """Test enabling and disabling a feed."""
-    # Set up feed as enabled with image extension
+async def test_retire_feed_disables_it_and_records_feed_retired(
+    feed_db: FeedDatabase, event_db: EventDatabase, sample_feed: Feed
+):
+    """Retiring disables the feed, keeps its artwork, and writes feed_retired."""
     sample_feed.is_enabled = True
     sample_feed.image_ext = "jpg"
     await feed_db.upsert_feed(sample_feed)
 
-    # Verify initial state
-    initial_feed = await feed_db.get_feed_by_id(sample_feed.id)
-    assert initial_feed.is_enabled is True
-    assert initial_feed.image_ext == "jpg"
+    await feed_db.retire_feed(sample_feed.id, "run_apply")
 
-    # Disable the feed
-    await feed_db.set_feed_enabled(sample_feed.id, False)
-
-    # Verify change - disabled, and its artwork is still served
-    updated_feed = await feed_db.get_feed_by_id(sample_feed.id)
-    assert updated_feed.is_enabled is False
-    assert updated_feed.image_ext == "jpg"
-
-    # Re-enable the feed
-    await feed_db.set_feed_enabled(sample_feed.id, True)
-
-    updated_feed2 = await feed_db.get_feed_by_id(sample_feed.id)
-    assert updated_feed2.is_enabled is True
-    assert updated_feed2.image_ext == "jpg"
+    retired = await feed_db.get_feed_by_id(sample_feed.id)
+    assert (retired.is_enabled, retired.image_ext) == (False, "jpg")
+    events, _ = await event_db.list_events(
+        feed_id=sample_feed.id,
+        download_id=None,
+        run_id=None,
+        query=None,
+        types=None,
+        since=None,
+        until=None,
+        limit=10,
+    )
+    assert [(e.type, e.run_id) for e in events] == [
+        (EventType.FEED_RETIRED, "run_apply")
+    ]
 
 
 @pytest.mark.asyncio
-async def test_set_feed_enabled_not_found(feed_db: FeedDatabase):
-    """Test setting enabled status for non-existent feed."""
+async def test_retire_feed_not_found(feed_db: FeedDatabase):
+    """Retiring a feed the database does not have raises FeedNotFoundError."""
     with pytest.raises(FeedNotFoundError) as exc_info:
-        await feed_db.set_feed_enabled("non_existent_feed", True)
+        await feed_db.retire_feed("non_existent_feed", None)
 
     assert exc_info.value.feed_id == "non_existent_feed"
 

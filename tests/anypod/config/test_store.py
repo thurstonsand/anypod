@@ -446,6 +446,26 @@ async def test_valid_hand_edit_is_taken_with_source_file(
 
 
 @pytest.mark.asyncio
+async def test_a_write_of_the_same_text_keeps_the_source_of_a_hand_edit(
+    store: ConfigStore, config_path: Path
+):
+    """The revision a hand edit made stays the hand edit's when an API write repeats it."""
+    hand_edit_other_since(config_path)
+    await anext(store.watch(NO_WATCH))
+    after_hand_edit = store.source
+
+    store.edit(lambda text: text, ConfigSource.API)
+    after_repeat = store.source
+    store.edit(set_keep_last(9), ConfigSource.API)
+
+    assert (after_hand_edit, after_repeat, store.source) == (
+        ConfigSource.FILE,
+        ConfigSource.FILE,
+        ConfigSource.API,
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid",
     [

@@ -78,6 +78,7 @@ class CursorCause(StrEnum):
     REWIND = "rewind"
     URL_CHANGED = "url_changed"
     SINCE_CHANGED = "since_changed"
+    KEEP_LAST_CHANGED = "keep_last_changed"
     ENABLED = "enabled"
 
 

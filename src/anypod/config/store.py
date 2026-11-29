@@ -105,7 +105,7 @@ def _raw(text: str) -> dict[str, Any]:
     return {} if data is None else cast(dict[str, Any], data)
 
 
-def _changed_keys(previous: FeedConfig, current: FeedConfig) -> frozenset[str]:
+def feed_changed_keys(previous: FeedConfig, current: FeedConfig) -> frozenset[str]:
     """Return the effective keys that differ between two configs of one feed.
 
     Metadata keys are reported one by one, as ``metadata.title``.
@@ -157,7 +157,11 @@ class ConfigDiff:
         changed = {
             feed_id: keys
             for feed_id in sorted(shared)
-            if (keys := _changed_keys(previous.feeds[feed_id], current.feeds[feed_id]))
+            if (
+                keys := feed_changed_keys(
+                    previous.feeds[feed_id], current.feeds[feed_id]
+                )
+            )
         }
         return cls(
             feeds_added=frozenset(current.feeds.keys() - previous.feeds.keys()),
@@ -295,6 +299,8 @@ class ConfigStore:
 
     Attributes:
         _settings: The configuration in force, with the text it came from.
+        _source: Who made the change that put the configuration's text in
+            force; a write of the same text keeps it.
         _boot_settings: The configuration the process booted with.
         _path: The config file.
         _writable: Whether the store can replace the config file.
@@ -306,6 +312,7 @@ class ConfigStore:
 
     def __init__(self, settings: AppSettings) -> None:
         self._settings = settings
+        self._source = ConfigSource.BOOT
         self._boot_settings = settings
         self._path = settings.config_file.expanduser()
         target = self._path.resolve()
@@ -350,6 +357,11 @@ class ConfigStore:
     def text(self) -> str:
         """Return the text of the configuration in force."""
         return self._settings.config_text
+
+    @property
+    def source(self) -> ConfigSource:
+        """Return who made the change that put the configuration in force."""
+        return self._source
 
     @property
     def revision(self) -> str:
@@ -657,6 +669,8 @@ class ConfigStore:
             current=current,
             diff=ConfigDiff.between(self._settings, current),
         )
+        if current.config_text != self._settings.config_text:
+            self._source = source
         self._settings = current
         self._status, self._error = ConfigStatus.OK, None
         return change
