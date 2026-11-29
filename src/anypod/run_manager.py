@@ -88,6 +88,17 @@ class RunManager:
                     await tracker.record_error(e)
                 status = RunStatus.FAILED if tracker.has_errors else RunStatus.SUCCEEDED
                 run = await self._run_db.finish_run(run_id, status)
+        except asyncio.CancelledError:
+            # shutdown() records the interruption, then releases the waiters.
+            logger.warning("Run interrupted.", extra=log_params)
+            raise
+        except Exception:
+            # The row could not be finished and stays as it is until the next
+            # boot; waiters are released to read it rather than wait forever.
+            self._release_waiters(run_id)
+            raise
+        else:
+            self._release_waiters(run_id)
             logger.info(
                 "Run finished.",
                 extra={
@@ -101,13 +112,17 @@ class RunManager:
                     "error_count": len(run.errors),
                 },
             )
-        except asyncio.CancelledError:
-            logger.warning("Run interrupted.", extra=log_params)
-            raise
         finally:
             self._tasks.pop(run_id, None)
-            if (finished := self._finished.pop(run_id, None)) is not None:
-                finished.set()
+
+    def _release_waiters(self, run_id: str) -> None:
+        """Wake every caller waiting on a run, once its row is final.
+
+        Args:
+            run_id: The run identifier.
+        """
+        if (finished := self._finished.pop(run_id, None)) is not None:
+            finished.set()
 
     @staticmethod
     def _log_task_failure(task: asyncio.Task[None]) -> None:
@@ -298,7 +313,6 @@ class RunManager:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await self._run_db.interrupt_unfinished_runs()
-        for finished in self._finished.values():
-            finished.set()
+        for run_id in list(self._finished):
+            self._release_waiters(run_id)
         self._tasks.clear()
-        self._finished.clear()
