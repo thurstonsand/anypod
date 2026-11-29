@@ -69,7 +69,7 @@ def _collect_yaml_unknown_key_warnings(
             valid_top_keys.add(field_info.validation_alias)
             valid_top_keys.add(field_info.validation_alias.lower())
 
-    for key in sorted(yaml_data.keys()):
+    for key in sorted(yaml_data.keys(), key=str):
         if key not in valid_top_keys:
             warnings.append(f"Unrecognized top-level config key '{key}' (ignored).")
 
@@ -79,14 +79,14 @@ def _collect_yaml_unknown_key_warnings(
     raw_defaults = yaml_data.get("defaults")
     if isinstance(raw_defaults, dict):
         defaults_dict = cast(dict[str, Any], raw_defaults)
-        for dkey in sorted(defaults_dict.keys()):
+        for dkey in sorted(defaults_dict.keys(), key=str):
             if dkey not in valid_feed_keys or dkey == "url":
                 warnings.append(
                     f"Unrecognized key '{dkey}' in top-level 'defaults' (ignored)."
                 )
         raw_default_meta = defaults_dict.get("metadata")
         if isinstance(raw_default_meta, dict):
-            for mkey in sorted(cast(dict[str, Any], raw_default_meta).keys()):
+            for mkey in sorted(cast(dict[str, Any], raw_default_meta).keys(), key=str):
                 if mkey not in valid_meta_keys:
                     warnings.append(
                         f"Unrecognized metadata key '{mkey}' in top-level 'defaults' (ignored)."
@@ -98,14 +98,14 @@ def _collect_yaml_unknown_key_warnings(
             if not isinstance(feed_val, dict):
                 continue
             feed_dict = cast(dict[str, Any], feed_val)
-            for fkey in sorted(feed_dict.keys()):
+            for fkey in sorted(feed_dict.keys(), key=str):
                 if fkey not in valid_feed_keys:
                     warnings.append(
                         f"Unrecognized config key '{fkey}' in feed '{feed_id}' (ignored)."
                     )
             raw_meta = feed_dict.get("metadata")
             if isinstance(raw_meta, dict):
-                for mkey in sorted(cast(dict[str, Any], raw_meta).keys()):
+                for mkey in sorted(cast(dict[str, Any], raw_meta).keys(), key=str):
                     if mkey not in valid_meta_keys:
                         warnings.append(
                             f"Unrecognized metadata key '{mkey}' in feed '{feed_id}' (ignored)."
@@ -244,6 +244,16 @@ class DynamicYamlConfigSettingsSource(YamlConfigSettingsSource):
         if not isinstance(data, dict):
             raise ConfigLoadError(
                 "The YAML configuration file must be a mapping of settings.",
+                config_file=str(path),
+            )
+        not_text = [
+            key for key in cast(dict[Any, Any], data) if not isinstance(key, str)
+        ]
+        if not_text:
+            raise ConfigLoadError(
+                f"The top-level key {not_text[0]!r} in the YAML configuration file "
+                "is not text. YAML reads unquoted on, off, yes and no as booleans; "
+                "quote the key.",
                 config_file=str(path),
             )
         self.yaml_data = cast(dict[str, Any], data)
