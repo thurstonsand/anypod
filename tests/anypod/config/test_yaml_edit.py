@@ -560,6 +560,19 @@ def test_replace_block_with_an_impossible_date_raises():
         replace_feed_block(LIVE_LIKE, "channel", "url: u\nsince: 2025-13-01\n")
 
 
+def test_document_end_marker_stays_outside_the_last_feed():
+    """A file ending in ... keeps the marker last through reads and edits."""
+    text = "feeds:\n  a:\n    url: u\n    schedule: '@daily'\n...\n"
+
+    assert feed_block(text, "a") == "url: u\nschedule: '@daily'\n"
+    assert set_feed_keys(text, "a", {"keep_last": 1}, []) == (
+        "feeds:\n  a:\n    url: u\n    schedule: '@daily'\n    keep_last: 1\n...\n"
+    )
+    assert set_section_keys(text, Section.DEFAULTS, {"keep_last": 2}, []) == (
+        "defaults:\n  keep_last: 2\n\n" + text
+    )
+
+
 def test_remove_unknown_feed_raises():
     """Removing a feed the file does not have is refused."""
     with pytest.raises(YamlEditError):

@@ -104,6 +104,8 @@ class _Doc:
         lines: The text split into lines, each keeping its line break.
         root: The entries of the top-level mapping.
         step: How many columns the file indents a nested mapping by.
+        end: The line after the document's content, before any ``...``
+            document end marker.
         constructs: Lines that hold an anchor, an alias, or the start of a
             flow-style mapping.
         feed_id: The feed the edit targets, for errors.
@@ -112,6 +114,7 @@ class _Doc:
     lines: list[str]
     root: list[_Entry]
     step: int
+    end: int
     constructs: list[int]
     feed_id: str | None
 
@@ -332,15 +335,18 @@ def _parse(text: str, feed_id: str | None) -> _Doc:
             feed_id,
         ) from e
     lines = text.splitlines(keepends=True)
+    end = len(lines)
     if node is None:
         root: list[_Entry] = []
     elif isinstance(node, MappingNode) and not node.flow_style:
-        root = _entries(node, len(lines), lines, feed_id)
+        end_mark = node.end_mark
+        end = min(end, _mark_line(end_mark) + (1 if _mark_column(end_mark) else 0))
+        root = _entries(node, end, lines, feed_id)
     else:
         raise YamlEditError(
             "The top level of feeds.yaml must be a block-style mapping.", feed_id
         )
-    return _Doc(lines, root, _indent_step(root), constructs, feed_id)
+    return _Doc(lines, root, _indent_step(root), end, constructs, feed_id)
 
 
 def _find(entries: list[_Entry], key: str, feed_id: str | None) -> _Entry | None:
@@ -529,8 +535,9 @@ def _insert(
     if key not in ("feeds", "defaults") and entries:
         at = entries[0].lead_start
         return _join(lines[:at], new, ["\n"], lines[at:])
-    blank = ["\n"] if any(line.strip() for line in lines) else []
-    return _join(lines, blank, new)
+    content = lines[: doc.end]
+    blank = ["\n"] if any(line.strip() for line in content) else []
+    return _join(content, blank, new, lines[doc.end :])
 
 
 def _set_path(text: str, path: Sequence[str], leaf: _Leaf, feed_id: str | None) -> str:
