@@ -3,13 +3,15 @@
 An operation that starts a run needs the feed in the config, enabled, set
 up in the database, and its latest config change applied. An operation that reads needs the feed in the
 database only, so retired feeds stay readable. Each refusal names what the
-caller could send instead.
+caller could send instead, and a write records its refusal in the feed's
+history.
 """
 
-from collections.abc import Iterable
+from collections.abc import AsyncGenerator, Iterable
+from contextlib import asynccontextmanager
 
 from ..config import ConfigStore, FeedConfig
-from ..db import DownloadDatabase, FeedDatabase
+from ..db import DownloadDatabase, EventDatabase, FeedDatabase, events
 from ..db.types import Download, Feed
 from ..exceptions import (
     DownloadNotFoundError,
@@ -145,3 +147,35 @@ async def require_downloads(
             download_ids=missing,
         )
     return downloads
+
+
+@asynccontextmanager
+async def refusals_recorded(
+    event_db: EventDatabase, feed_id: str, operation: str, source_url: str | None
+) -> AsyncGenerator[None]:
+    """Record a refusal of a request on a known feed in that feed's history.
+
+    A request naming a feed that does not exist has no history to go in.
+
+    Args:
+        event_db: Event database.
+        feed_id: The feed the request named.
+        operation: The operation, named as the tool that asks for it.
+        source_url: The URL the request carried, if any.
+
+    Yields:
+        Nothing; the request runs inside.
+
+    Raises:
+        OperationRefusedError: The refusal, once recorded.
+        DatabaseOperationError: If recording it fails.
+    """
+    try:
+        yield
+    except UnknownFeedError:
+        raise
+    except OperationRefusedError as e:
+        await event_db.append(
+            events.request_rejected(feed_id, operation, str(e), source_url)
+        )
+        raise
