@@ -8,6 +8,7 @@ import inspect
 from types import NoneType, UnionType
 from typing import Any, Union, cast, get_args, get_origin, get_type_hints
 
+import anyio
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..exceptions import DatabaseOperationError
@@ -36,11 +37,13 @@ async def _run_to_completion[T](operation: Awaitable[T]) -> T:
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError as cancelled:
-        if task.done():
-            raise
-        while not task.done():
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait({task})
+        # The shielded scope stops an AnyIO scope that is already cancelled
+        # from cancelling each wait again; a plain task.cancel() still lands
+        # once per call, so the loop ends.
+        with anyio.CancelScope(shield=True):
+            while not task.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait({task})
         raise cancelled from None if task.cancelled() else task.exception()
 
 
