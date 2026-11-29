@@ -514,7 +514,8 @@ SET_FEED = Tool(
     description=(
         "Creates or changes a feed in feeds.yaml, applied without a restart. "
         "Changing url, since or keep_last can add, archive or restore downloads; "
-        "preview_feed shows the effect first."
+        "preview_feed shows the effect first. A new scheduled feed starts its "
+        "first sync by itself."
     ),
     annotations=WRITES_DESTRUCTIVE_IDEMPOTENT_ONLINE,
     arguments=SetFeedArguments,
