@@ -557,9 +557,10 @@ class YtdlpCore:
 
         async with _ytdlp_process(cmd, None, line_limit=_MAX_LINE_BYTES) as proc:
             assert proc.stdout is not None and proc.stderr is not None
-            _, stderr = await asyncio.gather(
-                read_entries(proc.stdout), proc.stderr.read()
-            )
+            # stderr fills its buffer meanwhile; reading it only afterwards
+            # leaves no read pending when on_entry raises.
+            await read_entries(proc.stdout)
+            stderr = await proc.stderr.read()
 
         stderr_text = stderr.decode("utf-8", errors="replace")
         assert proc.returncode is not None
