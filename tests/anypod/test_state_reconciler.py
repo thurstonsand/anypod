@@ -28,6 +28,7 @@ from anypod.db.feed_db import FeedDatabase
 from anypod.db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSource
 from anypod.exceptions import (
     DatabaseOperationError,
+    FeedNotFoundError,
     FileOperationError,
     ImageDownloadError,
     PruneError,
@@ -36,7 +37,11 @@ from anypod.exceptions import (
 )
 from anypod.file_manager import FileManager
 from anypod.image_downloader import ImageDownloader
-from anypod.state_reconciler import MIN_SYNC_DATE, StateReconciler
+from anypod.state_reconciler import (
+    MIN_SYNC_DATE,
+    FeedReconcileOutcome,
+    StateReconciler,
+)
 from anypod.ytdlp_wrapper import YtdlpWrapper
 
 # Test constants
@@ -171,6 +176,15 @@ def mock_feed_db() -> MagicMock:
     # Configure async methods with AsyncMock
     mock.get_feeds = AsyncMock()
     mock.upsert_feed = AsyncMock()
+
+    def _get_feed_by_id(feed_id: str) -> Feed:
+        """Look the feed up in the configured ``get_feeds`` return value."""
+        for feed in mock.get_feeds.return_value:
+            if feed.id == feed_id:
+                return feed
+        raise FeedNotFoundError("Feed not found.", feed_id=feed_id)
+
+    mock.get_feed_by_id = AsyncMock(side_effect=_get_feed_by_id)
     return mock
 
 
@@ -1433,6 +1447,32 @@ async def test_handle_image_url_changes_ytdlp_download_returns_none(
 
     assert result is None
     mock_image_downloader.download_feed_image_ytdlp.assert_called_once()
+
+
+# --- Tests for StateReconciler.reconcile_feed ---
+
+
+@pytest.mark.asyncio
+async def test_reconcile_feed_archives_feed_removed_from_config_once(
+    state_reconciler: StateReconciler,
+    mock_feed_db: MagicMock,
+    mock_pruner: MagicMock,
+) -> None:
+    """A feed absent from the config is archived once; reconciling it again changes nothing."""
+    mock_feed_db.get_feeds.return_value = [MOCK_DISABLED_FEED]
+
+    first = await state_reconciler.reconcile_feed(REMOVED_FEED_ID)
+
+    mock_feed_db.get_feeds.return_value = [
+        MOCK_DISABLED_FEED.model_copy(update={"is_enabled": False})
+    ]
+    second = await state_reconciler.reconcile_feed(REMOVED_FEED_ID)
+
+    assert (first, second) == (
+        FeedReconcileOutcome.REMOVED,
+        FeedReconcileOutcome.UNCHANGED,
+    )
+    mock_pruner.archive_feed.assert_awaited_once_with(REMOVED_FEED_ID)
 
 
 # --- Tests for StateReconciler.reconcile_startup_state ---
