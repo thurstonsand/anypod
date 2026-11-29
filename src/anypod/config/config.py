@@ -16,7 +16,13 @@ import re
 from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    Field,
+    PrivateAttr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -310,6 +316,8 @@ class AppSettings(BaseSettings):
         cookies_path: Path to the cookies.txt file for yt-dlp authentication.
         pot_provider_url: URL for bgutil POT provider HTTP server used by yt-dlp.
         call_retention: How long recorded calls are kept; None keeps them forever.
+        history_retention: How long finished runs and events are kept; None
+            keeps them forever.
         feeds: Configuration for all podcast feeds.
     """
 
@@ -441,6 +449,14 @@ class AppSettings(BaseSettings):
         description=(
             "How long recorded MCP tool calls and admin API requests are kept "
             "(e.g., '90d'), or null to keep them forever."
+        ),
+    )
+    history_retention: timedelta | None = Field(
+        default=timedelta(days=365),
+        validation_alias="HISTORY_RETENTION",
+        description=(
+            "How long finished runs and the history of events are kept "
+            "(e.g., '365d'), or null to keep them forever."
         ),
     )
 
@@ -603,17 +619,18 @@ class AppSettings(BaseSettings):
             raise ValueError(f"yt_dlp_update_freq must be non-negative, got {v}")
         return v
 
-    @field_validator("call_retention", mode="before")
+    @field_validator("call_retention", "history_retention", mode="before")
     @classmethod
-    def parse_call_retention(cls, v: Any) -> timedelta | None:
-        """Parse call_retention from a duration string (e.g., '90d'), or null.
+    def parse_retention(cls, v: Any, info: ValidationInfo) -> timedelta | None:
+        """Parse a retention setting from a duration string (e.g., '90d'), or null.
 
         Args:
             v: Value to parse: a duration string, a timedelta, None, or the
                 string 'null' (how an environment variable says None).
+            info: Which setting is parsed, for the error message.
 
         Returns:
-            The retention period, or None to keep calls forever.
+            The retention period, or None to keep everything forever.
 
         Raises:
             ValueError: If the value is not a positive duration or null.
@@ -630,7 +647,7 @@ class AppSettings(BaseSettings):
                 )
                 if seconds is None:
                     raise ValueError(
-                        f"call_retention is '{s}'; expected a duration such as "
+                        f"{info.field_name} is '{s}'; expected a duration such as "
                         "'90d' or null."
                     )
                 retention = timedelta(seconds=seconds)
@@ -638,13 +655,13 @@ class AppSettings(BaseSettings):
                 retention = v
             case _:
                 raise ValueError(
-                    f"call_retention is {v!r}; expected a duration such as '90d' "
-                    "or null."
+                    f"{info.field_name} is {v!r}; expected a duration such as "
+                    "'90d' or null."
                 )
         if retention <= timedelta(0):
             raise ValueError(
-                f"call_retention is {v!r}; it must be positive, or null to keep "
-                "calls forever."
+                f"{info.field_name} is {v!r}; it must be positive, or null to "
+                "keep everything forever."
             )
         return retention
 
