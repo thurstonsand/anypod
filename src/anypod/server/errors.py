@@ -23,6 +23,7 @@ from ..exceptions import (
     OperationRefusedError,
     UnknownDownloadError,
     UnknownFeedError,
+    UnknownRevisionError,
     UnknownRunError,
     describe_error,
 )
@@ -72,7 +73,12 @@ async def _anypod_error(request: Request, exc: Exception) -> Response:
     match exc:
         case InvalidArgumentsError():
             status_code = 422
-        case UnknownFeedError() | UnknownDownloadError() | UnknownRunError():
+        case (
+            UnknownFeedError()
+            | UnknownDownloadError()
+            | UnknownRunError()
+            | UnknownRevisionError()
+        ):
             status_code = 404
         case OperationRefusedError():
             status_code = 409

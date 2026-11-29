@@ -12,8 +12,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import ConfigStore
+from ..config_applier import ConfigApplier
 from ..data_coordinator import DataCoordinator
-from ..db import CallDatabase, DownloadDatabase, FeedDatabase, RunDatabase
+from ..db import (
+    CallDatabase,
+    ConfigRevisionDatabase,
+    DownloadDatabase,
+    FeedDatabase,
+    RunDatabase,
+)
 from ..file_manager import FileManager
 from ..manual_submission_service import ManualSubmissionService
 from ..path_manager import PathManager
@@ -28,6 +35,17 @@ from .calls import (
     ListCalls,
     RecordCall,
 )
+from .config import (
+    ConfigView,
+    ConfigWriteResult,
+    GetConfig,
+    ListConfigRevisions,
+    ReplaceConfig,
+    RevisionList,
+    RevisionSummary,
+    SetConfig,
+    SettingView,
+)
 from .downloads import (
     DOWNLOAD_COLUMNS,
     DownloadList,
@@ -40,6 +58,16 @@ from .downloads import (
     RemoveDownloads,
 )
 from .feed_listing import FeedDownloadCounts, FeedSummary, list_feeds
+from .feeds import (
+    FeedDetail,
+    FeedEdit,
+    FeedRemoval,
+    FeedWriteResult,
+    GetFeed,
+    PurgeCounts,
+    RemoveFeed,
+    SetFeed,
+)
 from .run_result import CurrentDownload, RunCounts, RunResult, SyncCursor
 from .runs import (
     AddDownload,
@@ -52,6 +80,7 @@ from .runs import (
     SyncFeed,
 )
 from .status import (
+    ConfigState,
     FeedList,
     FeedState,
     FeedStatus,
@@ -69,6 +98,14 @@ class Operations:
     Attributes:
         get_status: Reports the server's state and every feed's.
         list_feeds: Reports every feed's state.
+        get_feed: Reads one feed in full.
+        set_feed: Creates or changes a feed and applies it.
+        remove_feed: Retires a feed, and purges it when asked.
+        get_config: Reads feeds.yaml, now or at an earlier revision, and the
+            server settings.
+        set_config: Changes the defaults or the server settings.
+        replace_config: Replaces feeds.yaml whole.
+        list_config_revisions: Lists the versions of feeds.yaml that took effect.
         sync_feed: Syncs a feed now.
         retry_downloads: Queues downloads to be fetched again.
         refresh_metadata: Re-fetches downloads' metadata.
@@ -84,6 +121,13 @@ class Operations:
 
     get_status: GetStatus
     list_feeds: ListFeeds
+    get_feed: GetFeed
+    set_feed: SetFeed
+    remove_feed: RemoveFeed
+    get_config: GetConfig
+    set_config: SetConfig
+    replace_config: ReplaceConfig
+    list_config_revisions: ListConfigRevisions
     sync_feed: SyncFeed
     retry_downloads: RetryDownloads
     refresh_metadata: RefreshMetadata
@@ -104,11 +148,13 @@ class Operations:
         download_db: DownloadDatabase,
         run_db: RunDatabase,
         call_db: CallDatabase,
+        revision_db: ConfigRevisionDatabase,
         file_manager: FileManager,
         path_manager: PathManager,
         data_coordinator: DataCoordinator,
         run_manager: RunManager,
         scheduler: FeedScheduler,
+        config_applier: ConfigApplier,
         manual_submission_service: ManualSubmissionService,
         ytdlp_wrapper: YtdlpWrapper,
         cookies_path: Path | None,
@@ -121,11 +167,13 @@ class Operations:
             download_db: Download database.
             run_db: Run database.
             call_db: Call database.
+            revision_db: Records each version of feeds.yaml that took effect.
             file_manager: File manager for media, images, and transcripts.
             path_manager: Builds feed URLs.
             data_coordinator: Rewrites RSS outside a run.
             run_manager: Starts and executes runs.
             scheduler: Schedules each feed's syncs.
+            config_applier: Records config changes and starts their apply runs.
             manual_submission_service: Fetches the metadata of URLs added to feeds.
             ytdlp_wrapper: Reports the installed yt-dlp version.
             cookies_path: Optional cookies file for yt-dlp authentication.
@@ -139,6 +187,13 @@ class Operations:
         return cls(
             get_status=GetStatus(config_store, list_feeds, run_db, ytdlp_wrapper),
             list_feeds=list_feeds,
+            get_feed=GetFeed(config_store, feed_db, run_db, list_feeds),
+            set_feed=SetFeed(config_store, config_applier, run_manager),
+            remove_feed=RemoveFeed(config_store, feed_db, config_applier, run_manager),
+            get_config=GetConfig(config_store, revision_db),
+            set_config=SetConfig(config_store, config_applier, run_manager),
+            replace_config=ReplaceConfig(config_store, config_applier, run_manager),
+            list_config_revisions=ListConfigRevisions(revision_db),
             sync_feed=SyncFeed(config_store, feed_db, run_manager),
             retry_downloads=RetryDownloads(
                 config_store, feed_db, download_db, run_manager
@@ -173,34 +228,52 @@ __all__ = [
     "CallList",
     "CallResult",
     "CallSummary",
+    "ConfigState",
+    "ConfigView",
+    "ConfigWriteResult",
     "CurrentDownload",
     "DownloadList",
     "DownloadRow",
     "DownloadSummary",
     "ErrorCount",
+    "FeedDetail",
     "FeedDownloadCounts",
+    "FeedEdit",
     "FeedList",
+    "FeedRemoval",
     "FeedState",
     "FeedStatus",
     "FeedSummary",
+    "FeedWriteResult",
+    "GetConfig",
     "GetDownload",
+    "GetFeed",
     "GetRun",
     "GetStatus",
     "LastRun",
     "ListCalls",
+    "ListConfigRevisions",
     "ListDownloads",
     "ListFeeds",
     "ListRuns",
     "Operations",
     "RecordCall",
+    "PurgeCounts",
     "RefreshMetadata",
     "RemoveDownloads",
+    "RemoveFeed",
     "RemovedDownload",
     "RemovedDownloads",
+    "ReplaceConfig",
     "RetryDownloads",
+    "RevisionList",
+    "RevisionSummary",
     "RunCounts",
     "RunList",
     "RunResult",
+    "SetConfig",
+    "SetFeed",
+    "SettingView",
     "Status",
     "SyncCursor",
     "SyncFeed",

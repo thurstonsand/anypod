@@ -25,8 +25,15 @@ import pytest
 import pytest_asyncio
 
 from anypod.config import FeedConfig
+from anypod.config_applier import ConfigApplier
 from anypod.data_coordinator import DataCoordinator
-from anypod.db import CallDatabase, DownloadDatabase, FeedDatabase, RunDatabase
+from anypod.db import (
+    CallDatabase,
+    ConfigRevisionDatabase,
+    DownloadDatabase,
+    FeedDatabase,
+    RunDatabase,
+)
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Feed, SourceType
 from anypod.file_manager import FileManager
@@ -134,11 +141,13 @@ def admin_app(
             download_db=download_db,
             run_db=RunDatabase(core),
             call_db=CallDatabase(core),
+            revision_db=ConfigRevisionDatabase(core),
             file_manager=file_manager,
             path_manager=path_manager,
             data_coordinator=coordinator,
             run_manager=run_manager,
             scheduler=scheduler,
+            config_applier=MagicMock(spec=ConfigApplier),
             manual_submission_service=submissions,
             ytdlp_wrapper=ytdlp_wrapper,
             cookies_path=None,

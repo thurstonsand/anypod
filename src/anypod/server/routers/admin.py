@@ -11,26 +11,38 @@ responses. An endpoint that starts a run takes ``wait``, the seconds to hold
 for the run to finish before returning it.
 """
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+import yaml
 
+from ...config import Section
 from ...db.types import (
     CallInterface,
     CallOutcome,
+    ConfigSource,
     DownloadStatus,
     RunKind,
     RunStatus,
     RunTrigger,
 )
+from ...exceptions import InvalidArgumentsError
 from ...operations import (
     AddDownloadResult,
     CallList,
+    ConfigView,
+    ConfigWriteResult,
     DownloadList,
     DownloadRow,
+    FeedDetail,
+    FeedEdit,
     FeedList,
+    FeedRemoval,
+    FeedWriteResult,
     RemovedDownloads,
+    RevisionList,
     RunList,
     RunResult,
     Status,
@@ -53,6 +65,11 @@ Wait = Annotated[
 ]
 
 
+Reason = Annotated[str | None, Query(min_length=1, description="One sentence on why.")]
+
+YAML_MEDIA_TYPE = "application/yaml"
+
+
 class _Request(BaseModel):
     """Base for request bodies, which refuse parameters they do not declare."""
 
@@ -69,6 +86,112 @@ async def get_status(operations: OperationsDep) -> Status:
 async def list_feeds(operations: OperationsDep) -> FeedList:
     """Report the state of every feed, configured or retired."""
     return await operations.list_feeds()
+
+
+@router.get("/feeds/{feed_id}")
+async def get_feed(feed_id: str, operations: OperationsDep) -> FeedDetail:
+    """Return one feed in full, configured or retired."""
+    return await operations.get_feed(feed_id)
+
+
+class FeedPatchRequest(_Request):
+    """Body of a request that sets and unsets keys in a feed's block.
+
+    Attributes:
+        set: Keys to set, such as ``{"keep_last": 10, "metadata.title": "…"}``.
+            The rest of the block, comments included, stays as written.
+            ``null`` overrides a default with nothing.
+        unset: Keys to remove, so their defaults apply.
+        reason: One sentence on why.
+    """
+
+    set: dict[str, Any] | None = None
+    unset: list[str] | None = None
+    reason: str | None = Field(default=None, min_length=1)
+
+
+@router.patch("/feeds/{feed_id}")
+async def patch_feed(
+    request: Request,
+    feed_id: str,
+    payload: FeedPatchRequest,
+    operations: OperationsDep,
+    wait: Wait = 0,
+) -> FeedWriteResult:
+    """Set and unset keys in a feed's block, creating the feed when it is new."""
+    result = await operations.set_feed(
+        feed_id,
+        FeedEdit(set=payload.set, unset=payload.unset, yaml=None),
+        ConfigSource.API,
+        payload.reason,
+        wait,
+    )
+    note_run(request, result.run.run_id)
+    return result
+
+
+class FeedPutRequest(_Request):
+    """Body of a request that replaces a feed's whole block.
+
+    Send exactly one of ``yaml`` and ``config``.
+
+    Attributes:
+        yaml: The feed's block as YAML, without the feed ID line, comments
+            included.
+        config: The feed's keys as an object, written as the block.
+        reason: One sentence on why.
+    """
+
+    yaml: str | None = None
+    config: dict[str, Any] | None = None
+    reason: str | None = Field(default=None, min_length=1)
+
+
+@router.put("/feeds/{feed_id}")
+async def put_feed(
+    request: Request,
+    feed_id: str,
+    payload: FeedPutRequest,
+    operations: OperationsDep,
+    wait: Wait = 0,
+) -> FeedWriteResult:
+    """Replace a feed's whole block, creating the feed when it is new."""
+    if (payload.yaml is None) == (payload.config is None):
+        raise InvalidArgumentsError("Send exactly one of yaml and config.")
+    block = (
+        payload.yaml
+        if payload.yaml is not None
+        else yaml.safe_dump(payload.config, sort_keys=False, allow_unicode=True)
+    )
+    result = await operations.set_feed(
+        feed_id,
+        FeedEdit(set=None, unset=None, yaml=block),
+        ConfigSource.API,
+        payload.reason,
+        wait,
+    )
+    note_run(request, result.run.run_id)
+    return result
+
+
+@router.delete("/feeds/{feed_id}")
+async def remove_feed(
+    request: Request,
+    feed_id: str,
+    operations: OperationsDep,
+    reason: Reason = None,
+    purge: Annotated[
+        bool,
+        Query(description="Also delete the feed's media, RSS and history for good."),
+    ] = False,
+    wait: Wait = 0,
+) -> FeedRemoval:
+    """Retire a feed: remove its block from feeds.yaml and stop syncing it."""
+    result = await operations.remove_feed(
+        feed_id, purge, ConfigSource.API, reason, wait
+    )
+    note_run(request, result.run.run_id)
+    return result
 
 
 class SyncRequest(_Request):
@@ -233,6 +356,113 @@ async def remove_download(
 ) -> RemovedDownloads:
     """Remove a download from its feed and RSS, delete its media, and keep it skipped."""
     return await operations.remove_downloads(feed_id, [download_id], reason)
+
+
+@router.get(
+    "/config",
+    response_model=ConfigView,
+    responses={200: {"content": {YAML_MEDIA_TYPE: {"schema": {"type": "string"}}}}},
+)
+async def get_config(
+    request: Request,
+    operations: OperationsDep,
+    revision: Annotated[
+        str | None, Query(description="Omit for the current file.")
+    ] = None,
+) -> ConfigView | Response:
+    """Return feeds.yaml, the defaults every feed inherits, and the server settings.
+
+    With ``Accept: application/yaml``, return only the file's text, with its
+    revision as the ``ETag``.
+    """
+    config = await operations.get_config(revision)
+    if YAML_MEDIA_TYPE in request.headers.get("accept", ""):
+        return Response(
+            content=config.yaml,
+            media_type=YAML_MEDIA_TYPE,
+            headers={"ETag": f'"{config.revision}"'},
+        )
+    return config
+
+
+def _note_only_run(request: Request, result: ConfigWriteResult) -> None:
+    """Tell the call recorder the run a config write started, when it started one.
+
+    A call records one run, so a write that applied several feeds records none.
+    """
+    if len(result.runs) == 1:
+        note_run(request, result.runs[0].run_id)
+
+
+@router.put(
+    "/config",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {YAML_MEDIA_TYPE: {"schema": {"type": "string"}}},
+        }
+    },
+)
+async def put_config(
+    request: Request,
+    operations: OperationsDep,
+    reason: Reason = None,
+    wait: Wait = 0,
+) -> ConfigWriteResult:
+    """Replace feeds.yaml whole; the one write allowed while the file is invalid."""
+    try:
+        text = (await request.body()).decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise InvalidArgumentsError("The request body is not UTF-8 text.") from e
+    result = await operations.replace_config(text, ConfigSource.API, reason, wait)
+    _note_only_run(request, result)
+    return result
+
+
+class ConfigPatchRequest(_Request):
+    """Body of a request that sets and unsets keys in one section of feeds.yaml.
+
+    Attributes:
+        section: ``defaults`` for what every feed inherits, ``settings`` for
+            the server settings.
+        set: Keys to set in that section.
+        unset: Keys to remove, so their defaults apply.
+        reason: One sentence on why.
+    """
+
+    section: Literal["defaults", "settings"]
+    set: dict[str, Any] | None = None
+    unset: list[str] | None = None
+    reason: str | None = Field(default=None, min_length=1)
+
+
+@router.patch("/config")
+async def patch_config(
+    request: Request,
+    payload: ConfigPatchRequest,
+    operations: OperationsDep,
+    wait: Wait = 0,
+) -> ConfigWriteResult:
+    """Change the defaults every feed inherits, or a server setting."""
+    result = await operations.set_config(
+        Section(payload.section),
+        payload.set or {},
+        payload.unset or [],
+        ConfigSource.API,
+        payload.reason,
+        wait,
+    )
+    _note_only_run(request, result)
+    return result
+
+
+@router.get("/config/revisions")
+async def list_config_revisions(
+    operations: OperationsDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 10,
+) -> RevisionList:
+    """List the versions of feeds.yaml that took effect, newest first."""
+    return await operations.list_config_revisions(limit)
 
 
 @router.get("/runs")

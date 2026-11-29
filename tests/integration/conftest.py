@@ -14,11 +14,17 @@ import pytest
 import pytest_asyncio
 
 from anypod.config import ConfigStore, FeedConfig
+from anypod.config_applier import ConfigApplier
 from anypod.data_coordinator import DataCoordinator
 from anypod.data_coordinator.downloader import Downloader
 from anypod.data_coordinator.enqueuer import Enqueuer
 from anypod.data_coordinator.pruner import Pruner
-from anypod.db import AppStateDatabase, CallDatabase, RunDatabase
+from anypod.db import (
+    AppStateDatabase,
+    CallDatabase,
+    ConfigRevisionDatabase,
+    RunDatabase,
+)
 from anypod.db.download_db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
@@ -34,6 +40,7 @@ from anypod.rss.rss_feed import RSSFeedGenerator
 from anypod.run_manager import RunManager
 from anypod.schedule import FeedScheduler
 from anypod.server.app import create_admin_app, create_app
+from anypod.state_reconciler import StateReconciler
 from anypod.ytdlp_wrapper.handlers import HandlerSelector
 from anypod.ytdlp_wrapper.ytdlp_wrapper import YtdlpWrapper
 
@@ -358,6 +365,44 @@ def feed_scheduler(
 
 
 @pytest.fixture
+def config_applier(
+    config_store: ConfigStore,
+    db_core: SqlalchemyCore,
+    run_manager: RunManager,
+    run_db: RunDatabase,
+    feed_db: FeedDatabase,
+    download_db: DownloadDatabase,
+    file_manager: FileManager,
+    image_downloader: ImageDownloader,
+    ytdlp_wrapper: YtdlpWrapper,
+    downloader: Downloader,
+    feed_scheduler: FeedScheduler,
+    cookies_path: Path | None,
+) -> ConfigApplier:
+    """Provide a ConfigApplier that reconciles feeds with real dependencies."""
+    state_reconciler = StateReconciler(
+        file_manager,
+        image_downloader,
+        feed_db,
+        download_db,
+        ytdlp_wrapper,
+        downloader,
+        config_store,
+        cookies_path,
+    )
+    return ConfigApplier(
+        config_store,
+        ConfigRevisionDatabase(db_core),
+        run_manager,
+        run_db,
+        feed_db,
+        file_manager,
+        state_reconciler,
+        feed_scheduler,
+    )
+
+
+@pytest.fixture
 def manual_submission_service(
     ytdlp_wrapper: YtdlpWrapper,
 ) -> ManualSubmissionService:
@@ -377,6 +422,8 @@ def operations(
     data_coordinator: DataCoordinator,
     run_manager: RunManager,
     feed_scheduler: FeedScheduler,
+    config_applier: ConfigApplier,
+    db_core: SqlalchemyCore,
     manual_submission_service: ManualSubmissionService,
     ytdlp_wrapper: YtdlpWrapper,
     cookies_path: Path | None,
@@ -388,11 +435,13 @@ def operations(
         download_db=download_db,
         run_db=run_db,
         call_db=call_db,
+        revision_db=ConfigRevisionDatabase(db_core),
         file_manager=file_manager,
         path_manager=path_manager,
         data_coordinator=data_coordinator,
         run_manager=run_manager,
         scheduler=feed_scheduler,
+        config_applier=config_applier,
         manual_submission_service=manual_submission_service,
         ytdlp_wrapper=ytdlp_wrapper,
         cookies_path=cookies_path,
