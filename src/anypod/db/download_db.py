@@ -104,6 +104,43 @@ class DownloadDatabase:
             await session.commit()
         logger.debug("Upsert download record execution complete.", extra=log_params)
 
+    @handle_download_db_errors(
+        "insert download",
+        feed_id_from="download.feed_id",
+        download_id_from="download.id",
+    )
+    async def insert_download_if_absent(self, download: Download) -> bool:
+        """Insert a download unless the feed already has one with its ID.
+
+        Args:
+            download: The download to insert.
+
+        Returns:
+            True if it was inserted, False if the feed already had it, which is
+            left unchanged.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            stmt = (
+                insert(Download)
+                .values(**download.model_dump_for_insert())
+                .on_conflict_do_nothing(index_elements=["feed_id", "id"])
+            )
+            result = await session.execute(stmt)
+            await session.commit()
+        inserted = self._db.as_cursor_result(result).rowcount == 1
+        logger.debug(
+            "Insert-if-absent of download complete.",
+            extra={
+                "feed_id": download.feed_id,
+                "download_id": download.id,
+                "inserted": inserted,
+            },
+        )
+        return inserted
+
     async def _guarded_update(
         self,
         session: AsyncSession,

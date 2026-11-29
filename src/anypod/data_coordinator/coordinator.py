@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ..config import FeedConfig
 from ..db import DownloadDatabase, FeedDatabase
-from ..db.types import Download, DownloadStatus, RunPhase
+from ..db.types import DownloadStatus, RunPhase
 from ..exceptions import (
     DatabaseOperationError,
     DownloadError,
@@ -135,42 +135,6 @@ class DataCoordinator:
         else:
             count = await self._download_db.requeue_downloads(feed_id, download_ids)
         await run.count(queued=count)
-
-    async def _queue_added_download(
-        self, feed_id: str, download: Download, run: RunTracker
-    ) -> None:
-        """Store a download added by URL and queue it unless it is already downloaded.
-
-        Args:
-            feed_id: The feed identifier.
-            download: The download built from the URL's metadata.
-            run: The run to record progress on.
-
-        Raises:
-            DatabaseOperationError: If a database operation fails.
-        """
-        await run.enter_phase(RunPhase.ENQUEUE)
-        log_params = {"feed_id": feed_id, "download_id": download.id}
-        try:
-            existing = await self._download_db.get_download_by_id(feed_id, download.id)
-        except DownloadNotFoundError:
-            await self._download_db.upsert_download(download)
-            await run.count(queued=1)
-            logger.info("Added download queued.", extra=log_params)
-            return
-
-        if existing.status == DownloadStatus.DOWNLOADED:
-            logger.info("Added download is already downloaded.", extra=log_params)
-            return
-
-        download.status = existing.status
-        await self._download_db.upsert_download(download)
-        await self._download_db.requeue_downloads(feed_id, download.id)
-        await run.count(queued=1)
-        logger.info(
-            "Added download requeued.",
-            extra={**log_params, "from_status": existing.status.value},
-        )
 
     async def _download(
         self, feed_id: str, feed_config: FeedConfig, run: RunTracker
@@ -323,24 +287,20 @@ class DataCoordinator:
         await self._generate_rss(feed_id, run)
 
     async def add_download(
-        self,
-        feed_id: str,
-        feed_config: FeedConfig,
-        run: RunTracker,
-        download: Download,
+        self, feed_id: str, feed_config: FeedConfig, run: RunTracker
     ) -> None:
-        """Store a download added by URL, then download, prune and write RSS.
+        """Download a download just added by URL, then prune and write RSS.
+
+        The download is already stored as QUEUED when the run starts; this
+        downloads every ready queued download of the feed, it included.
 
         Args:
             feed_id: The feed identifier.
             feed_config: The feed's configuration.
             run: The run to record progress on.
-            download: The download built from the URL's metadata.
-
-        Raises:
-            DatabaseOperationError: If storing the download fails.
         """
-        await self._queue_added_download(feed_id, download, run)
+        await run.enter_phase(RunPhase.ENQUEUE)
+        await run.count(queued=1)
         await self._download(feed_id, feed_config, run)
         await self._prune(feed_id, feed_config, run)
         await self._generate_rss(feed_id, run)

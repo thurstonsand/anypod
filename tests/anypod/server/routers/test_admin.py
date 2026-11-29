@@ -605,36 +605,96 @@ async def test_refresh_metadata_runs_on_the_named_downloads(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("feed_id", "download_id", "new"),
-    [(SCHEDULED, "ep2", False), (SCHEDULED, "ep7", True), (MANUAL, "ep7", True)],
-)
-async def test_add_download_works_on_any_feed_and_says_whether_it_is_new(
+@pytest.mark.parametrize("feed_id", [SCHEDULED, MANUAL])
+async def test_add_download_of_a_new_url_stores_it_and_runs_an_import(
     client: httpx.AsyncClient,
+    core: SqlalchemyCore,
     coordinator: MagicMock,
     submissions: MagicMock,
     feed_id: str,
-    download_id: str,
-    new: bool,
 ) -> None:
-    """An import run starts on a scheduled or manual feed and reports the download."""
+    """A URL new to the feed, scheduled or manual, is stored queued and imported."""
     submissions.fetch_submission_download = AsyncMock(
         return_value=_download(
-            download_id, DownloadStatus.QUEUED, "Episode", CURSOR, feed_id=feed_id
+            "ep7", DownloadStatus.QUEUED, "Episode Seven", CURSOR, feed_id=feed_id
         )
     )
 
     response = await client.post(
         f"/feeds/{feed_id}/downloads",
         params={"wait": 5},
-        json={"url": f"https://example.com/{download_id}"},
+        json={"url": "https://example.com/ep7"},
     )
 
     assert response.status_code == 200
     body = response.json()
     assert (body["kind"], body["status"]) == ("import", "succeeded")
-    assert (body["download_id"], body["new"]) == (download_id, new)
-    assert coordinator.add_download.call_args.args[3].id == download_id
+    assert (body["download_id"], body["new"]) == ("ep7", True)
+    assert coordinator.add_download.call_args.args[0] == feed_id
+    stored = await DownloadDatabase(core).get_download_by_id(feed_id, "ep7")
+    assert stored.status == DownloadStatus.QUEUED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [DownloadStatus.SKIPPED, DownloadStatus.ERROR])
+async def test_add_download_of_a_url_the_feed_has_changes_nothing(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    coordinator: MagicMock,
+    submissions: MagicMock,
+    status: DownloadStatus,
+) -> None:
+    """A URL the feed already has, in any status, ends the import with nothing changed."""
+    download_db = DownloadDatabase(core)
+    existing = _download("ep8", status, "Removed Episode", CURSOR)
+    await download_db.upsert_download(existing)
+    submissions.fetch_submission_download = AsyncMock(
+        return_value=_download("ep8", DownloadStatus.QUEUED, "Fresh Title", CURSOR)
+    )
+
+    response = await client.post(
+        f"/feeds/{SCHEDULED}/downloads",
+        params={"wait": 5},
+        json={"url": "https://example.com/ep8"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["kind"], body["status"], body["note"]) == ("import", "succeeded", None)
+    assert (body["download_id"], body["new"]) == ("ep8", False)
+    assert not coordinator.add_download.called
+    stored = await download_db.get_download_by_id(SCHEDULED, "ep8")
+    assert (stored.status, stored.title) == (status, "Removed Episode")
+
+
+@pytest.mark.asyncio
+async def test_two_imports_of_one_url_behind_a_busy_feed_report_new_once(
+    client: httpx.AsyncClient, coordinator: MagicMock, submissions: MagicMock
+) -> None:
+    """Of two imports of one URL queued behind another run, only one is new."""
+    gate = asyncio.Event()
+
+    async def sync(*_args: Any) -> None:
+        await gate.wait()
+
+    coordinator.sync.side_effect = sync
+    submissions.fetch_submission_download = AsyncMock(
+        return_value=_download("ep7", DownloadStatus.QUEUED, "Episode Seven", CURSOR)
+    )
+    await client.post(f"/feeds/{SCHEDULED}/sync")
+
+    responses = await asyncio.gather(
+        *(
+            client.post(
+                f"/feeds/{SCHEDULED}/downloads",
+                json={"url": "https://example.com/ep7"},
+            )
+            for _ in range(2)
+        )
+    )
+    gate.set()
+
+    assert sorted(r.json()["new"] for r in responses) == [False, True]
 
 
 @pytest.mark.asyncio

@@ -16,7 +16,7 @@ import string
 from .config import ConfigStore, FeedConfig
 from .data_coordinator import DataCoordinator, RunTracker
 from .db import RunDatabase
-from .db.types import Download, Run, RunKind, RunStatus, RunTrigger
+from .db.types import Run, RunKind, RunStatus, RunTrigger
 from .logging_config import set_context_id
 
 logger = logging.getLogger(__name__)
@@ -220,15 +220,12 @@ class RunManager:
 
         return await self._start(feed_id, RunKind.RETRY, trigger, work)
 
-    async def start_import(
-        self, feed_id: str, trigger: RunTrigger, download: Download
-    ) -> Run:
-        """Start a run that stores a download added by URL and downloads it.
+    async def start_import(self, feed_id: str, trigger: RunTrigger) -> Run:
+        """Start a run that downloads a download just added by URL.
 
         Args:
-            feed_id: The feed receiving the download.
+            feed_id: The feed receiving the download, which is already stored.
             trigger: What asked for the import.
-            download: The download built from the URL's metadata.
 
         Returns:
             The run, still queued.
@@ -238,11 +235,36 @@ class RunManager:
         """
 
         async def work(feed_config: FeedConfig, run: RunTracker) -> None:
-            await self._data_coordinator.add_download(
-                feed_id, feed_config, run, download
-            )
+            await self._data_coordinator.add_download(feed_id, feed_config, run)
 
         return await self._start(feed_id, RunKind.IMPORT, trigger, work)
+
+    async def record_import_of_existing(self, feed_id: str, trigger: RunTrigger) -> Run:
+        """Record an import that ends at once because the feed already has the download.
+
+        The run does no work, so it does not wait for the feed lock.
+
+        Args:
+            feed_id: The feed the URL was added to.
+            trigger: What asked for the import.
+
+        Returns:
+            The run, succeeded.
+
+        Raises:
+            DatabaseOperationError: If recording the run fails.
+        """
+        run = Run(
+            id=_new_run_id(),
+            feed_id=feed_id,
+            kind=RunKind.IMPORT,
+            trigger=trigger,
+            status=RunStatus.QUEUED,
+            queued_at=datetime.now(UTC),
+        )
+        await self._run_db.create_run(run)
+        await self._run_db.start_run(run.id)
+        return await self._run_db.finish_run(run.id, RunStatus.SUCCEEDED)
 
     async def start_refresh_metadata(
         self,
