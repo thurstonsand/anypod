@@ -328,6 +328,48 @@ async def test_a_capture_is_picked_up_reused_and_taken_again_when_asked(
 
 
 @pytest.mark.asyncio
+async def test_a_capture_killed_midway_is_not_kept_and_the_next_preview_captures_again(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capture whose yt-dlp dies after extracting the first item fails its run and stores nothing."""
+    kill = tmp_path / "kill"
+    kill.write_text("i5mxp19n7m8")
+    monkeypatch.setenv("ANYPOD_SNAPSHOT_KILL", str(kill))
+
+    killed = await server.admin.post("/feeds/yt/preview", params={"wait": 30}, json={})
+    failed = await _captures(server)
+    retried = await _preview(server, "yt")
+
+    assert not kill.exists()
+    assert killed.status_code == 409
+    assert [run["status"] for run in failed] == ["failed"]
+    assert failed[0]["errors"] != []
+    assert retried["capture"]["entries"] == 2
+    assert [run["status"] for run in await _captures(server)] == [
+        "succeeded",
+        "failed",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_filter_yt_dlp_cannot_parse_is_refused_with_its_message(
+    server: Server,
+) -> None:
+    """A proposed filter yt-dlp fails on is an invalid edit, not a filter that rejects everything."""
+    edit = {"set": {"yt_args": '--match-filters "vcodec &&& =="'}}
+
+    response = await server.admin.post(
+        "/feeds/yt/preview", params={"wait": 30}, json=edit
+    )
+    async with server.mcp() as client:
+        result = await client.call_tool("preview_feed", {"feed_id": "yt", **edit})
+
+    assert response.status_code == 422
+    assert "Invalid filter part" in response.json()["error"]
+    assert result.is_error
+
+
+@pytest.mark.asyncio
 async def test_no_edit_tests_the_current_config_and_changes_lists_nothing(
     server: Server,
 ) -> None:

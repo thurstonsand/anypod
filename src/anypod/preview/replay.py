@@ -275,6 +275,8 @@ async def replay(
         entry the listing stopped on.
 
     Raises:
+        YtdlpProcessError: If yt-dlp failed as a whole on the config's
+            arguments, or was killed.
         YtdlpApiError: If yt-dlp is missing.
     """
     arguments = replay_arguments(config.yt_args, capture.source_args)
