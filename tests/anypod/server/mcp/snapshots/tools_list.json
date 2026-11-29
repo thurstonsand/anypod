@@ -808,6 +808,12 @@
                     "null"
                   ]
                 },
+                "duration": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
                 "decision": {
                   "type": "string",
                   "enum": [

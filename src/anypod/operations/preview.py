@@ -143,15 +143,17 @@ class PreviewEntry(BaseModel):
         download_id: The entry's ID, as a download of it has.
         title: The entry's title.
         upload_date: The day it was uploaded.
+        duration: Its length in seconds, when the source gives one.
         decision: Whether the config takes it.
         rule: Why the config rejects it.
-        format: The format yt-dlp chose, for a selected entry.
+        format: The format a download fetches, for a selected entry.
         existing_status: The status of the feed's download of it, if it has one.
     """
 
     download_id: str
     title: str | None
     upload_date: date | None
+    duration: float | None
     decision: Decision
     rule: Rule | None
     format: EntryFormat | None
@@ -450,6 +452,7 @@ class PreviewFeed:
                 download_id=o.download_id,
                 title=o.title,
                 upload_date=o.upload_date,
+                duration=o.duration,
                 decision=o.decision,
                 rule=o.rule,
                 format=o.format,
