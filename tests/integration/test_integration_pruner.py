@@ -978,12 +978,14 @@ async def test_archive_feed_transaction_rollback_on_failure(
     # Mock archive_download to fail partway through
     original_archive = download_db.archive_download
 
-    async def failing_archive(feed_id: str, download_id: str) -> None:
+    async def failing_archive(
+        feed_id: str, download_id: str, from_status: DownloadStatus
+    ) -> None:
         if download_id == "download_2":
             from anypod.exceptions import DatabaseOperationError
 
             raise DatabaseOperationError("Simulated archive failure")
-        return await original_archive(feed_id, download_id)
+        return await original_archive(feed_id, download_id, from_status)
 
     download_db.archive_download = failing_archive
 

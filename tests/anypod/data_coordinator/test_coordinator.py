@@ -28,10 +28,20 @@ from anypod.db.types import (
     RunTrigger,
     SourceType,
 )
+from anypod.exceptions import MediaProcessingError, YtdlpApiError
+from anypod.ffmpeg import FFmpeg
+from anypod.ffprobe import FFProbe
+from anypod.file_manager import FileManager
+from anypod.media_processor import MediaProcessor, ProcessedMediaResult
+from anypod.path_manager import PathManager
 from anypod.rss import RSSFeedGenerator
+from anypod.ytdlp_wrapper import DownloadedMedia, YtdlpWrapper
 
 FEED_ID = "the-vergecast"
 NOW = datetime(2026, 11, 20, tzinfo=UTC)
+FEED_CONFIG = FeedConfig.model_validate(
+    {"url": "https://example.com/vergecast", "schedule": "0 * * * *"}
+)
 
 
 def _download(download_id: str, status: DownloadStatus) -> Download:
@@ -67,12 +77,81 @@ async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
     await core.close()
 
 
+@pytest.fixture
+def paths(tmp_path: Path) -> PathManager:
+    """Data directories under the test's tmp_path."""
+    return PathManager(tmp_path / "data", "http://localhost")
+
+
+def _coordinator(core: SqlalchemyCore, downloader: Downloader) -> DataCoordinator:
+    pruner = MagicMock(spec=Pruner)
+    pruner.prune_feed_downloads = AsyncMock(return_value=(0, 0))
+    return DataCoordinator(
+        MagicMock(spec=Enqueuer),
+        downloader,
+        pruner,
+        MagicMock(spec=RSSFeedGenerator),
+        DownloadDatabase(core),
+        FeedDatabase(core),
+    )
+
+
+def _real_downloader(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    ytdlp_wrapper: MagicMock,
+    media_processor: MagicMock,
+) -> Downloader:
+    """A Downloader over real files and database, with yt-dlp and ffmpeg faked."""
+    ffprobe = MagicMock(spec=FFProbe)
+    ffprobe.get_duration_seconds_from_file = AsyncMock(return_value=60)
+    return Downloader(
+        DownloadDatabase(core),
+        FileManager(paths),
+        ytdlp_wrapper,
+        ffprobe,
+        MagicMock(spec=FFmpeg),
+        media_processor,
+    )
+
+
+def _passthrough_media(*, media_path: Path, **_kwargs: object) -> ProcessedMediaResult:
+    return ProcessedMediaResult(file_path=media_path, converted=False)
+
+
+async def _started_run(core: SqlalchemyCore, kind: RunKind) -> RunTracker:
+    run_db = RunDatabase(core)
+    await run_db.create_run(
+        Run(
+            id="run_1",
+            feed_id=FEED_ID,
+            kind=kind,
+            trigger=RunTrigger.API,
+            status=RunStatus.QUEUED,
+            queued_at=NOW,
+        )
+    )
+    return RunTracker(run_db, await run_db.start_run("run_1"))
+
+
+async def _served_download(
+    core: SqlalchemyCore, paths: PathManager, download_id: str, content: bytes
+) -> Path:
+    """Store a DOWNLOADED mp4 download and its served file."""
+    await DownloadDatabase(core).upsert_download(
+        _download(download_id, DownloadStatus.DOWNLOADED)
+    )
+    served = await paths.media_file_path(FEED_ID, download_id, "mp4")
+    served.write_bytes(content)
+    return served
+
+
 @pytest.mark.asyncio
 async def test_download_phase_skips_a_download_removed_after_the_list_was_read(
     core: SqlalchemyCore,
 ) -> None:
     """A download no longer QUEUED when its turn comes is not downloaded."""
-    download_db, run_db = DownloadDatabase(core), RunDatabase(core)
+    download_db = DownloadDatabase(core)
     await download_db.upsert_download(_download("kept", DownloadStatus.QUEUED))
     await download_db.upsert_download(_download("removed", DownloadStatus.QUEUED))
     downloader = MagicMock(spec=Downloader)
@@ -83,37 +162,11 @@ async def test_download_phase_skips_a_download_removed_after_the_list_was_read(
         ]
     )
     downloader.download_one = AsyncMock()
-    pruner = MagicMock(spec=Pruner)
-    pruner.prune_feed_downloads = AsyncMock(return_value=(0, 0))
-    coordinator = DataCoordinator(
-        MagicMock(spec=Enqueuer),
-        downloader,
-        pruner,
-        MagicMock(spec=RSSFeedGenerator),
-        download_db,
-        FeedDatabase(core),
-    )
+    coordinator = _coordinator(core, downloader)
     await download_db.skip_download(FEED_ID, "removed")
-    await run_db.create_run(
-        Run(
-            id="run_1",
-            feed_id=FEED_ID,
-            kind=RunKind.RETRY,
-            trigger=RunTrigger.API,
-            status=RunStatus.QUEUED,
-            queued_at=NOW,
-        )
-    )
-    tracker = RunTracker(run_db, await run_db.start_run("run_1"))
+    tracker = await _started_run(core, RunKind.RETRY)
 
-    await coordinator.retry(
-        FEED_ID,
-        FeedConfig.model_validate(
-            {"url": "https://example.com/vergecast", "schedule": "0 * * * *"}
-        ),
-        tracker,
-        download_ids=None,
-    )
+    await coordinator.retry(FEED_ID, FEED_CONFIG, tracker, download_ids=None)
 
     assert [call.args[0].id for call in downloader.download_one.await_args_list] == [
         "kept"
@@ -122,3 +175,152 @@ async def test_download_phase_skips_a_download_removed_after_the_list_was_read(
     assert (await download_db.get_download_by_id(FEED_ID, "removed")).status == (
         DownloadStatus.SKIPPED
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing_step", ["download", "conversion"])
+async def test_failed_retry_keeps_the_served_file_and_its_neighbours(
+    core: SqlalchemyCore, paths: PathManager, failing_step: str
+) -> None:
+    """A retry that fails leaves the served file, and a download whose ID extends its ID, as they were."""
+    served = await _served_download(core, paths, "ep", b"original")
+    neighbour = await _served_download(core, paths, "ep.bonus", b"neighbour")
+
+    async def fetch(
+        download: Download, _yt_args: object, target_dir: Path, **_kwargs: object
+    ) -> DownloadedMedia:
+        (target_dir / f"{download.id}.mp4").write_bytes(b"replacement")
+        if failing_step == "download":
+            raise YtdlpApiError("Connection reset.", FEED_ID, download.id)
+        return DownloadedMedia(file_path=target_dir / f"{download.id}.mp4", logs="")
+
+    ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
+    ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
+    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor.process = AsyncMock(
+        side_effect=MediaProcessingError("ffmpeg exited 1.")
+        if failing_step == "conversion"
+        else _passthrough_media
+    )
+    tracker = await _started_run(core, RunKind.RETRY)
+
+    await _coordinator(
+        core, _real_downloader(core, paths, ytdlp_wrapper, media_processor)
+    ).retry(FEED_ID, FEED_CONFIG, tracker, download_ids=["ep"])
+
+    assert tracker.run.failed_count == 1
+    assert served.read_bytes() == b"original"
+    assert neighbour.read_bytes() == b"neighbour"
+    assert sorted(f.name for f in served.parent.iterdir()) == [
+        "ep.bonus.mp4",
+        "ep.mp4",
+    ]
+    assert list((await paths.feed_tmp_dir(FEED_ID)).iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_retry_into_another_format_replaces_only_its_own_file(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """A retry that downloads a new extension serves it, deletes the old file and leaves its neighbour."""
+    served = await _served_download(core, paths, "ep", b"original")
+    neighbour = await _served_download(core, paths, "ep.bonus", b"neighbour")
+
+    async def fetch(
+        download: Download, _yt_args: object, target_dir: Path, **_kwargs: object
+    ) -> DownloadedMedia:
+        replacement = target_dir / f"{download.id}.webm"
+        replacement.write_bytes(b"replacement")
+        return DownloadedMedia(file_path=replacement, logs="")
+
+    ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
+    ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
+    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor.process = AsyncMock(side_effect=_passthrough_media)
+    tracker = await _started_run(core, RunKind.RETRY)
+
+    await _coordinator(
+        core, _real_downloader(core, paths, ytdlp_wrapper, media_processor)
+    ).retry(FEED_ID, FEED_CONFIG, tracker, download_ids=["ep"])
+
+    download = await DownloadDatabase(core).get_download_by_id(FEED_ID, "ep")
+    assert (download.status, download.ext) == (DownloadStatus.DOWNLOADED, "webm")
+    assert tracker.run.downloaded_count == 1
+    assert neighbour.read_bytes() == b"neighbour"
+    assert sorted(f.name for f in served.parent.iterdir()) == [
+        "ep.bonus.mp4",
+        "ep.webm",
+    ]
+    assert list((await paths.feed_tmp_dir(FEED_ID)).iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_download_removed_while_it_is_fetched_stays_skipped(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """A download set to SKIPPED during its fetch stays SKIPPED and its fetched file is discarded."""
+    download_db = DownloadDatabase(core)
+    await download_db.upsert_download(_download("ep", DownloadStatus.QUEUED))
+
+    async def fetch(
+        download: Download, _yt_args: object, target_dir: Path, **_kwargs: object
+    ) -> DownloadedMedia:
+        await download_db.skip_download(FEED_ID, download.id)
+        fetched = target_dir / f"{download.id}.mp4"
+        fetched.write_bytes(b"fetched")
+        return DownloadedMedia(file_path=fetched, logs="")
+
+    ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
+    ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
+    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor.process = AsyncMock(side_effect=_passthrough_media)
+    tracker = await _started_run(core, RunKind.RETRY)
+
+    await _coordinator(
+        core, _real_downloader(core, paths, ytdlp_wrapper, media_processor)
+    ).retry(FEED_ID, FEED_CONFIG, tracker, download_ids=None)
+
+    assert ytdlp_wrapper.download_media_to_file.await_count == 1
+    assert (await download_db.get_download_by_id(FEED_ID, "ep")).status == (
+        DownloadStatus.SKIPPED
+    )
+    assert (tracker.run.downloaded_count, tracker.run.failed_count) == (0, 0)
+    assert list((await paths.feed_data_dir(FEED_ID)).iterdir()) == []
+    assert list((await paths.feed_tmp_dir(FEED_ID)).iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
+    core: SqlalchemyCore,
+) -> None:
+    """A metadata refresh does not write back a download removed during its fetch."""
+    download_db = DownloadDatabase(core)
+    await download_db.upsert_download(_download("ep", DownloadStatus.DOWNLOADED))
+
+    async def fetch(*_args: object, **_kwargs: object) -> list[Download]:
+        await download_db.skip_download(FEED_ID, "ep")
+        retitled = _download("ep", DownloadStatus.QUEUED)
+        retitled.title = "Retitled"
+        return [retitled]
+
+    ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
+    ytdlp_wrapper.fetch_new_downloads_metadata = AsyncMock(side_effect=fetch)
+    downloader = MagicMock(spec=Downloader)
+    coordinator = DataCoordinator(
+        Enqueuer(FeedDatabase(core), download_db, ytdlp_wrapper),
+        downloader,
+        MagicMock(spec=Pruner),
+        MagicMock(spec=RSSFeedGenerator),
+        download_db,
+        FeedDatabase(core),
+    )
+    tracker = await _started_run(core, RunKind.REFRESH_METADATA)
+
+    await coordinator.refresh_metadata(
+        FEED_ID, FEED_CONFIG, tracker, download_ids=["ep"], include_transcript=False
+    )
+
+    stored = await download_db.get_download_by_id(FEED_ID, "ep")
+    assert (stored.status, stored.title) == (DownloadStatus.SKIPPED, "ep")
+    assert tracker.run.failed_count == 0
+    assert not downloader.refresh_artifacts.called

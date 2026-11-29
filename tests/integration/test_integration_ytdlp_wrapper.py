@@ -535,6 +535,7 @@ async def test_download_media_to_file_success(
     result = await ytdlp_wrapper.download_media_to_file(
         download=download,
         user_yt_cli_args=YT_DLP_MINIMAL_ARGS,
+        target_dir=await path_manager.new_staging_dir(download.feed_id, download.id),
         cookies_path=cookies_path,
     )
 
@@ -580,6 +581,7 @@ async def test_download_media_to_file_success(
 @pytest.mark.asyncio
 async def test_download_media_to_file_non_existent(
     ytdlp_wrapper: YtdlpWrapper,
+    tmp_path: Path,
     cookies_path: Path | None,
 ):
     """Tests that download fails with YtdlpApiError for a non-existent video URL."""
@@ -603,6 +605,7 @@ async def test_download_media_to_file_non_existent(
         await ytdlp_wrapper.download_media_to_file(
             download=non_existent_download,
             user_yt_cli_args=cli_args,
+            target_dir=tmp_path,
             cookies_path=cookies_path,
         )
 
@@ -615,6 +618,7 @@ async def test_download_media_to_file_non_existent(
 @pytest.mark.asyncio
 async def test_download_media_to_file_impossible_filter(
     ytdlp_wrapper: YtdlpWrapper,
+    tmp_path: Path,
     cookies_path: Path | None,
 ):
     """Tests that download fails with YtdlpApiError when an impossible filter is applied."""
@@ -629,6 +633,7 @@ async def test_download_media_to_file_impossible_filter(
         await ytdlp_wrapper.download_media_to_file(
             download=BIG_BUCK_BUNNY_DOWNLOAD,
             user_yt_cli_args=impossible_filter_args,
+            target_dir=tmp_path,
             cookies_path=cookies_path,
         )
 
@@ -641,13 +646,12 @@ async def test_download_media_to_file_impossible_filter(
 async def test_download_media_to_file_detects_corrupt_file(
     mock_download: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
-    path_manager: PathManager,
+    tmp_path: Path,
     cookies_path: Path | None,
 ):
     """Ensure injected corrupt files are removed when ffprobe validation fails."""
     corrupt_download = BIG_BUCK_BUNNY_DOWNLOAD.model_copy(update={"id": "corrupt-case"})
-    feed_dir = await path_manager.feed_data_dir(corrupt_download.feed_id)
-    corrupt_file = feed_dir / f"{corrupt_download.id}.mp4"
+    corrupt_file = tmp_path / f"{corrupt_download.id}.mp4"
 
     async def fake_download(_args: object, _url: str) -> str:
         if corrupt_file.exists():
@@ -661,6 +665,7 @@ async def test_download_media_to_file_detects_corrupt_file(
         await ytdlp_wrapper.download_media_to_file(
             download=corrupt_download,
             user_yt_cli_args=YT_DLP_MINIMAL_ARGS,
+            target_dir=tmp_path,
             cookies_path=cookies_path,
         )
 

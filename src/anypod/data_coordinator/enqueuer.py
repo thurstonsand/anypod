@@ -802,6 +802,9 @@ class Enqueuer:
             transcript_metadata_changed).
 
         Raises:
+            DownloadStatusChangedError: If the download's status changed while
+                its metadata was fetched, such as by being removed; nothing is
+                written.
             EnqueueError: If metadata fetch fails, download ID not found, or
                 database update fails.
         """

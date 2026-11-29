@@ -101,6 +101,34 @@ class DownloadNotFoundError(NotFoundError):
         self.download_id = download_id
 
 
+class DownloadStatusChangedError(DataCoordinatorError):
+    """Raised when a download is not in the status a transition expects.
+
+    Another operation changed the download in the meantime, such as a
+    removal while it was being downloaded; the transition is not applied.
+
+    Attributes:
+        feed_id: The feed identifier.
+        download_id: The download identifier.
+        expected: The status the transition expected.
+        actual: The status the download is in.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        feed_id: str,
+        download_id: str,
+        expected: str,
+        actual: str,
+    ):
+        super().__init__(message)
+        self.feed_id = feed_id
+        self.download_id = download_id
+        self.expected = expected
+        self.actual = actual
+
+
 class FeedNotFoundError(NotFoundError):
     """Raised when a specific feed is not found when expected.
 

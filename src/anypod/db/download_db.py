@@ -17,7 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, select
 
-from ..exceptions import DatabaseOperationError, DownloadNotFoundError, NotFoundError
+from ..exceptions import (
+    DatabaseOperationError,
+    DownloadNotFoundError,
+    DownloadStatusChangedError,
+    NotFoundError,
+)
 from .decorators import (
     handle_db_errors,
     handle_download_db_errors,
@@ -99,21 +104,70 @@ class DownloadDatabase:
             await session.commit()
         logger.debug("Upsert download record execution complete.", extra=log_params)
 
+    async def _guarded_update(
+        self,
+        session: AsyncSession,
+        feed_id: str,
+        download_id: str,
+        from_status: DownloadStatus,
+        values: dict[str, object],
+    ) -> None:
+        """Update a download only if it is in ``from_status``, within ``session``.
+
+        Args:
+            session: The session to update in; the caller commits.
+            feed_id: The feed identifier.
+            download_id: The download identifier.
+            from_status: The status the download must be in.
+            values: Column values to set.
+
+        Raises:
+            DownloadNotFoundError: If the download does not exist.
+            DownloadStatusChangedError: If the download is in another status.
+        """
+        stmt = (
+            update(Download)
+            .where(
+                col(Download.feed_id) == feed_id,
+                col(Download.id) == download_id,
+                col(Download.status) == from_status,
+            )
+            .values(**values)
+        )
+        result = await session.execute(stmt)
+        if self._db.as_cursor_result(result).rowcount == 1:
+            return
+        existing = await session.get(Download, (feed_id, download_id))
+        if existing is None:
+            raise DownloadNotFoundError(
+                "Download not found.", feed_id=feed_id, download_id=download_id
+            )
+        raise DownloadStatusChangedError(
+            f"Download is {existing.status}, not {from_status}.",
+            feed_id=feed_id,
+            download_id=download_id,
+            expected=from_status,
+            actual=existing.status,
+        )
+
     @handle_download_db_errors(
         "update download",
         feed_id_from="download.feed_id",
         download_id_from="download.id",
     )
     async def update_download(self, download: Download) -> None:
-        """Update an existing download in the downloads table.
+        """Update an existing download, provided it is still in ``download.status``.
 
         Unlike upsert_download, this method fails if the download does not exist.
 
         Args:
-            download: The Download object with updated fields.
+            download: The Download object with updated fields, as read with its
+                current status.
 
         Raises:
             DownloadNotFoundError: If no download with matching (feed_id, id) exists.
+            DownloadStatusChangedError: If the download's status changed since
+                it was read, such as by being removed.
             DatabaseOperationError: If the database operation fails.
         """
         log_params = {
@@ -128,30 +182,10 @@ class DownloadDatabase:
         data.pop("id", None)
 
         async with self._db.session() as session:
-            stmt = (
-                update(Download)
-                .where(
-                    col(Download.feed_id) == download.feed_id,
-                    col(Download.id) == download.id,
-                )
-                .values(**data)
+            await self._guarded_update(
+                session, download.feed_id, download.id, download.status, data
             )
-            result = await session.execute(stmt)
-            match self._db.as_cursor_result(result).rowcount:
-                case 0:
-                    raise DownloadNotFoundError(
-                        "Download not found.",
-                        feed_id=download.feed_id,
-                        download_id=download.id,
-                    )
-                case 1:
-                    await session.commit()
-                case _ as row_count:
-                    raise DatabaseOperationError(
-                        f"Update affected {row_count} rows, expected 1.",
-                        feed_id=download.feed_id,
-                        download_id=download.id,
-                    )
+            await session.commit()
 
         logger.debug("Update download record complete.", extra=log_params)
 
@@ -302,63 +336,54 @@ class DownloadDatabase:
         self,
         feed_id: str,
         download_id: str,
+        *,
         ext: str,
+        mime_type: str,
         filesize: int,
-        duration: int | None = None,
+        duration: int,
+        download_logs: str,
+        thumbnail_ext: str | None,
     ) -> None:
-        """Mark a download as DOWNLOADED with updated metadata.
+        """Mark a QUEUED download as DOWNLOADED with its media's metadata.
 
-        Updates status to DOWNLOADED only if current status is QUEUED.
-        Resets retries to 0, last_error to NULL, and updates ext and filesize.
+        Resets retries to 0 and last_error to NULL.
 
         Args:
             feed_id: The feed identifier.
             download_id: The download identifier.
-            ext: The new file extension.
-            filesize: The new file size in bytes.
-            duration: Optional measured duration in seconds to persist.
+            ext: The media file's extension.
+            mime_type: The media file's MIME type.
+            filesize: The media file's size in bytes.
+            duration: The media's duration in seconds.
+            download_logs: yt-dlp's output for the download.
+            thumbnail_ext: The thumbnail's extension, or None without a thumbnail.
 
         Raises:
             DownloadNotFoundError: If the download is not found.
-            DatabaseOperationError: If the current status is not QUEUED or DB update fails.
+            DownloadStatusChangedError: If the download is no longer QUEUED.
+            DatabaseOperationError: If the database update fails.
         """
         log_params = {"feed_id": feed_id, "download_id": download_id}
         logger.debug("Attempting to mark as DOWNLOADED.", extra=log_params)
         async with self._db.session() as session:
-            values: dict[str, object] = {
-                "status": DownloadStatus.DOWNLOADED,
-                "retries": 0,
-                "last_error": None,
-                "ext": ext,
-                "filesize": filesize,
-            }
-            if duration is not None:
-                values["duration"] = duration
-
-            stmt = (
-                update(Download)
-                .where(
-                    col(Download.feed_id) == feed_id,
-                    col(Download.id) == download_id,
-                    col(Download.status) == DownloadStatus.QUEUED,
-                )
-                .values(**values)
+            await self._guarded_update(
+                session,
+                feed_id,
+                download_id,
+                DownloadStatus.QUEUED,
+                {
+                    "status": DownloadStatus.DOWNLOADED,
+                    "retries": 0,
+                    "last_error": None,
+                    "ext": ext,
+                    "mime_type": mime_type,
+                    "filesize": filesize,
+                    "duration": duration,
+                    "download_logs": download_logs,
+                    "thumbnail_ext": thumbnail_ext,
+                },
             )
-            result = await session.execute(stmt)
-            match self._db.as_cursor_result(result).rowcount:
-                case 0:
-                    raise DownloadNotFoundError(
-                        "Download not found.", feed_id=feed_id, download_id=download_id
-                    )
-                case 1:
-                    await session.commit()
-                case _ as row_count:
-                    raise DatabaseOperationError(
-                        f"Update affected {row_count} rows, expected 1.",
-                        feed_id=feed_id,
-                        download_id=download_id,
-                    )
-
+            await session.commit()
         logger.debug("Download marked as DOWNLOADED.", extra=log_params)
 
     @handle_download_db_errors("set download logs")
@@ -551,7 +576,9 @@ class DownloadDatabase:
         logger.debug("Download marked as SKIPPED.", extra=log_params)
 
     @handle_download_db_errors("mark download as ARCHIVED")
-    async def archive_download(self, feed_id: str, download_id: str) -> None:
+    async def archive_download(
+        self, feed_id: str, download_id: str, from_status: DownloadStatus
+    ) -> None:
         """Archive a download by setting its status to ARCHIVED.
 
         Preserves retries and last_error values.
@@ -559,34 +586,23 @@ class DownloadDatabase:
         Args:
             feed_id: The feed identifier.
             download_id: The download identifier.
+            from_status: The status the caller read the download in.
 
         Raises:
             DownloadNotFoundError: If the download is not found.
+            DownloadStatusChangedError: If the download is no longer in ``from_status``.
             DatabaseOperationError: If the database operation fails.
         """
         log_params = {"feed_id": feed_id, "download_id": download_id}
         logger.debug("Attempting to mark as ARCHIVED.", extra=log_params)
         async with self._db.session() as session:
-            stmt = (
-                update(Download)
-                .where(
-                    col(Download.feed_id) == feed_id,
-                    col(Download.id) == download_id,
-                )
-                .values(
-                    status=DownloadStatus.ARCHIVED,
-                    thumbnail_ext=None,
-                )
+            await self._guarded_update(
+                session,
+                feed_id,
+                download_id,
+                from_status,
+                {"status": DownloadStatus.ARCHIVED, "thumbnail_ext": None},
             )
-            result = await session.execute(stmt)
-            try:
-                self._db.assert_exactly_one_row_affected(
-                    result, feed_id=feed_id, download_id=download_id
-                )
-            except NotFoundError as e:
-                raise DownloadNotFoundError(
-                    "Download not found.", feed_id=feed_id, download_id=download_id
-                ) from e
             await session.commit()
         logger.debug("Download marked as ARCHIVED.", extra=log_params)
 
@@ -618,51 +634,52 @@ class DownloadDatabase:
         """
         log_params = {"feed_id": feed_id, "download_id": download_id}
         logger.debug("Attempting to bump retries.", extra=log_params)
+        bumped = {"retries": col(Download.retries) + 1, "last_error": error_message}
+        identity = (col(Download.feed_id) == feed_id, col(Download.id) == download_id)
         async with self._db.session() as session:
-            download = await session.get(Download, (feed_id, download_id))
-            if not download:
+            # Only a download still being fetched can fail into ERROR; the
+            # status is checked in the statement, so one removed, archived or
+            # downloaded meanwhile keeps its status.
+            to_error = await session.execute(
+                update(Download)
+                .where(
+                    *identity,
+                    col(Download.status).in_(
+                        [DownloadStatus.QUEUED, DownloadStatus.UPCOMING]
+                    ),
+                    col(Download.retries) + 1 >= max_allowed_errors,
+                )
+                .values(**bumped, status=DownloadStatus.ERROR)
+                .returning(col(Download.retries), col(Download.status))
+            )
+            row = to_error.one_or_none()
+            transitioned_to_error = row is not None
+            if row is None:
+                kept = await session.execute(
+                    update(Download)
+                    .where(*identity)
+                    .values(**bumped)
+                    .returning(col(Download.retries), col(Download.status))
+                )
+                row = kept.one_or_none()
+            if row is None:
                 raise DownloadNotFoundError(
                     "Download not found.", feed_id=feed_id, download_id=download_id
                 )
-
-            download.retries = download.retries + 1
-            original_status = download.status
-
-            download.status = (
-                DownloadStatus.ERROR
-                if download.retries >= max_allowed_errors
-                and download.status != DownloadStatus.DOWNLOADED
-                else download.status
-            )
-
-            # Track if status actually transitioned to ERROR
-            transitioned_to_error = (
-                original_status != DownloadStatus.ERROR
-                and download.status == DownloadStatus.ERROR
-            )
-
-            if transitioned_to_error:
-                logger.debug(
-                    "Download transitioned to ERROR.",
-                    extra={**log_params, "retries": download.retries},
-                )
-            elif (
-                download.retries >= max_allowed_errors
-                and download.status == DownloadStatus.DOWNLOADED
-            ):
-                logger.warning(
-                    "Max retries reached for already DOWNLOADED item. Status remains DOWNLOADED.",
-                    extra={**log_params, "retries": download.retries},
-                )
-            download.last_error = error_message
-
-            session.add(download)
             await session.commit()
-            return (
-                download.retries,
-                download.status,
-                transitioned_to_error,
+
+        retries, status = row
+        if transitioned_to_error:
+            logger.debug(
+                "Download transitioned to ERROR.",
+                extra={**log_params, "retries": retries},
             )
+        elif retries >= max_allowed_errors and status == DownloadStatus.DOWNLOADED:
+            logger.warning(
+                "Max retries reached for already DOWNLOADED item. Status remains DOWNLOADED.",
+                extra={**log_params, "retries": retries},
+            )
+        return retries, status, transitioned_to_error
 
     # --- Query Methods ---
 
