@@ -322,19 +322,45 @@ def test_refusal_is_scoped_to_the_target_feed():
     assert changed_lines(text, after) == ["+    keep_last: 1"]
 
 
-def test_splice_that_would_change_other_data_is_refused():
-    """The parse-back check refuses a splice whose data differs beyond the edit.
-
-    A keep-chomped literal block owns the blank lines after it, which the
-    splicer reads as the end of the feed, so a new key lands inside the
-    scalar's trailing newlines and would change it.
-    """
+def test_set_after_keep_chomped_literal_keeps_its_trailing_blank_lines():
+    """A |+ scalar owns the blank lines after it, so a new key goes after them."""
     text = (
         "feeds:\n  a:\n    url: u\n    schedule: '@daily'\n    notes: |+\n      hi\n\n"
     )
 
-    with pytest.raises(YamlEditError):
-        set_feed_keys(text, "a", {"keep_last": 3}, [])
+    after = set_feed_keys(text, "a", {"keep_last": 3}, [])
+
+    assert after == text + "    keep_last: 3\n"
+    assert feeds_of(after)["a"]["notes"] == "hi\n\n"
+
+
+BLOCK_SCALAR_LAST = (
+    "feeds:\n"
+    "  a:\n"
+    "    url: u\n"
+    "    schedule: manual\n"
+    "    metadata:\n"
+    "      title: T\n"
+    "      description: |\n"
+    "        intro\n"
+    "\n"
+    "        # not a comment\n"
+    "\n"
+    "  b:\n"
+    "    url: v\n"
+    "    schedule: '@daily'\n"
+)
+
+
+def test_block_scalar_content_that_looks_like_a_comment_stays_in_the_feed():
+    """A literal's blank and #-prefixed content lines belong to the feed's block."""
+    block = feed_block(BLOCK_SCALAR_LAST, "a")
+
+    assert block.endswith("  description: |\n    intro\n\n    # not a comment\n")
+    assert replace_feed_block(BLOCK_SCALAR_LAST, "a", block) == BLOCK_SCALAR_LAST
+    assert remove_feed(BLOCK_SCALAR_LAST, "a") == (
+        "feeds:\n  b:\n    url: v\n    schedule: '@daily'\n"
+    )
 
 
 # --- replace_feed_block ---
@@ -606,10 +632,9 @@ def test_generated_set_changes_only_the_named_key(
     target, *inner = key.split(".")
     if inner:
         assert after[feed_id][target][inner[0]] == value
+        before_inner = cast(dict[str, Any], before[feed_id].get(target) or {})
         assert {k: v for k, v in after[feed_id][target].items() if k != inner[0]} == {
-            k: v
-            for k, v in (before[feed_id].get(target) or {}).items()
-            if k != inner[0]
+            k: v for k, v in before_inner.items() if k != inner[0]
         }
     else:
         assert after[feed_id][target] == value

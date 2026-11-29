@@ -5,7 +5,8 @@ only in the lines the edit has to change, so comments, quoting and layout
 elsewhere in the file survive. ``yaml.compose`` gives the line and column of
 every key. An entry runs from its key's line to the line before the next key
 of the same mapping, but ends at its last line that is not blank or a
-comment, plus any comment lines directly below indented deeper than its key.
+comment (or the end of a block scalar's content, which may look like either),
+plus any comment lines directly below indented deeper than its key.
 Comment lines directly above a key, at its column, belong to that key.
 
 Before returning, every edit parses its result and checks that the data
@@ -21,7 +22,7 @@ from typing import Any, cast
 
 import yaml
 from yaml.events import MappingStartEvent, NodeEvent
-from yaml.nodes import MappingNode, Node, ScalarNode
+from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from ..exceptions import AnypodError
 
@@ -214,6 +215,32 @@ def _is_comment(line: str) -> bool:
     return line.lstrip().startswith("#")
 
 
+def _text_end(node: Node, lines: list[str]) -> int:
+    """Return the line after the last line of a value's own text.
+
+    A block scalar's content can hold lines that look like blank lines or
+    comments, so its end comes from the parser rather than from the text. Only
+    a keep-chomped (``|+``) scalar owns the blank lines after its content.
+    """
+    while (
+        isinstance(node, MappingNode | SequenceNode)
+        and not node.flow_style
+        and node.value
+    ):
+        last = cast(list[Any], node.value)[-1]
+        node = last[1] if isinstance(node, MappingNode) else last
+    end_mark = node.end_mark
+    end = _mark_line(end_mark) + (1 if _mark_column(end_mark) else 0)
+    if not isinstance(node, ScalarNode) or node.style not in ("|", ">"):
+        return max(end, _mark_line(node.start_mark) + 1)
+    start = _mark_line(node.start_mark)
+    header = lines[start][_mark_column(node.start_mark) :].split()
+    if "+" not in header[0]:
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1
+    return end
+
+
 def _entries(
     node: MappingNode, region_end: int, lines: list[str], feed_id: str | None
 ) -> list[_Entry]:
@@ -251,6 +278,7 @@ def _entries(
         for candidate in range(line + 1, region):
             if lines[candidate].strip() and not _is_comment(lines[candidate]):
                 end = candidate + 1
+        end = max(end, min(region, _text_end(value, lines)))
         while end < region and _is_comment(lines[end]) and _indent(lines[end]) > column:
             end += 1
         lead_start = line
