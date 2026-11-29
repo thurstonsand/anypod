@@ -225,6 +225,27 @@ async def test_queued_sync_of_a_feed_disabled_while_it_waited_does_nothing(
 
 
 @pytest.mark.asyncio
+async def test_sync_queued_behind_a_failed_apply_does_nothing(
+    run_manager: RunManager, coordinator: MagicMock
+) -> None:
+    """A sync that waited for an apply that failed is refused once it holds the lock."""
+
+    async def failing_apply(run: RunTracker) -> None:
+        await run.record_error(ValueError("The source could not be listed."))
+
+    apply = await run_manager.start_apply(FEED_ID, RunTrigger.API, failing_apply)
+    sync = await run_manager.start_sync(FEED_ID, RunTrigger.SCHEDULE, since=None)
+
+    apply_done = await run_manager.wait(apply.id, timeout=5)
+    sync_done = await run_manager.wait(sync.id, timeout=5)
+
+    assert apply_done.status == RunStatus.FAILED
+    assert sync_done.status == RunStatus.FAILED
+    coordinator.sync.assert_not_called()
+    assert await run_manager.apply_error(FEED_ID) == "The source could not be listed."
+
+
+@pytest.mark.asyncio
 async def test_wait_returns_an_unfinished_run_when_time_is_up(
     run_manager: RunManager, coordinator: MagicMock
 ) -> None:

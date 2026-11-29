@@ -79,7 +79,7 @@ class SyncFeed:
             DatabaseOperationError: If a database operation fails.
         """
         feed_config, feed = await require_runnable_feed(
-            self._config_store, self._feed_db, feed_id
+            self._config_store, self._feed_db, self._run_manager, feed_id
         )
         cursor: datetime | None = None
         if since is not None:
@@ -154,7 +154,9 @@ class RetryDownloads:
                 "download_ids has 0 items; the minimum is 1. Omit it to retry "
                 "every download in ERROR."
             )
-        await require_runnable_feed(self._config_store, self._feed_db, feed_id)
+        await require_runnable_feed(
+            self._config_store, self._feed_db, self._run_manager, feed_id
+        )
         unique_ids = None if download_ids is None else list(dict.fromkeys(download_ids))
         if unique_ids is not None:
             await require_downloads(self._download_db, feed_id, unique_ids)
@@ -214,7 +216,9 @@ class RefreshMetadata:
         """
         if not download_ids:
             raise InvalidArgumentsError("download_ids has 0 items; the minimum is 1.")
-        await require_runnable_feed(self._config_store, self._feed_db, feed_id)
+        await require_runnable_feed(
+            self._config_store, self._feed_db, self._run_manager, feed_id
+        )
         unique_ids = list(dict.fromkeys(download_ids))
         await require_downloads(self._download_db, feed_id, unique_ids)
 
@@ -294,7 +298,7 @@ class AddDownload:
             DatabaseOperationError: If a database operation fails.
         """
         feed_config, _ = await require_runnable_feed(
-            self._config_store, self._feed_db, feed_id
+            self._config_store, self._feed_db, self._run_manager, feed_id
         )
         try:
             download = await self._manual_submission_service.fetch_submission_download(

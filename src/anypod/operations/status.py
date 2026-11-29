@@ -8,8 +8,9 @@ from pydantic import BaseModel
 
 from ..config import ConfigStatus, ConfigStore
 from ..db import DownloadDatabase, FeedDatabase, RunDatabase
-from ..db.types import DownloadStatus, Run, RunKind, RunStatus
+from ..db.types import DownloadStatus, RunKind, RunStatus
 from ..path_manager import PathManager
+from ..run_manager import failed_apply_error
 from ..schedule import FeedScheduler
 from ..ytdlp_wrapper import YtdlpWrapper
 from .feed_listing import FeedDownloadCounts
@@ -94,13 +95,6 @@ class FeedList(BaseModel):
     feeds: list[FeedStatus]
 
 
-def _apply_error(last_apply: Run | None) -> str | None:
-    """Return why a feed's latest apply run failed, or None if it did not."""
-    if last_apply is None or last_apply.status != RunStatus.FAILED:
-        return None
-    return " ".join(error.message for error in last_apply.errors)
-
-
 class ListFeeds:
     """Report the state of every feed, configured or retired.
 
@@ -153,7 +147,7 @@ class ListFeeds:
             else:
                 state = FeedState.ACTIVE if config.enabled else FeedState.DISABLED
                 schedule = config.schedule.cron_str if config.schedule else "manual"
-            error = _apply_error(last_applies.get(feed_id))
+            error = failed_apply_error(last_applies.get(feed_id))
             if error is not None:
                 state = FeedState.APPLY_FAILED
             config_title = config.metadata.title if config and config.metadata else None
