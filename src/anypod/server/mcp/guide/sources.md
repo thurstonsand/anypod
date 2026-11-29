@@ -4,8 +4,8 @@
 
 - A playlist lists only what its owner adds to it. A video can be public on the channel and absent from the playlist; a sync will never see it.
 - A channel has tabs: `/videos`, `/streams`, `/shorts`. Use the tab that holds the episodes as the `url`. `preview_feed` on a new `feed_id` shows what each choice lists before the feed exists.
-- A live stream that is announced but not finished shows as `UPCOMING` and is downloaded once the recording is available.
-- A private, members-only or scheduled video in a playlist or channel shows in history as `rejected` with rule `unavailable`. When it becomes public, the next sync takes it if its upload date is on or after the sync cursor; if it is older, `sync_feed` with `since` set to that upload date.
+- A live stream shows as `UPCOMING` while it is on air and is downloaded once the recording is available. One that is only announced can show in history as `rejected` with rule `unavailable` until it starts.
+- A private or members-only video in a playlist or channel shows in history as `rejected` with rule `unavailable`. When it becomes public, the next sync takes it if its upload date is on or after the sync cursor; if it is older, `sync_feed` with `since` set to that upload date.
 
 ## X
 

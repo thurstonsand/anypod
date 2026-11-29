@@ -507,7 +507,7 @@ graph TD
 
 **1. UPCOMING**
 
-- **When set:** A newly discovered item is known to be a future live stream or scheduled premiere.
+- **When set:** A newly discovered item is a live stream on air. One that is only announced, such as a scheduled premiere, fails extraction (yt-dlp raises its "will begin" reason unless `--ignore-no-formats-error` or `--wait-for-video` is passed), so a sync records it as `rejected` with rule `unavailable` until it starts.
 - **Transitions to:**
   - **QUEUED** — as soon as its VOD becomes available.
   - **ARCHIVED** — if it falls outside the “since” or "keep_last" window without ever queuing.
