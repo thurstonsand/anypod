@@ -217,6 +217,7 @@ async def test_handle_download_success_updates_db(
         duration=321,
         download_logs=logs,
         thumbnail_ext=None,
+        from_status=DownloadStatus.QUEUED,
     )
 
 
@@ -326,6 +327,7 @@ async def test_handle_download_failure_bumps_retries(
         download_id=sample_download.id,
         error_message=str(error),
         max_allowed_errors=sample_feed_config.max_errors,
+        from_status=DownloadStatus.QUEUED,
     )
 
 

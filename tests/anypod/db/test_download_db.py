@@ -269,6 +269,7 @@ async def test_status_transitions(
         duration=987,
         download_logs="",
         thumbnail_ext=None,
+        from_status=DownloadStatus.QUEUED,
     )
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.DOWNLOADED
@@ -276,20 +277,7 @@ async def test_status_transitions(
     assert download.last_error is None, "Error should be cleared on DOWNLOADED"
     assert download.duration == 987, "Duration should be updated when provided"
 
-    # Attempt to bump retries on DOWNLOADED: should increment retries, set last_error, but NOT change status to ERROR
-    await download_db.bump_retries(
-        feed_id, dl_id, "Simulated error on downloaded item", 1
-    )  # max_errors = 1
-    download = await download_db.get_download_by_id(feed_id, dl_id)
-    assert download.status == DownloadStatus.DOWNLOADED, (
-        "Status should remain DOWNLOADED"
-    )
-    assert download.retries == 1, (
-        "Retries should increment even if status doesn't change"
-    )
-    assert download.last_error == "Simulated error on downloaded item"
-
-    # DOWNLOADED (with error info) -> REQUEUED
+    # DOWNLOADED -> REQUEUED
     await download_db.requeue_downloads(feed_id, dl_id)
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.QUEUED
@@ -299,7 +287,9 @@ async def test_status_transitions(
     # QUEUED -> SKIPPED
     # To test preservation of error/retries, let's set them via bump_retries first
     # (though skip_download itself preserves whatever is there)
-    await download_db.bump_retries(feed_id, dl_id, "Error before skip", 3)
+    await download_db.bump_retries(
+        feed_id, dl_id, "Error before skip", 3, DownloadStatus.QUEUED
+    )
     await download_db.skip_download(feed_id, dl_id)
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.SKIPPED
@@ -344,7 +334,7 @@ async def test_status_transitions(
 
     # Transition to ERROR
     _, _, _ = await download_db.bump_retries(
-        q_feed_id, q_dl_id, "Maxed out errors", 1
+        q_feed_id, q_dl_id, "Maxed out errors", 1, DownloadStatus.QUEUED
     )  # Max errors = 1
     download_error_state = await download_db.get_download_by_id(q_feed_id, q_dl_id)
     assert download_error_state.status == DownloadStatus.ERROR
@@ -383,6 +373,7 @@ async def test_status_transitions(
             duration=60,
             download_logs="",
             thumbnail_ext=None,
+            from_status=DownloadStatus.QUEUED,
         )
     with pytest.raises(DownloadNotFoundError):
         await download_db.skip_download("bad", "bad")
@@ -405,6 +396,7 @@ async def test_status_transitions(
             duration=60,
             download_logs="",
             thumbnail_ext=None,
+            from_status=DownloadStatus.QUEUED,
         )
 
     # Test mark_as_downloaded from ERROR state
@@ -415,6 +407,7 @@ async def test_status_transitions(
         sample_download_queued.id,
         "Error to test from",
         1,
+        DownloadStatus.QUEUED,
     )  # max_errors = 1, so it becomes ERROR
     error_download = await download_db.get_download_by_id(
         sample_download_queued.feed_id, sample_download_queued.id
@@ -431,6 +424,7 @@ async def test_status_transitions(
             duration=60,
             download_logs="",
             thumbnail_ext=None,
+            from_status=DownloadStatus.QUEUED,
         )
 
 
@@ -459,15 +453,27 @@ async def test_transitions_leave_a_download_skipped_meanwhile_alone(
             duration=1,
             download_logs="",
             thumbnail_ext=None,
+            from_status=DownloadStatus.QUEUED,
         )
     with pytest.raises(DownloadStatusChangedError):
         await download_db.archive_download(feed_id, dl_id, DownloadStatus.DOWNLOADED)
-    await download_db.bump_retries(feed_id, dl_id, "failed", max_allowed_errors=1)
+    with pytest.raises(DownloadStatusChangedError):
+        await download_db.bump_retries(
+            feed_id,
+            dl_id,
+            "failed",
+            max_allowed_errors=1,
+            from_status=DownloadStatus.QUEUED,
+        )
 
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.SKIPPED
     assert download.ext == sample_download_queued.ext
     assert download.title == sample_download_queued.title
+    assert (download.retries, download.last_error) == (
+        sample_download_queued.retries,
+        sample_download_queued.last_error,
+    )
 
 
 @pytest.mark.asyncio
@@ -566,6 +572,7 @@ async def test_set_transcript_metadata_updates_and_preserves_filesize(
         duration=60,
         download_logs="",
         thumbnail_ext=None,
+        from_status=DownloadStatus.QUEUED,
     )
 
     await download_db.set_transcript_metadata(
@@ -1966,6 +1973,7 @@ async def test_database_triggers_update_timestamps(
         duration=60,
         download_logs="",
         thumbnail_ext=None,
+        from_status=DownloadStatus.QUEUED,
     )
 
     # Check that both updated_at and downloaded_at were set by triggers
@@ -2006,6 +2014,7 @@ async def test_bump_retries_non_existent_download(download_db: DownloadDatabase)
             download_id="non_existent_id",
             error_message="Test error",
             max_allowed_errors=3,
+            from_status=DownloadStatus.QUEUED,
         )
     assert e.value.feed_id == "non_existent_feed"
     assert e.value.download_id == "non_existent_id"
@@ -2023,6 +2032,7 @@ async def test_bump_retries_below_max(
         download_id=sample_download_upcoming.id,
         error_message="First error",
         max_allowed_errors=3,
+        from_status=sample_download_upcoming.status,
     )
 
     assert new_retries == 1
@@ -2051,6 +2061,7 @@ async def test_bump_retries_reaches_max(
         download_id=sample_download_upcoming.id,
         error_message="Third error - reaching max",
         max_allowed_errors=3,
+        from_status=sample_download_upcoming.status,
     )
 
     assert new_retries == 3
@@ -2079,6 +2090,7 @@ async def test_bump_retries_exceeds_max(
         download_id=sample_download_upcoming.id,
         error_message="Fourth error - exceeds max from upcoming",
         max_allowed_errors=3,
+        from_status=sample_download_upcoming.status,
     )
 
     assert new_retries == 4
@@ -2114,6 +2126,7 @@ async def test_bump_retries_already_error_status(
         download_id=sample_download_upcoming.id,
         error_message="Another error while already in ERROR state",
         max_allowed_errors=3,
+        from_status=sample_download_upcoming.status,
     )
 
     assert new_retries == 6
@@ -2141,6 +2154,7 @@ async def test_bump_retries_max_errors_is_one(
         download_id=sample_download_upcoming.id,
         error_message="First and only error allowed",
         max_allowed_errors=1,
+        from_status=sample_download_upcoming.status,
     )
 
     assert new_retries == 1
@@ -2154,65 +2168,6 @@ async def test_bump_retries_max_errors_is_one(
     assert updated_row.retries == 1
     assert updated_row.status == DownloadStatus.ERROR
     assert updated_row.last_error == "First and only error allowed"
-
-
-@pytest.mark.asyncio
-async def test_bump_retries_downloaded_item_does_not_become_error(
-    download_db: DownloadDatabase,
-    sample_download_queued: Download,
-):
-    """Test that bumping retries on a DOWNLOADED item does not change its status to ERROR, even if retries reach max."""
-    # Setup: Insert a download and mark it as DOWNLOADED
-    feed_id = sample_download_queued.feed_id
-    dl_id = sample_download_queued.id
-    await download_db.upsert_download(sample_download_queued)  # Initially QUEUED
-    await download_db.mark_as_downloaded(
-        feed_id,
-        dl_id,
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=1024,
-        duration=60,
-        download_logs="",
-        thumbnail_ext=None,
-    )
-
-    download = await download_db.get_download_by_id(feed_id, dl_id)
-    assert download.status == DownloadStatus.DOWNLOADED
-    assert download.retries == 0
-
-    # Bump retries enough times to exceed max_allowed_errors
-    max_errors = 2
-    new_retries, final_status, did_transition = await download_db.bump_retries(
-        feed_id, dl_id, "Error 1 on downloaded", max_errors
-    )
-    assert new_retries == 1
-    assert final_status == DownloadStatus.DOWNLOADED
-    assert not did_transition
-
-    new_retries, final_status, did_transition = await download_db.bump_retries(
-        feed_id, dl_id, "Error 2 on downloaded (max reached)", max_errors
-    )
-    assert new_retries == 2
-    assert final_status == DownloadStatus.DOWNLOADED  # Should still be DOWNLOADED
-    assert not did_transition  # Should not transition to ERROR
-
-    updated_download = await download_db.get_download_by_id(feed_id, dl_id)
-    assert updated_download.status == DownloadStatus.DOWNLOADED
-    assert updated_download.retries == 2
-    assert updated_download.last_error == "Error 2 on downloaded (max reached)"
-
-    # One more bump, still should not change status
-    new_retries, final_status, did_transition = await download_db.bump_retries(
-        feed_id, dl_id, "Error 3 on downloaded (exceeds max)", max_errors
-    )
-    assert new_retries == 3
-    assert final_status == DownloadStatus.DOWNLOADED
-    assert not did_transition
-
-    updated_download = await download_db.get_download_by_id(feed_id, dl_id)
-    assert updated_download.status == DownloadStatus.DOWNLOADED
-    assert updated_download.retries == 3
 
 
 # --- Tests validating computed total_downloads column ---

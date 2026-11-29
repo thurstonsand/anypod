@@ -60,6 +60,7 @@ class Enqueuer:
         download_id: str,
         error_message: str,
         max_errors: int,
+        from_status: DownloadStatus,
         log_params_base: dict[str, Any],
     ) -> bool:
         """Attempt to bump retries and log the outcome.
@@ -69,6 +70,7 @@ class Enqueuer:
             download_id: The download identifier.
             error_message: The error message to record.
             max_errors: Maximum allowed errors before transitioning to ERROR.
+            from_status: The status the download was read in before its fetch.
             log_params_base: Relevant logging parameters.
 
         Returns:
@@ -81,6 +83,12 @@ class Enqueuer:
                 download_id=download_id,
                 error_message=error_message,
                 max_allowed_errors=max_errors,
+                from_status=from_status,
+            )
+        except DownloadStatusChangedError:
+            logger.info(
+                "Download changed status during its fetch; its failure is not recorded.",
+                extra=log_params_base,
             )
         except (DownloadNotFoundError, DatabaseOperationError) as db_err:
             logger.warning(
@@ -306,6 +314,7 @@ class Enqueuer:
                 db_download.id,
                 error_message,
                 feed_config.max_errors,
+                db_download.status,
                 download_log_params,
             )
             return False
@@ -321,6 +330,7 @@ class Enqueuer:
                 db_download.id,
                 error_message,
                 feed_config.max_errors,
+                db_download.status,
                 download_log_params,
             )
             return False
@@ -341,6 +351,7 @@ class Enqueuer:
                 db_download.id,
                 error_message,
                 feed_config.max_errors,
+                db_download.status,
                 download_log_params,
             )
             return False

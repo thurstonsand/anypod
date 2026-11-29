@@ -265,6 +265,7 @@ async def test_feed_removal_archives_downloads(
         duration=60,
         download_logs="",
         thumbnail_ext=None,
+        from_status=DownloadStatus.QUEUED,
     )
 
     # Execute reconciliation with empty config (feed removed)

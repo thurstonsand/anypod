@@ -115,8 +115,11 @@ class DataCoordinator:
 
     async def _requeue(
         self, feed_id: str, run: RunTracker, download_ids: list[str] | None
-    ) -> None:
+    ) -> list[str]:
         """Queue downloads to be fetched again.
+
+        A DOWNLOADED download is not queued: it stays DOWNLOADED, and in the
+        feed, while its replacement is fetched, so a failed retry keeps it.
 
         Args:
             feed_id: The feed identifier.
@@ -124,7 +127,11 @@ class DataCoordinator:
             download_ids: These downloads, whatever their status; None for every
                 download of the feed in ERROR.
 
+        Returns:
+            The DOWNLOADED downloads among ``download_ids``, to fetch again in place.
+
         Raises:
+            DownloadNotFoundError: If one of ``download_ids`` does not exist.
             DatabaseOperationError: If the requeue fails.
         """
         await run.enter_phase(RunPhase.ENQUEUE)
@@ -132,19 +139,44 @@ class DataCoordinator:
             count = await self._download_db.requeue_downloads(
                 feed_id, download_ids=None, from_status=DownloadStatus.ERROR
             )
-        else:
-            count = await self._download_db.requeue_downloads(feed_id, download_ids)
-        await run.count(queued=count)
+            await run.count(queued=count)
+            return []
+
+        redownload_ids: list[str] = []
+        requeue_ids: list[str] = []
+        for download_id in download_ids:
+            download = await self._download_db.get_download_by_id(feed_id, download_id)
+            if download.status == DownloadStatus.DOWNLOADED:
+                redownload_ids.append(download_id)
+            else:
+                requeue_ids.append(download_id)
+        count = (
+            await self._download_db.requeue_downloads(feed_id, requeue_ids)
+            if requeue_ids
+            else 0
+        )
+        await run.count(queued=count + len(redownload_ids))
+        return redownload_ids
 
     async def _download(
-        self, feed_id: str, feed_config: FeedConfig, run: RunTracker
-    ) -> None:
+        self,
+        feed_id: str,
+        feed_config: FeedConfig,
+        run: RunTracker,
+        redownload_ids: list[str],
+    ) -> list[tuple[str, str]]:
         """Download every ready queued download of the feed, one at a time.
 
         Args:
             feed_id: The feed identifier.
             feed_config: The feed's configuration.
             run: The run to record progress on.
+            redownload_ids: DOWNLOADED downloads to fetch again in place, after
+                the queued ones.
+
+        Returns:
+            The media files the downloads superseded, as (download ID,
+            extension), to delete once the RSS no longer links to them.
 
         Raises:
             DownloadNotFoundError: If a listed download is deleted meanwhile.
@@ -155,15 +187,19 @@ class DataCoordinator:
             ready = await self._downloader.get_ready_downloads(feed_id, feed_config)
         except DownloadError as e:
             await run.record_error(e)
-            return
+            ready = []
 
-        for listed in ready:
+        superseded: list[tuple[str, str]] = []
+        candidates = [(d.id, DownloadStatus.QUEUED) for d in ready] + [
+            (download_id, DownloadStatus.DOWNLOADED) for download_id in redownload_ids
+        ]
+        for download_id, expected in candidates:
             # A download removed or otherwise changed since the list was read,
             # such as during an earlier download of this run, is left alone.
-            download = await self._download_db.get_download_by_id(feed_id, listed.id)
-            if download.status != DownloadStatus.QUEUED:
+            download = await self._download_db.get_download_by_id(feed_id, download_id)
+            if download.status != expected:
                 logger.info(
-                    "Download is no longer queued; not downloading it.",
+                    "Download changed status before its turn; not downloading it.",
                     extra={
                         "feed_id": feed_id,
                         "download_id": download.id,
@@ -173,15 +209,19 @@ class DataCoordinator:
                 continue
             await run.start_download(download)
             try:
-                downloaded = await self._downloader.download_one(
+                result = await self._downloader.download_one(
                     download, feed_config, self._cookies_path
                 )
             except DownloadError as e:
                 await run.record_error(e, download_id=download.id)
                 await run.count(failed=1)
             else:
-                await run.count(downloaded=int(downloaded))
+                if result is not None:
+                    await run.count(downloaded=1)
+                    if result.superseded_media_ext is not None:
+                        superseded.append((download.id, result.superseded_media_ext))
             await run.end_download()
+        return superseded
 
     async def _prune(
         self, feed_id: str, feed_config: FeedConfig, run: RunTracker
@@ -204,12 +244,15 @@ class DataCoordinator:
             return
         await run.count(archived=archived_count)
 
-    async def _generate_rss(self, feed_id: str, run: RunTracker) -> None:
+    async def _generate_rss(self, feed_id: str, run: RunTracker) -> bool:
         """Write the feed's RSS from its downloads.
 
         Args:
             feed_id: The feed identifier.
             run: The run to record progress on.
+
+        Returns:
+            Whether the RSS was written.
         """
         await run.enter_phase(RunPhase.RSS)
         try:
@@ -219,6 +262,39 @@ class DataCoordinator:
                 "RSS generation phase failed.", extra={"feed_id": feed_id}, exc_info=e
             )
             await run.record_error(e)
+            return False
+        return True
+
+    async def _download_prune_and_publish(
+        self,
+        feed_id: str,
+        feed_config: FeedConfig,
+        run: RunTracker,
+        redownload_ids: list[str],
+    ) -> None:
+        """Download, prune, write the RSS, then delete superseded media.
+
+        A file a download superseded stays until the RSS that links to its
+        replacement is written, so the published feed never links to a
+        missing file. When the RSS cannot be written it stays on disk.
+
+        Args:
+            feed_id: The feed identifier.
+            feed_config: The feed's configuration.
+            run: The run to record progress on.
+            redownload_ids: DOWNLOADED downloads to fetch again in place.
+        """
+        superseded = await self._download(feed_id, feed_config, run, redownload_ids)
+        await self._prune(feed_id, feed_config, run)
+        if not await self._generate_rss(feed_id, run):
+            if superseded:
+                logger.warning(
+                    "RSS not written; superseded media files are kept.",
+                    extra={"feed_id": feed_id, "superseded": superseded},
+                )
+            return
+        for download_id, ext in superseded:
+            await self._downloader.delete_media_file(feed_id, download_id, ext)
 
     async def regenerate_rss(self, feed_id: str) -> None:
         """Write the feed's RSS from its downloads and record when it was written.
@@ -258,9 +334,7 @@ class DataCoordinator:
             DatabaseOperationError: If reading or updating the feed fails.
         """
         await self._enqueue_from_source(feed_id, feed_config, run, since)
-        await self._download(feed_id, feed_config, run)
-        await self._prune(feed_id, feed_config, run)
-        await self._generate_rss(feed_id, run)
+        await self._download_prune_and_publish(feed_id, feed_config, run, [])
 
     async def retry(
         self,
@@ -269,7 +343,10 @@ class DataCoordinator:
         run: RunTracker,
         download_ids: list[str] | None,
     ) -> None:
-        """Queue downloads again, then download, prune and write RSS.
+        """Fetch downloads again, then prune and write RSS.
+
+        A DOWNLOADED download is fetched again in place and keeps its row and
+        file if the fetch fails; any other is queued again.
 
         Args:
             feed_id: The feed identifier.
@@ -281,10 +358,10 @@ class DataCoordinator:
         Raises:
             DatabaseOperationError: If the requeue fails.
         """
-        await self._requeue(feed_id, run, download_ids)
-        await self._download(feed_id, feed_config, run)
-        await self._prune(feed_id, feed_config, run)
-        await self._generate_rss(feed_id, run)
+        redownload_ids = await self._requeue(feed_id, run, download_ids)
+        await self._download_prune_and_publish(
+            feed_id, feed_config, run, redownload_ids
+        )
 
     async def add_download(
         self, feed_id: str, feed_config: FeedConfig, run: RunTracker
@@ -301,9 +378,7 @@ class DataCoordinator:
         """
         await run.enter_phase(RunPhase.ENQUEUE)
         await run.count(queued=1)
-        await self._download(feed_id, feed_config, run)
-        await self._prune(feed_id, feed_config, run)
-        await self._generate_rss(feed_id, run)
+        await self._download_prune_and_publish(feed_id, feed_config, run, [])
 
     async def refresh_metadata(
         self,

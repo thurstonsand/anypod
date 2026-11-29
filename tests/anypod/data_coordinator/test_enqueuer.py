@@ -275,6 +275,7 @@ async def test_handle_existing_upcoming_download_refetch_fails_bumps_retries(
         download_id="video1",
         error_message="Failed to re-fetch metadata for upcoming download.",
         max_allowed_errors=sample_feed_config.max_errors,
+        from_status=DownloadStatus.UPCOMING,
     )
     mock_download_db.mark_as_queued_from_upcoming.assert_not_called()
     mock_download_db.requeue_downloads.assert_not_called()
@@ -312,6 +313,7 @@ async def test_handle_existing_upcoming_download_refetch_fails_transitions_to_er
         download_id="video1",
         error_message="Failed to re-fetch metadata for upcoming download.",
         max_allowed_errors=sample_feed_config.max_errors,
+        from_status=DownloadStatus.UPCOMING,
     )
     mock_download_db.mark_as_queued_from_upcoming.assert_not_called()
     mock_download_db.requeue_downloads.assert_not_called()
@@ -343,6 +345,7 @@ async def test_handle_existing_upcoming_download_refetch_returns_no_match(
         download_id="video1",
         error_message="Original ID not found in re-fetched metadata, or mismatched/multiple downloads found.",
         max_allowed_errors=sample_feed_config.max_errors,
+        from_status=DownloadStatus.UPCOMING,
     )
 
 
