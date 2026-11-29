@@ -2,6 +2,7 @@
 
 """Tests for RunDatabase against a migrated SQLite database."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -80,6 +81,32 @@ async def test_run_lifecycle_keeps_progress_and_clears_current_on_finish(
     assert finished.phase == RunPhase.DOWNLOAD
     assert finished.current_download_id is None
     assert finished.seen_count == 12
+
+
+@pytest.mark.asyncio
+async def test_a_write_whose_caller_is_cancelled_still_finishes(
+    run_db: RunDatabase,
+) -> None:
+    """Cancelling a caller mid-write lets the write finish and leaves the database writable.
+
+    The caller sees its cancellation even when the write then fails.
+    """
+    await run_db.create_run(_queued_run("run_1"))
+    await run_db.create_run(_queued_run("run_2"))
+    starting = asyncio.ensure_future(run_db.start_run("run_1", "rev"))
+    missing = asyncio.ensure_future(run_db.start_run("run_missing", "rev"))
+    await asyncio.sleep(0)
+
+    starting.cancel()
+    missing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+    with pytest.raises(asyncio.CancelledError):
+        await missing
+    async with asyncio.timeout(5):
+        await run_db.start_run("run_2", "rev")
+
+    assert (await run_db.get_run("run_1")).status == RunStatus.RUNNING
 
 
 @pytest.mark.asyncio
