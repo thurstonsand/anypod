@@ -30,6 +30,7 @@ from ..image_downloader import ImageDownloader
 from ..manual_feed_runner import ManualFeedRunner
 from ..manual_submission_service import ManualSubmissionService
 from ..media_processor import MediaProcessor
+from ..operations import Operations
 from ..path_manager import PathManager
 from ..rss import RSSFeedGenerator
 from ..schedule import FeedScheduler
@@ -251,10 +252,8 @@ async def _init(
     FeedDatabase,
     DownloadDatabase,
     FeedScheduler,
-    DataCoordinator,
-    YtdlpWrapper,
     ManualFeedRunner,
-    ManualSubmissionService,
+    Operations,
     StateReconciler,
     list[str],
 ]:
@@ -366,7 +365,16 @@ async def _init(
         config_store=config_store,
         feed_semaphore=feed_semaphore,
     )
-    manual_submission_service = ManualSubmissionService(ytdlp_wrapper)
+    operations = Operations.create(
+        config_store=config_store,
+        feed_db=feed_db,
+        download_db=download_db,
+        file_manager=file_manager,
+        data_coordinator=data_coordinator,
+        manual_feed_runner=manual_feed_runner,
+        manual_submission_service=ManualSubmissionService(ytdlp_wrapper),
+        cookies_path=settings.cookies_path,
+    )
     scheduler = FeedScheduler(
         ready_feed_ids=[],
         config_store=config_store,
@@ -387,10 +395,8 @@ async def _init(
         feed_db,
         download_db,
         scheduler,
-        data_coordinator,
-        ytdlp_wrapper,
         manual_feed_runner,
-        manual_submission_service,
+        operations,
         state_reconciler,
         known_scheduled_feeds,
     )
@@ -423,10 +429,8 @@ async def default(config_store: ConfigStore) -> None:
             feed_db,
             download_db,
             scheduler,
-            data_coordinator,
-            ytdlp_wrapper,
             manual_feed_runner,
-            manual_submission_service,
+            operations,
             state_reconciler,
             known_scheduled_feeds,
         ) = await _init(config_store)
@@ -437,12 +441,7 @@ async def default(config_store: ConfigStore) -> None:
             file_manager=file_manager,
             feed_database=feed_db,
             download_database=download_db,
-            data_coordinator=data_coordinator,
-            ytdlp_wrapper=ytdlp_wrapper,
-            manual_feed_runner=manual_feed_runner,
-            manual_submission_service=manual_submission_service,
-            config_store=config_store,
-            cookies_path=settings.cookies_path,
+            operations=operations,
             shutdown_callback=lambda: graceful_shutdown(
                 scheduler, manual_feed_runner, db_core, reconcile_task
             ),
@@ -471,12 +470,7 @@ async def default(config_store: ConfigStore) -> None:
                 file_manager=file_manager,
                 feed_database=feed_db,
                 download_database=download_db,
-                data_coordinator=data_coordinator,
-                ytdlp_wrapper=ytdlp_wrapper,
-                manual_feed_runner=manual_feed_runner,
-                manual_submission_service=manual_submission_service,
-                config_store=config_store,
-                cookies_path=settings.cookies_path,
+                operations=operations,
             )
             servers.append(admin_server)
             log_extra["admin_port"] = settings.admin_server_port

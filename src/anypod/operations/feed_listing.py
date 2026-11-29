@@ -1,7 +1,7 @@
-"""Shared feed listing query logic for public and admin HTTP endpoints.
+"""Shared feed listing query logic for the public listings and the admin API.
 
-Provides a single internal query flow for listing feeds from SQLite so public
-HTML endpoints and JSON admin endpoints stay consistent and only differ in
+Provides a single query flow for listing feeds from SQLite so the public HTML
+listings and the admin feed listing stay consistent and only differ in
 filtering and output formatting.
 """
 

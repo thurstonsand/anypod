@@ -5,7 +5,7 @@ application, organized by functional area and providing structured
 error information for better debugging and error handling.
 """
 
-from typing import Any
+from typing import Any, Literal
 
 
 class AnypodError(Exception):
@@ -462,3 +462,89 @@ class YouTubeTranscriptUnavailableError(YouTubeTranscriptError):
             video_id=video_id,
             lang=lang,
         )
+
+
+class FeedNotConfiguredError(AnypodError):
+    """Raised when an operation names a feed the configuration does not define.
+
+    Attributes:
+        feed_id: The feed identifier that is not configured.
+    """
+
+    def __init__(self, message: str, feed_id: str):
+        super().__init__(message)
+        self.feed_id = feed_id
+
+
+class FeedDisabledError(AnypodError):
+    """Raised when an operation needs an enabled feed and the feed is disabled.
+
+    Attributes:
+        feed_id: The disabled feed's identifier.
+    """
+
+    def __init__(self, message: str, feed_id: str):
+        super().__init__(message)
+        self.feed_id = feed_id
+
+
+class FeedNotManualError(AnypodError):
+    """Raised when an operation that only manual feeds support targets a scheduled feed.
+
+    Attributes:
+        feed_id: The scheduled feed's identifier.
+    """
+
+    def __init__(self, message: str, feed_id: str):
+        super().__init__(message)
+        self.feed_id = feed_id
+
+
+class DownloadStatusError(AnypodError):
+    """Raised when a download is not in the status an operation requires.
+
+    Attributes:
+        feed_id: The feed identifier.
+        download_id: The download identifier.
+        status: The download's current status value.
+    """
+
+    def __init__(self, message: str, feed_id: str, download_id: str, status: str):
+        super().__init__(message)
+        self.feed_id = feed_id
+        self.download_id = download_id
+        self.status = status
+
+
+class UnsupportedDownloadFieldsError(AnypodError):
+    """Raised when a request names download fields that do not exist.
+
+    Attributes:
+        fields: The unsupported field names, sorted.
+    """
+
+    def __init__(self, message: str, fields: list[str]):
+        super().__init__(message)
+        self.fields = fields
+
+
+class DownloadFileDeletionError(AnypodError):
+    """Raised when deleting one of a download's files fails.
+
+    Attributes:
+        feed_id: The feed identifier.
+        download_id: The download identifier.
+        artifact: Which file failed to delete.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        feed_id: str,
+        download_id: str,
+        artifact: Literal["media", "thumbnail", "transcript"],
+    ):
+        super().__init__(message)
+        self.feed_id = feed_id
+        self.download_id = download_id
+        self.artifact = artifact
