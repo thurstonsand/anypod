@@ -1,0 +1,146 @@
+"""The admin app over a real database and run manager, shared by the REST and MCP tests.
+
+Only the work runs do on the network is faked: the DataCoordinator, the URL
+metadata fetch, the scheduler and yt-dlp's version.
+"""
+
+import asyncio
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+from fastapi import FastAPI
+from helpers.admin_seed import (
+    CURSOR,
+    DISABLED,
+    MANUAL,
+    RETIRED,
+    SCHEDULED,
+    SEEDED_DOWNLOADS,
+    seeded_feed_configs,
+)
+from helpers.alembic import run_migrations
+from helpers.config_store import config_store_with_feeds
+import pytest
+import pytest_asyncio
+
+from anypod.config import FeedConfig
+from anypod.data_coordinator import DataCoordinator
+from anypod.db import CallDatabase, DownloadDatabase, FeedDatabase, RunDatabase
+from anypod.db.sqlalchemy_core import SqlalchemyCore
+from anypod.db.types import Feed, SourceType
+from anypod.file_manager import FileManager
+from anypod.manual_submission_service import ManualSubmissionService
+from anypod.operations import Operations
+from anypod.path_manager import PathManager
+from anypod.run_manager import RunManager
+from anypod.schedule import FeedScheduler
+from anypod.server.app import create_admin_app
+from anypod.ytdlp_wrapper import YtdlpWrapper
+
+
+@pytest.fixture
+def feed_configs() -> dict[str, FeedConfig]:
+    """The feeds in the config: scheduled, manual and disabled."""
+    return seeded_feed_configs()
+
+
+@pytest_asyncio.fixture
+async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
+    """A freshly migrated database holding four feeds and a few downloads.
+
+    The retired feed is in the database but not in the config.
+    """
+    run_migrations(tmp_path / "anypod.db")
+    core = SqlalchemyCore(db_dir=tmp_path)
+    feed_db, download_db = FeedDatabase(core), DownloadDatabase(core)
+    for feed_id, source_type in [
+        (SCHEDULED, SourceType.PLAYLIST),
+        (MANUAL, SourceType.MANUAL),
+        (DISABLED, SourceType.CHANNEL),
+        (RETIRED, SourceType.CHANNEL),
+    ]:
+        await feed_db.upsert_feed(
+            Feed(
+                id=feed_id,
+                is_enabled=feed_id != DISABLED,
+                source_type=source_type,
+                source_url=f"https://example.com/{feed_id}",
+                last_successful_sync=CURSOR,
+            )
+        )
+    for download in SEEDED_DOWNLOADS:
+        await download_db.upsert_download(download.model_copy())
+    yield core
+    await core.close()
+
+
+@pytest.fixture
+def coordinator() -> MagicMock:
+    """A DataCoordinator whose runs finish at once unless a test supplies the work."""
+    return MagicMock(spec=DataCoordinator)
+
+
+@pytest.fixture
+def submissions() -> MagicMock:
+    """Fetches the metadata of URLs added to feeds."""
+    return MagicMock(spec=ManualSubmissionService)
+
+
+@pytest.fixture
+def path_manager(tmp_path: Path) -> PathManager:
+    """Builds file paths and URLs under the test directory."""
+    return PathManager(tmp_path / "data", "http://anypod.test")
+
+
+@pytest_asyncio.fixture
+async def run_manager(
+    core: SqlalchemyCore, coordinator: MagicMock, feed_configs: dict[str, FeedConfig]
+) -> AsyncGenerator[RunManager]:
+    """Executes runs over the test database, one at a time."""
+    manager = RunManager(
+        RunDatabase(core),
+        coordinator,
+        config_store_with_feeds(feed_configs),
+        asyncio.Semaphore(1),
+    )
+    yield manager
+    await manager.shutdown()
+
+
+@pytest.fixture
+def admin_app(
+    core: SqlalchemyCore,
+    coordinator: MagicMock,
+    submissions: MagicMock,
+    path_manager: PathManager,
+    run_manager: RunManager,
+    feed_configs: dict[str, FeedConfig],
+) -> FastAPI:
+    """The admin app, serving the admin API and the MCP server."""
+    scheduler = MagicMock(spec=FeedScheduler)
+    scheduler.next_run_at.return_value = None
+    ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
+    ytdlp_wrapper.yt_dlp_version = AsyncMock(return_value="2026.11.01")
+    feed_db, download_db = FeedDatabase(core), DownloadDatabase(core)
+    file_manager = FileManager(path_manager)
+    return create_admin_app(
+        file_manager=file_manager,
+        feed_database=feed_db,
+        download_database=download_db,
+        operations=Operations.create(
+            config_store=config_store_with_feeds(feed_configs),
+            feed_db=feed_db,
+            download_db=download_db,
+            run_db=RunDatabase(core),
+            call_db=CallDatabase(core),
+            file_manager=file_manager,
+            path_manager=path_manager,
+            data_coordinator=coordinator,
+            run_manager=run_manager,
+            scheduler=scheduler,
+            manual_submission_service=submissions,
+            ytdlp_wrapper=ytdlp_wrapper,
+            cookies_path=None,
+        ),
+    )

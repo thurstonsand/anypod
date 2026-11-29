@@ -1,210 +1,40 @@
 # pyright: reportPrivateUsage=false
 
-"""Tests for the admin API through HTTP, over a real database and run manager.
-
-Only the work runs do on the network is faked: the DataCoordinator, the URL
-metadata fetch, the scheduler and yt-dlp's version.
-"""
+"""Tests for the admin API through HTTP, over a real database and run manager."""
 
 import asyncio
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
-from helpers.alembic import run_migrations
-from helpers.config_store import config_store_with_feeds
+from helpers.admin_seed import (
+    CURSOR,
+    DISABLED,
+    MANUAL,
+    RETIRED,
+    SCHEDULED,
+    make_download,
+    running_note,
+)
 import httpx
 import pytest
 import pytest_asyncio
 
 from anypod.config import FeedConfig
-from anypod.data_coordinator import DataCoordinator, RunTracker
-from anypod.db import DownloadDatabase, FeedDatabase, RunDatabase
+from anypod.data_coordinator import RunTracker
+from anypod.db import DownloadDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, Feed, RunPhase, SourceType
+from anypod.db.types import DownloadStatus, RunPhase
 from anypod.exceptions import ManualSubmissionUnsupportedURLError
-from anypod.file_manager import FileManager
-from anypod.manual_submission_service import ManualSubmissionService
-from anypod.operations import Operations
 from anypod.path_manager import PathManager
-from anypod.run_manager import RunManager
-from anypod.schedule import FeedScheduler
-from anypod.server.errors import register_admin_error_handlers
-from anypod.server.routers.admin import router
-from anypod.ytdlp_wrapper import YtdlpWrapper
-
-SCHEDULED = "the-vergecast"
-MANUAL = "picks"
-DISABLED = "paused"
-RETIRED = "old-show"
-CURSOR = datetime(2026, 11, 20, tzinfo=UTC)
-
-
-def _note(run_id: str) -> str:
-    return (
-        f"This run is still going. get_run with run_id {run_id} returns its progress."
-    )
-
-
-def _download(
-    download_id: str,
-    status: DownloadStatus,
-    title: str,
-    published: datetime,
-    feed_id: str = SCHEDULED,
-) -> Download:
-    return Download(
-        feed_id=feed_id,
-        id=download_id,
-        source_url=f"https://example.com/{download_id}",
-        title=title,
-        published=published,
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=1000,
-        duration=60,
-        status=status,
-    )
-
-
-@pytest.fixture
-def feed_configs() -> dict[str, FeedConfig]:
-    """The feeds in the config: scheduled, manual and disabled."""
-    return {
-        SCHEDULED: FeedConfig.model_validate(
-            {"url": "https://example.com/vergecast", "schedule": "0 * * * *"}
-        ),
-        MANUAL: FeedConfig.model_validate(
-            {"schedule": "manual", "metadata": {"title": "Picks"}}
-        ),
-        DISABLED: FeedConfig.model_validate(
-            {
-                "url": "https://example.com/paused",
-                "schedule": "0 3 * * *",
-                "enabled": False,
-            }
-        ),
-    }
 
 
 @pytest_asyncio.fixture
-async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
-    """A freshly migrated database holding four feeds and a few downloads.
-
-    The retired feed is in the database but not in the config.
-    """
-    run_migrations(tmp_path / "anypod.db")
-    core = SqlalchemyCore(db_dir=tmp_path)
-    feed_db, download_db = FeedDatabase(core), DownloadDatabase(core)
-    for feed_id, source_type in [
-        (SCHEDULED, SourceType.PLAYLIST),
-        (MANUAL, SourceType.MANUAL),
-        (DISABLED, SourceType.CHANNEL),
-        (RETIRED, SourceType.CHANNEL),
-    ]:
-        await feed_db.upsert_feed(
-            Feed(
-                id=feed_id,
-                is_enabled=feed_id != DISABLED,
-                source_type=source_type,
-                source_url=f"https://example.com/{feed_id}",
-                last_successful_sync=CURSOR,
-            )
-        )
-    for download in [
-        _download(
-            "ep1",
-            DownloadStatus.DOWNLOADED,
-            "Episode One",
-            datetime(2026, 11, 1, tzinfo=UTC),
-        ),
-        _download(
-            "ep2",
-            DownloadStatus.ERROR,
-            "Episode Two",
-            datetime(2026, 11, 5, 23, tzinfo=UTC),
-        ),
-        _download(
-            "ep3",
-            DownloadStatus.DOWNLOADED,
-            "Bonus Three",
-            datetime(2026, 11, 6, tzinfo=UTC),
-        ),
-    ]:
-        await download_db.upsert_download(download)
-    yield core
-    await core.close()
-
-
-@pytest.fixture
-def coordinator() -> MagicMock:
-    """A DataCoordinator whose runs finish at once unless a test supplies the work."""
-    return MagicMock(spec=DataCoordinator)
-
-
-@pytest.fixture
-def submissions() -> MagicMock:
-    """Fetches the metadata of URLs added to feeds."""
-    return MagicMock(spec=ManualSubmissionService)
-
-
-@pytest.fixture
-def path_manager(tmp_path: Path) -> PathManager:
-    """Builds file paths and URLs under the test directory."""
-    return PathManager(tmp_path / "data", "http://anypod.test")
-
-
-@pytest_asyncio.fixture
-async def run_manager(
-    core: SqlalchemyCore, coordinator: MagicMock, feed_configs: dict[str, FeedConfig]
-) -> AsyncGenerator[RunManager]:
-    """Executes runs over the test database, one at a time."""
-    manager = RunManager(
-        RunDatabase(core),
-        coordinator,
-        config_store_with_feeds(feed_configs),
-        asyncio.Semaphore(1),
-    )
-    yield manager
-    await manager.shutdown()
-
-
-@pytest_asyncio.fixture
-async def client(
-    core: SqlalchemyCore,
-    coordinator: MagicMock,
-    submissions: MagicMock,
-    path_manager: PathManager,
-    run_manager: RunManager,
-    feed_configs: dict[str, FeedConfig],
-) -> AsyncGenerator[httpx.AsyncClient]:
-    """An HTTP client for the admin router, running in the test's event loop."""
-    scheduler = MagicMock(spec=FeedScheduler)
-    scheduler.next_run_at.return_value = None
-    ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
-    ytdlp_wrapper.yt_dlp_version = AsyncMock(return_value="2026.11.01")
-
-    app = FastAPI()
-    app.include_router(router)
-    register_admin_error_handlers(app)
-    app.state.operations = Operations.create(
-        config_store=config_store_with_feeds(feed_configs),
-        feed_db=FeedDatabase(core),
-        download_db=DownloadDatabase(core),
-        run_db=RunDatabase(core),
-        file_manager=FileManager(path_manager),
-        path_manager=path_manager,
-        data_coordinator=coordinator,
-        run_manager=run_manager,
-        scheduler=scheduler,
-        manual_submission_service=submissions,
-        ytdlp_wrapper=ytdlp_wrapper,
-        cookies_path=None,
-    )
-    transport = httpx.ASGITransport(app=app)
+async def client(admin_app: FastAPI) -> AsyncGenerator[httpx.AsyncClient]:
+    """An HTTP client for the admin API, running in the test's event loop."""
+    transport = httpx.ASGITransport(app=admin_app)
     async with httpx.AsyncClient(
         transport=transport, base_url="http://anypod.test/admin"
     ) as http:
@@ -401,7 +231,7 @@ async def test_run_queues_behind_another_reports_progress_and_finishes(
         await run.count(seen=12, queued=1)
         await run.enter_phase(RunPhase.DOWNLOAD)
         await run.start_download(
-            _download("ep9", DownloadStatus.QUEUED, "Episode Nine", CURSOR)
+            make_download("ep9", DownloadStatus.QUEUED, "Episode Nine", CURSOR)
         )
         await gate.wait()
         await run.count(downloaded=1)
@@ -423,7 +253,7 @@ async def test_run_queues_behind_another_reports_progress_and_finishes(
     ).json()
 
     assert second["status"] == "queued"
-    assert first["note"] == _note(first["run_id"])
+    assert first["note"] == running_note(first["run_id"])
     assert (first["kind"], first["trigger"]) == ("sync", "api")
     assert progress["status"] == "running"
     assert progress["phase"] == "download"
@@ -437,7 +267,7 @@ async def test_run_queues_behind_another_reports_progress_and_finishes(
         "archived": 0,
     }
     assert waiting["status"] == "queued"
-    assert waiting["note"] == _note(second["run_id"])
+    assert waiting["note"] == running_note(second["run_id"])
     assert finished["status"] == "succeeded"
     assert finished["note"] is None
     assert finished["current"] is None
@@ -616,7 +446,7 @@ async def test_add_download_of_a_new_url_stores_it_and_runs_an_import(
 ) -> None:
     """A URL new to the feed, scheduled or manual, is stored queued and imported."""
     submissions.fetch_submission_download = AsyncMock(
-        return_value=_download(
+        return_value=make_download(
             "ep7", DownloadStatus.QUEUED, "Episode Seven", CURSOR, feed_id=feed_id
         )
     )
@@ -647,10 +477,10 @@ async def test_add_download_of_a_url_the_feed_has_changes_nothing(
 ) -> None:
     """A URL the feed already has, in any status, ends the import with nothing changed."""
     download_db = DownloadDatabase(core)
-    existing = _download("ep8", status, "Removed Episode", CURSOR)
+    existing = make_download("ep8", status, "Removed Episode", CURSOR)
     await download_db.upsert_download(existing)
     submissions.fetch_submission_download = AsyncMock(
-        return_value=_download("ep8", DownloadStatus.QUEUED, "Fresh Title", CURSOR)
+        return_value=make_download("ep8", DownloadStatus.QUEUED, "Fresh Title", CURSOR)
     )
 
     response = await client.post(
@@ -680,7 +510,9 @@ async def test_two_imports_of_one_url_behind_a_busy_feed_report_new_once(
 
     coordinator.sync.side_effect = sync
     submissions.fetch_submission_download = AsyncMock(
-        return_value=_download("ep7", DownloadStatus.QUEUED, "Episode Seven", CURSOR)
+        return_value=make_download(
+            "ep7", DownloadStatus.QUEUED, "Episode Seven", CURSOR
+        )
     )
     await client.post(f"/feeds/{SCHEDULED}/sync")
 

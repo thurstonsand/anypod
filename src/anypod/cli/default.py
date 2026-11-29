@@ -5,6 +5,7 @@ runs state reconciliation, starts the scheduler, and manages the application lif
 """
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 import logging
 import os
 from pathlib import Path
@@ -16,7 +17,13 @@ from alembic import command as alembic_command
 
 from ..config import AppSettings, ConfigStore, MediaConversionPreset
 from ..data_coordinator import DataCoordinator, Downloader, Enqueuer, Pruner
-from ..db import AppStateDatabase, DownloadDatabase, FeedDatabase, RunDatabase
+from ..db import (
+    AppStateDatabase,
+    CallDatabase,
+    DownloadDatabase,
+    FeedDatabase,
+    RunDatabase,
+)
 from ..db.sqlalchemy_core import SqlalchemyCore
 from ..exceptions import (
     ConfigLoadError,
@@ -293,6 +300,7 @@ async def _init(
     feed_db = FeedDatabase(db_core)
     download_db = DownloadDatabase(db_core)
     run_db = RunDatabase(db_core)
+    call_db = CallDatabase(db_core)
     interrupted = await run_db.interrupt_unfinished_runs()
     if interrupted:
         logger.warning(
@@ -392,6 +400,7 @@ async def _init(
         feed_db=feed_db,
         download_db=download_db,
         run_db=run_db,
+        call_db=call_db,
         file_manager=file_manager,
         path_manager=path_manager,
         data_coordinator=data_coordinator,
@@ -407,6 +416,22 @@ async def _init(
         callback=ytdlp_wrapper.update_yt_dlp,
         run_immediately=True,
     )
+    if (retention := settings.call_retention) is not None:
+
+        async def prune_calls() -> bool:
+            deleted = await call_db.delete_calls_before(datetime.now(UTC) - retention)
+            logger.info(
+                "Deleted calls older than the call retention.",
+                extra={"deleted": deleted, "call_retention": str(retention)},
+            )
+            return True
+
+        scheduler.schedule_maintenance_job(
+            job_id="call_prune",
+            interval=timedelta(days=1),
+            callback=prune_calls,
+            run_immediately=True,
+        )
 
     return (
         db_core,

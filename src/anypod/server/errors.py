@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 ADMIN_PREFIX = "/admin"
 
+UNEXPECTED_FAILURE = "anypod failed unexpectedly; its log has the details."
+
 
 def _error_response(status_code: int, sentence: str) -> JSONResponse:
     """Build an admin error response."""
@@ -97,7 +99,7 @@ async def _unexpected_error(request: Request, exc: Exception) -> Response:
         extra={"path": request.url.path},
         exc_info=exc,
     )
-    return _error_response(500, "anypod failed unexpectedly; its log has the details.")
+    return _error_response(500, UNEXPECTED_FAILURE)
 
 
 def register_admin_error_handlers(app: FastAPI) -> None:

@@ -16,9 +16,17 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
-from ...db.types import DownloadStatus, RunKind, RunStatus, RunTrigger
+from ...db.types import (
+    CallInterface,
+    CallOutcome,
+    DownloadStatus,
+    RunKind,
+    RunStatus,
+    RunTrigger,
+)
 from ...operations import (
     AddDownloadResult,
+    CallList,
     DownloadList,
     DownloadRow,
     FeedList,
@@ -238,3 +246,22 @@ async def get_run(
 ) -> RunResult:
     """Return one run's status, progress and errors."""
     return await operations.get_run(run_id, wait)
+
+
+@router.get("/calls")
+async def list_calls(
+    operations: OperationsDep,
+    interface: CallInterface | None = None,
+    name: Annotated[
+        str | None,
+        Query(
+            description="One tool or route, such as `set_feed` or "
+            "`PATCH /feeds/{feed_id}`."
+        ),
+    ] = None,
+    outcome: CallOutcome | None = None,
+    since: IsoDateOrDateTime | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> CallList:
+    """List recorded calls to anypod's tools and admin API, newest first."""
+    return await operations.list_calls(interface, name, outcome, since, limit)
