@@ -332,6 +332,13 @@ class PodcastCategories:
         """
         return [{"term": main} for main, _ in sorted(self._categories)]
 
+    def _config_strings(self) -> list[str]:
+        """Return the categories as the strings feeds.yaml accepts, sorted."""
+        return [
+            f"{main} > {sub}" if sub else main
+            for main, sub in sorted(self._categories, key=lambda c: (c[0], c[1] or ""))
+        ]
+
     @classmethod
     def __get_pydantic_core_schema__(
         cls, source_type: Any, handler: GetCoreSchemaHandler
@@ -362,5 +369,8 @@ class PodcastCategories:
                 core_schema.no_info_after_validator_function(
                     validate_from_list, core_schema.list_schema()
                 ),
-            ]
+            ],
+            serialization=core_schema.plain_serializer_function_ser_schema(
+                cls._config_strings, when_used="json"
+            ),
         )
