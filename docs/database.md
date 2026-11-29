@@ -105,6 +105,23 @@ Global application state persistence.
 
 This is a single-row table used to rate-limit yt-dlp update invocations.
 
+### `event`
+
+The recorded history: one row for each thing that happened to a feed, appended by the code that decided it and never changed. Rows older than `history_retention` are deleted with the finished runs they belong to.
+
+| Column        | Type     | Nullable | Description                                                            |
+| ------------- | -------- | -------- | ---------------------------------------------------------------------- |
+| `id`          | INTEGER  | NO       | **Primary key**, insertion order                                       |
+| `at`          | DATETIME | NO       | When it happened (UTC)                                                 |
+| `type`        | TEXT     | NO       | What happened, such as `seen`, `rejected`, `queued` or `run_finished`  |
+| `feed_id`     | TEXT     | NO       | The feed it happened to                                                |
+| `download_id` | TEXT     | YES      | The download or source entry it concerns                               |
+| `run_id`      | TEXT     | YES      | The run it happened in                                                 |
+| `title`       | TEXT     | YES      | The download's or entry's title                                        |
+| `source_url`  | TEXT     | YES      | The download's or entry's URL, matched by queries                      |
+| `summary`     | TEXT     | NO       | One sentence saying what happened                                      |
+| `detail`      | JSON     | NO       | Facts specific to the type                                             |
+
 ---
 
 ## Enums
@@ -166,6 +183,8 @@ UPCOMING   → QUEUED   → DOWNLOADED → ARCHIVED
 
 - `db/download_db.py` – Download-specific operations
 - `db/feed_db.py` – Feed-specific operations
+
+Every download transition method writes the event for the change in the same transaction, so a status never changes without one; `test_every_download_db_write_is_classified` fails when a new `DownloadDatabase` method is not declared a transition or statusless.
 
 Do not bypass these helper methods with raw SQL or generic ORM updates.
 
