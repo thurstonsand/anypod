@@ -16,6 +16,7 @@ from typing import Any, cast
 from urllib.parse import parse_qsl
 
 from starlette.datastructures import Headers
+from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..db.types import CallInterface, CallOutcome
@@ -74,19 +75,14 @@ def _outcome(status: int, matched_route: bool) -> CallOutcome:
     return CallOutcome.INVALID_ARGUMENTS
 
 
-async def _read_body(receive: Receive) -> tuple[bytes, list[Message]]:
-    """Read a request's whole body, returning it and the messages to replay."""
-    messages: list[Message] = []
-    body = b""
-    while True:
-        message = await receive()
-        messages.append(message)
-        if message["type"] != "http.request":
-            break
-        body += message.get("body", b"")
-        if not message.get("more_body", False):
-            break
-    return body, messages
+def note_run(request: Request, run_id: str) -> None:
+    """Tell the recorder the run a request started or returned.
+
+    Args:
+        request: The admin API request.
+        run_id: The run's identifier.
+    """
+    request.state.recorded_run_id = run_id
 
 
 class AdminCallRecorder:
@@ -114,10 +110,13 @@ class AdminCallRecorder:
             return
 
         at, started = datetime.now(UTC), time.monotonic()
-        body, messages = await _read_body(receive)
+        body = bytearray()
 
-        async def replay() -> Message:
-            return messages.pop(0) if messages else await receive()
+        async def read() -> Message:
+            message = await receive()
+            if message["type"] == "http.request":
+                body.extend(message.get("body", b""))
+            return message
 
         status = 500
         response = bytearray()
@@ -126,32 +125,29 @@ class AdminCallRecorder:
             nonlocal status
             if message["type"] == "http.response.start":
                 status = message["status"]
-            elif message["type"] == "http.response.body":
+            elif message["type"] == "http.response.body" and status >= 400:
                 response.extend(message.get("body", b""))
             await send(message)
 
         record = self._recording(scope, at, started, body)
         try:
-            await self._app(scope, replay, capture)
+            await self._app(scope, read, capture)
         except Exception:
             await record(CallOutcome.ERROR, UNEXPECTED_FAILURE, None)
             raise
 
-        content = _json(bytes(response))
-        if not isinstance(content, dict):
-            content = {}
-        content = cast(dict[str, Any], content)
         outcome = _outcome(status, "route" in scope)
+        if outcome == CallOutcome.OK:
+            # Request.state keeps its attributes in the scope's "state".
+            await record(outcome, None, scope.get("state", {}).get("recorded_run_id"))
+            return
+        content = _json(bytes(response))
+        content = cast(dict[str, Any], content) if isinstance(content, dict) else {}
         error = content.get("error", content.get("detail"))
-        run_id = content.get("run_id")
-        await record(
-            outcome,
-            error if outcome != CallOutcome.OK and isinstance(error, str) else None,
-            run_id if outcome == CallOutcome.OK and isinstance(run_id, str) else None,
-        )
+        await record(outcome, error if isinstance(error, str) else None, None)
 
     def _recording(
-        self, scope: Scope, at: datetime, started: float, body: bytes
+        self, scope: Scope, at: datetime, started: float, body: bytearray
     ) -> Callable[[CallOutcome, str | None, str | None], Awaitable[None]]:
         """Return the function that records this request once its outcome is known."""
 
@@ -168,7 +164,7 @@ class AdminCallRecorder:
                     interface=CallInterface.API,
                     name=name,
                     client=Headers(scope=scope).get("user-agent"),
-                    arguments=_arguments(scope, body),
+                    arguments=_arguments(scope, bytes(body)),
                     outcome=outcome,
                     error=error,
                     duration_ms=round((time.monotonic() - started) * 1000),

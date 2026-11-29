@@ -5,11 +5,13 @@
 from collections.abc import AsyncGenerator
 from unittest.mock import MagicMock
 
+import anyio
 from fastapi import FastAPI
 from helpers.admin_seed import SCHEDULED
 import httpx
 import pytest
 import pytest_asyncio
+from starlette.types import Message, Scope
 
 
 @pytest_asyncio.fixture
@@ -126,3 +128,66 @@ async def test_arguments_are_stored_as_sent_with_long_strings_cut(
 
     calls = (await client.get("/calls")).json()["calls"]
     assert [call["arguments"]["reason"] for call in calls] == ["y" * 2000, ""]
+
+
+async def _serve(app: FastAPI, method: str, path: str, chunks: list[bytes]) -> int:
+    """Serve one request straight over ASGI, sending its body in these chunks.
+
+    Once the chunks are sent, receiving again waits forever, as a client that
+    sent no more would. Returns the response status.
+    """
+    messages: list[Message] = [
+        {"type": "http.request", "body": chunk, "more_body": i < len(chunks) - 1}
+        for i, chunk in enumerate(chunks)
+    ]
+    status = 0
+
+    async def receive() -> Message:
+        if messages:
+            return messages.pop(0)
+        await anyio.sleep_forever()
+        raise AssertionError("unreachable")
+
+    async def send(message: Message) -> None:
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = message["status"]
+
+    scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"anypod.test"), (b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 1),
+        "server": ("anypod.test", 80),
+    }
+    with anyio.fail_after(5):
+        await app(scope, receive, send)
+    return status
+
+
+@pytest.mark.asyncio
+async def test_the_recorder_reads_the_body_only_as_the_route_does(
+    admin_app: FastAPI, client: httpx.AsyncClient
+) -> None:
+    """A GET is answered without waiting for a body, and a route sees the body sent."""
+    status_code = await _serve(admin_app, "GET", "/admin/status", [])
+    sync_code = await _serve(
+        admin_app,
+        "POST",
+        f"/admin/feeds/{SCHEDULED}/sync",
+        [b'{"since": "2026-', b'11-01"}'],
+    )
+
+    calls = (await client.get("/calls")).json()["calls"]
+    assert (status_code, sync_code) == (200, 200)
+    assert [(call["name"], call["arguments"]) for call in reversed(calls)] == [
+        ("GET /status", {}),
+        ("POST /feeds/{feed_id}/sync", {"feed_id": SCHEDULED, "since": "2026-11-01"}),
+    ]
