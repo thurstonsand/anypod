@@ -47,7 +47,7 @@ class Pruner:
         self._file_manager = file_manager
         logger.debug("Pruner initialized.")
 
-    async def _identify_prune_candidates(
+    async def identify_prune_candidates(
         self,
         feed_id: str,
         keep_last: int | None,
@@ -386,7 +386,7 @@ class Pruner:
         }
         logger.debug("Starting pruning process for feed.", extra=log_params)
 
-        candidate_downloads = await self._identify_prune_candidates(
+        candidate_downloads = await self.identify_prune_candidates(
             feed_id, keep_last, prune_before_date
         )
 

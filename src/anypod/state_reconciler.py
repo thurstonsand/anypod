@@ -5,6 +5,7 @@ between YAML configuration and database state during application startup and
 when configuration changes are detected.
 """
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 import logging
@@ -51,6 +52,179 @@ class FeedReconcileOutcome(StrEnum):
     UPDATED = "updated"
     UNCHANGED = "unchanged"
     RETIRED = "retired"
+
+
+@dataclass(frozen=True, slots=True)
+class RetentionChange:
+    """What a change of a feed's ``since`` or ``keep_last`` does when it applies.
+
+    Attributes:
+        restore: Whether archived downloads are queued again.
+        published_after: Restore only downloads published at or after this;
+            None for any date.
+        restore_limit: Restore at most this many, newest first; -1 for no limit.
+        new_sync: Where the sync cursor moves and the change that moves it,
+            or None to leave it.
+    """
+
+    restore: bool
+    published_after: datetime | None
+    restore_limit: int
+    new_sync: tuple[datetime, CursorCause] | None
+
+
+def plan_retention_change(
+    db_feed: Feed,
+    config_since: datetime | None,
+    config_keep_last: int | None,
+    log_params: dict[str, Any],
+) -> RetentionChange | None:
+    """Decide what a change of ``since`` or ``keep_last`` does to a stored feed.
+
+    Both retention policies are considered together to decide which archived
+    downloads come back and where the sync cursor moves. Downloads that fall
+    out of the new policies are left for the pruner.
+
+    Args:
+        db_feed: The feed as stored, with the policies in force until now.
+        config_since: The 'since' value from config (or None).
+        config_keep_last: The 'keep_last' value from config (or None).
+        log_params: Logging parameters for context.
+
+    Returns:
+        What the change does, or None when neither policy changes.
+    """
+    # Check if either retention policy has changed
+    since_changed = config_since != db_feed.since
+    keep_last_changed = config_keep_last != db_feed.keep_last
+
+    if not since_changed and not keep_last_changed:
+        return None
+
+    new_sync: tuple[datetime, CursorCause] | None = None
+    # The keep_last branches reset the cursor whenever keep_last leaves
+    # room, which a since change alone can reach.
+    keep_last_cause = (
+        CursorCause.KEEP_LAST_CHANGED
+        if keep_last_changed
+        else CursorCause.SINCE_CHANGED
+    )
+    # Default to since if it exists
+    restoration_cutoff_date = config_since
+    match (db_feed.since, config_since):
+        case (None, None):
+            should_restore = False
+            restoration_cutoff_date = None
+        case (None, config_since):
+            # Adding 'since' filter - no restoration needed (making filter stricter)
+            # Pruner will handle this case automatically
+            logger.debug(
+                f"'since' filter added ({config_since}), no restoration needed.",
+                extra={
+                    **log_params,
+                    "old_since": None,
+                    "new_since": config_since,
+                },
+            )
+            should_restore = False
+        case (db_since, None):
+            # Removing 'since' filter - potentially restore all archived downloads
+            logger.info(
+                f"'since' filter removed (was {db_since}), considering all archived downloads for restoration.",
+                extra={**log_params, "old_since": db_since, "new_since": None},
+            )
+            should_restore = True
+            restoration_cutoff_date = None
+            # Reset sync to minimum baseline when since is removed
+            new_sync = (MIN_SYNC_DATE, CursorCause.SINCE_CHANGED)
+        case (db_since, config_since) if config_since < db_since:
+            # Expanding 'since' to earlier date - restore downloads between the dates, setting back sync time
+            logger.info(
+                f"'since' date expanded from {db_since} to {config_since}, considering downloads after {config_since} for restoration.",
+                extra={
+                    **log_params,
+                    "old_since": db_since,
+                    "new_since": config_since,
+                },
+            )
+            should_restore = True
+            restoration_cutoff_date = config_since
+            # Reset sync to expanded since date to allow discovery of unseen items
+            new_sync = (config_since, CursorCause.SINCE_CHANGED)
+        case (db_since, config_since):
+            # Unchanged or `since` filter made stricter - no restoration needed
+            # Pruner will handle this case automatically
+            logger.debug(
+                f"'since' date made stricter from {db_since} to {config_since}, no restoration needed.",
+                extra={
+                    **log_params,
+                    "old_since": db_since,
+                    "new_since": config_since,
+                },
+            )
+            should_restore = False
+
+    # Handle 'keep_last' changes and determine restoration limit
+    match db_feed.keep_last, config_keep_last, db_feed.total_downloads:
+        case (None, None, _):
+            # No keep_last constraint, no contribution to restoration limit
+            logger.debug(
+                "No 'keep_last' constraint, no contribution to restoration limit.",
+                extra=log_params,
+            )
+            restore_limit = -1
+        case (_, config_keep_last, total_downloads) if (
+            config_keep_last is not None and config_keep_last > total_downloads
+        ):
+            # Keep_last allows restoration - can restore up to the difference
+            available_slots = config_keep_last - total_downloads
+            logger.info(
+                f"'keep_last' limit allows restoration, can restore up to {available_slots} archived downloads.",
+                extra={
+                    **log_params,
+                    "old_keep_last": db_feed.keep_last,
+                    "new_keep_last": config_keep_last,
+                },
+            )
+            should_restore = True
+            restore_limit = available_slots
+            # If we haven't decided on a new sync yet, baseline to since/MIN
+            if new_sync is None:
+                new_sync = (config_since or MIN_SYNC_DATE, keep_last_cause)
+        case (db_keep_last, None, _):
+            # Removing 'keep_last' filter - potentially restore downloads based on since
+            logger.info(
+                f"'keep_last' filter removed (was {db_keep_last}), considering all archived downloads for restoration.",
+                extra={
+                    **log_params,
+                    "old_keep_last": db_keep_last,
+                    "new_keep_last": None,
+                },
+            )
+            should_restore = True
+            restore_limit = -1
+            if new_sync is None:
+                new_sync = (config_since or MIN_SYNC_DATE, keep_last_cause)
+        case (_, config_keep_last, _):
+            # Keep_last exists and is less than total downloads - constrains restoration
+            # This overrides any since expansion since we're at/above the limit
+            logger.debug(
+                "'keep_last' limit constrains restoration.",
+                extra={
+                    **log_params,
+                    "old_keep_last": db_feed.keep_last,
+                    "new_keep_last": config_keep_last,
+                },
+            )
+            should_restore = False
+            restore_limit = -1
+
+    return RetentionChange(
+        restore=should_restore,
+        published_after=restoration_cutoff_date,
+        restore_limit=restore_limit,
+        new_sync=new_sync,
+    )
 
 
 class StateReconciler:
@@ -318,9 +492,8 @@ class StateReconciler:
     ) -> tuple[datetime, CursorCause] | None:
         """Handle since/keep_last changes: restoration and sync timestamp resets.
 
-        This method considers both retention policies simultaneously to determine
-        the set of downloads to restore from archived status as well as the
-        last_successful_sync.
+        :func:`plan_retention_change` decides what the change does; this
+        restores the archived downloads it names.
 
         Args:
             feed_id: The feed identifier.
@@ -337,134 +510,18 @@ class StateReconciler:
         Raises:
             StateReconciliationError: If database operations fail.
         """
-        # Check if either retention policy has changed
+        change = plan_retention_change(
+            db_feed, config_since, config_keep_last, log_params
+        )
+        if change is None:
+            return None
+        new_sync = change.new_sync
+        if not change.restore:
+            return new_sync
+        restoration_cutoff_date = change.published_after
+        restore_limit = change.restore_limit
         since_changed = config_since != db_feed.since
         keep_last_changed = config_keep_last != db_feed.keep_last
-
-        if not since_changed and not keep_last_changed:
-            return None
-
-        new_sync: tuple[datetime, CursorCause] | None = None
-        # The keep_last branches reset the cursor whenever keep_last leaves
-        # room, which a since change alone can reach.
-        keep_last_cause = (
-            CursorCause.KEEP_LAST_CHANGED
-            if keep_last_changed
-            else CursorCause.SINCE_CHANGED
-        )
-        # Default to since if it exists
-        restoration_cutoff_date = config_since
-        match (db_feed.since, config_since):
-            case (None, None):
-                should_restore = False
-                restoration_cutoff_date = None
-            case (None, config_since):
-                # Adding 'since' filter - no restoration needed (making filter stricter)
-                # Pruner will handle this case automatically
-                logger.debug(
-                    f"'since' filter added ({config_since}), no restoration needed.",
-                    extra={
-                        **log_params,
-                        "old_since": None,
-                        "new_since": config_since,
-                    },
-                )
-                should_restore = False
-            case (db_since, None):
-                # Removing 'since' filter - potentially restore all archived downloads
-                logger.info(
-                    f"'since' filter removed (was {db_since}), considering all archived downloads for restoration.",
-                    extra={**log_params, "old_since": db_since, "new_since": None},
-                )
-                should_restore = True
-                restoration_cutoff_date = None
-                # Reset sync to minimum baseline when since is removed
-                new_sync = (MIN_SYNC_DATE, CursorCause.SINCE_CHANGED)
-            case (db_since, config_since) if config_since < db_since:
-                # Expanding 'since' to earlier date - restore downloads between the dates, setting back sync time
-                logger.info(
-                    f"'since' date expanded from {db_since} to {config_since}, considering downloads after {config_since} for restoration.",
-                    extra={
-                        **log_params,
-                        "old_since": db_since,
-                        "new_since": config_since,
-                    },
-                )
-                should_restore = True
-                restoration_cutoff_date = config_since
-                # Reset sync to expanded since date to allow discovery of unseen items
-                new_sync = (config_since, CursorCause.SINCE_CHANGED)
-            case (db_since, config_since):
-                # Unchanged or `since` filter made stricter - no restoration needed
-                # Pruner will handle this case automatically
-                logger.debug(
-                    f"'since' date made stricter from {db_since} to {config_since}, no restoration needed.",
-                    extra={
-                        **log_params,
-                        "old_since": db_since,
-                        "new_since": config_since,
-                    },
-                )
-                should_restore = False
-
-        # Handle 'keep_last' changes and determine restoration limit
-        match db_feed.keep_last, config_keep_last, db_feed.total_downloads:
-            case (None, None, _):
-                # No keep_last constraint, no contribution to restoration limit
-                logger.debug(
-                    "No 'keep_last' constraint, no contribution to restoration limit.",
-                    extra=log_params,
-                )
-                restore_limit = -1
-            case (_, config_keep_last, total_downloads) if (
-                config_keep_last is not None and config_keep_last > total_downloads
-            ):
-                # Keep_last allows restoration - can restore up to the difference
-                available_slots = config_keep_last - total_downloads
-                logger.info(
-                    f"'keep_last' limit allows restoration, can restore up to {available_slots} archived downloads.",
-                    extra={
-                        **log_params,
-                        "old_keep_last": db_feed.keep_last,
-                        "new_keep_last": config_keep_last,
-                    },
-                )
-                should_restore = True
-                restore_limit = available_slots
-                # If we haven't decided on a new sync yet, baseline to since/MIN
-                if new_sync is None:
-                    new_sync = (config_since or MIN_SYNC_DATE, keep_last_cause)
-            case (db_keep_last, None, _):
-                # Removing 'keep_last' filter - potentially restore downloads based on since
-                logger.info(
-                    f"'keep_last' filter removed (was {db_keep_last}), considering all archived downloads for restoration.",
-                    extra={
-                        **log_params,
-                        "old_keep_last": db_keep_last,
-                        "new_keep_last": None,
-                    },
-                )
-                should_restore = True
-                restore_limit = -1
-                if new_sync is None:
-                    new_sync = (config_since or MIN_SYNC_DATE, keep_last_cause)
-            case (_, config_keep_last, _):
-                # Keep_last exists and is less than total downloads - constrains restoration
-                # This overrides any since expansion since we're at/above the limit
-                logger.debug(
-                    "'keep_last' limit constrains restoration.",
-                    extra={
-                        **log_params,
-                        "old_keep_last": db_feed.keep_last,
-                        "new_keep_last": config_keep_last,
-                    },
-                )
-                should_restore = False
-                restore_limit = -1
-
-        # Check if we should restore based on the combined policies
-        if not should_restore:
-            return new_sync
 
         # Find archived downloads that should be restored
         try:
