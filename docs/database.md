@@ -107,7 +107,7 @@ This is a single-row table used to rate-limit yt-dlp update invocations.
 
 ### `event`
 
-The recorded history: one row for each thing that happened to a feed, appended by the code that decided it and never changed. Rows older than `history_retention` are deleted with the finished runs they belong to.
+The recorded history: one row for each thing that happened to a feed, appended by the code that decided it and never changed. Rows older than `history_retention` are deleted with the finished runs they belong to. A purge deletes all of a feed's rows and leaves its `feed_purged` event.
 
 | Column        | Type     | Nullable | Description                                                            |
 | ------------- | -------- | -------- | ---------------------------------------------------------------------- |
