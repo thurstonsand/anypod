@@ -25,6 +25,7 @@ from anypod.db.types import RejectionRule, SourceType
 from anypod.path_manager import PathManager
 from anypod.preview import Capture, CaptureStore, PreviewRule, SourceCapturer, replay
 from anypod.ytdlp_wrapper import YtdlpWrapper
+from anypod.ytdlp_wrapper.core.source_options import source_arguments
 
 
 @dataclass(frozen=True)
@@ -284,3 +285,63 @@ async def test_audio_posts_filter_keeps_87_of_187_patreon_entries(
 
     assert len(capture.entries) == 187
     assert sum(o.rule is None for o in replayed.outcomes) == 87
+
+
+def _jar(path: Path, value: str) -> Path:
+    path.write_text(
+        "# Netscape HTTP Cookie File\n"
+        f".youtube.com\tTRUE\t/\tTRUE\t2147483647\tanypod_jar\t{value}\n"
+    )
+    return path
+
+
+@pytest.mark.asyncio
+async def test_a_capture_reads_the_cookies_file_a_sync_reads(
+    ytdlp_wrapper: YtdlpWrapper, tmp_path: Path
+) -> None:
+    """With the server's cookies file and a feed's own --cookies, both read the server's."""
+    url = SNAPSHOT_URLS["youtube"]
+    server_jar = _jar(tmp_path / "server.txt", "server")
+    feed_jar = _jar(tmp_path / "feed.txt", "feed")
+    config = _config(
+        url,
+        Case("cookies", f'--cookies {feed_jar} --match-filters "anypod_jar=server"'),
+    )
+    store = CaptureStore(tmp_path / "captures")
+
+    synced = await ytdlp_wrapper.fetch_source(
+        "feed",
+        SourceType.PLAYLIST,
+        url,
+        None,
+        config.yt_args,
+        None,
+        None,
+        None,
+        None,
+        None,
+        server_jar,
+        prefer_audio=config.prefer_audio,
+    )
+
+    async def seen() -> None:
+        pass
+
+    capture = await SourceCapturer(ytdlp_wrapper, store, server_jar).capture(
+        "feed",
+        url,
+        (SourceType.PLAYLIST, url),
+        source_arguments(config.yt_args),
+        500,
+        seen,
+    )
+    replayed = await replay(ytdlp_wrapper, store, capture, config, 500)
+
+    assert [download.id for download in synced.downloads] == [
+        "fa4l_jhT_zE",
+        "i5mxp19n7m8",
+    ]
+    assert [o.download_id for o in replayed.outcomes if o.rule is None] == [
+        "fa4l_jhT_zE",
+        "i5mxp19n7m8",
+    ]

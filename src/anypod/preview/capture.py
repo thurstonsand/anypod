@@ -28,6 +28,7 @@ from ..db.types import SourceType
 from ..exceptions import YtdlpDataError
 from ..ytdlp_wrapper import YtdlpWrapper
 from ..ytdlp_wrapper.core import YtdlpInfo
+from ..ytdlp_wrapper.core.source_options import COOKIE_OPTIONS, cookie_jar
 from ..ytdlp_wrapper.ytdlp_wrapper import loadable_listing
 
 logger = logging.getLogger(__name__)
@@ -40,7 +41,7 @@ CAPTURE_TTL = timedelta(hours=6)
 LEAN_DROPPED = ("automatic_captions", "subtitles", "heatmap", "thumbnails")
 
 _RECORD = "capture.json"
-_COOKIE_OPTIONS = ("--cookies", "--no-cookies")
+_COOKIES = "cookies"
 _WORK_PREFIX = "work-"
 
 
@@ -156,6 +157,9 @@ def _lean(entry: dict[str, Any], listing_webpage_url: str | None) -> dict[str, A
     does, so the capture's choice is dropped; an entry with no ``formats``
     is its own only format and keeps them.
 
+    The ``cookies`` yt-dlp serializes onto an entry and its formats are the
+    capture's session, which a replay never uses, and are dropped too.
+
     yt-dlp gives each entry the ``playlist_webpage_url`` of the listing it
     came from. The listing a capture loads has none, so that a failure there
     cannot list the whole source again; the items of the source's own
@@ -168,8 +172,13 @@ def _lean(entry: dict[str, Any], listing_webpage_url: str | None) -> dict[str, A
     lean = {
         key: value
         for key, value in entry.items()
-        if key not in LEAN_DROPPED and key not in chosen
+        if key not in LEAN_DROPPED and key not in chosen and key != _COOKIES
     }
+    if formats:
+        lean["formats"] = [
+            {key: value for key, value in fmt.items() if key != _COOKIES}
+            for fmt in formats
+        ]
     if lean.get("playlist_webpage_url") is None and listing_webpage_url is not None:
         lean["playlist_webpage_url"] = listing_webpage_url
     return lean
@@ -426,8 +435,9 @@ class SourceCapturer:
         yt-dlp writes its cookies file back when it exits, truncating it in
         place, so two processes given one file can each read the other's
         half-written copy. A capture runs beside syncs rather than after
-        them, so it gives yt-dlp a copy of the cookies file in effect, the
-        feed's own ``--cookies`` or else the server's, and never the file.
+        them, so it gives yt-dlp a copy of the cookies file a sync reads,
+        which :func:`cookie_jar` names, in the place a sync passes it, and
+        never the file.
 
         Args:
             feed_id: The feed being previewed, for discovery and logs.
@@ -447,25 +457,25 @@ class SourceCapturer:
                 the extraction fails as a whole; nothing is stored then.
             CaptureEntryError: If an entry cannot be placed in the listing.
         """
-        # The feed's own --cookies or --no-cookies replaces the server's file.
-        jar = self._cookies_path
-        for option in source_args:
-            if option[0] == "--cookies":
-                jar = Path(option[1])
-            elif option[0] == "--no-cookies":
-                jar = None
+        jar = cookie_jar(self._cookies_path, source_args)
         listing_args = [
             arg
             for option in source_args
-            if option[0] not in _COOKIE_OPTIONS
+            if option[0] not in COOKIE_OPTIONS
             for arg in option
         ]
         work_dir = await self._store.work_dir()
         try:
+            # The copy stands where the jar does: as the server's file, or
+            # as the feed's own --cookies when the server has none.
             cookies = None
             if jar is not None:
-                cookies = work_dir / "cookies.txt"
-                await asyncio.to_thread(shutil.copyfile, jar, cookies)
+                copy = work_dir / "cookies.txt"
+                await asyncio.to_thread(shutil.copyfile, jar, copy)
+                if self._cookies_path is not None:
+                    cookies = copy
+                else:
+                    listing_args += ["--cookies", str(copy)]
             if source is None:
                 (
                     source_type,

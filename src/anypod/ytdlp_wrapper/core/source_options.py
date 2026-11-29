@@ -7,6 +7,7 @@ choice offline, while what the source returns is what a sync would see.
 
 from dataclasses import dataclass
 from optparse import Option, OptionParser, Values
+from pathlib import Path
 
 from yt_dlp.options import create_parser
 
@@ -131,3 +132,34 @@ def source_arguments(args: list[str]) -> list[tuple[str, ...]]:
         ``("--extractor-args", "youtube:player_client=web")``.
     """
     return parse_options(args).source()
+
+
+COOKIE_OPTIONS = frozenset({"--cookies", "--no-cookies"})
+"""The options that pick the cookies file yt-dlp reads."""
+
+
+def cookie_jar(
+    server_cookies: Path | None, options: list[tuple[str, ...]]
+) -> Path | None:
+    """Return the cookies file yt-dlp reads when it runs a feed's options.
+
+    anypod passes the server's file after a feed's own arguments, so it wins
+    whenever one is configured; otherwise the feed's last ``--cookies``
+    holds, and a later ``--no-cookies`` drops it.
+
+    Args:
+        server_cookies: The server's cookies file, if one is configured.
+        options: The feed's ``yt_args``, read by :func:`parse_options`.
+
+    Returns:
+        The cookies file, or None when yt-dlp reads none.
+    """
+    if server_cookies is not None:
+        return server_cookies
+    jar: Path | None = None
+    for option in options:
+        if option[0] == "--cookies":
+            jar = Path(option[1])
+        elif option[0] == "--no-cookies":
+            jar = None
+    return jar
