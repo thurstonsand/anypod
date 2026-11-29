@@ -21,13 +21,13 @@ import re
 import sys
 
 from pydantic import BaseModel
-from yt_dlp.utils import POSTPROCESS_WHEN
 
 from ..config import FeedConfig
 from ..db.types import RejectionRule, SourceType
+from ..ytdlp_grammar import POSTPROCESS_STAGES, parse_yt_args
 from ..ytdlp_wrapper import YtdlpWrapper
 from ..ytdlp_wrapper.core import YtdlpInfo
-from ..ytdlp_wrapper.core.source_options import parse_options
+from ..ytdlp_wrapper.core.source_options import select_source_options
 from ..ytdlp_wrapper.feed_rules import within_keep_last
 from .capture import LEAN_DROPPED, Capture, CapturedEntry, CaptureStore
 
@@ -202,7 +202,7 @@ def _rewrites_before_filters(option: tuple[str, ...]) -> bool:
     """Return whether a metadata rewrite runs at yt-dlp's ``pre_process`` stage."""
     when, separator, _ = option[1].partition(":")
     return option[0] == "--metadata-from-title" or (
-        not separator or when not in POSTPROCESS_WHEN or when == "pre_process"
+        not separator or when not in POSTPROCESS_STAGES or when == "pre_process"
     )
 
 
@@ -218,8 +218,8 @@ def replay_arguments(
     Returns:
         The arguments for the replay, and the options it cannot reproduce.
     """
-    parsed = parse_options(yt_args)
-    source = parsed.source()
+    parsed = parse_yt_args(yt_args)
+    source = select_source_options(parsed.options)
     args: list[str] = []
     not_replayable = [
         *(option for option in source if option not in captured_with),

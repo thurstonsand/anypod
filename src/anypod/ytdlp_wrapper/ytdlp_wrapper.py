@@ -37,8 +37,9 @@ from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..media_processor import default_format_for_preset
 from ..path_manager import PathManager
+from ..ytdlp_grammar import parse_yt_args
 from .core import SourceListing, YtdlpArgs, YtdlpCore, YtdlpInfo
-from .core.source_options import cookie_jar, parse_options
+from .core.source_options import cookie_jar
 from .feed_rules import keep_last_items, since_filter
 from .handlers import HandlerSelector, PatreonHandler, YoutubeHandler
 from .handlers.base_handler import SourceHandlerBase
@@ -755,7 +756,7 @@ class YtdlpWrapper:
                 info_args.lazy_playlist()
                 info_args.break_match_filters(since_filter(fetch_since_date))
 
-        jar = cookie_jar(cookies_path, parse_options(user_yt_cli_args).options)
+        jar = cookie_jar(cookies_path, parse_yt_args(user_yt_cli_args).options)
         if jar is not None:
             info_args = info_args.cookies(jar)
 
