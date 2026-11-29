@@ -190,17 +190,23 @@ class APSchedulerCore:
             SchedulerError: If the cron expression is invalid.
         """
         trigger = self._trigger_from_cron_expression(cron_expression, jitter=jitter)  # type: ignore
-        job = self._scheduler.add_job(  # type: ignore
-            callback,
-            args=args,
-            kwargs=kwargs,
-            trigger=trigger,
-            id=job_id,
-            coalesce=True,
-            max_instances=1,
-            misfire_grace_time=300,
-            replace_existing=True,
-        )
+        # Before the scheduler starts, add_job queues another pending job even
+        # with replace_existing, and remove_job takes only the first, so a
+        # job that exists is rescheduled in place.
+        job = self._scheduler.get_job(job_id)  # type: ignore
+        if job is not None:
+            job = self._scheduler.reschedule_job(job_id, trigger=trigger)  # type: ignore
+        else:
+            job = self._scheduler.add_job(  # type: ignore
+                callback,
+                args=args,
+                kwargs=kwargs,
+                trigger=trigger,
+                id=job_id,
+                coalesce=True,
+                max_instances=1,
+                misfire_grace_time=300,
+            )
 
         if run_immediately:
             job.modify(next_run_time=datetime.now(UTC))  # type: ignore

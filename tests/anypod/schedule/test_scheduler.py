@@ -358,6 +358,28 @@ async def test_a_feed_whose_job_cannot_be_created_does_not_stop_the_scheduler(
     assert scheduler._first_runs == {}
 
 
+@pytest.mark.asyncio
+async def test_rescheduling_before_start_then_unscheduling_leaves_no_job(
+    mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
+):
+    """A cron change before the scheduler starts replaces the job instead of queueing a second."""
+    scheduler = _scheduler(mock_run_manager, sample_feed_configs)
+    scheduler.schedule_feed("test_feed", first_run=None)
+    sample_feed_configs["test_feed"] = sample_feed_configs["test_feed"].model_copy(
+        update={"schedule": sample_feed_configs["another_feed"].schedule}
+    )
+    scheduler.schedule_feed("test_feed", first_run=None)
+
+    scheduler.unschedule_feed("test_feed")
+    await scheduler.start()
+    try:
+        job_ids = scheduler._scheduler.get_job_ids()
+    finally:
+        await scheduler.stop(wait_for_jobs=False)
+
+    assert "feed_test_feed" not in job_ids
+
+
 def test_unschedule_feed_removes_its_job_and_ignores_unscheduled_feeds(
     mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
 ):
