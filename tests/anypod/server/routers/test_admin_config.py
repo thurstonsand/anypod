@@ -212,7 +212,8 @@ async def server(
         None,
     )
     feed_lock = asyncio.Semaphore(1)
-    run_manager = RunManager(run_db, coordinator, store, feed_lock)
+    event_db = EventDatabase(core)
+    run_manager = RunManager(run_db, event_db, coordinator, store, feed_lock)
     scheduler = FeedScheduler(store, run_manager, feed_lock)
     applier = ConfigApplier(
         store,
@@ -260,7 +261,7 @@ async def server(
         feed_db=feed_db,
         download_db=download_db,
         run_db=run_db,
-        event_db=EventDatabase(core),
+        event_db=event_db,
         call_db=CallDatabase(core),
         revision_db=revision_db,
         file_manager=file_manager,

@@ -542,7 +542,11 @@ def run_finished(run: Run) -> Event:
 
 
 def request_rejected(
-    feed_id: str, operation: str, error: str, source_url: str | None
+    feed_id: str,
+    operation: str,
+    error: str,
+    source_url: str | None,
+    run_id: str | None,
 ) -> Event:
     """Build the event for a request anypod refused.
 
@@ -551,6 +555,7 @@ def request_rejected(
         operation: The operation refused, named as the tool that asks for it.
         error: The refusal, as the caller received it.
         source_url: The URL the request carried, if any.
+        run_id: The run that refused it once started, if any.
 
     Returns:
         The event.
@@ -559,6 +564,7 @@ def request_rejected(
         EventType.REQUEST_REJECTED,
         feed_id,
         f"Refused {operation}: {error}",
+        run_id=run_id,
         source_url=source_url,
         detail={"operation": operation, "error": error},
     )

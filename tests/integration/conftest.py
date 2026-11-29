@@ -342,6 +342,7 @@ def feed_lock() -> Semaphore:
 
 @pytest_asyncio.fixture
 async def run_manager(
+    db_core: SqlalchemyCore,
     run_db: RunDatabase,
     data_coordinator: DataCoordinator,
     config_store: ConfigStore,
@@ -351,7 +352,9 @@ async def run_manager(
 
     Interrupts any run still unfinished when the test ends.
     """
-    run_manager = RunManager(run_db, data_coordinator, config_store, feed_lock)
+    run_manager = RunManager(
+        run_db, EventDatabase(db_core), data_coordinator, config_store, feed_lock
+    )
     yield run_manager
     await run_manager.shutdown()
 

@@ -15,7 +15,7 @@ import string
 
 from .config import ConfigStore, FeedConfig
 from .data_coordinator import DataCoordinator, RunTracker
-from .db import RunDatabase
+from .db import EventDatabase, RunDatabase, events
 from .db.types import Run, RunKind, RunStatus, RunTrigger
 from .exceptions import OperationRefusedError
 from .logging_config import set_context_id
@@ -26,6 +26,14 @@ type RunWork = Callable[[RunTracker], Awaitable[None]]
 type ApplyWork = Callable[[RunTracker], Awaitable[FeedConfig | None]]
 
 _RUN_ID_ALPHABET = string.ascii_lowercase + string.digits
+
+# A refusal at the start of a run is recorded under the tool that asks for one.
+_OPERATIONS = {
+    RunKind.SYNC: "sync_feed",
+    RunKind.RETRY: "retry_downloads",
+    RunKind.IMPORT: "add_download",
+    RunKind.REFRESH_METADATA: "refresh_metadata",
+}
 
 
 def failed_apply_error(last_apply: Run | None) -> str | None:
@@ -64,6 +72,7 @@ class RunManager:
 
     Attributes:
         _run_db: Database that stores runs.
+        _event_db: Database that stores events, for refusals at a run's start.
         _data_coordinator: Carries out the work of each kind of run.
         _config_store: Source of each feed's configuration.
         _feed_lock: Semaphore that one run (or maintenance job) holds at a time.
@@ -77,11 +86,13 @@ class RunManager:
     def __init__(
         self,
         run_db: RunDatabase,
+        event_db: EventDatabase,
         data_coordinator: DataCoordinator,
         config_store: ConfigStore,
         feed_lock: asyncio.Semaphore,
     ) -> None:
         self._run_db = run_db
+        self._event_db = event_db
         self._data_coordinator = data_coordinator
         self._config_store = config_store
         self._feed_lock = feed_lock
@@ -104,8 +115,36 @@ class RunManager:
         last_applies = await self._run_db.get_last_finished_runs(RunKind.APPLY)
         return failed_apply_error(last_applies.get(feed_id))
 
-    async def _feed_config(self, feed_id: str) -> FeedConfig:
+    async def _feed_config(self, feed_id: str, run: RunTracker) -> FeedConfig:
         """Return a feed's configuration as it is now, for a run that is starting.
+
+        A refusal is recorded as ``request_rejected`` in the run's history.
+
+        Args:
+            feed_id: The feed identifier.
+            run: The run that is starting.
+
+        Returns:
+            The feed's configuration.
+
+        Raises:
+            OperationRefusedError: If the feed cannot run now; see
+                ``_runnable_config``.
+            DatabaseOperationError: If reading the feed's apply runs or
+                recording the refusal fails.
+        """
+        try:
+            return await self._runnable_config(feed_id)
+        except OperationRefusedError as e:
+            await self._event_db.append(
+                events.request_rejected(
+                    feed_id, _OPERATIONS[run.run.kind], str(e), None, run.run_id
+                )
+            )
+            raise
+
+    async def _runnable_config(self, feed_id: str) -> FeedConfig:
+        """Return a feed's configuration when a run may start on it now.
 
         Args:
             feed_id: The feed identifier.
@@ -295,7 +334,7 @@ class RunManager:
 
         async def work(run: RunTracker) -> None:
             await self._data_coordinator.sync(
-                feed_id, await self._feed_config(feed_id), run, since
+                feed_id, await self._feed_config(feed_id, run), run, since
             )
 
         return await self._start(
@@ -354,7 +393,7 @@ class RunManager:
 
         async def work(run: RunTracker) -> None:
             await self._data_coordinator.retry(
-                feed_id, await self._feed_config(feed_id), run, download_ids
+                feed_id, await self._feed_config(feed_id, run), run, download_ids
             )
 
         return await self._start(
@@ -378,7 +417,7 @@ class RunManager:
 
         async def work(run: RunTracker) -> None:
             await self._data_coordinator.add_download(
-                feed_id, await self._feed_config(feed_id), run
+                feed_id, await self._feed_config(feed_id, run), run
             )
 
         return await self._start(feed_id, RunKind.IMPORT, trigger, work, run_id)
@@ -438,7 +477,7 @@ class RunManager:
         async def work(run: RunTracker) -> None:
             await self._data_coordinator.refresh_metadata(
                 feed_id,
-                await self._feed_config(feed_id),
+                await self._feed_config(feed_id, run),
                 run,
                 download_ids,
                 include_transcript,

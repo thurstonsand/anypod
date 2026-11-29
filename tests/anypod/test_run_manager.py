@@ -16,21 +16,40 @@ import pytest_asyncio
 
 from anypod.config import FeedConfig
 from anypod.data_coordinator import DataCoordinator, RunTracker
-from anypod.db import RunDatabase
+from anypod.db import EventDatabase, RunDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, RunPhase, RunStatus, RunTrigger
+from anypod.db.types import (
+    Download,
+    DownloadStatus,
+    EventType,
+    RunPhase,
+    RunStatus,
+    RunTrigger,
+)
 from anypod.run_manager import RunManager
 
 FEED_ID = "the-vergecast"
 
 
 @pytest_asyncio.fixture
-async def run_db(tmp_path: Path) -> AsyncGenerator[RunDatabase]:
-    """Provides a RunDatabase over a freshly migrated database."""
+async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
+    """Provides a freshly migrated database."""
     run_migrations(tmp_path / "anypod.db")
     core = SqlalchemyCore(db_dir=tmp_path)
-    yield RunDatabase(core)
+    yield core
     await core.close()
+
+
+@pytest.fixture
+def run_db(core: SqlalchemyCore) -> RunDatabase:
+    """Provides a RunDatabase over the test database."""
+    return RunDatabase(core)
+
+
+@pytest.fixture
+def event_db(core: SqlalchemyCore) -> EventDatabase:
+    """Provides an EventDatabase over the test database."""
+    return EventDatabase(core)
 
 
 @pytest.fixture
@@ -56,12 +75,17 @@ def coordinator() -> MagicMock:
 @pytest_asyncio.fixture
 async def run_manager(
     run_db: RunDatabase,
+    event_db: EventDatabase,
     coordinator: MagicMock,
     feed_configs: dict[str, FeedConfig],
 ) -> AsyncGenerator[RunManager]:
     """Provides a RunManager over the test database and a fresh feed lock."""
     manager = RunManager(
-        run_db, coordinator, config_store_with_feeds(feed_configs), asyncio.Semaphore(1)
+        run_db,
+        event_db,
+        coordinator,
+        config_store_with_feeds(feed_configs),
+        asyncio.Semaphore(1),
     )
     yield manager
     await manager.shutdown()
@@ -248,10 +272,11 @@ async def test_sync_queued_behind_a_failed_apply_does_nothing(
 @pytest.mark.asyncio
 async def test_sync_queued_before_a_change_does_nothing_until_it_applies(
     run_manager: RunManager,
+    event_db: EventDatabase,
     coordinator: MagicMock,
     feed_configs: dict[str, FeedConfig],
 ) -> None:
-    """A sync that waited while a change was written runs on it only once it applies."""
+    """A sync that waited while a change was written is refused, in its history too."""
     gate = asyncio.Event()
     seen_keep_last: list[int | None] = []
 
@@ -283,10 +308,32 @@ async def test_sync_queued_before_a_change_does_nothing_until_it_applies(
         timeout=5,
     )
 
+    refusals, _ = await event_db.list_events(
+        feed_id=FEED_ID,
+        download_id=None,
+        run_id=None,
+        query=None,
+        types=[EventType.REQUEST_REJECTED],
+        since=None,
+        until=None,
+        limit=10,
+    )
+
     assert queued_done.status == RunStatus.FAILED
     assert change_done.status == RunStatus.SUCCEEDED
     assert after.status == RunStatus.SUCCEEDED
     assert seen_keep_last == [5, 1]
+    assert [(e.run_id, e.detail) for e in refusals] == [
+        (
+            queued.id,
+            {
+                "operation": "sync_feed",
+                "error": 'Feed "the-vergecast" has a config change that has not '
+                "applied yet, so this run did nothing. Its apply run is queued; "
+                "try again once it finishes.",
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio

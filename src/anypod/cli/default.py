@@ -347,6 +347,7 @@ async def _init(
     feed_lock = asyncio.Semaphore(1)
     run_manager = RunManager(
         run_db=run_db,
+        event_db=event_db,
         data_coordinator=data_coordinator,
         config_store=config_store,
         feed_lock=feed_lock,

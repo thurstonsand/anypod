@@ -109,6 +109,7 @@ async def run_manager(
     """Executes runs over the test database, one at a time."""
     manager = RunManager(
         RunDatabase(core),
+        EventDatabase(core),
         coordinator,
         config_store_with_feeds(feed_configs),
         asyncio.Semaphore(1),
