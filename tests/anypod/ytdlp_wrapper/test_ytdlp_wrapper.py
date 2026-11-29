@@ -606,6 +606,51 @@ async def test_fetch_source_single_video_is_not_held_to_the_cursor(
 
 @patch.object(YtdlpCore, "extract_downloads_info")
 @pytest.mark.asyncio
+async def test_fetch_source_single_video_error_is_the_videos_own(
+    mock_extract_downloads_info: AsyncMock,
+    ytdlp_wrapper: YtdlpWrapper,
+):
+    """A single video that fails extraction is seen as unavailable, though its ID is in the URL."""
+    url = "https://www.youtube.com/watch?v=abc12345678"
+    mock_extract_downloads_info.return_value = YtdlpRunResult(
+        payload=SourceListing(
+            entries=[],
+            observed=[],
+            errors={"abc12345678": "This video is private"},
+        ),
+        logs=None,
+    )
+
+    fetched = await ytdlp_wrapper.fetch_source(
+        "test_feed",
+        SourceType.SINGLE_VIDEO,
+        url,
+        url,
+        [],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        prefer_audio=False,
+    )
+
+    assert fetched.sightings == [
+        Sighting(
+            download_id="abc12345678",
+            title=None,
+            source_url=None,
+            upload_date=None,
+            rejection=Rejection(
+                RejectionRule.UNAVAILABLE, {"error": "This video is private"}
+            ),
+        ),
+    ]
+
+
+@patch.object(YtdlpCore, "extract_downloads_info")
+@pytest.mark.asyncio
 async def test_fetch_source_marks_a_posts_other_attachment_as_duplicate(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
