@@ -51,7 +51,12 @@ from ..preview import (
     replay_arguments,
 )
 from ..run_manager import RunManager
-from ..state_reconciler import MIN_SYNC_DATE, plan_retention_change
+from ..state_reconciler import (
+    MIN_SYNC_DATE,
+    TranscriptChange,
+    plan_retention_change,
+    plan_transcript_change,
+)
 from ..ytdlp_wrapper import YtdlpWrapper
 from ..ytdlp_wrapper.core.source_options import source_arguments
 from .config import unified_diff
@@ -624,7 +629,75 @@ class PreviewFeed:
         elif candidate.enabled and not db_feed.is_enabled:
             effects.append(_cursor_reset("`enabled` turns on", candidate.since))
             cursor_reset = True
+        effects += await self._retention_effects(db_feed, candidate, cursor_reset)
+        if (
+            transcripts := await self._transcript_effect(db_feed, candidate)
+        ) is not None:
+            effects.append(transcripts)
+        return effects
 
+    async def _transcript_effect(
+        self, db_feed: Feed, candidate: FeedConfig
+    ) -> str | None:
+        """Describe what the reconciler would do to the feed's stored transcripts.
+
+        It changes the transcripts of the feed's DOWNLOADED downloads: it
+        fetches them for the ones without one, deletes the stored ones, or
+        deletes and fetches them all again.
+
+        Raises:
+            DatabaseOperationError: If a database query fails.
+        """
+        change = plan_transcript_change(
+            db_feed.transcript_lang,
+            db_feed.transcript_source_priority,
+            candidate.transcript_lang,
+            candidate.transcript_source_priority,
+        )
+        if change is None:
+            return None
+        downloads = await self._download_db.get_downloads_by_status(
+            DownloadStatus.DOWNLOADED, feed_id=db_feed.id
+        )
+        match change:
+            case TranscriptChange.ENABLED:
+                count = sum(not d.transcript_ext for d in downloads)
+                sentence = (
+                    f"`transcript_lang` is set to {candidate.transcript_lang}: "
+                    f"transcripts will be fetched for {_plural(count, 'download')}"
+                )
+            case TranscriptChange.DISABLED:
+                count = sum(
+                    bool(d.transcript_lang and d.transcript_ext) for d in downloads
+                )
+                sentence = (
+                    f"`transcript_lang` is removed: "
+                    f"{_plural(count, 'stored transcript')} will be deleted"
+                )
+            case TranscriptChange.LANGUAGE_CHANGED:
+                count = len(downloads)
+                sentence = (
+                    f"`transcript_lang` changes to {candidate.transcript_lang}: "
+                    f"{_plural(count, 'transcript')} will be fetched again"
+                )
+            case TranscriptChange.PRIORITY_CHANGED:
+                count = len(downloads)
+                sentence = (
+                    "`transcript_source_priority` changes: "
+                    f"{_plural(count, 'transcript')} will be fetched again"
+                )
+        return sentence if count else None
+
+    async def _retention_effects(
+        self, db_feed: Feed, candidate: FeedConfig, cursor_reset: bool
+    ) -> list[str]:
+        """Describe what a change of ``since`` or ``keep_last`` would do.
+
+        Raises:
+            DatabaseOperationError: If a database query fails.
+            PruneError: If finding the downloads to archive fails.
+        """
+        effects: list[str] = []
         subject = _retention_subject(db_feed, candidate)
         change = plan_retention_change(
             db_feed,
