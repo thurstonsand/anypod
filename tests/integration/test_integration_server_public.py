@@ -130,6 +130,7 @@ async def test_serve_media_integration_with_real_file(
     # Create a test media file
     media_path = await path_manager.media_file_path(feed_id, filename, ext)
 
+    media_path.parent.mkdir(parents=True, exist_ok=True)
     test_content = b"fake video content for testing"
     media_path.write_bytes(test_content)
 
@@ -156,6 +157,7 @@ async def test_serve_media_head_request(
 
     # Create a test media file
     media_path = await path_manager.media_file_path(feed_id, filename, ext)
+    media_path.parent.mkdir(parents=True, exist_ok=True)
     test_content = b"fake video content for HEAD testing" * 100  # Make it bigger
     media_path.write_bytes(test_content)
 
@@ -185,6 +187,7 @@ async def test_serve_media_range_request(
 
     # Create a test media file with known content
     media_path = await path_manager.media_file_path(feed_id, filename, ext)
+    media_path.parent.mkdir(parents=True, exist_ok=True)
     test_content = b"0123456789" * 100  # 1000 bytes of predictable content
     media_path.write_bytes(test_content)
 
@@ -265,6 +268,7 @@ async def test_serve_media_integration_with_downloads(
     # Create the corresponding media file
     media_path = await path_manager.media_file_path(feed_id, download_id, ext)
 
+    media_path.parent.mkdir(parents=True, exist_ok=True)
     test_audio_content = b"fake audio content"
     media_path.write_bytes(test_audio_content)
 
