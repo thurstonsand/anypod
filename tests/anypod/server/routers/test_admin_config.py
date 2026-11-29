@@ -1,6 +1,6 @@
 # pyright: reportPrivateUsage=false
 
-"""Tests for the config and feed write endpoints through HTTP.
+"""Tests for the config and feed writes through the admin API and the MCP tools.
 
 The config file, database, reconciler, run manager, scheduler and applier
 are real. Only what reaches the network is faked: yt-dlp's feed discovery
@@ -18,8 +18,13 @@ from unittest.mock import AsyncMock, MagicMock
 from fastapi import FastAPI
 from helpers.alembic import run_migrations
 import httpx
+import httpx2
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+import mcp_types as types
 import pytest
 import pytest_asyncio
+from starlette.routing import Route
 
 from anypod.config import ConfigStore, FeedConfig
 from anypod.config_applier import ConfigApplier
@@ -42,6 +47,7 @@ from anypod.path_manager import PathManager
 from anypod.run_manager import RunManager
 from anypod.schedule import FeedScheduler
 from anypod.server.errors import register_admin_error_handlers
+from anypod.server.mcp import MCP_PATH, McpServer
 from anypod.server.routers import admin, static
 from anypod.state_reconciler import StateReconciler
 from anypod.ytdlp_wrapper import YtdlpWrapper
@@ -148,6 +154,7 @@ class Server:
         applier: ConfigApplier,
         download_db: DownloadDatabase,
         path_manager: PathManager,
+        mcp_http: httpx2.AsyncClient,
     ) -> None:
         self.admin = admin
         self.public = public
@@ -156,6 +163,18 @@ class Server:
         self.applier = applier
         self.download_db = download_db
         self.path_manager = path_manager
+        self._mcp_http = mcp_http
+
+    def mcp(self) -> Client:
+        """Return an MCP client for the server's MCP endpoint."""
+        return Client(
+            streamable_http_client(
+                f"http://anypod.test{MCP_PATH}",
+                http_client=self._mcp_http,
+                terminate_on_close=False,
+            ),
+            mode="legacy",
+        )
 
 
 @pytest_asyncio.fixture
@@ -250,6 +269,19 @@ async def server(
         ytdlp_wrapper=ytdlp_wrapper,
         cookies_path=None,
     )
+    mcp = McpServer(app.state.operations)
+    app.router.routes.append(Route(MCP_PATH, endpoint=mcp.asgi_app))
+    mcp_started, mcp_stop = asyncio.Event(), asyncio.Event()
+
+    # mcp.run() enters a task group, which must exit in the task it was
+    # entered in; fixture setup and teardown may run in different tasks.
+    async def serve_mcp() -> None:
+        async with mcp.run():
+            mcp_started.set()
+            await mcp_stop.wait()
+
+    mcp_task = asyncio.create_task(serve_mcp())
+    await mcp_started.wait()
     transport = httpx.ASGITransport(app=app)
     async with (
         httpx.AsyncClient(
@@ -258,6 +290,7 @@ async def server(
         httpx.AsyncClient(
             transport=transport, base_url="http://anypod.test"
         ) as public_client,
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app)) as mcp_http,
     ):
         yield Server(
             admin_client,
@@ -267,7 +300,10 @@ async def server(
             applier,
             download_db,
             path_manager,
+            mcp_http,
         )
+    mcp_stop.set()
+    await mcp_task
     await run_manager.shutdown()
     await core.close()
 
@@ -893,3 +929,122 @@ async def test_a_read_only_config_directory_is_reported_and_refuses_writes(
         f"read-write, such as ./config:{config_path.parent}, rather than the file "
         "on its own."
     }
+
+
+# --- The MCP tools ---
+
+
+@pytest.mark.asyncio
+async def test_the_config_tools_write_as_mcp_with_their_reason(
+    server: Server, config_path: Path
+) -> None:
+    """Each write records source mcp and its reason; a null inside set is a value."""
+    async with server.mcp() as client:
+        feed = await client.call_tool("get_feed", {"feed_id": "vergecast"})
+        changed = await client.call_tool(
+            "set_feed",
+            {
+                "feed_id": "vergecast",
+                "reason": "Keep every episode.",
+                "set": {"keep_last": None},
+                "yaml": None,
+            },
+        )
+        defaults = await client.call_tool(
+            "set_config",
+            {
+                "section": "defaults",
+                "reason": "Allow more attempts.",
+                "set": {"max_errors": 5},
+            },
+        )
+        removed = await client.call_tool(
+            "remove_feed",
+            {"feed_id": "picks", "reason": "Not listened to.", "purge": True},
+        )
+        config = await client.call_tool("get_config", {})
+
+    assert feed.structured_content["yaml"] == (
+        'url: "https://example.com/vergecast"\nschedule: "0 * * * *"\n'
+        "keep_last: 5 # trimmed for disk space\n"
+    )
+    assert "keep_last: null # trimmed for disk space" in config_path.read_text(
+        encoding="utf-8"
+    )
+    assert server.store.feeds["vergecast"].keep_last is None
+    assert (
+        changed.structured_content["run"]["kind"],
+        changed.structured_content["run"]["trigger"],
+        changed.structured_content["run"]["status"],
+    ) == ("apply", "mcp", "succeeded")
+    assert [run["trigger"] for run in defaults.structured_content["runs"]] == [
+        "mcp",
+        "mcp",
+    ]
+    assert removed.structured_content["purged"] == {"downloads": 0, "files": 0}
+    assert "picks" not in server.store.feeds
+    assert [
+        (r["source"], r["reason"]) for r in config.structured_content["revisions"]
+    ] == [
+        ("mcp", "Not listened to."),
+        ("mcp", "Allow more attempts."),
+        ("mcp", "Keep every episode."),
+        ("boot", None),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "arguments", "outcome", "sentence"),
+    [
+        (
+            "set_feed",
+            {"feed_id": "vergecast", "set": {"keep_last": 9}},
+            "invalid_arguments",
+            "reason is required. Parameters: feed_id, reason, set, unset, yaml.",
+        ),
+        (
+            "set_feed",
+            {
+                "feed_id": "vergecast",
+                "reason": "Both forms.",
+                "set": {"keep_last": 9},
+                "yaml": "keep_last: 9\n",
+            },
+            "invalid_arguments",
+            "yaml cannot be combined with set or unset. Send the whole block as "
+            "yaml, or only set and unset.",
+        ),
+        (
+            "set_config",
+            {"section": "feeds", "reason": "Wrong section.", "set": {"a": 1}},
+            "invalid_arguments",
+            'section is "feeds"; expected one of defaults or settings.',
+        ),
+        (
+            "get_config",
+            {"revision": "abc123"},
+            "refused",
+            'No revision "abc123" of feeds.yaml is recorded. The config\'s '
+            "revisions list the most recent ones.",
+        ),
+    ],
+)
+async def test_a_refused_config_tool_call_changes_nothing(
+    server: Server,
+    config_path: Path,
+    name: str,
+    arguments: dict[str, Any],
+    outcome: str,
+    sentence: str,
+) -> None:
+    """The caller gets anypod's sentence, and feeds.yaml is left as it was."""
+    async with server.mcp() as client:
+        result = await client.call_tool(name, arguments)
+        calls = await client.call_tool("list_calls", {"name": name})
+
+    assert result.is_error
+    assert result.content == [types.TextContent(text=sentence)]
+    [call] = calls.structured_content["calls"]
+    assert (call["outcome"], call["error"]) == (outcome, sentence)
+    assert config_path.read_text(encoding="utf-8") == CONFIG
