@@ -368,9 +368,7 @@ async def test_a_capture_only_a_retry_can_fix_says_so(
     monkeypatch.setenv("ANYPOD_SNAPSHOT_KILL", str(kill))
     refused = {"yt_args": "--cookies-from-browser nosuchbrowser"}
 
-    killed = await server.admin.post(
-        "/feeds/yt/preview", params={"wait": 30}, json={}
-    )
+    killed = await server.admin.post("/feeds/yt/preview", params={"wait": 30}, json={})
     unusable = await server.admin.post(
         "/feeds/yt/preview", params={"wait": 30}, json={"set": refused}
     )
@@ -398,6 +396,17 @@ async def test_a_filter_yt_dlp_cannot_parse_is_refused_with_its_message(
     assert response.status_code == 422
     assert "Invalid filter part" in response.json()["error"]
     assert result.is_error
+
+
+@pytest.mark.asyncio
+async def test_prefer_audio_shows_the_audio_a_download_fetches(server: Server) -> None:
+    """The format is the one a download chooses, which prefer_audio makes audio only."""
+    preview = await _preview(server, "yt", set={"prefer_audio": True})
+
+    assert preview["summary"] == {"selected": 2, "rejected": {}}
+    assert [
+        (e["format"]["ext"], e["format"]["vcodec"]) for e in preview["entries"]
+    ] == [("m4a", "none"), ("m4a", "none")]
 
 
 @pytest.mark.asyncio
