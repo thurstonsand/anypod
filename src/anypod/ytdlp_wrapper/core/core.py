@@ -4,10 +4,8 @@ import asyncio
 from dataclasses import dataclass
 import json
 import logging
-from pathlib import Path
 import re
-
-import aiofiles
+from typing import Any, cast
 
 from ...exceptions import YtdlpApiError
 from .args import YtdlpArgs
@@ -69,16 +67,28 @@ class SourceListing:
             extraction, is not in it.
         errors: The message of each ``ERROR: [extractor] <id>:`` line yt-dlp
             printed, by that ID: an entry's, or the listing's own.
+        listings: The IDs of the playlists yt-dlp finished listing, even when
+            every entry in them failed. A listing that failed itself, or that
+            a ``--break-match-filters`` ended, has none.
     """
 
     entries: list[YtdlpInfo]
     observed: list[YtdlpInfo]
     errors: dict[str, str]
+    listings: set[str]
 
 
-# The fields of each entry yt-dlp writes at pre_process: what anypod's own
+# What anypod observes travels on stdout beside the selected entries, as lines
+# a tag sets apart from the entries' JSON objects. A file would take a path,
+# which yt-dlp expands as an output template that a feed's yt_args, such as
+# --trim-filenames, can rewrite. The observed fields are what anypod's own
 # checks need, and none of the formats, which run to megabytes per playlist.
-_OBSERVED_TEMPLATE = "%(.{id,title,webpage_url,upload_date,playlist_id})j"
+_OBSERVED_TAG = "anypod-observed "
+_OBSERVED_TEMPLATE = (
+    _OBSERVED_TAG + "%(.{id,title,webpage_url,upload_date,playlist_id})j"
+)
+_LISTING_TAG = "anypod-listing "
+_LISTING_TEMPLATE = _LISTING_TAG + "%(id)j"
 
 _EXTRACTOR_ERROR = re.compile(r"^ERROR: \[[^\]]+\] ([^\s:]+): (.+)$")
 
@@ -101,6 +111,48 @@ def _entry_errors(stderr: str) -> dict[str, str]:
         if match:
             errors.setdefault(match.group(1), match.group(2).strip())
     return errors
+
+
+def _tagged(line: str, tag: str) -> Any | None:
+    """Return the JSON value of a line yt-dlp printed with ``tag``, if it parses.
+
+    A record that does not parse is left out, so a problem recording what
+    anypod observed never changes what a sync selects.
+    """
+    try:
+        return json.loads(line.removeprefix(tag))
+    except json.JSONDecodeError:
+        logger.warning(f"Failed to parse observation: {line[:100]}")
+        return None
+
+
+def _listing_lines(
+    text: str,
+) -> tuple[list[YtdlpInfo], list[YtdlpInfo], set[str]]:
+    """Split a listing's stdout into selected entries, observed entries and listings.
+
+    Args:
+        text: yt-dlp's stdout.
+
+    Returns:
+        The selected entries and the observed entries, each in order, and
+        the IDs of the playlists listed.
+    """
+    selected: list[str] = []
+    observed: list[YtdlpInfo] = []
+    listings: set[str] = set()
+    for line in text.splitlines():
+        if line.startswith(_OBSERVED_TAG):
+            value = _tagged(line, _OBSERVED_TAG)
+            if isinstance(value, dict):
+                observed.append(YtdlpInfo(cast(dict[str, Any], value)))
+        elif line.startswith(_LISTING_TAG):
+            value = _tagged(line, _LISTING_TAG)
+            if isinstance(value, str):
+                listings.add(value)
+        else:
+            selected.append(line)
+    return _json_lines("\n".join(selected)), observed, listings
 
 
 def _json_lines(text: str) -> list[YtdlpInfo]:
@@ -225,19 +277,17 @@ class YtdlpCore:
 
     @staticmethod
     async def extract_downloads_info(
-        args: YtdlpArgs, url: str, observed_file: Path
+        args: YtdlpArgs, url: str
     ) -> YtdlpRunResult[SourceListing]:
         """Extract download metadata without downloading media content.
 
-        Besides the entries it prints, yt-dlp writes every entry it extracts to
-        ``observed_file`` before its match filters run. That adds no request:
-        the entries are the ones the listing extracts anyway.
+        Besides the entries it selects, yt-dlp prints every entry it extracts
+        before its match filters run, and each playlist it finishes. That adds
+        no request: the entries are the ones the listing extracts anyway.
 
         Args:
             args: YtdlpArgs object containing command-line arguments for yt-dlp.
             url: URL to extract information from.
-            observed_file: A file for yt-dlp to write the entries it extracts
-                to; the caller removes it.
 
         Returns:
             YtdlpRunResult containing what the listing reported and raw yt-dlp logs.
@@ -250,7 +300,8 @@ class YtdlpCore:
             .no_warnings()
             .dump_json()
             .skip_download()
-            .print_to_file("pre_process", _OBSERVED_TEMPLATE, observed_file)
+            .print_template("pre_process", _OBSERVED_TEMPLATE)
+            .print_template("playlist", _LISTING_TEMPLATE)
             .to_list()
         )
         cmd = [*cli_cmd_prefix, url]
@@ -293,7 +344,7 @@ class YtdlpCore:
         stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
         combined_logs = _format_run_output(stdout_text, stderr_text)
 
-        entries = _json_lines(stdout_text)
+        entries, observed, listings = _listing_lines(stdout_text)
 
         if proc.returncode != 0:
             if stderr_text.strip():
@@ -324,15 +375,12 @@ class YtdlpCore:
                     },
                 )
 
-        observed: list[YtdlpInfo] = []
-        if observed_file.exists():
-            async with aiofiles.open(observed_file, encoding="utf-8") as f:
-                observed = _json_lines(await f.read())
         return YtdlpRunResult(
             payload=SourceListing(
                 entries=entries,
                 observed=observed,
                 errors=_entry_errors(stderr_text),
+                listings=listings,
             ),
             logs=combined_logs,
         )

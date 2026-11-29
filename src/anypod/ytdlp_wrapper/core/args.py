@@ -45,7 +45,7 @@ class YtdlpArgs:
         self._no_progress = False
         self._dump_single_json = False
         self._dump_json = False
-        self._print_to_file: tuple[str, str, Path] | None = None
+        self._prints: list[tuple[str, str]] = []
 
         # Download control
         self._skip_download = False
@@ -272,15 +272,14 @@ class YtdlpArgs:
         self._dump_json = True
         return self
 
-    def print_to_file(self, when: str, template: str, path: Path) -> YtdlpArgs:
-        """Append ``template`` to ``path`` for each entry at stage ``when``.
+    def print_template(self, when: str, template: str) -> YtdlpArgs:
+        """Print ``template`` to stdout for each item at stage ``when``.
 
         Args:
-            when: The processing stage, such as ``pre_process``.
-            template: The output template to write.
-            path: The file to append to.
+            when: The processing stage, such as ``pre_process`` or ``playlist``.
+            template: The output template to print.
         """
-        self._print_to_file = (when, template, path)
+        self._prints.append((when, template))
         return self
 
     def lazy_playlist(self) -> YtdlpArgs:
@@ -446,9 +445,8 @@ class YtdlpArgs:
             cmd.append("--dump-single-json")
         if self._dump_json:
             cmd.append("--dump-json")
-        if self._print_to_file is not None:
-            when, template, path = self._print_to_file
-            cmd.extend(["--print-to-file", f"{when}:{template}", str(path)])
+        for when, template in self._prints:
+            cmd.extend(["--print", f"{when}:{template}"])
 
         # Download control
         if self._skip_download:

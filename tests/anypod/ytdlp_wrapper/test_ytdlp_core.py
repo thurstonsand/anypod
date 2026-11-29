@@ -2,8 +2,6 @@
 """Tests for low-level yt-dlp subprocess handling."""
 
 import json
-from pathlib import Path
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,7 +14,6 @@ from anypod.ytdlp_wrapper.core import YtdlpArgs, YtdlpCore
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_extract_downloads_info_raises_on_dns_resolution_error(
     mock_create_subprocess_exec: AsyncMock,
-    tmp_path: Path,
 ):
     """DNS failures make playlist metadata unreliable and should fail the sync."""
     mock_proc = MagicMock()
@@ -35,7 +32,6 @@ async def test_extract_downloads_info_raises_on_dns_resolution_error(
         await YtdlpCore.extract_downloads_info(
             YtdlpArgs(),
             "https://youtube.com/playlist?list=test",
-            tmp_path / "observed.jsonl",
         )
 
 
@@ -43,7 +39,6 @@ async def test_extract_downloads_info_raises_on_dns_resolution_error(
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_extract_downloads_info_ignores_non_network_ytdlp_errors(
     mock_create_subprocess_exec: AsyncMock,
-    tmp_path: Path,
 ):
     """Non-network yt-dlp errors remain ignored for partial/filtered playlist cases."""
     mock_proc = MagicMock()
@@ -60,7 +55,6 @@ async def test_extract_downloads_info_ignores_non_network_ytdlp_errors(
     result = await YtdlpCore.extract_downloads_info(
         YtdlpArgs(),
         "https://youtube.com/playlist?list=test",
-        tmp_path / "observed.jsonl",
     )
 
     assert result.payload.entries == []
@@ -71,7 +65,6 @@ async def test_extract_downloads_info_ignores_non_network_ytdlp_errors(
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_extract_downloads_info_ignores_generic_non_network_ytdlp_errors(
     mock_create_subprocess_exec: AsyncMock,
-    tmp_path: Path,
 ):
     """Generic non-network yt-dlp errors return an empty payload without raising."""
     mock_proc = MagicMock()
@@ -82,9 +75,7 @@ async def test_extract_downloads_info_ignores_generic_non_network_ytdlp_errors(
     mock_proc.wait = AsyncMock()
     mock_create_subprocess_exec.return_value = mock_proc
 
-    result = await YtdlpCore.extract_downloads_info(
-        YtdlpArgs(), "https://example.com", tmp_path / "observed.jsonl"
-    )
+    result = await YtdlpCore.extract_downloads_info(YtdlpArgs(), "https://example.com")
 
     assert result.payload.entries == []
     assert result.payload.observed == []
@@ -95,16 +86,24 @@ async def test_extract_downloads_info_ignores_generic_non_network_ytdlp_errors(
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_extract_downloads_info_reports_observed_entries_and_entry_errors(
     mock_create_subprocess_exec: AsyncMock,
-    tmp_path: Path,
 ):
-    """The listing holds what yt-dlp wrote before its filters, and each entry's error.
+    """The listing holds what yt-dlp saw before its filters, and each entry's error.
 
-    yt-dlp writes every entry it reaches to the file named after
-    ``--print-to-file``. Errors are keyed by the ID they name, whether an
-    entry's or the listing's own, and only the first error of an ID is kept.
+    yt-dlp prints the entries it reaches and the playlists it finishes as
+    tagged lines among the selected entries on stdout. Errors are keyed by
+    the ID they name, whether an entry's or the listing's own, and only the
+    first error of an ID is kept.
     """
-    observed_file = tmp_path / "observed.jsonl"
     printed = {"id": "takenvid", "title": "Taken", "upload_date": "20261124"}
+    stdout = "\n".join(
+        [
+            'anypod-observed {"id": "newvid", "upload_date": "20261125"}',
+            'anypod-observed {"id": "takenvid", "upload_date": "20261124"}',
+            json.dumps(printed),
+            "anypod-observed {truncated",
+            'anypod-listing "UUchannel"',
+        ]
+    )
     stderr = "\n".join(
         [
             "ERROR: [youtube] privvid: Video unavailable. This video is private",
@@ -114,28 +113,14 @@ async def test_extract_downloads_info_reports_observed_entries_and_entry_errors(
             "WARNING: [youtube] slowvid: Some formats are missing",
         ]
     )
-
-    def write_observed(*cmd: Any, **_kwargs: Any) -> MagicMock:
-        flag = cmd.index("--print-to-file")
-        assert cmd[flag + 1].startswith("pre_process:")
-        Path(cmd[flag + 2]).write_text(
-            json.dumps({"id": "newvid", "upload_date": "20261125"})
-            + "\n"
-            + json.dumps({"id": "takenvid", "upload_date": "20261124"})
-            + "\n"
-        )
-        proc = MagicMock()
-        proc.returncode = 1
-        proc.communicate = AsyncMock(
-            return_value=(json.dumps(printed).encode(), stderr.encode())
-        )
-        proc.wait = AsyncMock()
-        return proc
-
-    mock_create_subprocess_exec.side_effect = write_observed
+    proc = MagicMock()
+    proc.returncode = 1
+    proc.communicate = AsyncMock(return_value=(stdout.encode(), stderr.encode()))
+    proc.wait = AsyncMock()
+    mock_create_subprocess_exec.return_value = proc
 
     result = await YtdlpCore.extract_downloads_info(
-        YtdlpArgs(), "https://www.youtube.com/@test/videos", observed_file
+        YtdlpArgs(), "https://www.youtube.com/@test/videos"
     )
 
     assert [info.required("id", str) for info in result.payload.entries] == ["takenvid"]
@@ -148,3 +133,4 @@ async def test_extract_downloads_info_reports_observed_entries_and_entry_errors(
         "176033611": "You do not have access to this post",
         "UCchannel": "This channel does not have a shorts tab",
     }
+    assert result.payload.listings == {"UUchannel"}
