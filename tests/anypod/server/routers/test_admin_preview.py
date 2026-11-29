@@ -501,6 +501,25 @@ async def test_a_metadata_rewrite_before_a_filter_is_not_replayable(
 
 
 @pytest.mark.asyncio
+async def test_a_filter_on_a_field_a_capture_holds_differently_is_not_replayable(
+    server: Server,
+) -> None:
+    """A field the lean capture drops, or one the listing sets, is not what a sync tests."""
+    dropped = '--match-filters "subtitles"'
+    counted = '--match-filters "n_entries > 1"'
+    plain = '--match-filters "duration > 1"'
+
+    preview = await _preview(
+        server, "yt", set={"yt_args": f"{dropped} {counted} {plain}"}
+    )
+
+    assert preview["not_replayable"] == [
+        "--match-filters subtitles",
+        "--match-filters 'n_entries > 1'",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_stopping_after_failed_items_is_not_replayable(server: Server) -> None:
     """A capture holds no failed items to count toward --skip-playlist-after-errors."""
     preview = await _preview(
