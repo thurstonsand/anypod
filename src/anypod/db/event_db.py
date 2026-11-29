@@ -269,15 +269,23 @@ class EventDatabase:
             where.append(col(Event.at) <= until)
 
         async with self._db.session() as session:
-            rows = (
+            page = (
                 await session.execute(
-                    select(Event, func.count().over().label("total"))
+                    select(Event)
                     .where(*where)
                     .order_by(col(Event.at).desc(), col(Event.id).desc())
                     .limit(limit)
                 )
-            ).all()
-            return [event for event, _ in rows], rows[0].total if rows else 0
+            ).scalars()
+            events_page = list(page)
+            if len(events_page) < limit:
+                return events_page, len(events_page)
+            total = (
+                await session.execute(
+                    select(func.count()).select_from(Event).where(*where)
+                )
+            ).scalar_one()
+            return events_page, total
 
     @handle_db_errors("list events of runs")
     async def events_of_runs(
