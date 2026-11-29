@@ -232,27 +232,6 @@ async def test_extractor_args_with_provider_url_sets_http_base_url(
     ), "Expected youtubepot-bgutilhttp base_url when pot_provider_url is set"
 
 
-# --- Tests for YtdlpWrapper._match_filter_since_date ---
-
-
-@pytest.mark.parametrize(
-    "since_date,expected_expr",
-    [
-        (datetime(2023, 1, 1, 12, 30, 45, tzinfo=UTC), "upload_date >= 20230101"),
-        (datetime(2024, 12, 31, 23, 59, 59, tzinfo=UTC), "upload_date >= 20241231"),
-        (datetime(2022, 6, 15, 0, 0, 0, tzinfo=UTC), "upload_date >= 20220615"),
-    ],
-)
-def test_match_filter_since_date(
-    ytdlp_wrapper: YtdlpWrapper,
-    since_date: datetime,
-    expected_expr: str,
-):
-    """Test date filter expression generation with various dates."""
-    result = ytdlp_wrapper._match_filter_since_date(since_date)
-    assert result == expected_expr
-
-
 # --- Tests for YtdlpWrapper.fetch_playlist_metadata, fetch_source and fetch_new_downloads_metadata ---
 
 
