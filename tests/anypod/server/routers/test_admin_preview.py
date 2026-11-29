@@ -43,7 +43,14 @@ from anypod.db import (
     RunDatabase,
 )
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, Event, Feed, SourceType
+from anypod.db.types import (
+    Download,
+    DownloadStatus,
+    Event,
+    Feed,
+    SourceType,
+    TranscriptSource,
+)
 from anypod.file_manager import FileManager
 from anypod.manual_submission_service import ManualSubmissionService
 from anypod.operations import Operations
@@ -463,6 +470,73 @@ async def test_config_effects_name_what_a_write_would_do_beyond_the_file(
     server: Server, edit: dict[str, Any], effects: list[str]
 ) -> None:
     """Retention changes count the downloads restored or archived; a new url resets the cursor."""
+    preview = await _preview(server, "yt", set=edit)
+
+    assert preview["config_effects"] == effects
+
+
+_PRIORITY = [TranscriptSource.CREATOR, TranscriptSource.AUTO]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored_lang", "transcribed", "edit", "effects"),
+    [
+        (
+            None,
+            [],
+            {"transcript_lang": "en"},
+            [
+                "`transcript_lang` is set to en: transcripts will be fetched for 2 downloads"
+            ],
+        ),
+        (
+            "en",
+            ["fa4l_jhT_zE"],
+            {"yt_args": LONG_ONLY},
+            ["`transcript_lang` is removed: 1 stored transcript will be deleted"],
+        ),
+        ("en", [], {"yt_args": LONG_ONLY}, []),
+        (
+            "en",
+            ["fa4l_jhT_zE"],
+            {"transcript_lang": "de"},
+            ["`transcript_lang` changes to de: 2 transcripts will be fetched again"],
+        ),
+        (
+            "en",
+            ["fa4l_jhT_zE"],
+            {"transcript_lang": "en", "transcript_source_priority": ["auto"]},
+            [
+                "`transcript_source_priority` changes: 2 transcripts will be "
+                "fetched again"
+            ],
+        ),
+        ("en", ["fa4l_jhT_zE"], {"transcript_lang": "en"}, []),
+    ],
+)
+async def test_config_effects_count_the_transcripts_a_write_would_change(
+    server: Server,
+    stored_lang: str | None,
+    transcribed: list[str],
+    edit: dict[str, Any],
+    effects: list[str],
+) -> None:
+    """Each transcript change counts the DOWNLOADED downloads it touches, and says nothing when there are none."""
+    feed = await server.feed_db.get_feed_by_id("yt")
+    await server.feed_db.upsert_feed(
+        feed.model_copy(
+            update={
+                "transcript_lang": stored_lang,
+                "transcript_source_priority": _PRIORITY if stored_lang else None,
+            }
+        )
+    )
+    for download_id in transcribed:
+        await server.download_db.set_transcript_metadata(
+            "yt", download_id, "vtt", stored_lang, TranscriptSource.CREATOR
+        )
+
     preview = await _preview(server, "yt", set=edit)
 
     assert preview["config_effects"] == effects
