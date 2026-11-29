@@ -10,7 +10,7 @@ from datetime import datetime
 import logging
 from typing import Any
 
-from sqlalchemy import func, or_
+from sqlalchemy import delete, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, select
@@ -313,3 +313,21 @@ class EventDatabase:
                 assert event.run_id is not None
                 by_run[event.run_id].append(event)
         return by_run
+
+    @handle_db_errors("delete old events")
+    async def delete_before(self, cutoff: datetime) -> int:
+        """Delete every event older than ``cutoff``.
+
+        Args:
+            cutoff: Events before this time are deleted.
+
+        Returns:
+            How many events were deleted.
+
+        Raises:
+            DatabaseOperationError: If the delete fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(delete(Event).where(col(Event.at) < cutoff))
+            await session.commit()
+            return self._db.as_cursor_result(result).rowcount

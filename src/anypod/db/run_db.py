@@ -259,6 +259,27 @@ class RunDatabase:
             await session.commit()
             return len(unfinished)
 
+    @handle_db_errors("delete old runs")
+    async def delete_finished_before(self, cutoff: datetime) -> int:
+        """Delete every run that finished before ``cutoff``.
+
+        Args:
+            cutoff: Runs that finished before this time are deleted; unfinished
+                runs are kept whatever their age.
+
+        Returns:
+            How many runs were deleted.
+
+        Raises:
+            DatabaseOperationError: If the delete fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                delete(Run).where(col(Run.finished_at) < cutoff)
+            )
+            await session.commit()
+            return self._db.as_cursor_result(result).rowcount
+
     @handle_db_errors("get run")
     async def get_run(self, run_id: str) -> Run:
         """Return one run.
