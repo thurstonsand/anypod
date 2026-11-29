@@ -130,6 +130,25 @@ async def test_arguments_are_stored_as_sent_with_long_strings_cut(
     assert [call["arguments"]["reason"] for call in calls] == ["y" * 2000, ""]
 
 
+@pytest.mark.asyncio
+async def test_a_path_value_wins_over_the_query_and_the_query_over_the_body(
+    client: httpx.AsyncClient,
+) -> None:
+    """A name sent in several places is recorded with one value, by precedence."""
+    await client.post(
+        f"/feeds/{SCHEDULED}/sync",
+        params={"feed_id": "from-query", "since": "2026-11-02"},
+        json={"feed_id": "from-body", "since": "2026-11-01", "only_body": True},
+    )
+
+    [call] = (await client.get("/calls")).json()["calls"]
+    assert call["arguments"] == {
+        "feed_id": SCHEDULED,
+        "since": "2026-11-02",
+        "only_body": True,
+    }
+
+
 async def _serve(app: FastAPI, method: str, path: str, chunks: list[bytes]) -> int:
     """Serve one request straight over ASGI, sending its body in these chunks.
 
