@@ -270,8 +270,7 @@ async def test_manual_submission_endpoint_enqueues_download(
     assert resp.status_code == 200
     download_id = resp.json()["download_id"]
 
-    feed_config = feed_configs[feed_id]
-    await manual_feed_runner._run_feed(feed_id, feed_config)
+    await manual_feed_runner._run_feed(feed_id)
 
     stored = await download_db.get_download_by_id(feed_id, download_id)
     assert stored.status == DownloadStatus.DOWNLOADED
@@ -310,8 +309,7 @@ async def test_manual_submission_requeue_existing_downloads(
     assert resp.status_code == 200
     download_id = resp.json()["download_id"]
 
-    feed_config = feed_configs[feed_id]
-    await manual_feed_runner._run_feed(feed_id, feed_config)
+    await manual_feed_runner._run_feed(feed_id)
 
     downloaded = await download_db.get_download_by_id(feed_id, download_id)
     errored = downloaded.model_copy(

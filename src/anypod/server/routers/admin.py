@@ -24,10 +24,10 @@ from ...exceptions import (
     RSSGenerationError,
 )
 from ..dependencies import (
+    ConfigStoreDep,
     CookiesPathDep,
     DataCoordinatorDep,
     DownloadDatabaseDep,
-    FeedConfigsDep,
     FeedDatabaseDep,
     FileManagerDep,
     ManualFeedRunnerDep,
@@ -236,7 +236,7 @@ class RefreshFeedResponse(BaseModel):
 async def refresh_feed(
     feed_id: ValidatedFeedId,
     feed_db: FeedDatabaseDep,
-    feed_configs: FeedConfigsDep,
+    config_store: ConfigStoreDep,
     manual_feed_runner: ManualFeedRunnerDep,
 ) -> RefreshFeedResponse:
     """Manually trigger feed processing outside of its normal schedule.
@@ -248,7 +248,7 @@ async def refresh_feed(
     Args:
         feed_id: The feed identifier (validated and sanitized).
         feed_db: Feed database dependency.
-        feed_configs: Configured feeds keyed by identifier.
+        config_store: Source of every feed's configuration.
         manual_feed_runner: Background runner for triggering feed processing.
 
     Returns:
@@ -261,7 +261,7 @@ async def refresh_feed(
     log_params = {"feed_id": feed_id}
     logger.debug("Admin refresh request received.", extra=log_params)
 
-    feed_config = feed_configs.get(feed_id)
+    feed_config = config_store.feeds.get(feed_id)
     if feed_config is None:
         raise HTTPException(status_code=404, detail="Feed not configured")
     if not feed_config.enabled:
@@ -274,7 +274,7 @@ async def refresh_feed(
     except DatabaseOperationError as e:
         raise HTTPException(status_code=500, detail="Database error") from e
 
-    await manual_feed_runner.trigger(feed_id, feed_config)
+    await manual_feed_runner.trigger(feed_id)
 
     logger.info("Feed refresh triggered.", extra=log_params)
     return RefreshFeedResponse(
@@ -302,7 +302,7 @@ async def requeue_error_downloads(
     feed_id: ValidatedFeedId,
     feed_db: FeedDatabaseDep,
     download_db: DownloadDatabaseDep,
-    feed_configs: FeedConfigsDep,
+    config_store: ConfigStoreDep,
     manual_feed_runner: ManualFeedRunnerDep,
 ) -> RequeueResponse:
     """Requeue all downloads in ERROR status for the specified feed.
@@ -315,7 +315,7 @@ async def requeue_error_downloads(
         feed_id: The feed identifier (validated and sanitized).
         feed_db: Feed database dependency.
         download_db: Download database dependency.
-        feed_configs: Configured feeds keyed by identifier.
+        config_store: Source of every feed's configuration.
         manual_feed_runner: Background runner for triggering feed processing.
 
     Returns:
@@ -328,7 +328,7 @@ async def requeue_error_downloads(
     log_params = {"feed_id": feed_id}
     logger.debug("Admin requeue request received.", extra=log_params)
 
-    feed_config = feed_configs.get(feed_id)
+    feed_config = config_store.feeds.get(feed_id)
     if feed_config is None:
         raise HTTPException(status_code=404, detail="Feed not configured")
     if not feed_config.enabled:
@@ -353,7 +353,7 @@ async def requeue_error_downloads(
 
     # Trigger processing pipeline if any downloads were requeued
     if count > 0:
-        await manual_feed_runner.trigger(feed_id, feed_config)
+        await manual_feed_runner.trigger(feed_id)
 
     logger.info(
         "Requeued errors for feed.", extra={**log_params, "requeue_count": count}
@@ -369,7 +369,7 @@ async def requeue_download(
     download_id: str,
     feed_db: FeedDatabaseDep,
     download_db: DownloadDatabaseDep,
-    feed_configs: FeedConfigsDep,
+    config_store: ConfigStoreDep,
     manual_feed_runner: ManualFeedRunnerDep,
 ) -> RequeueResponse:
     """Requeue a single ERROR download and trigger processing.
@@ -382,7 +382,7 @@ async def requeue_download(
         download_id: The download identifier to requeue.
         feed_db: Feed database dependency.
         download_db: Download database dependency.
-        feed_configs: Configured feeds keyed by identifier.
+        config_store: Source of every feed's configuration.
         manual_feed_runner: Background runner for triggering feed processing.
 
     Returns:
@@ -396,7 +396,7 @@ async def requeue_download(
     log_params = {"feed_id": feed_id, "download_id": download_id}
     logger.debug("Admin download requeue request received.", extra=log_params)
 
-    feed_config = feed_configs.get(feed_id)
+    feed_config = config_store.feeds.get(feed_id)
     if feed_config is None:
         raise HTTPException(status_code=404, detail="Feed not configured")
     if not feed_config.enabled:
@@ -435,7 +435,7 @@ async def requeue_download(
 
     # Trigger processing pipeline if download was requeued
     if count > 0:
-        await manual_feed_runner.trigger(feed_id, feed_config)
+        await manual_feed_runner.trigger(feed_id)
 
     logger.info("Requeued download.", extra={**log_params, "requeue_count": count})
     return RequeueResponse(
@@ -531,14 +531,14 @@ async def submit_manual_download(
     payload: ManualDownloadRequest,
     feed_db: FeedDatabaseDep,
     download_db: DownloadDatabaseDep,
-    feed_configs: FeedConfigsDep,
+    config_store: ConfigStoreDep,
     manual_submission_service: ManualSubmissionServiceDep,
     manual_feed_runner: ManualFeedRunnerDep,
     cookies_path: CookiesPathDep,
 ) -> ManualDownloadResponse:
     """Accept a single video URL for manual processing."""
     log_params: dict[str, Any] = {"feed_id": feed_id, "url": payload.url}
-    feed_config = feed_configs.get(feed_id)
+    feed_config = config_store.feeds.get(feed_id)
     if feed_config is None:
         raise HTTPException(status_code=404, detail="Feed not configured")
     if not feed_config.enabled:
@@ -631,7 +631,7 @@ async def submit_manual_download(
                 )
 
     if should_trigger:
-        await manual_feed_runner.trigger(feed_id, feed_config)
+        await manual_feed_runner.trigger(feed_id)
 
     return ManualDownloadResponse(
         feed_id=feed_id,
@@ -751,7 +751,7 @@ async def refresh_download_metadata(
     feed_id: ValidatedFeedId,
     download_id: str,
     feed_db: FeedDatabaseDep,
-    feed_configs: FeedConfigsDep,
+    config_store: ConfigStoreDep,
     data_coordinator: DataCoordinatorDep,
     payload: RefreshMetadataRequest | None = None,
 ) -> RefreshMetadataResponse:
@@ -765,7 +765,7 @@ async def refresh_download_metadata(
         feed_id: The feed identifier (validated and sanitized).
         download_id: The download identifier.
         feed_db: Feed database dependency.
-        feed_configs: Configured feeds keyed by identifier.
+        config_store: Source of every feed's configuration.
         data_coordinator: Coordinator for refresh operations.
         payload: Optional request body with refresh options (defaults to
             ``refresh_transcript=False`` when omitted).
@@ -780,7 +780,7 @@ async def refresh_download_metadata(
     log_params = {"feed_id": feed_id, "download_id": download_id}
     logger.debug("Admin refresh-metadata request received.", extra=log_params)
 
-    feed_config = feed_configs.get(feed_id)
+    feed_config = config_store.feeds.get(feed_id)
     if feed_config is None:
         raise HTTPException(status_code=404, detail="Feed not configured")
     if not feed_config.enabled:
@@ -835,7 +835,7 @@ async def refresh_download_metadata(
 async def delete_download(
     feed_id: ValidatedFeedId,
     download_id: str,
-    feed_configs: FeedConfigsDep,
+    config_store: ConfigStoreDep,
     feed_db: FeedDatabaseDep,
     download_db: DownloadDatabaseDep,
     file_manager: FileManagerDep,
@@ -846,7 +846,7 @@ async def delete_download(
     Args:
         feed_id: Feed identifier for the manual feed.
         download_id: Identifier of the download to remove.
-        feed_configs: Configured feeds keyed by identifier.
+        config_store: Source of every feed's configuration.
         feed_db: Feed database dependency.
         download_db: Download database dependency.
         file_manager: File manager for deleting media and images.
@@ -861,7 +861,7 @@ async def delete_download(
     """
     log_params = {"feed_id": feed_id, "download_id": download_id}
 
-    feed_config = feed_configs.get(feed_id)
+    feed_config = config_store.feeds.get(feed_id)
     if feed_config is None:
         raise HTTPException(status_code=404, detail="Feed not configured")
     if not feed_config.is_manual:

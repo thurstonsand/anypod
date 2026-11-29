@@ -7,7 +7,7 @@ processing all configured feeds and reporting on the results.
 from datetime import UTC, datetime
 import logging
 
-from ..config import AppSettings
+from ..config import ConfigStore
 from ..data_coordinator.downloader import Downloader
 from ..data_coordinator.enqueuer import Enqueuer
 from ..data_coordinator.pruner import Pruner
@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 
 async def run_debug_enqueuer_mode(
-    settings: AppSettings,
+    config_store: ConfigStore,
     paths: PathManager,
 ) -> None:
     """Run the Enqueuer in debug mode to process feed metadata.
@@ -39,9 +39,10 @@ async def run_debug_enqueuer_mode(
     database.
 
     Args:
-        settings: Application settings containing feed configurations.
+        config_store: Store holding the application settings and feed configurations.
         paths: PathManager instance containing data and temporary directories.
     """
+    settings = config_store.settings
     db_dir = await paths.db_dir()
     logger.info(
         "Initializing Anypod in Enqueuer debug mode.",
@@ -89,6 +90,8 @@ async def run_debug_enqueuer_mode(
             ytdlp_wrapper,
             downloader,
             pruner,
+            config_store,
+            settings.cookies_path,
         )
         enqueuer = Enqueuer(feed_db, download_db, ytdlp_wrapper)
     except Exception as e:
@@ -107,9 +110,7 @@ async def run_debug_enqueuer_mode(
     # Run state reconciliation first to ensure feeds exist in database
     logger.info("Running state reconciliation to set up feeds in database.")
     try:
-        ready_feed_ids = await state_reconciler.reconcile_startup_state(
-            settings.feeds, settings.cookies_path
-        )
+        ready_feed_ids = await state_reconciler.reconcile_startup_state()
         logger.info(
             f"State reconciliation completed. {len(ready_feed_ids)} feeds ready for processing.",
             extra={"ready_feed_count": len(ready_feed_ids)},

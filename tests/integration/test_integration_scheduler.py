@@ -14,6 +14,7 @@ from pathlib import Path
 import time
 from unittest.mock import AsyncMock, MagicMock
 
+from helpers.config_store import config_store_with_feeds
 import pytest
 
 from anypod.config import FeedConfig
@@ -173,7 +174,7 @@ async def test_scheduler_lifecycle_basic(
 
     scheduler = FeedScheduler(
         ready_feed_ids=["test_feed"],
-        feed_configs=feed_configs,
+        config_store=config_store_with_feeds(feed_configs),
         data_coordinator=mock_data_coordinator,
     )
 
@@ -204,7 +205,7 @@ async def test_scheduler_job_execution_with_mock(
 
     scheduler = FeedScheduler(
         ready_feed_ids=["frequent_feed"],
-        feed_configs=feed_configs,
+        config_store=config_store_with_feeds(feed_configs),
         data_coordinator=mock_data_coordinator,
     )
 
@@ -239,7 +240,7 @@ async def test_scheduler_multiple_feeds(
 
     scheduler = FeedScheduler(
         ready_feed_ids=["feed1", "feed2"],
-        feed_configs=feed_configs,
+        config_store=config_store_with_feeds(feed_configs),
         data_coordinator=mock_data_coordinator,
     )
 
@@ -292,7 +293,7 @@ async def test_scheduler_graceful_shutdown_wait_for_jobs(
 
     scheduler = FeedScheduler(
         ready_feed_ids=["test_feed"],
-        feed_configs=feed_configs,
+        config_store=config_store_with_feeds(feed_configs),
         data_coordinator=mock_data_coordinator,
     )
 
@@ -338,7 +339,7 @@ async def test_scheduler_shutdown_no_wait(
 
     scheduler = FeedScheduler(
         ready_feed_ids=["slow_feed"],
-        feed_configs=feed_configs,
+        config_store=config_store_with_feeds(feed_configs),
         data_coordinator=mock_data_coordinator,
     )
 
@@ -377,7 +378,7 @@ async def test_scheduler_job_failure_handling(
 
     scheduler = FeedScheduler(
         ready_feed_ids=["failing_feed"],
-        feed_configs=feed_configs,
+        config_store=config_store_with_feeds(feed_configs),
         data_coordinator=mock_data_coordinator,
     )
 
@@ -435,7 +436,7 @@ async def test_scheduler_with_real_data_coordinator_and_file_download(
 
     scheduler = FeedScheduler(
         ready_feed_ids=[feed_id],
-        feed_configs=feed_configs,
+        config_store=config_store_with_feeds(feed_configs),
         data_coordinator=data_coordinator,
     )
 
