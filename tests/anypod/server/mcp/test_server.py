@@ -146,7 +146,7 @@ async def test_read_guide_returns_the_packaged_guide_as_markdown_text(
 async def test_session_syncs_lists_removes_and_retries(
     connect: Connect, http: httpx2.AsyncClient, coordinator: MagicMock
 ) -> None:
-    """A session reads status, runs a sync, and removes and restores a download."""
+    """A session reads status, runs a sync, removes and restores a download, and reads why."""
     async with connect() as client:
         status = await client.call_tool("get_status", {})
         sync = await client.call_tool("sync_feed", {"feed_id": SCHEDULED})
@@ -166,6 +166,10 @@ async def test_session_syncs_lists_removes_and_retries(
         still_skipped = await client.call_tool(
             "list_downloads", {"feed_id": SCHEDULED, "status": "SKIPPED"}
         )
+        history = await client.call_tool(
+            "get_history",
+            {"feed_id": SCHEDULED, "download_id": "ep1", "types": ["skipped"]},
+        )
 
     assert [feed["feed_id"] for feed in status.structured_content["feeds"]] == [
         "old-show",
@@ -177,6 +181,10 @@ async def test_session_syncs_lists_removes_and_retries(
     assert sync.structured_content["trigger"] == "mcp"
     assert sync.structured_content["status"] == "succeeded"
     assert run.structured_content["run_id"] == sync.structured_content["run_id"]
+    assert [e["type"] for e in run.structured_content["events"]] == [
+        "run_finished",
+        "run_started",
+    ]
     assert [d["download_id"] for d in listed.structured_content["downloads"]] == [
         "ep3",
         "ep1",
@@ -189,6 +197,11 @@ async def test_session_syncs_lists_removes_and_retries(
     assert [
         d["download_id"] for d in still_skipped.structured_content["downloads"]
     ] == ["ep1"]
+    assert [
+        (e["type"], e["download_id"], e["summary"])
+        for e in history.structured_content["events"]
+    ] == [("skipped", "ep1", "Removed from the feed: Duplicate.")]
+    assert history.structured_content["truncated"] == 0
     coordinator.retry.assert_awaited_once()
     assert coordinator.retry.await_args.args[3] == ["ep1"]
     [text] = sync.content
@@ -315,7 +328,8 @@ async def test_add_download_starts_an_import_by_mcp(
             {},
             "invalid_arguments",
             'No tool "get_statuss". Tools: read_guide, get_status, get_feed, '
-            "list_downloads, get_config, get_run, set_feed, set_config, remove_feed, "
+            "list_downloads, get_history, get_config, get_run, set_feed, set_config, "
+            "remove_feed, "
             "sync_feed, add_download, retry_downloads, refresh_metadata, "
             "remove_downloads, list_calls.",
         ),

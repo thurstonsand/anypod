@@ -69,3 +69,30 @@ IsoDateOrDateTime = Annotated[
     ),
 ]
 """A date (meaning midnight UTC) or a date-time with a UTC offset."""
+
+
+def _parse_iso_date_end_or_date_time(value: Any) -> datetime:
+    """Parse a date (as its last instant, UTC) or a date-time with a UTC offset."""
+    if isinstance(value, str) and _DATE_PATTERN.match(value):
+        try:
+            day = date.fromisoformat(value)
+        except ValueError:
+            pass
+        else:
+            return datetime.combine(day, time.max, tzinfo=UTC)
+    return _parse_iso_date_or_date_time(value)
+
+
+IsoDateOrDateTimeEnd = Annotated[
+    datetime,
+    BeforeValidator(_parse_iso_date_end_or_date_time),
+    WithJsonSchema(
+        {
+            "anyOf": [
+                {"type": "string", "format": "date"},
+                {"type": "string", "format": "date-time"},
+            ]
+        }
+    ),
+]
+"""The end of a range: a date (meaning its last instant, UTC) or a date-time."""

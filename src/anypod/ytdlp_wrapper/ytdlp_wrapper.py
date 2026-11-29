@@ -5,7 +5,7 @@ for metadata fetching and media downloading, integrating with source-specific
 handlers for different platforms.
 """
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import logging
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,15 @@ import aiofiles.os
 
 from ..config.types import MediaConversionPreset
 from ..db.app_state_db import AppStateDatabase
-from ..db.types import Download, Feed, SourceType, TranscriptSource
+from ..db.types import (
+    Download,
+    Feed,
+    Rejection,
+    RejectionRule,
+    Sighting,
+    SourceType,
+    TranscriptSource,
+)
 from ..exceptions import (
     FFmpegError,
     FFProbeError,
@@ -26,10 +34,10 @@ from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..media_processor import default_format_for_preset
 from ..path_manager import PathManager
-from .core import YtdlpArgs, YtdlpCore, YtdlpInfo
+from .core import SourceListing, YtdlpArgs, YtdlpCore, YtdlpInfo
 from .handlers import HandlerSelector, PatreonHandler, YoutubeHandler
 from .handlers.base_handler import SourceHandlerBase
-from .types import DownloadedMedia
+from .types import DownloadedMedia, EntrySelection, SourceFetch
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +70,114 @@ def _flatten_vtt_cues(vtt: str) -> str:
         )
         flattened.append("\n".join([*lines[: timing_idx + 1], text]))
     return "\n\n".join(flattened) + normalized[len(body) :]
+
+
+def _upload_day(info: YtdlpInfo) -> date | None:
+    """Return the day yt-dlp says an entry was uploaded, if it says."""
+    upload_date = info.get("upload_date", str)
+    return date.fromisoformat(upload_date) if upload_date else None
+
+
+def _sighting(info: YtdlpInfo, rejection: Rejection | None) -> Sighting:
+    """Build the sighting of one listed entry."""
+    return Sighting(
+        download_id=info.required("id", str),
+        title=info.get("title", str),
+        source_url=info.get("webpage_url", str),
+        upload_date=_upload_day(info),
+        rejection=rejection,
+    )
+
+
+def _unprinted_rejection(
+    info: YtdlpInfo,
+    error: str | None,
+    cursor: date | None,
+    since: date | None,
+) -> Rejection:
+    """Decide why yt-dlp extracted an entry and did not print it.
+
+    Args:
+        info: The entry as yt-dlp extracted it.
+        error: yt-dlp's error for the entry, if it reported one.
+        cursor: The day yt-dlp's ``--break-match-filters`` compared uploads
+            against, or None when the cursor did not apply.
+        since: The feed's ``since`` day, if set.
+
+    Returns:
+        The rejection: the error, the date the listing broke on, or the
+        feed's own filters.
+    """
+    if error is not None:
+        return Rejection(RejectionRule.UNAVAILABLE, {"error": error})
+    uploaded = _upload_day(info)
+    if cursor is not None and uploaded is not None and uploaded < cursor:
+        if since is not None and uploaded < since:
+            return Rejection(RejectionRule.BEFORE_SINCE, {"since": since.isoformat()})
+        return Rejection(RejectionRule.BEFORE_CURSOR, {"cursor": cursor.isoformat()})
+    return Rejection(RejectionRule.FILTER, {})
+
+
+def _sightings(
+    listing: SourceListing,
+    selection: EntrySelection,
+    taken: set[str],
+    cursor: date | None,
+    since: date | None,
+) -> list[Sighting]:
+    """Decide, for every entry a listing showed, whether the sync took it and why not.
+
+    Each rule comes from a check anypod makes itself: yt-dlp's error for the
+    entry, its upload date against the cursor and ``since``, and the
+    handler's choice among a post's attachments. An entry yt-dlp extracted
+    or printed and that none of those explain was dropped by the feed's own
+    ``yt_args``.
+
+    Args:
+        listing: What yt-dlp reported.
+        selection: The handler's choice among the printed entries.
+        taken: The IDs of the downloads parsed from the selected entries.
+        cursor: The day yt-dlp's ``--break-match-filters`` compared uploads
+            against, or None when the cursor did not apply.
+        since: The feed's ``since`` day, if set.
+
+    Returns:
+        One sighting per entry, in the order yt-dlp reached them; entries
+        that failed extraction, and so carry no metadata, come last. A
+        listing that reached no entry yields none, since its errors are
+        about the listing itself.
+    """
+    printed = {info.required("id", str): info for info in listing.entries}
+    sightings: dict[str, Sighting] = {}
+    for info in [*listing.observed, *listing.entries]:
+        download_id = info.required("id", str)
+        if download_id in sightings:
+            continue
+        printed_info = printed.get(download_id)
+        if download_id in taken:
+            rejection = None
+        elif printed_info is None:
+            rejection = _unprinted_rejection(
+                info, listing.errors.get(download_id), cursor, since
+            )
+        elif (kept := selection.duplicates.get(download_id)) is not None:
+            rejection = Rejection(RejectionRule.DUPLICATE, {"kept_download_id": kept})
+        else:
+            rejection = Rejection(RejectionRule.FILTER, {})
+        sightings[download_id] = _sighting(printed_info or info, rejection)
+    # An error is an entry's only within a listing that reached its entries,
+    # and only when its ID is not the listing's own.
+    playlist_ids = {info.get("playlist_id", str) for info in listing.observed}
+    for download_id, error in listing.errors.items() if sightings else ():
+        if download_id not in sightings and download_id not in playlist_ids:
+            sightings[download_id] = Sighting(
+                download_id=download_id,
+                title=None,
+                source_url=None,
+                upload_date=None,
+                rejection=Rejection(RejectionRule.UNAVAILABLE, {"error": error}),
+            )
+    return list(sightings.values())
 
 
 class YtdlpWrapper:
@@ -606,13 +722,15 @@ class YtdlpWrapper:
         fetch_since_date: datetime | None,
         keep_last: int | None,
         cookies_path: Path | None,
-    ) -> list[YtdlpInfo]:
+    ) -> SourceListing:
         """List a feed's entries from its source with yt-dlp.
 
         This is the step that reaches the network. yt-dlp applies the feed's
         arguments, ``keep_last`` and the sync cursor while it lists, so the
-        returned entries are the ones those select, before the source
-        handler's own post-selection in :meth:`select_download_entries`.
+        printed entries are the ones those select, before the source
+        handler's own post-selection in :meth:`select_download_entries`. The
+        listing also holds the entries yt-dlp extracted and then filtered out,
+        and its per-entry errors.
 
         Args:
             feed_id: The identifier for the feed.
@@ -625,7 +743,7 @@ class YtdlpWrapper:
             cookies_path: Path to cookies.txt file for authentication.
 
         Returns:
-            The entries yt-dlp printed, in source order.
+            What the listing reported.
 
         Raises:
             YtdlpApiError: If yt-dlp fails to execute or encounters an error.
@@ -661,9 +779,14 @@ class YtdlpWrapper:
             "Acquiring downloads metadata.",
             extra=log_config,
         )
-        downloads_result = await YtdlpCore.extract_downloads_info(
-            info_args, resolved_url
-        )
+        observed_file = await self._paths.tmp_file(feed_id)
+        try:
+            downloads_result = await YtdlpCore.extract_downloads_info(
+                info_args, resolved_url, observed_file
+            )
+        finally:
+            if await aiofiles.os.path.exists(observed_file):
+                await aiofiles.os.remove(observed_file)
         if downloads_result.logs:
             logger.debug(
                 "yt-dlp downloads metadata logs.",
@@ -676,7 +799,7 @@ class YtdlpWrapper:
         url: str,
         entries: list[YtdlpInfo],
         prefer_audio: bool,
-    ) -> list[YtdlpInfo]:
+    ) -> EntrySelection:
         """Apply the source handler's own post-selection to listed entries.
 
         Runs no yt-dlp and makes no network request, so it works on stored
@@ -690,12 +813,23 @@ class YtdlpWrapper:
                 sources (currently Patreon).
 
         Returns:
-            The selected entries, in source order.
+            The selected entries, in source order, and the ones dropped for
+            another attachment of their post.
         """
         handler = self._handler_selector.select(url)
-        if isinstance(handler, PatreonHandler):
-            return handler.select_post_entries(entries, prefer_audio=prefer_audio)
-        return entries
+        if not isinstance(handler, PatreonHandler):
+            return EntrySelection(selected=entries, duplicates={})
+        selected = handler.select_post_entries(entries, prefer_audio=prefer_audio)
+        kept_by_post = {
+            handler.post_url(info): info.required("id", str) for info in selected
+        }
+        kept_ids = set(kept_by_post.values())
+        duplicates = {
+            info.required("id", str): kept_by_post.get(handler.post_url(info))
+            for info in entries
+            if info.required("id", str) not in kept_ids
+        }
+        return EntrySelection(selected=selected, duplicates=duplicates)
 
     async def parse_downloads(
         self,
@@ -742,6 +876,101 @@ class YtdlpWrapper:
                 parsed_downloads.append(download)
         return parsed_downloads
 
+    async def fetch_source(
+        self,
+        feed_id: str,
+        source_type: SourceType,
+        source_url: str,
+        resolved_url: str | None,
+        user_yt_cli_args: list[str],
+        fetch_since_date: datetime | None,
+        since: datetime | None,
+        keep_last: int | None,
+        transcript_lang: str | None,
+        transcript_source_priority: list[TranscriptSource] | None,
+        cookies_path: Path | None,
+        *,
+        prefer_audio: bool,
+    ) -> SourceFetch:
+        """Fetch a feed's downloads from its source, and what the source showed.
+
+        Lists the source with :meth:`extract_download_entries`, applies the
+        handler's post-selection with :meth:`select_download_entries`, and
+        parses the result with :meth:`parse_downloads`. Every entry the
+        listing showed becomes a sighting, with the rule that kept the sync
+        from taking it when it was not taken.
+
+        Args:
+            feed_id: The identifier for the feed.
+            source_type: The source type of the feed.
+            source_url: The original source URL from configuration.
+            resolved_url: The resolved URL to fetch from.
+            user_yt_cli_args: User-configured command-line arguments for yt-dlp.
+            fetch_since_date: The sync cursor: the cutoff date for fetching
+                videos (inclusive).
+            since: The feed's ``since``, which names the rule when an entry
+                older than the cursor is also older than it.
+            keep_last: Maximum number of recent playlist items to fetch.
+            transcript_lang: Language code for transcripts (e.g., "en"). If provided,
+                determines transcript_source for each download.
+            transcript_source_priority: Ordered list of transcript sources to try.
+                Defaults to [CREATOR, AUTO] if not provided.
+            cookies_path: Path to cookies.txt file for authentication.
+            prefer_audio: Prefer audio attachment over video on multi-attachment
+                sources (currently Patreon).
+
+        Returns:
+            The parsed downloads and the sightings, both in source order.
+
+        Raises:
+            YtdlpApiError: If yt-dlp fails to execute or encounters an error.
+        """
+        resolved_url = resolved_url or source_url
+        listing = await self.extract_download_entries(
+            feed_id,
+            source_type,
+            source_url,
+            resolved_url,
+            user_yt_cli_args,
+            fetch_since_date,
+            keep_last,
+            cookies_path,
+        )
+        selection = self.select_download_entries(
+            resolved_url, listing.entries, prefer_audio
+        )
+        parsed_downloads = (
+            await self.parse_downloads(
+                feed_id,
+                resolved_url,
+                selection.selected,
+                transcript_lang,
+                transcript_source_priority,
+            )
+            if selection.selected
+            else []
+        )
+        cursor_applied = source_type != SourceType.SINGLE_VIDEO and fetch_since_date
+        sightings = _sightings(
+            listing,
+            selection,
+            {download.id for download in parsed_downloads},
+            fetch_since_date.date() if cursor_applied and fetch_since_date else None,
+            since.date() if since else None,
+        )
+
+        logger.debug(
+            "Successfully processed downloads metadata.",
+            extra={
+                "feed_id": feed_id,
+                "fetch_url": resolved_url,
+                "source_url": source_url,
+                "num_downloads_identified": len(parsed_downloads),
+                "num_entries_seen": len(sightings),
+            },
+        )
+        return SourceFetch(downloads=parsed_downloads, sightings=sightings)
+
     async def fetch_new_downloads_metadata(
         self,
         feed_id: str,
@@ -759,9 +988,8 @@ class YtdlpWrapper:
     ) -> list[Download]:
         """Get download metadata for enqueuing. Does not retrieve playlist metadata.
 
-        Lists the source with :meth:`extract_download_entries`, applies the
-        handler's post-selection with :meth:`select_download_entries`, and
-        parses the result with :meth:`parse_downloads`.
+        :meth:`fetch_source` without the sightings, for callers that record
+        no history of the source.
 
         Args:
             feed_id: The identifier for the feed.
@@ -785,48 +1013,21 @@ class YtdlpWrapper:
         Raises:
             YtdlpApiError: If yt-dlp fails to execute or encounters an error.
         """
-        resolved_url = resolved_url or source_url
-        entries = await self.extract_download_entries(
+        fetched = await self.fetch_source(
             feed_id,
             source_type,
             source_url,
             resolved_url,
             user_yt_cli_args,
             fetch_since_date,
+            None,
             keep_last,
-            cookies_path,
-        )
-        selected = self.select_download_entries(resolved_url, entries, prefer_audio)
-        if not selected:
-            logger.debug(
-                "No new downloads found.",
-                extra={
-                    "feed_id": feed_id,
-                    "source_url": source_url,
-                    "source_type": str(source_type),
-                },
-            )
-            return []
-
-        parsed_downloads = await self.parse_downloads(
-            feed_id,
-            resolved_url,
-            selected,
             transcript_lang,
             transcript_source_priority,
+            cookies_path,
+            prefer_audio=prefer_audio,
         )
-
-        logger.debug(
-            "Successfully processed downloads metadata.",
-            extra={
-                "feed_id": feed_id,
-                "fetch_url": resolved_url,
-                "source_url": source_url,
-                "num_downloads_identified": len(parsed_downloads),
-            },
-        )
-
-        return parsed_downloads
+        return fetched.downloads
 
     async def _find_and_normalize_transcript(
         self,

@@ -4,6 +4,10 @@ import asyncio
 from dataclasses import dataclass
 import json
 import logging
+from pathlib import Path
+import re
+
+import aiofiles
 
 from ...exceptions import YtdlpApiError
 from .args import YtdlpArgs
@@ -49,6 +53,75 @@ class YtdlpRunResult[T]:
 
     payload: T
     logs: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SourceListing:
+    """Everything one yt-dlp listing of a source reported.
+
+    Attributes:
+        entries: The entries yt-dlp printed, which passed its filters, in source order.
+        observed: Every entry that reached yt-dlp's ``pre_process`` stage, before
+            its match filters, in source order. A lazy ``--break-match-filters``
+            ends it at the entry that broke the listing and ``--playlist-items``
+            at the last item listed. An entry that failed extraction, or that a
+            match filter rejected on the playlist's own fields before
+            extraction, is not in it.
+        errors: The message of each ``ERROR: [extractor] <id>:`` line yt-dlp
+            printed, by that ID: an entry's, or the listing's own.
+    """
+
+    entries: list[YtdlpInfo]
+    observed: list[YtdlpInfo]
+    errors: dict[str, str]
+
+
+# The fields of each entry yt-dlp writes at pre_process: what anypod's own
+# checks need, and none of the formats, which run to megabytes per playlist.
+_OBSERVED_TEMPLATE = "%(.{id,title,webpage_url,upload_date,playlist_id})j"
+
+_EXTRACTOR_ERROR = re.compile(r"^ERROR: \[[^\]]+\] ([^\s:]+): (.+)$")
+
+
+def _entry_errors(stderr: str) -> dict[str, str]:
+    """Return the message of each ``ERROR: [extractor] <id>: ...`` line.
+
+    The ID may be the listing's own rather than an entry's; the caller,
+    which knows the listing, tells them apart.
+
+    Args:
+        stderr: yt-dlp's stderr.
+
+    Returns:
+        The first error of each entry, by entry ID.
+    """
+    errors: dict[str, str] = {}
+    for line in stderr.splitlines():
+        match = _EXTRACTOR_ERROR.match(line.strip())
+        if match:
+            errors.setdefault(match.group(1), match.group(2).strip())
+    return errors
+
+
+def _json_lines(text: str) -> list[YtdlpInfo]:
+    """Parse one JSON object per non-empty line, skipping lines that are not JSON.
+
+    Args:
+        text: The lines.
+
+    Returns:
+        The parsed entries, in order.
+    """
+    entries: list[YtdlpInfo] = []
+    for line in text.splitlines():
+        stripped_line = line.strip()
+        if not stripped_line:
+            continue
+        try:
+            entries.append(YtdlpInfo(json.loads(stripped_line)))
+        except json.JSONDecodeError:
+            logger.warning(f"Failed to parse JSON line: {stripped_line[:100]}")
+    return entries
 
 
 class YtdlpCore:
@@ -152,22 +225,33 @@ class YtdlpCore:
 
     @staticmethod
     async def extract_downloads_info(
-        args: YtdlpArgs, url: str
-    ) -> YtdlpRunResult[list[YtdlpInfo]]:
+        args: YtdlpArgs, url: str, observed_file: Path
+    ) -> YtdlpRunResult[SourceListing]:
         """Extract download metadata without downloading media content.
+
+        Besides the entries it prints, yt-dlp writes every entry it extracts to
+        ``observed_file`` before its match filters run. That adds no request:
+        the entries are the ones the listing extracts anyway.
 
         Args:
             args: YtdlpArgs object containing command-line arguments for yt-dlp.
             url: URL to extract information from.
+            observed_file: A file for yt-dlp to write the entries it extracts
+                to; the caller removes it.
 
         Returns:
-            YtdlpRunResult containing downloads metadata and raw yt-dlp logs.
+            YtdlpRunResult containing what the listing reported and raw yt-dlp logs.
 
         Raises:
             YtdlpApiError: If extraction fails or an unexpected error occurs.
         """
         cli_cmd_prefix = (
-            args.quiet().no_warnings().dump_json().skip_download().to_list()
+            args.quiet()
+            .no_warnings()
+            .dump_json()
+            .skip_download()
+            .print_to_file("pre_process", _OBSERVED_TEMPLATE, observed_file)
+            .to_list()
         )
         cmd = [*cli_cmd_prefix, url]
 
@@ -209,17 +293,7 @@ class YtdlpCore:
         stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
         combined_logs = _format_run_output(stdout_text, stderr_text)
 
-        entries: list[YtdlpInfo] = []
-        for line in stdout_text.splitlines():
-            stripped_line = line.strip()
-            if not stripped_line:
-                continue
-            try:
-                entry = json.loads(stripped_line)
-                entries.append(YtdlpInfo(entry))
-            except json.JSONDecodeError:
-                logger.warning(f"Failed to parse JSON line: {stripped_line[:100]}")
-                continue
+        entries = _json_lines(stdout_text)
 
         if proc.returncode != 0:
             if stderr_text.strip():
@@ -250,7 +324,18 @@ class YtdlpCore:
                     },
                 )
 
-        return YtdlpRunResult(payload=entries, logs=combined_logs)
+        observed: list[YtdlpInfo] = []
+        if observed_file.exists():
+            async with aiofiles.open(observed_file, encoding="utf-8") as f:
+                observed = _json_lines(await f.read())
+        return YtdlpRunResult(
+            payload=SourceListing(
+                entries=entries,
+                observed=observed,
+                errors=_entry_errors(stderr_text),
+            ),
+            logs=combined_logs,
+        )
 
     @staticmethod
     async def download(args: YtdlpArgs, url: str) -> str:

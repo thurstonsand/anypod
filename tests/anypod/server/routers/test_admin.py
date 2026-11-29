@@ -20,6 +20,7 @@ from helpers.admin_seed import (
     make_download,
     running_note,
 )
+from helpers.downloads import seed_download
 import httpx
 import pytest
 import pytest_asyncio
@@ -317,6 +318,38 @@ async def test_sync_with_wait_returns_the_finished_run(
             "message": "The playlist does not exist.",
         }
     ]
+    assert [(e["type"], e["summary"]) for e in run["events"]] == [
+        (
+            "run_finished",
+            "Sync failed with 1 error: saw 0, queued 0, downloaded 0, failed 0, "
+            "archived 0.",
+        ),
+        ("run_started", "Sync started, asked for by api."),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_run_still_going_carries_no_events(
+    client: httpx.AsyncClient, coordinator: MagicMock
+) -> None:
+    """A run carries its events once it finishes, not before."""
+    release = asyncio.Event()
+
+    async def sync(
+        feed_id: str, feed_config: FeedConfig, run: RunTracker, since: datetime | None
+    ) -> None:
+        await release.wait()
+
+    coordinator.sync.side_effect = sync
+
+    started = (await client.post(f"/feeds/{SCHEDULED}/sync")).json()
+    release.set()
+    finished = (
+        await client.get(f"/runs/{started['run_id']}", params={"wait": 5})
+    ).json()
+
+    assert started["events"] is None
+    assert [e["type"] for e in finished["events"]] == ["run_finished", "run_started"]
 
 
 @pytest.mark.asyncio
@@ -377,6 +410,17 @@ async def test_disabled_feed_refuses_runs(
         "feeds.yaml, then try again."
     }
     assert not coordinator.sync.called
+    history = (await client.get("/events", params={"feed_id": DISABLED})).json()
+    assert [(e["type"], e["detail"]) for e in history["events"]] == [
+        (
+            "request_rejected",
+            {
+                "operation": "sync_feed",
+                "error": f'Feed "{DISABLED}" is disabled. Set enabled: true for it '
+                "in feeds.yaml, then try again.",
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio
@@ -494,7 +538,7 @@ async def test_add_download_of_a_url_the_feed_has_changes_nothing(
     """A URL the feed already has, in any status, ends the import with nothing changed."""
     download_db = DownloadDatabase(core)
     existing = make_download("ep8", status, "Removed Episode", CURSOR)
-    await download_db.upsert_download(existing)
+    await seed_download(download_db, existing)
     submissions.fetch_submission_download = AsyncMock(
         return_value=make_download("ep8", DownloadStatus.QUEUED, "Fresh Title", CURSOR)
     )
@@ -566,6 +610,29 @@ async def test_add_download_refuses_a_url_yt_dlp_cannot_read(
         "cookies file."
     }
     assert (await client.get("/runs")).json() == {"runs": []}
+    history = (await client.get("/events", params={"feed_id": SCHEDULED})).json()
+    assert history == {
+        "events": [
+            {
+                "at": history["events"][0]["at"],
+                "type": "request_rejected",
+                "feed_id": SCHEDULED,
+                "download_id": None,
+                "run_id": None,
+                "title": None,
+                "summary": "Refused add_download: yt-dlp could not read "
+                "https://example.com/nope. Check that it is the URL of one video or "
+                "post and that it is public or covered by the cookies file.",
+                "detail": {
+                    "operation": "add_download",
+                    "error": "yt-dlp could not read https://example.com/nope. Check "
+                    "that it is the URL of one video or post and that it is public or "
+                    "covered by the cookies file.",
+                },
+            }
+        ],
+        "truncated": 0,
+    }
 
 
 # --- Reading and removing downloads ---
@@ -788,3 +855,61 @@ async def test_config_guide_shows_each_default_in_a_form_the_config_accepts(
         if read != field.get_default(call_default_factory=True):
             misread.append(name)
     assert misread == []
+
+
+# --- History ---
+
+
+@pytest.mark.asyncio
+async def test_events_filter_by_download_run_type_and_query_newest_first(
+    client: httpx.AsyncClient, coordinator: MagicMock
+) -> None:
+    """GET /events narrows by every filter given and reports what the limit cut."""
+    removed = await client.delete(
+        f"/feeds/{SCHEDULED}/downloads/ep2", params={"reason": "A duplicate of ep1."}
+    )
+    sync = (await client.post(f"/feeds/{SCHEDULED}/sync", params={"wait": 5})).json()
+
+    of_download = (await client.get("/events", params={"download_id": "ep2"})).json()
+    of_run = (await client.get("/events", params={"run_id": sync["run_id"]})).json()
+    by_type = (
+        await client.get(
+            "/events", params={"type": ["skipped", "run_started"], "limit": 1}
+        )
+    ).json()
+    by_title = (await client.get("/events", params={"q": "episode two"})).json()
+
+    assert removed.status_code == 200
+    assert [(e["type"], e["detail"]) for e in of_download["events"]] == [
+        ("skipped", {"reason": "A duplicate of ep1."})
+    ]
+    assert [e["type"] for e in of_run["events"]] == ["run_finished", "run_started"]
+    assert [e["type"] for e in by_type["events"]] == ["run_started"]
+    assert by_type["truncated"] == 1
+    assert [e["download_id"] for e in by_title["events"]] == ["ep2"]
+
+
+@pytest.mark.asyncio
+async def test_events_until_a_date_includes_that_whole_day(
+    client: httpx.AsyncClient,
+) -> None:
+    """A date as until means the end of that day, so it includes today."""
+    await client.delete(
+        f"/feeds/{SCHEDULED}/downloads/ep2", params={"reason": "A duplicate of ep1."}
+    )
+    today = datetime.now(UTC).date()
+
+    through_today = (
+        await client.get("/events", params={"until": today.isoformat()})
+    ).json()
+    before_today = (
+        await client.get(
+            "/events",
+            params={
+                "until": datetime.combine(today, datetime.min.time(), UTC).isoformat()
+            },
+        )
+    ).json()
+
+    assert [e["type"] for e in through_today["events"]] == ["skipped"]
+    assert before_today["events"] == []

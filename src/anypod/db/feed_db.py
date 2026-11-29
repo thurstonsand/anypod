@@ -17,9 +17,10 @@ from sqlmodel import col, select
 
 from ..config.types import PodcastCategories, PodcastType
 from ..exceptions import DatabaseOperationError, FeedNotFoundError, NotFoundError
+from . import events
 from .decorators import handle_db_errors, handle_feed_db_errors
 from .sqlalchemy_core import SqlalchemyCore
-from .types import Download, Feed, SourceType
+from .types import CursorCause, Download, Feed, SourceType
 
 logger = logging.getLogger(__name__)
 
@@ -157,13 +158,19 @@ class FeedDatabase:
 
     @handle_feed_db_errors("mark sync success")
     async def mark_sync_success(
-        self, feed_id: str, sync_time: datetime | None = None
+        self, feed_id: str, sync_time: datetime, run_id: str | None
     ) -> None:
-        """Set last_successful_sync to current timestamp, reset consecutive_failures to 0.
+        """Move the sync cursor to ``sync_time`` and reset consecutive_failures to 0.
+
+        Writes ``cursor_moved`` in the same transaction when the cursor moves
+        to another day: yt-dlp compares upload dates against the cursor's day,
+        so a move within one day changes nothing a sync takes, and the run
+        records the exact cursor either way.
 
         Args:
             feed_id: The feed identifier.
-            sync_time: The time to set the last_successful_sync to. If None, the current time is used.
+            sync_time: The new sync cursor: when the successful sync's fetch began.
+            run_id: The sync's run, if any.
 
         Raises:
             FeedNotFoundError: If the feed is not found.
@@ -172,20 +179,19 @@ class FeedDatabase:
         log_params = {"feed_id": feed_id}
         logger.debug("Attempting to mark sync success for feed.", extra=log_params)
         async with self._db.session() as session:
-            stmt = (
-                update(Feed)
-                .where(col(Feed.id) == feed_id)
-                .values(
-                    last_successful_sync=sync_time or datetime.now(UTC),
-                    consecutive_failures=0,
+            feed = await session.get(Feed, feed_id)
+            if feed is None:
+                raise FeedNotFoundError("Feed not found.", feed_id=feed_id)
+            before = feed.last_successful_sync
+            feed.last_successful_sync = sync_time
+            feed.consecutive_failures = 0
+            session.add(feed)
+            if sync_time.date() != before.date():
+                session.add(
+                    events.cursor_moved(
+                        feed_id, before, sync_time, CursorCause.SYNC, run_id
+                    )
                 )
-            )
-            try:
-                self._db.assert_exactly_one_row_affected(
-                    await session.execute(stmt), feed_id=feed_id
-                )
-            except NotFoundError as e:
-                raise FeedNotFoundError("Feed not found.", feed_id=feed_id) from e
             await session.commit()
         logger.debug("Feed sync success marked.", extra=log_params)
 
@@ -225,12 +231,17 @@ class FeedDatabase:
         logger.warning("Feed sync failure marked.", extra=log_params)
 
     @handle_feed_db_errors("rewind sync cursor")
-    async def rewind_sync_cursor(self, feed_id: str, cursor: datetime) -> None:
+    async def rewind_sync_cursor(
+        self, feed_id: str, cursor: datetime, run_id: str | None
+    ) -> None:
         """Move last_successful_sync back to ``cursor`` so the next fetch starts there.
+
+        Writes ``cursor_moved`` in the same transaction when the cursor changes.
 
         Args:
             feed_id: The feed identifier.
             cursor: The new sync cursor, which must not be later than the current one.
+            run_id: The run rewinding it, if any.
 
         Raises:
             FeedNotFoundError: If the feed is not found.
@@ -247,8 +258,15 @@ class FeedDatabase:
                 raise DatabaseOperationError(
                     "A sync cursor can only move back.", feed_id=feed_id
                 )
+            before = feed.last_successful_sync
             feed.last_successful_sync = cursor
             session.add(feed)
+            if cursor != before:
+                session.add(
+                    events.cursor_moved(
+                        feed_id, before, cursor, CursorCause.REWIND, run_id
+                    )
+                )
             await session.commit()
         logger.info("Feed sync cursor rewound.", extra=log_params)
 

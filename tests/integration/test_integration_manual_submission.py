@@ -7,6 +7,7 @@ starts is read again through ``GET /admin/runs/{run_id}`` until it finishes.
 from datetime import UTC, datetime
 from typing import Any
 
+from helpers.downloads import seed_download
 from helpers.test_client import ClientProtocol as TestClient
 import pytest
 import pytest_asyncio
@@ -213,7 +214,7 @@ async def test_manual_submission_requeue_error(
             "last_error": "Simulated error",
         }
     )
-    await download_db.upsert_download(errored_download)
+    await seed_download(download_db, errored_download)
 
     # Verify it's in ERROR state
     download = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)

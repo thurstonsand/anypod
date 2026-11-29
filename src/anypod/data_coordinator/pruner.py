@@ -10,7 +10,7 @@ import logging
 from typing import Any
 
 from ..db import DownloadDatabase, FeedDatabase
-from ..db.types import Download, DownloadStatus
+from ..db.types import ArchiveRule, Download, DownloadStatus
 from ..exceptions import (
     DatabaseOperationError,
     DownloadNotFoundError,
@@ -52,10 +52,12 @@ class Pruner:
         feed_id: str,
         keep_last: int | None,
         prune_before_date: datetime | None,
-    ) -> set[Download]:
-        """Identify downloads that are candidates for pruning.
+    ) -> dict[str, tuple[Download, ArchiveRule]]:
+        """Identify downloads that are candidates for pruning, with the rule for each.
 
-        Combines candidates from both keep_last and prune_before_date rules.
+        Combines candidates from both keep_last and prune_before_date rules. A
+        download both rules select is archived by ``since``, the rule that
+        would hold however keep_last changes.
 
         Args:
             feed_id: The feed identifier.
@@ -63,7 +65,7 @@ class Pruner:
             prune_before_date: Downloads published before this date are candidates (None to ignore).
 
         Returns:
-            Set of Download objects that are candidates for pruning.
+            Each candidate and the rule that archives it, by download ID.
 
         Raises:
             PruneError: If database operations fail during candidate identification.
@@ -75,7 +77,7 @@ class Pruner:
                 prune_before_date.isoformat() if prune_before_date else None
             ),
         }
-        candidate_downloads: set[Download] = set()
+        candidate_downloads: dict[str, tuple[Download, ArchiveRule]] = {}
 
         # Identify candidates by keep_last rule
         if keep_last is not None and keep_last > 0:
@@ -94,7 +96,8 @@ class Pruner:
                     feed_id=feed_id,
                 ) from e
             else:
-                candidate_downloads.update(downloads_for_keep_last)
+                for download in downloads_for_keep_last:
+                    candidate_downloads[download.id] = (download, ArchiveRule.KEEP_LAST)
 
         # Identify candidates by prune_before_date rule
         if prune_before_date is not None:
@@ -111,7 +114,8 @@ class Pruner:
                     feed_id=feed_id,
                 ) from e
             else:
-                candidate_downloads.update(downloads_for_since)
+                for download in downloads_for_since:
+                    candidate_downloads[download.id] = (download, ArchiveRule.SINCE)
 
         logger.debug(
             "Identified candidates for pruning.",
@@ -237,12 +241,20 @@ class Pruner:
                 "Transcript deleted successfully during pruning.", extra=log_params
             )
 
-    async def _archive_download(self, download: Download, feed_id: str) -> None:
+    async def _archive_download(
+        self,
+        download: Download,
+        feed_id: str,
+        rule: ArchiveRule,
+        run_id: str | None,
+    ) -> None:
         """Archive a download in the database.
 
         Args:
             download: The Download object to archive.
             feed_id: The feed identifier.
+            rule: The retention rule that archives it.
+            run_id: The run archiving it, if any.
 
         Raises:
             DownloadStatusChangedError: If the download changed status since it
@@ -257,7 +269,7 @@ class Pruner:
 
         try:
             await self._download_db.archive_download(
-                feed_id, download.id, download.status
+                feed_id, download.id, download.status, rule, run_id
             )
         except (DownloadNotFoundError, DatabaseOperationError) as e:
             raise PruneError(
@@ -268,7 +280,11 @@ class Pruner:
         logger.debug("Download archived successfully.", extra=log_params)
 
     async def _process_single_download_for_pruning(
-        self, download: Download, feed_id: str
+        self,
+        download: Download,
+        feed_id: str,
+        rule: ArchiveRule,
+        run_id: str | None,
     ) -> bool:
         """Archive a single download, then delete its files if it was DOWNLOADED.
 
@@ -278,6 +294,8 @@ class Pruner:
         Args:
             download: The Download object to process.
             feed_id: The feed identifier.
+            rule: The retention rule that archives it.
+            run_id: The run archiving it, if any.
 
         Returns:
             True if a file was successfully deleted, False otherwise.
@@ -294,7 +312,7 @@ class Pruner:
         }
         logger.debug("Processing single download for pruning.", extra=log_params)
 
-        await self._archive_download(download, feed_id)
+        await self._archive_download(download, feed_id, rule, run_id)
 
         if download.status != DownloadStatus.DOWNLOADED:
             return False
@@ -333,6 +351,7 @@ class Pruner:
         feed_id: str,
         keep_last: int | None,
         prune_before_date: datetime | None,
+        run_id: str | None,
     ) -> tuple[int, int]:
         """Prune old downloads for a feed based on retention rules.
 
@@ -349,6 +368,7 @@ class Pruner:
             feed_id: The unique identifier of the feed to prune.
             keep_last: The number of most recent downloads to retain. If None, this rule is ignored.
             prune_before_date: Downloads published before this date are pruned. If None, this rule is ignored.
+            run_id: The run pruning, if any.
 
         Returns:
             A tuple (archived_count, files_deleted_count) indicating the number of
@@ -382,10 +402,10 @@ class Pruner:
         archived_count = 0
         files_deleted_count = 0
 
-        for download in candidate_downloads:
+        for download, rule in candidate_downloads.values():
             try:
                 file_deleted = await self._process_single_download_for_pruning(
-                    download, feed_id
+                    download, feed_id, rule, run_id
                 )
             except DownloadStatusChangedError as e:
                 logger.info(

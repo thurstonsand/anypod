@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ..config import FeedConfig
 from ..db import DownloadDatabase, FeedDatabase
-from ..db.types import DownloadStatus, RunPhase
+from ..db.types import DownloadStatus, QueueCause, RunPhase
 from ..exceptions import (
     DatabaseOperationError,
     DownloadError,
@@ -93,12 +93,12 @@ class DataCoordinator:
         """
         await run.enter_phase(RunPhase.ENQUEUE)
         if since is not None:
-            await self._feed_db.rewind_sync_cursor(feed_id, since)
+            await self._feed_db.rewind_sync_cursor(feed_id, since, run.run_id)
         cursor = (await self._feed_db.get_feed_by_id(feed_id)).last_successful_sync
 
         try:
             result = await self._enqueuer.enqueue_new_downloads(
-                feed_id, feed_config, cursor, self._cookies_path
+                feed_id, feed_config, cursor, self._cookies_path, run.run_id
             )
         except EnqueueError as e:
             logger.error(
@@ -110,7 +110,7 @@ class DataCoordinator:
             return
 
         await run.count(seen=result.seen, queued=result.queued)
-        await self._feed_db.mark_sync_success(feed_id, result.sync_time)
+        await self._feed_db.mark_sync_success(feed_id, result.sync_time, run.run_id)
         await run.record_sync_cursor(before=cursor, after=result.sync_time)
 
     async def _requeue(
@@ -137,7 +137,11 @@ class DataCoordinator:
         await run.enter_phase(RunPhase.ENQUEUE)
         if download_ids is None:
             count = await self._download_db.requeue_downloads(
-                feed_id, download_ids=None, from_status=DownloadStatus.ERROR
+                feed_id,
+                download_ids=None,
+                from_status=DownloadStatus.ERROR,
+                cause=QueueCause.RETRY,
+                run_id=run.run_id,
             )
             await run.count(queued=count)
             return []
@@ -151,7 +155,13 @@ class DataCoordinator:
             else:
                 requeue_ids.append(download_id)
         count = (
-            await self._download_db.requeue_downloads(feed_id, requeue_ids)
+            await self._download_db.requeue_downloads(
+                feed_id,
+                requeue_ids,
+                from_status=None,
+                cause=QueueCause.RETRY,
+                run_id=run.run_id,
+            )
             if requeue_ids
             else 0
         )
@@ -210,7 +220,7 @@ class DataCoordinator:
             await run.start_download(download)
             try:
                 result = await self._downloader.download_one(
-                    download, feed_config, self._cookies_path
+                    download, feed_config, self._cookies_path, run.run_id
                 )
             except DownloadError as e:
                 await run.record_error(e, download_id=download.id)
@@ -236,7 +246,7 @@ class DataCoordinator:
         await run.enter_phase(RunPhase.PRUNE)
         try:
             archived_count, _ = await self._pruner.prune_feed_downloads(
-                feed_id, feed_config.keep_last, feed_config.since
+                feed_id, feed_config.keep_last, feed_config.since, run.run_id
             )
         except PruneError as e:
             logger.error("Prune phase failed.", extra={"feed_id": feed_id}, exc_info=e)
@@ -427,6 +437,7 @@ class DataCoordinator:
                     transcript_lang=feed_config.transcript_lang,
                     transcript_source_priority=feed_config.transcript_source_priority,
                     cookies_path=self._cookies_path,
+                    run_id=run.run_id,
                 )
                 (
                     _,
