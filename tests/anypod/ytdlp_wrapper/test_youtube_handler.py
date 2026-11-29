@@ -3,6 +3,8 @@
 """Tests for the YoutubeHandler and related YouTube-specific functionality."""
 
 from datetime import UTC, datetime
+import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -1083,3 +1085,49 @@ def test_thumbnail_property_preserves_query_parameters(youtube_handler: YoutubeH
 
     # Query parameters should be preserved
     assert result_thumbnail == thumbnail_url_with_params
+
+
+# --- Real yt-dlp snapshot tests ---
+
+
+@pytest.mark.parametrize(
+    ("download_id", "source_url", "published", "duration"),
+    [
+        (
+            "fa4l_jhT_zE",
+            "https://www.youtube.com/watch?v=fa4l_jhT_zE",
+            datetime(2026, 11, 25, 20, 30, 15, tzinfo=UTC),
+            5484,
+        ),
+        (
+            "i5mxp19n7m8",
+            "https://www.youtube.com/watch?v=i5mxp19n7m8",
+            datetime(2026, 11, 28, 3, 30, 54, tzinfo=UTC),
+            13221,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_extract_download_metadata_from_snapshot(
+    youtube_handler: YoutubeHandler,
+    download_id: str,
+    source_url: str,
+    published: datetime,
+    duration: int,
+) -> None:
+    """Real yt-dlp output for a regular upload and a finished livestream parses."""
+    snapshot = Path(__file__).parent / "snapshots" / "youtube_videos.jsonl"
+    raw = next(
+        info
+        for info in map(json.loads, snapshot.read_text().splitlines())
+        if info["id"] == download_id
+    )
+
+    download = await youtube_handler.extract_download_metadata(FEED_ID, YtdlpInfo(raw))
+
+    assert download.id == download_id
+    assert download.source_url == source_url
+    assert download.published == published
+    assert download.duration == duration
+    assert download.mime_type == "video/webm"
+    assert download.status == DownloadStatus.QUEUED

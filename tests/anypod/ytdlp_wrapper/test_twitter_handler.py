@@ -1,6 +1,8 @@
 """Unit tests for the Twitter yt-dlp handler."""
 
 from datetime import UTC, datetime
+import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -201,3 +203,49 @@ def test_prepare_methods_return_unchanged(twitter_handler: TwitterHandler) -> No
     assert twitter_handler.prepare_thumbnail_args(base_args) is base_args
     assert twitter_handler.prepare_downloads_info_args(base_args) is base_args
     assert twitter_handler.prepare_media_download_args(base_args, download) is base_args
+
+
+# --- Real yt-dlp snapshot tests ---
+
+
+@pytest.mark.parametrize(
+    ("download_id", "source_url", "published", "duration"),
+    [
+        (
+            "1993734577089884160",
+            "https://x.com/mitchellh/status/1993735559341121941",
+            datetime(2025, 11, 26, 17, 36, 13, tzinfo=UTC),
+            342,
+        ),
+        (
+            "1yoKMPVVEONxQ",
+            "https://twitter.com/i/broadcasts/1yoKMPVVEONxQ",
+            datetime(2025, 12, 8, 16, 0, 19, tzinfo=UTC),
+            1,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_extract_download_metadata_from_snapshot(
+    twitter_handler: TwitterHandler,
+    download_id: str,
+    source_url: str,
+    published: datetime,
+    duration: int,
+) -> None:
+    """Real yt-dlp output for a status video and a replayed broadcast parses."""
+    snapshot = Path(__file__).parent / "snapshots" / "x_videos.jsonl"
+    raw = next(
+        info
+        for info in map(json.loads, snapshot.read_text().splitlines())
+        if info["id"] == download_id
+    )
+
+    download = await twitter_handler.extract_download_metadata(FEED_ID, YtdlpInfo(raw))
+
+    assert download.id == download_id
+    assert download.source_url == source_url
+    assert download.published == published
+    assert download.duration == duration
+    assert download.mime_type == "video/mp4"
+    assert download.status == DownloadStatus.QUEUED
