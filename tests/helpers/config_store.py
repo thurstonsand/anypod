@@ -7,7 +7,8 @@ def config_store_with_feeds(feeds: dict[str, FeedConfig]) -> ConfigStore:
     """Return a ConfigStore whose feeds are ``feeds``, without reading any file.
 
     The store holds the mapping itself, so feeds a test adds to it after
-    building the store are visible through the store.
+    building the store are visible through the store. Its text, and so its
+    revision, is a fixed placeholder that does not describe the feeds.
 
     Args:
         feeds: Feed configurations keyed by feed ID.
@@ -15,4 +16,6 @@ def config_store_with_feeds(feeds: dict[str, FeedConfig]) -> ConfigStore:
     Returns:
         A ConfigStore serving ``feeds``.
     """
-    return ConfigStore(AppSettings.model_construct(feeds=feeds))
+    settings = AppSettings.model_construct(feeds=feeds)
+    settings._config_text = "# feeds built in memory by the test\n"  # pyright: ignore[reportPrivateUsage]
+    return ConfigStore(settings)

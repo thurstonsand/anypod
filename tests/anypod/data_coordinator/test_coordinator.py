@@ -146,7 +146,7 @@ async def _started_run(core: SqlalchemyCore, kind: RunKind) -> RunTracker:
             queued_at=NOW,
         )
     )
-    return RunTracker(run_db, await run_db.start_run("run_1"))
+    return RunTracker(run_db, await run_db.start_run("run_1", "rev"))
 
 
 async def _served_download(

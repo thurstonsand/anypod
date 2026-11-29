@@ -238,6 +238,36 @@ async def test_upsert_feed_with_none_timestamps(
     assert time_diff_updated < 5, "updated_at should be close to current time"
 
 
+# --- Tests for FeedDatabase.delete_feed ---
+
+
+@pytest.mark.asyncio
+async def test_delete_feed_deletes_its_downloads_and_spares_other_feeds(
+    feed_db: FeedDatabase,
+    download_db: DownloadDatabase,
+    sample_feed: Feed,
+    minimal_feed: Feed,
+    sample_downloads: list[Download],
+):
+    """A deleted feed takes its downloads with it; another feed's stay."""
+    await feed_db.upsert_feed(sample_feed)
+    await feed_db.upsert_feed(minimal_feed)
+    for download in sample_downloads:
+        await download_db.upsert_download(download)
+    kept = sample_downloads[0].model_copy(update={"feed_id": minimal_feed.id})
+    await download_db.upsert_download(kept)
+
+    deleted = await feed_db.delete_feed(sample_feed.id)
+
+    assert deleted == 3
+    assert [feed.id for feed in await feed_db.get_feeds()] == [minimal_feed.id]
+    assert (
+        await download_db.get_download_by_id(minimal_feed.id, kept.id)
+    ).id == kept.id
+    with pytest.raises(FeedNotFoundError):
+        await feed_db.delete_feed(sample_feed.id)
+
+
 # --- Tests for FeedDatabase.get_feed_by_id ---
 
 

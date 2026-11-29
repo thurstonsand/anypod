@@ -1039,7 +1039,7 @@ class StateReconciler:
             ) from e
         logger.info("Feed retired.", extra={"feed_id": feed_id})
 
-    async def reconcile_local_state(self) -> list[str]:
+    async def reconcile_local_state(self) -> None:
         """Apply fast, SQLite-only startup reconciliation without network calls.
 
         Runs synchronously before the HTTP server binds so removed or disabled
@@ -1050,10 +1050,6 @@ class StateReconciler:
         - Feeds enabled in DB but removed from the config are retired.
         - Feeds enabled in DB with ``enabled: false`` in the config are
           marked disabled in DB without deleting their existing artwork.
-
-        Returns:
-            List of already-known enabled, scheduled (non-manual) feed IDs
-            present in both SQLite and the config.
 
         Raises:
             StateReconciliationError: If reading feeds from SQLite fails.
@@ -1073,7 +1069,6 @@ class StateReconciler:
 
         retired_count = 0
         disabled_count = 0
-        known_scheduled_feeds: list[str] = []
 
         for db_feed in db_feeds:
             feed_config = config_feeds.get(db_feed.id)
@@ -1091,33 +1086,26 @@ class StateReconciler:
                         retired_count += 1
                 continue
 
-            if not feed_config.enabled:
-                if db_feed.is_enabled:
-                    disabled_feed = db_feed.model_copy(update={"is_enabled": False})
-                    try:
-                        await self._feed_db.upsert_feed(disabled_feed)
-                    except DatabaseOperationError as e:
-                        logger.warning(
-                            "Failed to disable paused feed during local reconciliation.",
-                            extra={"feed_id": db_feed.id},
-                            exc_info=e,
-                        )
-                    else:
-                        disabled_count += 1
-                continue
-
-            if not feed_config.is_manual:
-                known_scheduled_feeds.append(db_feed.id)
+            if not feed_config.enabled and db_feed.is_enabled:
+                disabled_feed = db_feed.model_copy(update={"is_enabled": False})
+                try:
+                    await self._feed_db.upsert_feed(disabled_feed)
+                except DatabaseOperationError as e:
+                    logger.warning(
+                        "Failed to disable paused feed during local reconciliation.",
+                        extra={"feed_id": db_feed.id},
+                        exc_info=e,
+                    )
+                else:
+                    disabled_count += 1
 
         logger.info(
             "Local startup state reconciliation completed.",
             extra={
                 "retired_feeds": retired_count,
                 "disabled_feeds": disabled_count,
-                "known_scheduled_feeds": len(known_scheduled_feeds),
             },
         )
-        return known_scheduled_feeds
 
     async def _get_db_feed(self, feed_id: str) -> Feed | None:
         """Return the feed's database record, or None if it has none.

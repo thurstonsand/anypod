@@ -50,7 +50,7 @@ async def test_run_lifecycle_keeps_progress_and_clears_current_on_finish(
     """A run goes queued, running with saved progress, then succeeded."""
     await run_db.create_run(_queued_run("run_1"))
 
-    running = await run_db.start_run("run_1")
+    running = await run_db.start_run("run_1", "3fa9c1")
     running.phase = RunPhase.DOWNLOAD
     running.current_download_id = "vid1"
     running.current_title = "Episode 1"
@@ -64,6 +64,7 @@ async def test_run_lifecycle_keeps_progress_and_clears_current_on_finish(
 
     in_progress = await run_db.get_run("run_1")
     assert in_progress.status == RunStatus.RUNNING
+    assert in_progress.config_revision == "3fa9c1"
     assert in_progress.started_at is not None
     assert in_progress.phase == RunPhase.DOWNLOAD
     assert in_progress.current_download_id == "vid1"
@@ -91,9 +92,9 @@ async def test_transitions_refuse_runs_in_the_wrong_status(
     with pytest.raises(DatabaseOperationError):
         await run_db.finish_run("run_1", RunStatus.SUCCEEDED)
 
-    running = await run_db.start_run("run_1")
+    running = await run_db.start_run("run_1", "rev")
     with pytest.raises(DatabaseOperationError):
-        await run_db.start_run("run_1")
+        await run_db.start_run("run_1", "rev")
     with pytest.raises(DatabaseOperationError):
         await run_db.finish_run("run_1", RunStatus.INTERRUPTED)
 
@@ -109,7 +110,7 @@ async def test_unknown_run_raises_not_found(run_db: RunDatabase) -> None:
     with pytest.raises(RunNotFoundError):
         await run_db.get_run("run_missing")
     with pytest.raises(RunNotFoundError):
-        await run_db.start_run("run_missing")
+        await run_db.start_run("run_missing", "rev")
 
 
 @pytest.mark.asyncio
@@ -119,8 +120,8 @@ async def test_interrupt_unfinished_runs_leaves_finished_runs_alone(
     """At boot, queued and running runs become interrupted; finished ones stay."""
     for run_id in ("run_queued", "run_running", "run_done"):
         await run_db.create_run(_queued_run(run_id))
-    await run_db.start_run("run_running")
-    await run_db.start_run("run_done")
+    await run_db.start_run("run_running", "rev")
+    await run_db.start_run("run_done", "rev")
     await run_db.finish_run("run_done", RunStatus.SUCCEEDED)
 
     count = await run_db.interrupt_unfinished_runs()
@@ -191,14 +192,64 @@ async def test_last_finished_runs_picks_latest_finish_per_feed(
         ("run_a2", RunStatus.FAILED),
         ("run_b1", RunStatus.SUCCEEDED),
     ):
-        await run_db.start_run(run_id)
+        await run_db.start_run(run_id, "rev")
         await run_db.finish_run(run_id, status)
-    await run_db.start_run("run_a3")
+    await run_db.start_run("run_a3", "rev")
 
-    last = await run_db.get_last_finished_runs()
+    last = await run_db.get_last_finished_runs(None)
 
     assert {feed_id: run.id for feed_id, run in last.items()} == {
         "feed_a": "run_a2",
         "feed_b": "run_b1",
     }
     assert await run_db.count_runs(RunStatus.RUNNING) == 1
+
+
+@pytest.mark.asyncio
+async def test_get_last_finished_runs_of_one_kind_skips_later_runs_of_others(
+    run_db: RunDatabase,
+) -> None:
+    """A feed's last apply is found even when a sync finished after it."""
+    for run_id, kind, status in (
+        ("run_apply", RunKind.APPLY, RunStatus.FAILED),
+        ("run_sync", RunKind.SYNC, RunStatus.SUCCEEDED),
+    ):
+        await run_db.create_run(_queued_run(run_id, kind=kind))
+        await run_db.start_run(run_id, "rev")
+        await run_db.finish_run(run_id, status)
+
+    last_apply = await run_db.get_last_finished_runs(RunKind.APPLY)
+    last_any = await run_db.get_last_finished_runs(None)
+
+    assert {feed_id: run.id for feed_id, run in last_apply.items()} == {
+        "feed_a": "run_apply"
+    }
+    assert {feed_id: run.id for feed_id, run in last_any.items()} == {
+        "feed_a": "run_sync"
+    }
+
+
+@pytest.mark.asyncio
+async def test_delete_feed_runs_keeps_unfinished_runs_and_other_feeds(
+    run_db: RunDatabase,
+) -> None:
+    """A purge deletes the feed's finished runs, not the purge or a run queued behind it."""
+    for run_id, feed_id in (
+        ("run_done", "feed_a"),
+        ("run_queued", "feed_a"),
+        ("run_purge", "feed_a"),
+        ("run_b1", "feed_b"),
+    ):
+        await run_db.create_run(_queued_run(run_id, feed_id=feed_id))
+    for run_id in ("run_done", "run_b1"):
+        await run_db.start_run(run_id, "rev")
+        await run_db.finish_run(run_id, RunStatus.SUCCEEDED)
+    await run_db.start_run("run_purge", "rev")
+
+    deleted = await run_db.delete_feed_runs("feed_a")
+
+    remaining = await run_db.list_runs(
+        feed_id=None, kind=None, status=None, since=None, limit=10
+    )
+    assert deleted == 1
+    assert sorted(run.id for run in remaining) == ["run_b1", "run_purge", "run_queued"]

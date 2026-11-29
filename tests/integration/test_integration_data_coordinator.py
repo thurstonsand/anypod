@@ -96,7 +96,7 @@ async def start_tracker(run_db: RunDatabase, feed_id: str, kind: RunKind) -> Run
             queued_at=datetime.now(UTC),
         )
     )
-    return RunTracker(run_db, await run_db.start_run(run_id))
+    return RunTracker(run_db, await run_db.start_run(run_id, "rev"))
 
 
 async def create_test_feed(

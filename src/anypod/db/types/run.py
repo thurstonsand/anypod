@@ -24,17 +24,22 @@ class RunKind(StrEnum):
     """What a run does to its feed."""
 
     SYNC = "sync"
+    APPLY = "apply"
     IMPORT = "import"
     RETRY = "retry"
     REFRESH_METADATA = "refresh_metadata"
 
 
 class RunTrigger(StrEnum):
-    """What asked for a run."""
+    """What asked for a run.
+
+    FILE is a hand edit of ``feeds.yaml``.
+    """
 
     SCHEDULE = "schedule"
     MCP = "mcp"
     API = "api"
+    FILE = "file"
     BOOT = "boot"
 
 
@@ -123,7 +128,7 @@ class Run(SQLModel, table=True):
         failed_count: Downloads that failed during the run.
         archived_count: Downloads the run archived.
         errors: Errors the run hit, in the order they happened.
-        config_revision: The config revision the run used, once revisions exist.
+        config_revision: The revision of ``feeds.yaml`` in force when the run started.
         sync_cursor_before: The sync cursor a sync fetched from.
         sync_cursor_after: The sync cursor after a successful sync.
         queued_at: When the run was requested (UTC).

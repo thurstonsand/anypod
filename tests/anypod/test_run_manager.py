@@ -199,6 +199,32 @@ async def test_queued_run_reads_the_config_current_when_it_starts(
 
 
 @pytest.mark.asyncio
+async def test_queued_sync_of_a_feed_disabled_while_it_waited_does_nothing(
+    run_manager: RunManager,
+    coordinator: MagicMock,
+    feed_configs: dict[str, FeedConfig],
+) -> None:
+    """A sync queued before its feed was disabled fails without syncing."""
+    gate = asyncio.Event()
+
+    async def sync(*_: Any) -> None:
+        await gate.wait()
+
+    coordinator.sync.side_effect = sync
+    first = await run_manager.start_sync(FEED_ID, RunTrigger.API, since=None)
+    second = await run_manager.start_sync(FEED_ID, RunTrigger.SCHEDULE, since=None)
+    await _wait_for_status(run_manager._run_db, first.id, RunStatus.RUNNING)
+    feed_configs[FEED_ID] = feed_configs[FEED_ID].model_copy(update={"enabled": False})
+
+    gate.set()
+    await run_manager.wait(first.id, timeout=5)
+    second_done = await run_manager.wait(second.id, timeout=5)
+
+    assert second_done.status == RunStatus.FAILED
+    assert coordinator.sync.call_count == 1
+
+
+@pytest.mark.asyncio
 async def test_wait_returns_an_unfinished_run_when_time_is_up(
     run_manager: RunManager, coordinator: MagicMock
 ) -> None:
