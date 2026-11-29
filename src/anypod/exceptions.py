@@ -97,6 +97,18 @@ class FeedNotFoundError(NotFoundError):
         self.feed_id = feed_id
 
 
+class RunNotFoundError(NotFoundError):
+    """Raised when a specific run is not found when expected.
+
+    Attributes:
+        run_id: The run identifier associated with the error.
+    """
+
+    def __init__(self, message: str, run_id: str):
+        super().__init__(message)
+        self.run_id = run_id
+
+
 class FileOperationError(DataCoordinatorError):
     """Raised when a file operation fails within the DataCoordinator.
 
