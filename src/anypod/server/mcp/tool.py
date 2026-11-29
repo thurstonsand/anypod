@@ -9,7 +9,7 @@ required) and the descriptions written on its fields. Titles, class
 docstrings and enum docstrings never reach the schema.
 """
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 import json
@@ -136,11 +136,11 @@ INTEGER: dict[str, Any] = {"type": "integer"}
 BOOLEAN: dict[str, Any] = {"type": "boolean"}
 
 
-def enum_of(enum: type[StrEnum], *, nullable: bool) -> dict[str, Any]:
+def enum_of(enum: Iterable[StrEnum], *, nullable: bool) -> dict[str, Any]:
     """Return the schema of a string drawn from an enum's values.
 
     Args:
-        enum: The enum.
+        enum: The enum, or the members of one or more enums.
         nullable: Whether the value may also be null.
 
     Returns:
@@ -184,6 +184,7 @@ def array_of(items: dict[str, Any]) -> dict[str, Any]:
 # "writes" without "additive" or "destructive" leaves destructiveHint unset.
 
 READ_ONLY = types.ToolAnnotations(read_only_hint=True, open_world_hint=False)
+READ_ONLY_ONLINE = types.ToolAnnotations(read_only_hint=True, open_world_hint=True)
 WRITES_ADDITIVE_ONLINE = types.ToolAnnotations(
     read_only_hint=False, destructive_hint=False, open_world_hint=True
 )
