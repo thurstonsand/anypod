@@ -76,6 +76,12 @@ jobs:
           cache-from: type=gha,scope=buildkit-${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=buildkit-${{ matrix.platform }}
 
+      # Runs the entrypoint's migrations, then imports the whole application.
+      - name: Start the application in the image
+        env:
+          IMAGE_ID: ${{ steps.build.outputs.imageid }}
+        run: docker run --rm "$IMAGE_ID" --help
+
       - name: Run the Anchore Grype scan action
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         id: scan
