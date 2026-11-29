@@ -2,8 +2,10 @@
 
 from pydantic import BaseModel, ValidationError
 import pytest
+from yt_dlp.options import create_parser
 
 from anypod.config import AppSettings, FeedConfig
+from anypod.config.feed_config import YT_DLP_SHORT_FLAGS_WITH_VALUE
 
 
 @pytest.mark.parametrize("model", [FeedConfig, AppSettings])
@@ -38,6 +40,8 @@ def test_every_field_has_a_description(model: type[BaseModel]):
         "-f best --flat-playlist",
         "--skip-downlo",
         "--playlist-item=1",
+        "-qj",
+        "-qPo",
     ],
 )
 def test_yt_args_rejects_reserved_arguments(yt_args: str):
@@ -61,6 +65,8 @@ def test_yt_args_rejects_reserved_arguments(yt_args: str):
             ["-S", "res:720", "--extractor-args", "youtube:player_client=web"],
         ),
         ("--max-downloads 3", ["--max-downloads", "3"]),
+        ("-fj", ["-fj"]),
+        ("-qf bestaudio", ["-qf", "bestaudio"]),
     ],
 )
 def test_yt_args_accepts_other_arguments(yt_args: str, expected: list[str]):
@@ -70,3 +76,15 @@ def test_yt_args_accepts_other_arguments(yt_args: str, expected: list[str]):
     )
 
     assert feed.yt_args == expected
+
+
+def test_short_flags_with_value_match_yt_dlp():
+    """The validator's list of value-taking short flags is yt-dlp's own."""
+    parser = create_parser()
+    with_value = {
+        flag[1]
+        for flag, option in parser._short_opt.items()  # pyright: ignore[reportPrivateUsage]
+        if option.takes_value()
+    }
+
+    assert with_value == set(YT_DLP_SHORT_FLAGS_WITH_VALUE)
