@@ -36,6 +36,12 @@ _FEED_ID_RE = re.compile(SAFE_FEED_ID_PATTERN)
 _PENDING_CONFIG_WARNINGS: ContextVar[list[str] | None] = ContextVar(
     "_PENDING_CONFIG_WARNINGS", default=None
 )
+_PENDING_CONFIG_TEXT: ContextVar[str | None] = ContextVar(
+    "_PENDING_CONFIG_TEXT", default=None
+)
+_CANDIDATE_CONFIG_TEXT: ContextVar[str | None] = ContextVar(
+    "_CANDIDATE_CONFIG_TEXT", default=None
+)
 
 
 class DebugMode(StrEnum):
@@ -188,6 +194,27 @@ class DynamicYamlConfigSettingsSource(YamlConfigSettingsSource):
         path = Path(value) if isinstance(value, str) else cast(Path, value)
         return path.expanduser()
 
+    def _drop_config_path_key(self) -> None:
+        """Ignore a config file path set inside the config file itself.
+
+        The file is already chosen by the time it is read, so a path in it
+        would only make the loaded settings name a file other than the one
+        they came from.
+        """
+        keys = [
+            key
+            for key in self.yaml_data
+            if key.lower() in (self.CONFIG_PATH_FIELD, "config-file")
+        ]
+        if not keys:
+            return
+        for key in keys:
+            del self.yaml_data[key]
+        warnings = _PENDING_CONFIG_WARNINGS.get() or []
+        _PENDING_CONFIG_WARNINGS.set(
+            [*warnings, f"'{keys[0]}' cannot be set in the config file (ignored)."]
+        )
+
     def __call__(self) -> dict[str, Any]:
         """Load YAML and delegate to parent for alias-aware processing."""
         if self._initialized:
@@ -199,15 +226,31 @@ class DynamicYamlConfigSettingsSource(YamlConfigSettingsSource):
         logger.debug("Loading YAML configuration.", extra={"file_path": str(path)})
 
         self.yaml_file_path = path
+        candidate = _CANDIDATE_CONFIG_TEXT.get()
         try:
-            self.yaml_data = self._read_file(path)
-        except (FileNotFoundError, OSError, yaml.YAMLError) as e:
+            text = (
+                candidate
+                if candidate is not None
+                else path.read_text(encoding="utf-8", newline="")
+            )
+            data: Any = yaml.safe_load(text)
+        except (OSError, yaml.YAMLError) as e:
             raise ConfigLoadError(
                 "Failed to load or parse YAML configuration file.",
                 config_file=str(path),
             ) from e
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise ConfigLoadError(
+                "The YAML configuration file must be a mapping of settings.",
+                config_file=str(path),
+            )
+        self.yaml_data = cast(dict[str, Any], data)
 
+        _PENDING_CONFIG_TEXT.set(text)
         _collect_yaml_unknown_key_warnings(self.settings_cls, self.yaml_data)
+        self._drop_config_path_key()
         self.yaml_data = _apply_feed_defaults(self.yaml_data)
         InitSettingsSource.__init__(self, self.settings_cls, self.yaml_data)
         return super().__call__()
@@ -361,6 +404,7 @@ class AppSettings(BaseSettings):
     )
 
     _config_warnings: list[str] = PrivateAttr(default_factory=list)
+    _config_text: str = PrivateAttr()
 
     model_config = SettingsConfigDict(
         env_prefix="",
@@ -513,6 +557,16 @@ class AppSettings(BaseSettings):
             raise ValueError(f"yt_dlp_update_freq must be non-negative, got {v}")
         return v
 
+    @field_validator("feeds", mode="before")
+    @classmethod
+    def parse_empty_feeds(cls, v: Any) -> Any:
+        """Treat a ``feeds:`` key with no value as no feeds.
+
+        Removing the last feed through the API leaves the key in place so the
+        comments under it survive.
+        """
+        return {} if v is None else v
+
     @field_validator("feeds", mode="after")
     @classmethod
     def validate_feed_ids(cls, feeds: dict[str, FeedConfig]) -> dict[str, FeedConfig]:
@@ -533,6 +587,10 @@ class AppSettings(BaseSettings):
         _PENDING_CONFIG_WARNINGS.set(None)
         if pending:
             self._config_warnings.extend(pending)
+        text = _PENDING_CONFIG_TEXT.get()
+        _PENDING_CONFIG_TEXT.set(None)
+        if text is not None:
+            self._config_text = text
 
         for feed_id, feed_cfg in self.feeds.items():
             if (
@@ -551,6 +609,11 @@ class AppSettings(BaseSettings):
     def config_warnings(self) -> list[str]:
         """Return non-fatal configuration warnings detected during loading."""
         return list(self._config_warnings)
+
+    @property
+    def config_text(self) -> str:
+        """Return the exact text of the config file these settings were loaded from."""
+        return self._config_text
 
     @property
     def effective_timezone(self) -> tzinfo:
@@ -627,3 +690,26 @@ class AppSettings(BaseSettings):
             DynamicYamlConfigSettingsSource(settings_cls=settings_cls),
             file_secret_settings,
         )
+
+
+def load_settings_from_text(text: str) -> AppSettings:
+    """Load settings with ``text`` in place of the config file's contents.
+
+    Environment variables, command-line arguments and defaults apply exactly as
+    they do at boot; only the file is not read.
+
+    Args:
+        text: The candidate text of the config file.
+
+    Returns:
+        The settings ``text`` would produce.
+
+    Raises:
+        ConfigLoadError: If ``text`` is not valid YAML.
+        ValidationError: If the configuration is invalid.
+    """
+    token = _CANDIDATE_CONFIG_TEXT.set(text)
+    try:
+        return AppSettings()
+    finally:
+        _CANDIDATE_CONFIG_TEXT.reset(token)
