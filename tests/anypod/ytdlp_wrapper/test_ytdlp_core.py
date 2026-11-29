@@ -1,6 +1,7 @@
 # pyright: reportPrivateUsage=false
 """Tests for low-level yt-dlp subprocess handling."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -108,3 +109,38 @@ def test_listing_lines_drops_a_malformed_observation_and_keeps_the_selection(
 
     assert [info.required("id", str) for info in selected] == ["a"]
     assert [info.required("id", str) for info in observed] == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_download_stops_yt_dlp_and_everything_it_started():
+    """Cancelling a download kills yt-dlp, even when it runs under a launcher.
+
+    Under pytest yt-dlp runs as ``uv run yt-dlp``, so the process anypod
+    starts is uv and yt-dlp is its child. A local server that never answers
+    holds yt-dlp mid-download; yt-dlp closing its connection shows it died.
+    """
+    connected = asyncio.Event()
+    disconnected = asyncio.Event()
+
+    async def hold(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        connected.set()
+        while await reader.read(1024):
+            pass
+        disconnected.set()
+        writer.close()
+
+    server = await asyncio.start_server(hold, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        download = asyncio.create_task(
+            YtdlpCore.download(YtdlpArgs(), f"http://127.0.0.1:{port}/episode.mp4")
+        )
+        async with asyncio.timeout(30):
+            await connected.wait()
+
+        download.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await download
+
+        async with asyncio.timeout(5):
+            await disconnected.wait()
