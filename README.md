@@ -343,7 +343,7 @@ The tools:
 - `set_config` – Changes the defaults every feed inherits, or a server setting, in feeds.yaml. Defaults apply at once; a server setting applies at the next restart.
 - `remove_feed` – Retires a feed: removes its block from feeds.yaml and stops syncing it. Its downloads and RSS keep being served, and adding the block back with set_feed restores it.
 - `sync_feed` – Syncs a feed now: fetches and downloads its new entries from the source.
-- `add_download` – Adds one video or post by URL to a feed. Use for manual feeds, and when a scheduled feed's source does not list an episode that exists.
+- `add_download` – Adds one video or post by URL to a feed. Use for manual feeds, and when a scheduled feed's source does not list an episode that exists. The feed's `since` and `keep_last` still apply: an episode outside them is archived by the same run.
 - `retry_downloads` – Queues downloads to be fetched again. Use to retry failed downloads, replace a bad file, or restore a removed download.
 - `refresh_metadata` – Re-fetches metadata for existing downloads without downloading the media again. Use when the source changed it after the download.
 - `remove_downloads` – Removes downloads from a feed and its RSS, deletes their media, and keeps later syncs from fetching them again. Use for duplicates and unwanted episodes; retry_downloads restores one.

@@ -117,7 +117,8 @@ class FeedConfig(BaseModel):
             "(`--match-filters`), format choice (`-f`, `-S`) and extractor options. "
             "anypod reserves the following: `--break-match-filters`, "
             "`--lazy-playlist`, `--playlist-items`, `--flat-playlist`, "
-            "`--dump-json`, `--skip-download`, `--paths`, `--output`, `-U`."
+            "`--dump-json`, `--dump-single-json`, `--print`, `--skip-download`, "
+            "`--paths`, `--output`, `-U`."
         ),
     )
     schedule: CronExpression | None = Field(

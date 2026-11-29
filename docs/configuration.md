@@ -224,7 +224,7 @@ The response is the run, with `download_id` and `new`. If the feed already had t
 
 The following `yt-dlp` options are managed by Anypod and should not be overridden in `yt_args`:
 
-- **Metadata**: `--dump-json`, `--dump-single-json`, `--flat-playlist`, `--skip-download`, `--quiet`, `--no-warnings`
+- **Metadata**: `--dump-json`, `--dump-single-json`, `--print`, `--flat-playlist`, `--skip-download`, `--quiet`, `--no-warnings`
 - **Filtering/iteration**: `--break-match-filters`, `--lazy-playlist`, playlist limits derived from `keep_last` and `since`
 - **Paths/output**: `--paths`, `--output "<download_id>.%(ext)s"`
 - **Thumbnails**: conversion to `jpg` is enforced

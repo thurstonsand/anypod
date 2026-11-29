@@ -341,6 +341,61 @@ async def test_download_removed_while_it_is_fetched_stays_skipped(
 
 
 @pytest.mark.asyncio
+async def test_add_download_of_an_episode_older_than_since_is_archived_by_the_same_run(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """An episode added by URL still falls to since: the run downloads it, then archives it."""
+    download_db = DownloadDatabase(core)
+    older = _download("old", DownloadStatus.QUEUED).model_copy(
+        update={"published": datetime(2026, 10, 1, tzinfo=UTC)}
+    )
+    await seed_download(download_db, older)
+    await _served_download(core, paths, "kept", b"kept")
+    config = FeedConfig.model_validate(
+        {
+            "url": "https://example.com/vergecast",
+            "schedule": "0 * * * *",
+            "since": "2026-11-01",
+        }
+    )
+
+    async def fetch(
+        download: Download, _yt_args: object, target_dir: Path, **_kwargs: object
+    ) -> DownloadedMedia:
+        """Write the episode's media, as yt-dlp would, and report it."""
+        fetched = target_dir / f"{download.id}.mp4"
+        fetched.write_bytes(b"fetched")
+        return DownloadedMedia(file_path=fetched, logs="")
+
+    ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
+    ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
+    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor.process = AsyncMock(side_effect=_passthrough_media)
+    file_manager = FileManager(paths)
+    tracker = await _started_run(core, RunKind.IMPORT)
+
+    await DataCoordinator(
+        MagicMock(spec=Enqueuer),
+        _real_downloader(core, paths, ytdlp_wrapper, media_processor),
+        Pruner(FeedDatabase(core), download_db, file_manager),
+        RSSFeedGenerator(download_db, paths),
+        download_db,
+        FeedDatabase(core),
+    ).add_download(FEED_ID, config, tracker)
+
+    assert (tracker.run.downloaded_count, tracker.run.archived_count) == (1, 1)
+    assert (await download_db.get_download_by_id(FEED_ID, "old")).status == (
+        DownloadStatus.ARCHIVED
+    )
+    assert await _feed_enclosures(paths) == [
+        "http://localhost/media/the-vergecast/kept.mp4"
+    ]
+    assert sorted(f.name for f in (await paths.feed_data_dir(FEED_ID)).iterdir()) == [
+        "kept.mp4"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
     core: SqlalchemyCore,
 ) -> None:
