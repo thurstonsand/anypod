@@ -45,10 +45,15 @@ def test_every_field_has_a_description(model: type[BaseModel]):
         "--skip-downlo",
         "--playlist-item=1",
         "-f",
+        "--version",
+        "-f best --version",
     ],
 )
 def test_yt_args_rejects_reserved_arguments(yt_args: str):
-    """Options anypod passes to yt-dlp itself, and arguments yt-dlp cannot parse, are refused."""
+    """Options anypod passes to yt-dlp itself, and arguments yt-dlp cannot parse, are refused.
+
+    So is an option that makes yt-dlp print and exit, which must not exit anypod.
+    """
     with pytest.raises(ValidationError):
         FeedConfig.model_validate(
             {"url": "https://x.test", "schedule": "@daily", "yt_args": yt_args}

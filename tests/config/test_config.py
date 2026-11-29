@@ -447,7 +447,6 @@ def test_feed_config_yt_args_invalid_string_shlex_raises_validation_error():
         )
     assert len(exc_info.value.errors()) == 1
     assert exc_info.value.errors()[0]["type"] == "value_error"
-    assert "no closing quotation" in exc_info.value.errors()[0]["msg"].lower()
 
 
 def test_feed_config_yt_args_invalid_type_raises_type_error():

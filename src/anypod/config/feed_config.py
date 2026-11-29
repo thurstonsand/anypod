@@ -5,7 +5,9 @@ metadata definitions, category validation, and feed-specific settings
 that control how content is fetched and processed.
 """
 
+from contextlib import redirect_stdout
 from datetime import UTC, date, datetime, timedelta, tzinfo
+import io
 from optparse import Option, OptParseError
 import os
 import shlex
@@ -44,10 +46,19 @@ def _reserved_option(args: list[str]) -> str | None:
     negation (such as ``--no-update``) are.
 
     Raises:
-        optparse.OptParseError: If yt-dlp cannot parse ``args``.
+        optparse.OptParseError: If yt-dlp cannot parse ``args``, or an option
+            in them makes it print and exit, as ``--version`` does.
     """
     parser = create_parser()
-    values = parser.parse_known_args(args)[0]
+    # optparse runs an option such as --version as it parses: it prints, then
+    # calls sys.exit, which would stop anypod while it validates a config.
+    try:
+        with redirect_stdout(io.StringIO()):
+            values = parser.parse_known_args(args)[0]
+    except SystemExit as e:
+        raise OptParseError(
+            "error: an option in it makes yt-dlp print and exit, such as --version"
+        ) from e
     for name in _RESERVED_YT_ARGS:
         option = cast(Option, parser.get_option(name))
         if getattr(values, cast(str, option.dest)):
@@ -237,7 +248,17 @@ class FeedConfig(BaseModel):
             case None:
                 return []
             case str() as s:
-                return shlex.split(s.strip())
+                try:
+                    return shlex.split(s.strip())
+                except ValueError as e:
+                    raise ValueError(
+                        "yt_args cannot be split into arguments: "
+                        + (
+                            "a quote is not closed."
+                            if str(e) == "No closing quotation"
+                            else "it ends in a lone backslash."
+                        )
+                    ) from e
             case list() as l if all(isinstance(arg, str) for arg in l):  # type: ignore
                 return l  # type: ignore # confirmed that it is a list of strings
             case other:
