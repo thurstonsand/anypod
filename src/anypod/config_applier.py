@@ -106,6 +106,7 @@ class ConfigApplier:
         self._scheduler = scheduler
         self._data_coordinator = data_coordinator
         self._in_effect: dict[str, FeedConfig] = {}
+        run_manager.use_applier(self._apply_within)
 
     async def record_boot(self) -> None:
         """Record the version loaded at boot, unless it is already the latest one.
@@ -173,7 +174,7 @@ class ConfigApplier:
         )
 
         async def work(run: RunTracker) -> FeedConfig | None:
-            return await self._apply_feed(feed_id, trigger, run, purged)
+            return await self._apply_feed(feed_id, run, purged, first_run=trigger)
 
         return StartedApply(
             run=await self._run_manager.start_apply(feed_id, trigger, work),
@@ -248,22 +249,41 @@ class ConfigApplier:
         async for change in self._config_store.watch(interval):
             await self.apply(change, reason=None)
 
+    async def _apply_within(self, feed_id: str, run: RunTracker) -> FeedConfig | None:
+        """Apply a feed's config at the start of another run on it.
+
+        The run is what syncs the feed, so the apply starts no sync of its own.
+
+        Args:
+            feed_id: The feed whose last apply failed.
+            run: The run starting on it.
+
+        Returns:
+            The feed's config that was reconciled, or None for a feed not in
+            the config.
+
+        Raises:
+            DatabaseOperationError: If a database operation fails.
+        """
+        return await self._apply_feed(feed_id, run, None, first_run=None)
+
     async def _apply_feed(
         self,
         feed_id: str,
-        trigger: RunTrigger,
         run: RunTracker,
         purged: asyncio.Future[FeedPurge] | None,
+        first_run: RunTrigger | None,
     ) -> FeedConfig | None:
         """Reconcile a feed, align its schedule, rewrite its RSS, and purge it when asked.
 
-        A failed reconcile is recorded on the run, which then fails, and the
-        feed loses its scheduled job: until an apply succeeds, its runs are
-        refused, as at boot. A feed the reconcile updated gets its RSS
-        rewritten, so a metadata change reaches podcast apps without waiting
-        for a sync, which a manual feed never has. So does a feed whose
-        previous apply failed, even when the row is unchanged, since that
-        apply may have failed after updating the row and before the RSS.
+        A failed reconcile is recorded on the run, which then fails. The feed
+        keeps the job its config asks for, and each run on it, scheduled or
+        requested, applies the config again before its own work. A feed the
+        reconcile updated gets its RSS rewritten, so a metadata change
+        reaches podcast apps without waiting for a sync, which a manual feed
+        never has. So does a feed whose previous apply failed, even when the
+        row is unchanged, since that apply may have failed after updating the
+        row and before the RSS.
 
         An apply of a configured feed that ends without errors writes
         ``config_applied``, with the revision and source of the config it
@@ -292,7 +312,7 @@ class ConfigApplier:
             await run.record_error(e)
             outcome = None
         self._align_schedule(
-            feed_id, feed_config, trigger, reconciled=outcome is not None
+            feed_id, feed_config, first_run if outcome is not None else None
         )
         if outcome is FeedReconcileOutcome.UPDATED or (
             previously_failed
@@ -348,24 +368,19 @@ class ConfigApplier:
         self,
         feed_id: str,
         feed_config: FeedConfig | None,
-        trigger: RunTrigger,
-        reconciled: bool,
+        first_run: RunTrigger | None,
     ) -> None:
-        """Give a feed a scheduled job exactly when its config syncs on one and applied.
+        """Give a feed a scheduled job exactly when its config syncs on one.
 
-        A feed that gains a job syncs at once, with the change's trigger.
+        A feed that gains a job syncs at once when ``first_run`` names who
+        asked for the change; a feed whose apply failed waits for its cron.
         """
-        if (
-            not reconciled
-            or feed_config is None
-            or not feed_config.enabled
-            or feed_config.is_manual
-        ):
+        if feed_config is None or not feed_config.enabled or feed_config.is_manual:
             self._scheduler.unschedule_feed(feed_id)
         elif self._scheduler.is_scheduled(feed_id):
             self._scheduler.schedule_feed(feed_id, first_run=None)
         else:
-            self._scheduler.schedule_feed(feed_id, first_run=trigger)
+            self._scheduler.schedule_feed(feed_id, first_run=first_run)
 
     async def _purge(self, feed_id: str, run_id: str) -> FeedPurge:
         """Delete a feed's files, its finished runs, then its row, downloads and history.

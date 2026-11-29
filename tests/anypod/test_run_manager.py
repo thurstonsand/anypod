@@ -249,14 +249,20 @@ async def test_queued_sync_of_a_feed_disabled_while_it_waited_does_nothing(
 
 
 @pytest.mark.asyncio
-async def test_sync_queued_behind_a_failed_apply_does_nothing(
+async def test_sync_queued_behind_a_failed_apply_applies_first_and_stops_if_it_fails(
     run_manager: RunManager, coordinator: MagicMock
 ) -> None:
-    """A sync that waited for an apply that failed is refused once it holds the lock."""
+    """A sync that waited for an apply that failed applies again; failing, it does nothing else."""
+    reapplied: list[str] = []
 
     async def failing_apply(run: RunTracker) -> None:
         await run.record_error(ValueError("The source could not be listed."))
 
+    async def failing_reapply(feed_id: str, run: RunTracker) -> None:
+        reapplied.append(run.run_id)
+        await run.record_error(ValueError("The source is still down."))
+
+    run_manager.use_applier(failing_reapply)
     apply = await run_manager.start_apply(FEED_ID, RunTrigger.API, failing_apply)
     sync = await run_manager.start_sync(FEED_ID, RunTrigger.SCHEDULE, since=None)
 
@@ -265,8 +271,43 @@ async def test_sync_queued_behind_a_failed_apply_does_nothing(
 
     assert apply_done.status == RunStatus.FAILED
     assert sync_done.status == RunStatus.FAILED
+    assert [error.message for error in sync_done.errors] == [
+        "The source is still down."
+    ]
+    assert reapplied == [sync.id]
     coordinator.sync.assert_not_called()
-    assert await run_manager.apply_error(FEED_ID) == "The source could not be listed."
+    assert await run_manager.apply_error(FEED_ID) == "The source is still down."
+
+
+@pytest.mark.asyncio
+async def test_sync_whose_own_apply_found_the_feed_removed_does_nothing(
+    run_manager: RunManager,
+    coordinator: MagicMock,
+    feed_configs: dict[str, FeedConfig],
+) -> None:
+    """A feed removed and added back while the run applied it has a config nothing applied."""
+    restored = feed_configs[FEED_ID]
+
+    async def failing_apply(run: RunTracker) -> None:
+        await run.record_error(ValueError("The source could not be listed."))
+
+    async def reapply_while_removed(feed_id: str, run: RunTracker) -> None:
+        del feed_configs[FEED_ID]
+        await asyncio.sleep(0)
+        feed_configs[FEED_ID] = restored.model_copy(update={"keep_last": 1})
+
+    run_manager.use_applier(reapply_while_removed)
+    await run_manager.wait(
+        (await run_manager.start_apply(FEED_ID, RunTrigger.BOOT, failing_apply)).id,
+        timeout=5,
+    )
+    sync = await run_manager.wait(
+        (await run_manager.start_sync(FEED_ID, RunTrigger.SCHEDULE, since=None)).id,
+        timeout=5,
+    )
+
+    assert sync.status == RunStatus.FAILED
+    coordinator.sync.assert_not_called()
 
 
 @pytest.mark.asyncio
