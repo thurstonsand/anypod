@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import logging
 import mimetypes
 from pathlib import Path
+import time
 from typing import Any
 
 import aiofiles.os
@@ -40,6 +41,23 @@ logger = logging.getLogger(__name__)
 # Video MP4-family containers that support soft mov_text subtitle streams.
 # Audio-only containers (e.g., m4a, mp3, opus) are intentionally excluded.
 EMBEDDABLE_SUBTITLE_EXTENSIONS = frozenset({"mp4", "m4v", "mov"})
+
+
+def _attempt_output(error: BaseException) -> str | None:
+    """Return what yt-dlp, ffmpeg or the hook printed for a failed attempt.
+
+    Args:
+        error: The attempt's failure, whose cause chain carries the output.
+
+    Returns:
+        The output of the first failure in the chain that has some, or None.
+    """
+    current: BaseException | None = error
+    while current is not None:
+        if isinstance(current, YtdlpApiError | MediaProcessingError) and current.logs:
+            return current.logs
+        current = current.__cause__
+    return None
 
 
 class Downloader:
@@ -110,6 +128,8 @@ class Downloader:
         download: Download,
         staged_file: Path,
         logs: str,
+        seconds_taken: int,
+        run_id: str | None,
     ) -> str | None:
         """Serve a finished media file and mark the download DOWNLOADED.
 
@@ -121,6 +141,8 @@ class Downloader:
             download: The download, as read just before it was fetched.
             staged_file: The finished media file in the download's staging directory.
             logs: yt-dlp execution logs.
+            seconds_taken: How long the attempt took, conversion included.
+            run_id: The run downloading it, if any.
 
         Returns:
             The extension of the file the download served before, when the new
@@ -178,6 +200,8 @@ class Downloader:
                 download_logs=logs,
                 thumbnail_ext="jpg" if has_thumb else None,
                 from_status=download.status,
+                seconds_taken=seconds_taken,
+                run_id=run_id,
             )
         except DownloadStatusChangedError:
             logger.info(
@@ -227,18 +251,23 @@ class Downloader:
             )
 
     async def _handle_download_failure(
-        self, download: Download, feed_config: FeedConfig, error: Exception
+        self,
+        download: Download,
+        feed_config: FeedConfig,
+        error: Exception,
+        run_id: str | None,
     ) -> bool:
         """Handle failures during the download process for a single item.
 
         Logs the error and bumps the download's retry count. A re-download of
         a DOWNLOADED download leaves the row as it is, so the episode it
-        already has stays in the feed.
+        already has stays in the feed; only its failure is recorded.
 
         Args:
             download: The Download object that failed, as read before it was fetched.
             feed_config: The configuration for the feed.
             error: The exception that occurred.
+            run_id: The run that made the attempt, if any.
 
         Returns:
             False if the download changed status while it was fetched, such as
@@ -246,7 +275,18 @@ class Downloader:
         """
         log_params = {"feed_id": download.feed_id, "download_id": download.id}
         logger.error("Could not complete download.", exc_info=error, extra=log_params)
+        output = _attempt_output(error)
         if download.status == DownloadStatus.DOWNLOADED:
+            try:
+                await self.download_db.record_failed_redownload(
+                    download, str(error), output, run_id
+                )
+            except DatabaseOperationError as e:
+                logger.error(
+                    "Failed to record the failed re-download.",
+                    exc_info=e,
+                    extra=log_params,
+                )
             return True
         try:
             await self.download_db.bump_retries(
@@ -255,6 +295,8 @@ class Downloader:
                 error_message=str(error),
                 max_allowed_errors=feed_config.max_errors,
                 from_status=download.status,
+                output=output,
+                run_id=run_id,
             )
         except DownloadStatusChangedError:
             logger.info(
@@ -599,7 +641,7 @@ class Downloader:
 
         # Download the artifacts
         result = await self.download_artifacts(
-            download, feed_config, artifacts, cookies_path
+            download, feed_config, artifacts, cookies_path, None
         )
 
         # Re-fetch download from DB if any artifact was downloaded
@@ -627,7 +669,8 @@ class Downloader:
         download: Download,
         feed_config: FeedConfig,
         artifacts: DownloadArtifact,
-        cookies_path: Path | None = None,
+        cookies_path: Path | None,
+        run_id: str | None,
     ) -> ArtifactDownloadResult:
         """Download selected artifacts for a download.
 
@@ -641,6 +684,7 @@ class Downloader:
             feed_config: The configuration for the feed.
             artifacts: Which artifacts to download.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
+            run_id: The run downloading them, if any.
 
         Returns:
             ArtifactDownloadResult with success/failure for each requested artifact.
@@ -674,6 +718,7 @@ class Downloader:
             # The media is downloaded and converted in the staging directory
             # and moved into place only once it is finished, so the file it
             # replaces stays served throughout.
+            started = time.monotonic()
             try:
                 try:
                     downloaded_media = await self.ytdlp_wrapper.download_media_to_file(
@@ -742,17 +787,17 @@ class Downloader:
                         },
                         exc_info=e,
                     )
+                    processing_error = DownloadError(
+                        message=str(e),
+                        feed_id=download.feed_id,
+                        download_id=download.id,
+                    )
+                    processing_error.__cause__ = e
                     return ArtifactDownloadResult(
                         media_downloaded=False,
                         thumbnail_downloaded=False,
                         transcript_downloaded=False,
-                        errors=[
-                            DownloadError(
-                                message=str(e),
-                                feed_id=download.feed_id,
-                                download_id=download.id,
-                            )
-                        ],
+                        errors=[processing_error],
                     )
 
                 final_media_path = processed.file_path
@@ -767,6 +812,8 @@ class Downloader:
                     download,
                     final_media_path,
                     combined_logs,
+                    round(time.monotonic() - started),
+                    run_id,
                 )
                 logger.debug(
                     "Media artifact downloaded successfully.", extra=log_params
@@ -876,6 +923,7 @@ class Downloader:
         download: Download,
         feed_config: FeedConfig,
         cookies_path: Path | None,
+        run_id: str | None,
     ) -> ArtifactDownloadResult | None:
         """Download one download's media, thumbnail and transcript.
 
@@ -888,6 +936,7 @@ class Downloader:
             download: The download, as read just before it is fetched.
             feed_config: The configuration for the download's feed.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
+            run_id: The run downloading it, if any.
 
         Returns:
             The artifacts fetched, once it is downloaded; None if it changed
@@ -899,12 +948,14 @@ class Downloader:
         """
         try:
             result = await self.download_artifacts(
-                download, feed_config, DownloadArtifact.ALL, cookies_path
+                download, feed_config, DownloadArtifact.ALL, cookies_path, run_id
             )
         except DownloadStatusChangedError:
             return None
         except DownloadError as e:
-            if not await self._handle_download_failure(download, feed_config, e):
+            if not await self._handle_download_failure(
+                download, feed_config, e, run_id
+            ):
                 return None
             raise
 
@@ -920,7 +971,9 @@ class Downloader:
                 download_id=download.id,
             )
         )
-        if not await self._handle_download_failure(download, feed_config, error):
+        if not await self._handle_download_failure(
+            download, feed_config, error, run_id
+        ):
             return None
         if isinstance(error, DownloadError):
             raise error
@@ -967,7 +1020,7 @@ class Downloader:
         for download in ready_downloads:
             try:
                 downloaded = await self.download_one(
-                    download, feed_config, cookies_path
+                    download, feed_config, cookies_path, None
                 )
             except DownloadError:
                 failure_count += 1

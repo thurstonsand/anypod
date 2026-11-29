@@ -7,6 +7,7 @@ run is read again through ``GET /admin/runs/{run_id}`` until it finishes.
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from helpers.downloads import seed_download
 from helpers.test_client import ClientProtocol as TestClient
 import pytest
 
@@ -301,7 +302,8 @@ async def test_admin_retry_happy_path(
     )
     published = datetime.now(UTC)
     # Add downloads: two ERROR, one SKIPPED
-    await download_db.upsert_download(
+    await seed_download(
+        download_db,
         Download(
             feed_id=feed_id,
             id="err1",
@@ -315,9 +317,10 @@ async def test_admin_retry_happy_path(
             status=DownloadStatus.ERROR,
             retries=2,
             last_error="boom",
-        )
+        ),
     )
-    await download_db.upsert_download(
+    await seed_download(
+        download_db,
         Download(
             feed_id=feed_id,
             id="err2",
@@ -331,9 +334,10 @@ async def test_admin_retry_happy_path(
             status=DownloadStatus.ERROR,
             retries=1,
             last_error="boom",
-        )
+        ),
     )
-    await download_db.upsert_download(
+    await seed_download(
+        download_db,
         Download(
             feed_id=feed_id,
             id="skip1",
@@ -345,7 +349,7 @@ async def test_admin_retry_happy_path(
             filesize=1,
             duration=1,
             status=DownloadStatus.SKIPPED,
-        )
+        ),
     )
 
     # Invoke admin endpoint
@@ -447,7 +451,7 @@ async def test_add_download_requeues_existing_download(
             "last_error": "Simulated failure",
         }
     )
-    await download_db.upsert_download(errored)
+    await seed_download(download_db, errored)
 
     resp2 = admin_test_app.post(
         f"/admin/feeds/{feed_id}/downloads",

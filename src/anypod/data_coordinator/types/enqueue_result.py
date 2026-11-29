@@ -9,7 +9,7 @@ class EnqueueResult:
     """What one enqueue pass found and queued.
 
     Attributes:
-        seen: Entries the source returned for the fetched range.
+        seen: Entries the listing of the source showed for the fetched range.
         queued: Downloads newly set to QUEUED.
         sync_time: When the fetch started, which becomes the new sync cursor.
     """

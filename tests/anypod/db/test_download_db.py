@@ -3,20 +3,31 @@
 """Tests for the DownloadDatabase and Download model functionality."""
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+import inspect
 from pathlib import Path
 from typing import Any
 
 from helpers.alembic import run_migrations
+from helpers.downloads import seed_download
 import pytest
 import pytest_asyncio
 from sqlalchemy import update
 from sqlmodel import col
 
-from anypod.db import DownloadDatabase, FeedDatabase
+from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSource
+from anypod.db.types import (
+    ArchiveRule,
+    Download,
+    DownloadStatus,
+    EventType,
+    Feed,
+    QueueCause,
+    SourceType,
+    TranscriptSource,
+)
 from anypod.exceptions import (
     DatabaseOperationError,
     DownloadNotFoundError,
@@ -118,7 +129,7 @@ async def test_add_and_get_download(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
     """Test adding a new download and then retrieving it."""
-    await download_db.upsert_download(sample_download_queued)
+    await seed_download(download_db, sample_download_queued)
 
     retrieved_download = await download_db.get_download_by_id(
         feed_id=sample_download_queued.feed_id,
@@ -151,7 +162,7 @@ async def test_upsert_download_updates_existing(
 ):
     """Test that upsert_download updates an existing download instead of raising an error."""
     # Add initial download
-    await download_db.upsert_download(sample_download_queued)
+    await seed_download(download_db, sample_download_queued)
 
     # Create a modified version with the same (feed, id)
     modified_download = Download(
@@ -172,8 +183,8 @@ async def test_upsert_download_updates_existing(
     )
 
     # Perform upsert with the modified download
-    await download_db.upsert_download(
-        modified_download
+    await seed_download(
+        download_db, modified_download
     )  # Should not raise IntegrityError
 
     # Retrieve and verify
@@ -212,11 +223,13 @@ async def test_update_download_raises_when_not_found(
         mime_type="video/mp4",
         duration=100,
         filesize=1024,
-        status=DownloadStatus.DOWNLOADED,
+        status=DownloadStatus.QUEUED,
     )
 
     with pytest.raises(DownloadNotFoundError):
-        await download_db.update_download(nonexistent_download, DownloadStatus.QUEUED)
+        await download_db.update_download(
+            nonexistent_download, DownloadStatus.QUEUED, [], None
+        )
 
 
 @pytest.mark.asyncio
@@ -224,12 +237,14 @@ async def test_update_download_updates_existing(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
     """Test that update_download modifies an existing download."""
-    await download_db.upsert_download(sample_download_queued)
+    await seed_download(download_db, sample_download_queued)
 
     sample_download_queued.title = "Retitled"
     sample_download_queued.filesize = 4096
 
-    await download_db.update_download(sample_download_queued, DownloadStatus.QUEUED)
+    await download_db.update_download(
+        sample_download_queued, DownloadStatus.QUEUED, [], None
+    )
 
     retrieved = await download_db.get_download_by_id(
         feed_id=sample_download_queued.feed_id,
@@ -248,12 +263,12 @@ async def test_status_transitions(
 ):
     """Test various status transition methods."""
     # Start with an UPCOMING download
-    await download_db.upsert_download(sample_download_upcoming)
+    await seed_download(download_db, sample_download_upcoming)
     feed_id = sample_download_upcoming.feed_id
     dl_id = sample_download_upcoming.id
 
     # UPCOMING -> QUEUED
-    await download_db.mark_as_queued_from_upcoming(feed_id, dl_id)
+    await download_db.mark_as_queued_from_upcoming(feed_id, dl_id, None)
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.QUEUED
     assert download.retries == 0  # Preserved from initial UPCOMING
@@ -270,6 +285,8 @@ async def test_status_transitions(
         download_logs="",
         thumbnail_ext=None,
         from_status=DownloadStatus.QUEUED,
+        seconds_taken=1,
+        run_id=None,
     )
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.DOWNLOADED
@@ -278,7 +295,9 @@ async def test_status_transitions(
     assert download.duration == 987, "Duration should be updated when provided"
 
     # DOWNLOADED -> REQUEUED
-    await download_db.requeue_downloads(feed_id, dl_id)
+    await download_db.requeue_downloads(
+        feed_id, dl_id, from_status=None, cause=QueueCause.RETRY, run_id=None
+    )
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.QUEUED
     assert download.retries == 0, "Retries should be reset on REQUEUE"
@@ -288,9 +307,15 @@ async def test_status_transitions(
     # To test preservation of error/retries, let's set them via bump_retries first
     # (though skip_download itself preserves whatever is there)
     await download_db.bump_retries(
-        feed_id, dl_id, "Error before skip", 3, DownloadStatus.QUEUED
+        feed_id,
+        dl_id,
+        "Error before skip",
+        3,
+        DownloadStatus.QUEUED,
+        output=None,
+        run_id=None,
     )
-    await download_db.skip_download(feed_id, dl_id)
+    await download_db.skip_download(feed_id, dl_id, "test")
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.SKIPPED
     assert download.retries == 1, (
@@ -302,7 +327,11 @@ async def test_status_transitions(
 
     # SKIPPED -> UNSKIP (which re-queues)
     await download_db.requeue_downloads(
-        feed_id, dl_id, from_status=DownloadStatus.SKIPPED
+        feed_id,
+        dl_id,
+        from_status=DownloadStatus.SKIPPED,
+        cause=QueueCause.RETRY,
+        run_id=None,
     )
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.QUEUED
@@ -317,7 +346,9 @@ async def test_status_transitions(
     assert before_archive.thumbnail_ext == "jpg"
 
     # QUEUED -> ARCHIVED (from a clean QUEUED state)
-    await download_db.archive_download(feed_id, dl_id, DownloadStatus.QUEUED)
+    await download_db.archive_download(
+        feed_id, dl_id, DownloadStatus.QUEUED, ArchiveRule.KEEP_LAST, None
+    )
     download = await download_db.get_download_by_id(feed_id, dl_id)
     assert download.status == DownloadStatus.ARCHIVED
     assert download.retries == 0  # Preserved from last requeue
@@ -328,13 +359,19 @@ async def test_status_transitions(
     sample_download_queued.status = DownloadStatus.QUEUED
     sample_download_queued.retries = 0
     sample_download_queued.last_error = None
-    await download_db.upsert_download(sample_download_queued)
+    await seed_download(download_db, sample_download_queued)
     q_feed_id = sample_download_queued.feed_id
     q_dl_id = sample_download_queued.id
 
     # Transition to ERROR
     _, _, _ = await download_db.bump_retries(
-        q_feed_id, q_dl_id, "Maxed out errors", 1, DownloadStatus.QUEUED
+        q_feed_id,
+        q_dl_id,
+        "Maxed out errors",
+        1,
+        DownloadStatus.QUEUED,
+        output=None,
+        run_id=None,
     )  # Max errors = 1
     download_error_state = await download_db.get_download_by_id(q_feed_id, q_dl_id)
     assert download_error_state.status == DownloadStatus.ERROR
@@ -347,7 +384,9 @@ async def test_status_transitions(
     assert before_error_archive.thumbnail_ext == "png"
 
     # ERROR -> ARCHIVED
-    await download_db.archive_download(q_feed_id, q_dl_id, DownloadStatus.ERROR)
+    await download_db.archive_download(
+        q_feed_id, q_dl_id, DownloadStatus.ERROR, ArchiveRule.KEEP_LAST, None
+    )
     download_archived_from_error = await download_db.get_download_by_id(
         q_feed_id, q_dl_id
     )
@@ -360,9 +399,11 @@ async def test_status_transitions(
 
     # Test non_existent_download for each relevant method
     with pytest.raises(DownloadNotFoundError):
-        await download_db.mark_as_queued_from_upcoming("bad", "bad")
+        await download_db.mark_as_queued_from_upcoming("bad", "bad", None)
     with pytest.raises(DatabaseOperationError):
-        await download_db.requeue_downloads("bad", "bad")
+        await download_db.requeue_downloads(
+            "bad", "bad", from_status=None, cause=QueueCause.RETRY, run_id=None
+        )
     with pytest.raises(DownloadNotFoundError):
         await download_db.mark_as_downloaded(
             "bad",
@@ -374,18 +415,26 @@ async def test_status_transitions(
             download_logs="",
             thumbnail_ext=None,
             from_status=DownloadStatus.QUEUED,
+            seconds_taken=1,
+            run_id=None,
         )
     with pytest.raises(DownloadNotFoundError):
-        await download_db.skip_download("bad", "bad")
+        await download_db.skip_download("bad", "bad", "test")
     with pytest.raises(DatabaseOperationError):
         await download_db.requeue_downloads(
-            "bad", "bad", from_status=DownloadStatus.SKIPPED
+            "bad",
+            "bad",
+            from_status=DownloadStatus.SKIPPED,
+            cause=QueueCause.RETRY,
+            run_id=None,
         )
     with pytest.raises(DownloadNotFoundError):
-        await download_db.archive_download("bad", "bad", DownloadStatus.QUEUED)
+        await download_db.archive_download(
+            "bad", "bad", DownloadStatus.QUEUED, ArchiveRule.KEEP_LAST, None
+        )
 
     # Test mark_as_downloaded from a non-QUEUED state (e.g., UPCOMING)
-    await download_db.upsert_download(sample_download_upcoming)  # dl_id is now UPCOMING
+    await seed_download(download_db, sample_download_upcoming)  # dl_id is now UPCOMING
     with pytest.raises(DownloadStatusChangedError):
         await download_db.mark_as_downloaded(
             feed_id,
@@ -397,17 +446,21 @@ async def test_status_transitions(
             download_logs="",
             thumbnail_ext=None,
             from_status=DownloadStatus.QUEUED,
+            seconds_taken=1,
+            run_id=None,
         )
 
     # Test mark_as_downloaded from ERROR state
     # First, set an item to ERROR
-    await download_db.upsert_download(sample_download_queued)  # dl_id is now QUEUED
+    await seed_download(download_db, sample_download_queued)  # dl_id is now QUEUED
     await download_db.bump_retries(
         sample_download_queued.feed_id,
         sample_download_queued.id,
         "Error to test from",
         1,
         DownloadStatus.QUEUED,
+        output=None,
+        run_id=None,
     )  # max_errors = 1, so it becomes ERROR
     error_download = await download_db.get_download_by_id(
         sample_download_queued.feed_id, sample_download_queued.id
@@ -425,6 +478,8 @@ async def test_status_transitions(
             download_logs="",
             thumbnail_ext=None,
             from_status=DownloadStatus.QUEUED,
+            seconds_taken=1,
+            run_id=None,
         )
 
 
@@ -434,13 +489,15 @@ async def test_transitions_leave_a_download_skipped_meanwhile_alone(
 ):
     """Updating, downloading, archiving and failing a download removed meanwhile change nothing."""
     feed_id, dl_id = sample_download_queued.feed_id, sample_download_queued.id
-    await download_db.upsert_download(sample_download_queued)
-    await download_db.skip_download(feed_id, dl_id)
+    await seed_download(download_db, sample_download_queued)
+    await download_db.skip_download(feed_id, dl_id, "test")
 
     with pytest.raises(DownloadStatusChangedError):
         await download_db.update_download(
             sample_download_queued.model_copy(update={"title": "Stale write"}),
             DownloadStatus.QUEUED,
+            [],
+            None,
         )
 
     with pytest.raises(DownloadStatusChangedError):
@@ -454,9 +511,13 @@ async def test_transitions_leave_a_download_skipped_meanwhile_alone(
             download_logs="",
             thumbnail_ext=None,
             from_status=DownloadStatus.QUEUED,
+            seconds_taken=1,
+            run_id=None,
         )
     with pytest.raises(DownloadStatusChangedError):
-        await download_db.archive_download(feed_id, dl_id, DownloadStatus.DOWNLOADED)
+        await download_db.archive_download(
+            feed_id, dl_id, DownloadStatus.DOWNLOADED, ArchiveRule.KEEP_LAST, None
+        )
     with pytest.raises(DownloadStatusChangedError):
         await download_db.bump_retries(
             feed_id,
@@ -464,6 +525,8 @@ async def test_transitions_leave_a_download_skipped_meanwhile_alone(
             "failed",
             max_allowed_errors=1,
             from_status=DownloadStatus.QUEUED,
+            output=None,
+            run_id=None,
         )
 
     download = await download_db.get_download_by_id(feed_id, dl_id)
@@ -481,9 +544,13 @@ async def test_insert_download_if_absent_inserts_once(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
     """Only the first insert of a download ID inserts; later ones change nothing."""
-    first = await download_db.insert_download_if_absent(sample_download_queued)
+    first = await download_db.insert_download_if_absent(
+        sample_download_queued, QueueCause.DISCOVERED, None
+    )
     changed = sample_download_queued.model_copy(update={"title": "Changed"})
-    second = await download_db.insert_download_if_absent(changed)
+    second = await download_db.insert_download_if_absent(
+        changed, QueueCause.DISCOVERED, None
+    )
 
     assert (first, second) == (True, False)
     stored = await download_db.get_download_by_id(
@@ -498,7 +565,7 @@ async def test_set_thumbnail_extension_sets_and_clears(
 ):
     """Verify setting and clearing thumbnail_ext works as expected."""
     # Insert base download (thumbnail_ext defaults to None)
-    await download_db.upsert_download(sample_download_queued)
+    await seed_download(download_db, sample_download_queued)
 
     # Confirm initial state
     before = await download_db.get_download_by_id(
@@ -530,7 +597,7 @@ async def test_set_thumbnail_extension_updates_existing_value(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
     """Setting thumbnail_ext again should overwrite the existing value."""
-    await download_db.upsert_download(sample_download_queued)
+    await seed_download(download_db, sample_download_queued)
 
     await download_db.set_thumbnail_extension(
         sample_download_queued.feed_id, sample_download_queued.id, "jpg"
@@ -562,7 +629,7 @@ async def test_set_transcript_metadata_updates_and_preserves_filesize(
     """set_transcript_metadata updates filesize when supplied and preserves it when None."""
     feed_id = sample_download_queued.feed_id
     dl_id = sample_download_queued.id
-    await download_db.upsert_download(sample_download_queued)
+    await seed_download(download_db, sample_download_queued)
     await download_db.mark_as_downloaded(
         feed_id,
         dl_id,
@@ -573,6 +640,8 @@ async def test_set_transcript_metadata_updates_and_preserves_filesize(
         download_logs="",
         thumbnail_ext=None,
         from_status=DownloadStatus.QUEUED,
+        seconds_taken=1,
+        run_id=None,
     )
 
     await download_db.set_transcript_metadata(
@@ -608,7 +677,7 @@ async def test_set_download_logs_persists_value(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
     """set_download_logs stores the provided log content for a download."""
-    await download_db.upsert_download(sample_download_queued)
+    await seed_download(download_db, sample_download_queued)
 
     logs = "yt-dlp log output"
     await download_db.set_download_logs(
@@ -629,7 +698,7 @@ async def test_set_download_logs_overwrites_existing_value(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
     """set_download_logs replaces previously stored log content."""
-    await download_db.upsert_download(sample_download_queued)
+    await seed_download(download_db, sample_download_queued)
 
     logs1 = "initial logs"
     logs2 = "updated logs"
@@ -738,10 +807,12 @@ async def test_requeue_downloads_multi(
     ]
 
     for dl in downloads:
-        await download_db.upsert_download(dl)
+        await seed_download(download_db, dl)
 
     # Test requeue_downloads with single string download ID
-    count = await download_db.requeue_downloads(feed_id, "error1")
+    count = await download_db.requeue_downloads(
+        feed_id, "error1", from_status=None, cause=QueueCause.RETRY, run_id=None
+    )
     assert count == 1
 
     error1 = await download_db.get_download_by_id(feed_id, "error1")
@@ -750,7 +821,9 @@ async def test_requeue_downloads_multi(
     assert error1.last_error is None
 
     # Test requeue_downloads with single download ID in list
-    count = await download_db.requeue_downloads(feed_id, ["error2"])
+    count = await download_db.requeue_downloads(
+        feed_id, ["error2"], from_status=None, cause=QueueCause.RETRY, run_id=None
+    )
     assert count == 1
 
     error2 = await download_db.get_download_by_id(feed_id, "error2")
@@ -759,7 +832,13 @@ async def test_requeue_downloads_multi(
     assert error2.last_error is None
 
     # Test requeue_downloads with multiple download IDs
-    count = await download_db.requeue_downloads(feed_id, ["skipped1", "archived1"])
+    count = await download_db.requeue_downloads(
+        feed_id,
+        ["skipped1", "archived1"],
+        from_status=None,
+        cause=QueueCause.RETRY,
+        run_id=None,
+    )
     assert count == 2
 
     skipped1 = await download_db.get_download_by_id(feed_id, "skipped1")
@@ -774,12 +853,16 @@ async def test_requeue_downloads_multi(
 
     # Test with from_status filter
     # First reset both downloads to SKIPPED
-    await download_db.skip_download(feed_id, "error1")
-    await download_db.skip_download(feed_id, "error2")
+    await download_db.skip_download(feed_id, "error1", "test")
+    await download_db.skip_download(feed_id, "error2", "test")
 
     # Requeue only SKIPPED ones
     count = await download_db.requeue_downloads(
-        feed_id, ["error1", "error2"], from_status=DownloadStatus.SKIPPED
+        feed_id,
+        ["error1", "error2"],
+        from_status=DownloadStatus.SKIPPED,
+        cause=QueueCause.RETRY,
+        run_id=None,
     )
     assert count == 2  # Both should be requeued
 
@@ -790,12 +873,20 @@ async def test_requeue_downloads_multi(
     assert error2_recheck.status == DownloadStatus.QUEUED
 
     # Test empty list
-    count = await download_db.requeue_downloads(feed_id, [])
+    count = await download_db.requeue_downloads(
+        feed_id, [], from_status=None, cause=QueueCause.RETRY, run_id=None
+    )
     assert count == 0
 
     # Test nonexistent download ID without from_status - should fail
     with pytest.raises(DatabaseOperationError):
-        await download_db.requeue_downloads(feed_id, ["nonexistent"])
+        await download_db.requeue_downloads(
+            feed_id,
+            ["nonexistent"],
+            from_status=None,
+            cause=QueueCause.RETRY,
+            run_id=None,
+        )
 
 
 @pytest.mark.asyncio
@@ -841,11 +932,15 @@ async def test_bulk_requeue_by_status_only_updates_matching(
     )
 
     for dl in (d_error_a, d_error_b, d_skipped, d_queued):
-        await download_db.upsert_download(dl)
+        await seed_download(download_db, dl)
 
     # Bulk requeue only ERROR rows
     count = await download_db.requeue_downloads(
-        feed_id, None, from_status=DownloadStatus.ERROR
+        feed_id,
+        None,
+        from_status=DownloadStatus.ERROR,
+        cause=QueueCause.RETRY,
+        run_id=None,
     )
     assert count == 2
 
@@ -866,7 +961,11 @@ async def test_bulk_requeue_by_status_only_updates_matching(
 
     # Re-running should be idempotent (no ERROR left)
     count_second = await download_db.requeue_downloads(
-        feed_id, None, from_status=DownloadStatus.ERROR
+        feed_id,
+        None,
+        from_status=DownloadStatus.ERROR,
+        cause=QueueCause.RETRY,
+        run_id=None,
     )
     assert count_second == 0
 
@@ -890,7 +989,8 @@ async def test_bulk_requeue_requires_status(
     )
 
     # Add one download just to have rows in the table
-    await download_db.upsert_download(
+    await seed_download(
+        download_db,
         Download(
             feed_id=feed_id,
             id="x",
@@ -902,11 +1002,13 @@ async def test_bulk_requeue_requires_status(
             mime_type="video/mp4",
             filesize=1,
             duration=1,
-        )
+        ),
     )
 
     with pytest.raises(DatabaseOperationError):
-        await download_db.requeue_downloads(feed_id, None)
+        await download_db.requeue_downloads(
+            feed_id, None, from_status=None, cause=QueueCause.RETRY, run_id=None
+        )
 
 
 @pytest.mark.asyncio
@@ -1039,7 +1141,7 @@ async def test_get_downloads_to_prune_by_keep_last(
         dl_f1v7_skipped,
     ]
     for dl in downloads_to_add:
-        await download_db.upsert_download(dl)
+        await seed_download(download_db, dl)
 
     # Keep 2: f1v4_dl_newest (kept), f1v3_q_mid2 (kept)
     # Pruned: f1v2_err_mid1, f1v1_dl_oldest, f1v6_upcoming_older
@@ -1191,7 +1293,7 @@ async def test_get_downloads_to_prune_by_since(
         dl_other_v1_older_dl,
     ]
     for dl in downloads_to_add:
-        await download_db.upsert_download(dl)
+        await seed_download(download_db, dl)
 
     # Prune downloads older than 'base_time - 3 days' for feed_id
     # Candidates for pruning (ignoring ARCHIVED and SKIPPED):
@@ -1356,7 +1458,7 @@ async def test_get_downloads_by_status(
         dl_f2_upcoming,  # UPCOMING
     ]
     for dl_data in downloads_to_add:
-        await download_db.upsert_download(dl_data)
+        await seed_download(download_db, dl_data)
 
     # Expected order for all errors: f2e1 (oldest), f1e1_old, f1e2_new (newest)
     all_errors = await download_db.get_downloads_by_status(
@@ -1436,10 +1538,14 @@ async def test_get_downloads_by_status(
     assert len(offset_too_high_error) == 0
 
     # --- Test no downloads at all (after updating existing downloads to a different status) ---
-    await download_db.requeue_downloads(feed1, "f1e1_old")  # ERROR -> QUEUED
-    await download_db.requeue_downloads(feed1, "f1e2_new")  # ERROR -> QUEUED
+    await download_db.requeue_downloads(
+        feed1, "f1e1_old", from_status=None, cause=QueueCause.RETRY, run_id=None
+    )  # ERROR -> QUEUED
+    await download_db.requeue_downloads(
+        feed1, "f1e2_new", from_status=None, cause=QueueCause.RETRY, run_id=None
+    )  # ERROR -> QUEUED
     await download_db.skip_download(
-        feed_id=feed2, download_id="f2e1"
+        feed_id=feed2, download_id="f2e1", reason="test"
     )  # ERROR -> SKIPPED
 
     all_errors_cleared = await download_db.get_downloads_by_status(
@@ -1451,10 +1557,10 @@ async def test_get_downloads_by_status(
 
     # Test original upcoming downloads are also gone if we query for them after updates
     await download_db.mark_as_queued_from_upcoming(
-        feed_id=feed1, download_id="f1upcoming"
+        feed_id=feed1, download_id="f1upcoming", run_id=None
     )  # UPCOMING -> QUEUED
     await download_db.mark_as_queued_from_upcoming(
-        feed_id=feed2, download_id="f2upcoming"
+        feed_id=feed2, download_id="f2upcoming", run_id=None
     )  # UPCOMING -> QUEUED
     all_upcoming_cleared = await download_db.get_downloads_by_status(
         status_to_filter=DownloadStatus.UPCOMING
@@ -1547,7 +1653,7 @@ async def test_get_downloads_by_status_date_filtering(
     ]
 
     for dl in downloads:
-        await download_db.upsert_download(dl)
+        await seed_download(download_db, dl)
 
     # Test published_after filtering (inclusive)
     after_cutoff = base_time - timedelta(days=6)
@@ -1752,7 +1858,7 @@ async def test_count_downloads_by_status(
     ]
 
     for dl in downloads:
-        await download_db.upsert_download(dl)
+        await seed_download(download_db, dl)
 
     # Test counting single status across all feeds
     queued_count = await download_db.count_downloads_by_status(DownloadStatus.QUEUED)
@@ -1868,7 +1974,7 @@ async def test_upsert_download_with_default_timestamps(
     )
 
     # Insert the download
-    await download_db.upsert_download(download_with_defaults)
+    await seed_download(download_db, download_with_defaults)
 
     # Retrieve and verify timestamps were set by SQLModel default_factory
     retrieved = await download_db.get_download_by_id(feed.id, "test_default_timestamps")
@@ -1922,7 +2028,7 @@ async def test_database_triggers_update_timestamps(
     )
 
     # Insert the download
-    await download_db.upsert_download(download)
+    await seed_download(download_db, download)
 
     # Record the initial timestamps
     initial_retrieved = await download_db.get_download_by_id(
@@ -1974,6 +2080,8 @@ async def test_database_triggers_update_timestamps(
         download_logs="",
         thumbnail_ext=None,
         from_status=DownloadStatus.QUEUED,
+        seconds_taken=1,
+        run_id=None,
     )
 
     # Check that both updated_at and downloaded_at were set by triggers
@@ -2015,6 +2123,8 @@ async def test_bump_retries_non_existent_download(download_db: DownloadDatabase)
             error_message="Test error",
             max_allowed_errors=3,
             from_status=DownloadStatus.QUEUED,
+            output=None,
+            run_id=None,
         )
     assert e.value.feed_id == "non_existent_feed"
     assert e.value.download_id == "non_existent_id"
@@ -2025,7 +2135,7 @@ async def test_bump_retries_below_max(
     download_db: DownloadDatabase, sample_download_upcoming: Download
 ):
     """Test bumping retries when new count is below max_allowed_errors."""
-    await download_db.upsert_download(sample_download_upcoming)
+    await seed_download(download_db, sample_download_upcoming)
 
     new_retries, final_status, did_transition = await download_db.bump_retries(
         feed_id=sample_download_upcoming.feed_id,
@@ -2033,6 +2143,8 @@ async def test_bump_retries_below_max(
         error_message="First error",
         max_allowed_errors=3,
         from_status=sample_download_upcoming.status,
+        output=None,
+        run_id=None,
     )
 
     assert new_retries == 1
@@ -2054,7 +2166,7 @@ async def test_bump_retries_reaches_max(
 ):
     """Test bumping retries when new count reaches max_allowed_errors."""
     sample_download_upcoming.retries = 2
-    await download_db.upsert_download(sample_download_upcoming)
+    await seed_download(download_db, sample_download_upcoming)
 
     new_retries, final_status, did_transition = await download_db.bump_retries(
         feed_id=sample_download_upcoming.feed_id,
@@ -2062,6 +2174,8 @@ async def test_bump_retries_reaches_max(
         error_message="Third error - reaching max",
         max_allowed_errors=3,
         from_status=sample_download_upcoming.status,
+        output=None,
+        run_id=None,
     )
 
     assert new_retries == 3
@@ -2083,7 +2197,7 @@ async def test_bump_retries_exceeds_max(
 ):
     """Test bumping retries when new count would exceed max_allowed_errors."""
     sample_download_upcoming.retries = 3
-    await download_db.upsert_download(sample_download_upcoming)
+    await seed_download(download_db, sample_download_upcoming)
 
     new_retries, final_status, did_transition = await download_db.bump_retries(
         feed_id=sample_download_upcoming.feed_id,
@@ -2091,6 +2205,8 @@ async def test_bump_retries_exceeds_max(
         error_message="Fourth error - exceeds max from upcoming",
         max_allowed_errors=3,
         from_status=sample_download_upcoming.status,
+        output=None,
+        run_id=None,
     )
 
     assert new_retries == 4
@@ -2115,7 +2231,7 @@ async def test_bump_retries_already_error_status(
     sample_download_upcoming.status = DownloadStatus.ERROR
     sample_download_upcoming.retries = 5
     sample_download_upcoming.last_error = "Previous major error"
-    await download_db.upsert_download(sample_download_upcoming)
+    await seed_download(download_db, sample_download_upcoming)
 
     (
         new_retries,
@@ -2127,6 +2243,8 @@ async def test_bump_retries_already_error_status(
         error_message="Another error while already in ERROR state",
         max_allowed_errors=3,
         from_status=sample_download_upcoming.status,
+        output=None,
+        run_id=None,
     )
 
     assert new_retries == 6
@@ -2147,7 +2265,7 @@ async def test_bump_retries_max_errors_is_one(
     download_db: DownloadDatabase, sample_download_upcoming: Download
 ):
     """Test bumping retries transitions to ERROR immediately if max_allowed_errors is 1."""
-    await download_db.upsert_download(sample_download_upcoming)
+    await seed_download(download_db, sample_download_upcoming)
 
     new_retries, final_status, did_transition = await download_db.bump_retries(
         feed_id=sample_download_upcoming.feed_id,
@@ -2155,6 +2273,8 @@ async def test_bump_retries_max_errors_is_one(
         error_message="First and only error allowed",
         max_allowed_errors=1,
         from_status=sample_download_upcoming.status,
+        output=None,
+        run_id=None,
     )
 
     assert new_retries == 1
@@ -2206,7 +2326,7 @@ async def test_total_downloads_computed_column(
         duration=60,
         status=DownloadStatus.QUEUED,
     )
-    await download_db.upsert_download(queued_download)
+    await seed_download(download_db, queued_download)
     assert (await feed_db.get_feed_by_id(feed.id)).total_downloads == 0
 
     # Add a DOWNLOADED download - should count
@@ -2222,7 +2342,7 @@ async def test_total_downloads_computed_column(
         duration=60,
         status=DownloadStatus.DOWNLOADED,
     )
-    await download_db.upsert_download(downloaded_download)
+    await seed_download(download_db, downloaded_download)
     assert (await feed_db.get_feed_by_id(feed.id)).total_downloads == 1
 
     # Add another DOWNLOADED download - should count
@@ -2238,12 +2358,16 @@ async def test_total_downloads_computed_column(
         duration=60,
         status=DownloadStatus.DOWNLOADED,
     )
-    await download_db.upsert_download(downloaded_download2)
+    await seed_download(download_db, downloaded_download2)
     assert (await feed_db.get_feed_by_id(feed.id)).total_downloads == 2
 
     # Archive one downloaded item - should reduce count
     await download_db.archive_download(
-        feed.id, "downloaded_video", DownloadStatus.DOWNLOADED
+        feed.id,
+        "downloaded_video",
+        DownloadStatus.DOWNLOADED,
+        ArchiveRule.KEEP_LAST,
+        None,
     )
     assert (await feed_db.get_feed_by_id(feed.id)).total_downloads == 1
 
@@ -2272,7 +2396,8 @@ async def test_list_downloads_and_grouped_status_counts(
         ("d3", "admin_feed_1", DownloadStatus.DOWNLOADED, 3, "ep. 084 100% Bonus"),
         ("d4", "admin_feed_2", DownloadStatus.QUEUED, 1, "Ep. 084 Main"),
     ]:
-        await download_db.upsert_download(
+        await seed_download(
+            download_db,
             Download(
                 feed_id=fid,
                 id=dl_id,
@@ -2284,7 +2409,7 @@ async def test_list_downloads_and_grouped_status_counts(
                 filesize=100,
                 duration=60,
                 status=status,
-            )
+            ),
         )
 
     async def list_ids(**filters: Any) -> tuple[list[str], int]:
@@ -2317,3 +2442,250 @@ async def test_list_downloads_and_grouped_status_counts(
         DownloadStatus.ERROR: 1,
     }
     assert counts["admin_feed_2"] == {DownloadStatus.QUEUED: 1}
+
+
+# --- Every status change writes its event ---
+
+_EVENT_OF_STATUS = {
+    DownloadStatus.QUEUED: EventType.QUEUED,
+    DownloadStatus.UPCOMING: EventType.UPCOMING,
+    DownloadStatus.DOWNLOADED: EventType.DOWNLOADED,
+    DownloadStatus.ERROR: EventType.FAILED,
+    DownloadStatus.ARCHIVED: EventType.ARCHIVED,
+    DownloadStatus.SKIPPED: EventType.SKIPPED,
+}
+
+
+async def _insert_queued(db: DownloadDatabase, d: Download) -> None:
+    await db.insert_download_if_absent(d, QueueCause.DISCOVERED, "run_1")
+
+
+async def _insert_upcoming(db: DownloadDatabase, d: Download) -> None:
+    d.status = DownloadStatus.UPCOMING
+    await db.insert_download_if_absent(d, QueueCause.DISCOVERED, "run_1")
+
+
+async def _update_to_queued(db: DownloadDatabase, d: Download) -> None:
+    previous = d.status
+    d.status = DownloadStatus.QUEUED
+    await db.update_download(d, previous, [], "run_1")
+
+
+async def _update_to_upcoming(db: DownloadDatabase, d: Download) -> None:
+    previous = d.status
+    d.status = DownloadStatus.UPCOMING
+    await db.update_download(d, previous, [], "run_1")
+
+
+async def _queue_from_upcoming(db: DownloadDatabase, d: Download) -> None:
+    await db.mark_as_queued_from_upcoming(d.feed_id, d.id, "run_1")
+
+
+async def _requeue(db: DownloadDatabase, d: Download) -> None:
+    await db.requeue_downloads(d.feed_id, [d.id], None, QueueCause.RETRY, "run_1")
+
+
+async def _mark_downloaded(db: DownloadDatabase, d: Download) -> None:
+    await db.mark_as_downloaded(
+        d.feed_id,
+        d.id,
+        ext="mp3",
+        mime_type="audio/mpeg",
+        filesize=1_000,
+        duration=60,
+        download_logs="logs",
+        thumbnail_ext=None,
+        from_status=d.status,
+        seconds_taken=3,
+        run_id="run_1",
+    )
+
+
+async def _skip(db: DownloadDatabase, d: Download) -> None:
+    await db.skip_download(d.feed_id, d.id, "A duplicate of ep2.")
+
+
+async def _archive(db: DownloadDatabase, d: Download) -> None:
+    await db.archive_download(d.feed_id, d.id, d.status, ArchiveRule.SINCE, "run_1")
+
+
+async def _fail_finally(db: DownloadDatabase, d: Download) -> None:
+    await db.bump_retries(d.feed_id, d.id, "HTTP 403", 1, d.status, "out", "run_1")
+
+
+# (name, status the download starts in or None for none, the transition,
+# the status it must end in)
+_TRANSITIONS = [
+    ("insert_download_if_absent", None, _insert_queued, DownloadStatus.QUEUED),
+    ("insert_download_if_absent", None, _insert_upcoming, DownloadStatus.UPCOMING),
+    (
+        "update_download",
+        DownloadStatus.ERROR,
+        _update_to_queued,
+        DownloadStatus.QUEUED,
+    ),
+    (
+        "update_download",
+        DownloadStatus.QUEUED,
+        _update_to_upcoming,
+        DownloadStatus.UPCOMING,
+    ),
+    (
+        "mark_as_queued_from_upcoming",
+        DownloadStatus.UPCOMING,
+        _queue_from_upcoming,
+        DownloadStatus.QUEUED,
+    ),
+    ("requeue_downloads", DownloadStatus.SKIPPED, _requeue, DownloadStatus.QUEUED),
+    (
+        "mark_as_downloaded",
+        DownloadStatus.QUEUED,
+        _mark_downloaded,
+        DownloadStatus.DOWNLOADED,
+    ),
+    ("skip_download", DownloadStatus.DOWNLOADED, _skip, DownloadStatus.SKIPPED),
+    ("archive_download", DownloadStatus.DOWNLOADED, _archive, DownloadStatus.ARCHIVED),
+    ("bump_retries", DownloadStatus.QUEUED, _fail_finally, DownloadStatus.ERROR),
+]
+
+# Public methods that never change a download's status.
+_NO_STATUS_CHANGE = {
+    "refresh_download_metadata",
+    "record_failed_redownload",
+    "set_download_logs",
+    "set_thumbnail_extension",
+    "set_transcript_metadata",
+    "delete_download",
+    "get_downloads_to_prune_by_keep_last",
+    "get_downloads_to_prune_by_since",
+    "get_download_by_id",
+    "get_downloads_by_status",
+    "count_downloads_by_status",
+    "list_downloads",
+    "count_downloads_by_feed_and_status",
+}
+
+
+def test_every_download_db_write_is_classified() -> None:
+    """A new DownloadDatabase method must be added to the transitions below or declared statusless."""
+    public = {
+        name
+        for name, member in inspect.getmembers(DownloadDatabase)
+        if not name.startswith("_") and inspect.iscoroutinefunction(member)
+    }
+
+    assert public == {name for name, *_ in _TRANSITIONS} | _NO_STATUS_CHANGE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("_name", "start", "transition", "end"),
+    _TRANSITIONS,
+    ids=[f"{name}-{end}" for name, _, _, end in _TRANSITIONS],
+)
+async def test_every_status_change_writes_its_event(
+    download_db: DownloadDatabase,
+    db_core: SqlalchemyCore,
+    sample_download_queued: Download,
+    _name: str,
+    start: DownloadStatus | None,
+    transition: Callable[[DownloadDatabase, Download], Awaitable[None]],
+    end: DownloadStatus,
+) -> None:
+    """Each transition leaves exactly one event of the new status, in its run."""
+    download = sample_download_queued.model_copy()
+    if start is not None:
+        download.status = start
+        await seed_download(download_db, download)
+
+    await transition(download_db, download.model_copy())
+
+    stored = await download_db.get_download_by_id(download.feed_id, download.id)
+    events, _ = await EventDatabase(db_core).list_events(
+        feed_id=download.feed_id,
+        download_id=download.id,
+        run_id=None,
+        query=None,
+        types=None,
+        since=None,
+        until=None,
+        limit=10,
+    )
+    assert stored.status == end
+    assert [event.type for event in events] == [_EVENT_OF_STATUS[end]]
+    expected_run = None if end == DownloadStatus.SKIPPED else "run_1"
+    assert events[0].run_id == expected_run
+
+
+@pytest.mark.asyncio
+async def test_failed_event_carries_the_attempt_and_its_output(
+    download_db: DownloadDatabase,
+    db_core: SqlalchemyCore,
+    sample_download_queued: Download,
+) -> None:
+    """A failed attempt records which attempt it was, whether anypod gave up, and the output's last lines."""
+    await seed_download(download_db, sample_download_queued)
+    output = "\n".join(f"line {n}" for n in range(1, 31)) + "\n\nERROR: HTTP 403\n"
+
+    for _ in range(2):
+        current = await download_db.get_download_by_id(
+            sample_download_queued.feed_id, sample_download_queued.id
+        )
+        await download_db.bump_retries(
+            current.feed_id, current.id, "HTTP 403", 2, current.status, output, "run_1"
+        )
+
+    events, _ = await EventDatabase(db_core).list_events(
+        feed_id=sample_download_queued.feed_id,
+        download_id=sample_download_queued.id,
+        run_id=None,
+        query=None,
+        types=[EventType.FAILED],
+        since=None,
+        until=None,
+        limit=10,
+    )
+    newest, first = events
+    assert (first.detail["attempt"], first.detail["gave_up"]) == (1, False)
+    assert (newest.detail["attempt"], newest.detail["gave_up"]) == (2, True)
+    assert newest.detail["error"] == "HTTP 403"
+    assert newest.detail["output"].splitlines() == [
+        *(f"line {n}" for n in range(12, 31)),
+        "ERROR: HTTP 403",
+    ]
+    assert newest.summary == (
+        "Attempt 2 of 2 failed, so it is now ERROR until retried: HTTP 403"
+    )
+
+
+@pytest.mark.asyncio
+async def test_skipped_event_carries_the_reason(
+    download_db: DownloadDatabase,
+    db_core: SqlalchemyCore,
+    sample_download_queued: Download,
+) -> None:
+    """Removing a download records the reason its caller gave."""
+    sample_download_queued.status = DownloadStatus.DOWNLOADED
+    await seed_download(download_db, sample_download_queued)
+
+    await download_db.skip_download(
+        sample_download_queued.feed_id, sample_download_queued.id, "A duplicate of ep2."
+    )
+
+    events, _ = await EventDatabase(db_core).list_events(
+        feed_id=sample_download_queued.feed_id,
+        download_id=sample_download_queued.id,
+        run_id=None,
+        query=None,
+        types=None,
+        since=None,
+        until=None,
+        limit=10,
+    )
+    assert [(e.type, e.detail, e.summary) for e in events] == [
+        (
+            EventType.SKIPPED,
+            {"reason": "A duplicate of ep2."},
+            "Removed from the feed: A duplicate of ep2.",
+        )
+    ]

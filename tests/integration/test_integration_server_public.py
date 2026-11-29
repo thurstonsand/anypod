@@ -5,6 +5,7 @@
 from datetime import UTC, datetime
 import xml.etree.ElementTree as ET
 
+from helpers.downloads import seed_download
 from helpers.test_client import ClientProtocol as TestClient
 import pytest
 
@@ -259,7 +260,7 @@ async def test_serve_media_integration_with_downloads(
         discovered_at=datetime(2024, 1, 1, tzinfo=UTC),
         updated_at=datetime(2024, 1, 1, tzinfo=UTC),
     )
-    await download_db.upsert_download(test_download)
+    await seed_download(download_db, test_download)
 
     # Create the corresponding media file
     media_path = await path_manager.media_file_path(feed_id, download_id, ext)

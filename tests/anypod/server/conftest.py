@@ -21,6 +21,7 @@ from helpers.admin_seed import (
 )
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
+from helpers.downloads import seed_download
 import pytest
 import pytest_asyncio
 
@@ -31,6 +32,7 @@ from anypod.db import (
     CallDatabase,
     ConfigRevisionDatabase,
     DownloadDatabase,
+    EventDatabase,
     FeedDatabase,
     RunDatabase,
 )
@@ -77,7 +79,7 @@ async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
             )
         )
     for download in SEEDED_DOWNLOADS:
-        await download_db.upsert_download(download.model_copy())
+        await seed_download(download_db, download.model_copy())
     yield core
     await core.close()
 
@@ -142,6 +144,7 @@ def admin_app(
             run_db=RunDatabase(core),
             call_db=CallDatabase(core),
             revision_db=ConfigRevisionDatabase(core),
+            event_db=EventDatabase(core),
             file_manager=file_manager,
             path_manager=path_manager,
             data_coordinator=coordinator,

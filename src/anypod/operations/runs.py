@@ -5,6 +5,8 @@ holds for up to ``wait_seconds`` for it to finish before returning it in
 whatever state it reached.
 """
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time
 import logging
 from pathlib import Path
@@ -12,14 +14,15 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from ..config import ConfigStore
-from ..db import DownloadDatabase, FeedDatabase, RunDatabase
-from ..db.types import RunKind, RunStatus, RunTrigger
+from ..db import DownloadDatabase, EventDatabase, FeedDatabase, RunDatabase, events
+from ..db.types import QueueCause, RunKind, RunStatus, RunTrigger
 from ..exceptions import (
     InvalidArgumentsError,
     ManualSubmissionUnavailableError,
     ManualSubmissionUnsupportedURLError,
     OperationRefusedError,
     RunNotFoundError,
+    UnknownFeedError,
     UnknownRunError,
 )
 from ..manual_submission_service import ManualSubmissionService
@@ -29,9 +32,41 @@ from .feed_checks import (
     require_known_feed,
     require_runnable_feed,
 )
-from .run_result import RunResult
+from .run_result import RunResult, run_result, run_results
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _refusals_recorded(
+    event_db: EventDatabase, feed_id: str, operation: str, source_url: str | None
+) -> AsyncGenerator[None]:
+    """Record a refusal of a request on a known feed in that feed's history.
+
+    A request naming a feed that does not exist has no history to go in.
+
+    Args:
+        event_db: Event database.
+        feed_id: The feed the request named.
+        operation: The operation, named as the tool that asks for it.
+        source_url: The URL the request carried, if any.
+
+    Yields:
+        Nothing; the request runs inside.
+
+    Raises:
+        OperationRefusedError: The refusal, once recorded.
+        DatabaseOperationError: If recording it fails.
+    """
+    try:
+        yield
+    except UnknownFeedError:
+        raise
+    except OperationRefusedError as e:
+        await event_db.append(
+            events.request_rejected(feed_id, operation, str(e), source_url)
+        )
+        raise
 
 
 class SyncFeed:
@@ -40,6 +75,7 @@ class SyncFeed:
     Attributes:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
+        _event_db: Event database.
         _run_manager: Starts and executes runs.
     """
 
@@ -47,10 +83,12 @@ class SyncFeed:
         self,
         config_store: ConfigStore,
         feed_db: FeedDatabase,
+        event_db: EventDatabase,
         run_manager: RunManager,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
+        self._event_db = event_db
         self._run_manager = run_manager
 
     async def __call__(
@@ -78,25 +116,28 @@ class SyncFeed:
                 after the sync cursor or given for a manual feed.
             DatabaseOperationError: If a database operation fails.
         """
-        feed_config, feed = await require_runnable_feed(
-            self._config_store, self._feed_db, self._run_manager, feed_id
-        )
-        cursor: datetime | None = None
-        if since is not None:
-            if feed_config.is_manual:
-                raise OperationRefusedError(
-                    f'Feed "{feed_id}" is manual and has no sync cursor. Omit since.'
-                )
-            cursor = datetime.combine(since, time.min, tzinfo=UTC)
-            if cursor > feed.last_successful_sync:
-                raise OperationRefusedError(
-                    f"since is {since.isoformat()}, after the sync cursor "
-                    f"{feed.last_successful_sync.date().isoformat()}; since can only "
-                    "move the cursor back. Omit since to sync from the cursor."
-                )
+        async with _refusals_recorded(self._event_db, feed_id, "sync_feed", None):
+            feed_config, feed = await require_runnable_feed(
+                self._config_store, self._feed_db, self._run_manager, feed_id
+            )
+            cursor: datetime | None = None
+            if since is not None:
+                if feed_config.is_manual:
+                    raise OperationRefusedError(
+                        f'Feed "{feed_id}" is manual and has no sync cursor. Omit since.'
+                    )
+                cursor = datetime.combine(since, time.min, tzinfo=UTC)
+                if cursor > feed.last_successful_sync:
+                    raise OperationRefusedError(
+                        f"since is {since.isoformat()}, after the sync cursor "
+                        f"{feed.last_successful_sync.date().isoformat()}; since can "
+                        "only move the cursor back. Omit since to sync from the cursor."
+                    )
 
         run = await self._run_manager.start_sync(feed_id, trigger, since=cursor)
-        return RunResult.from_run(await self._run_manager.wait(run.id, wait_seconds))
+        return await run_result(
+            self._event_db, await self._run_manager.wait(run.id, wait_seconds)
+        )
 
 
 class RetryDownloads:
@@ -106,6 +147,7 @@ class RetryDownloads:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
         _download_db: Download database.
+        _event_db: Event database.
         _run_manager: Starts and executes runs.
     """
 
@@ -114,11 +156,13 @@ class RetryDownloads:
         config_store: ConfigStore,
         feed_db: FeedDatabase,
         download_db: DownloadDatabase,
+        event_db: EventDatabase,
         run_manager: RunManager,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
         self._download_db = download_db
+        self._event_db = event_db
         self._run_manager = run_manager
 
     async def __call__(
@@ -154,15 +198,20 @@ class RetryDownloads:
                 "download_ids has 0 items; the minimum is 1. Omit it to retry "
                 "every download in ERROR."
             )
-        await require_runnable_feed(
-            self._config_store, self._feed_db, self._run_manager, feed_id
-        )
-        unique_ids = None if download_ids is None else list(dict.fromkeys(download_ids))
-        if unique_ids is not None:
-            await require_downloads(self._download_db, feed_id, unique_ids)
+        async with _refusals_recorded(self._event_db, feed_id, "retry_downloads", None):
+            await require_runnable_feed(
+                self._config_store, self._feed_db, self._run_manager, feed_id
+            )
+            unique_ids = (
+                None if download_ids is None else list(dict.fromkeys(download_ids))
+            )
+            if unique_ids is not None:
+                await require_downloads(self._download_db, feed_id, unique_ids)
 
         run = await self._run_manager.start_retry(feed_id, trigger, unique_ids)
-        return RunResult.from_run(await self._run_manager.wait(run.id, wait_seconds))
+        return await run_result(
+            self._event_db, await self._run_manager.wait(run.id, wait_seconds)
+        )
 
 
 class RefreshMetadata:
@@ -172,6 +221,7 @@ class RefreshMetadata:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
         _download_db: Download database.
+        _event_db: Event database.
         _run_manager: Starts and executes runs.
     """
 
@@ -180,11 +230,13 @@ class RefreshMetadata:
         config_store: ConfigStore,
         feed_db: FeedDatabase,
         download_db: DownloadDatabase,
+        event_db: EventDatabase,
         run_manager: RunManager,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
         self._download_db = download_db
+        self._event_db = event_db
         self._run_manager = run_manager
 
     async def __call__(
@@ -216,16 +268,21 @@ class RefreshMetadata:
         """
         if not download_ids:
             raise InvalidArgumentsError("download_ids has 0 items; the minimum is 1.")
-        await require_runnable_feed(
-            self._config_store, self._feed_db, self._run_manager, feed_id
-        )
-        unique_ids = list(dict.fromkeys(download_ids))
-        await require_downloads(self._download_db, feed_id, unique_ids)
+        async with _refusals_recorded(
+            self._event_db, feed_id, "refresh_metadata", None
+        ):
+            await require_runnable_feed(
+                self._config_store, self._feed_db, self._run_manager, feed_id
+            )
+            unique_ids = list(dict.fromkeys(download_ids))
+            await require_downloads(self._download_db, feed_id, unique_ids)
 
         run = await self._run_manager.start_refresh_metadata(
             feed_id, trigger, unique_ids, include_transcript
         )
-        return RunResult.from_run(await self._run_manager.wait(run.id, wait_seconds))
+        return await run_result(
+            self._event_db, await self._run_manager.wait(run.id, wait_seconds)
+        )
 
 
 class AddDownloadResult(RunResult):
@@ -252,6 +309,7 @@ class AddDownload:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
         _download_db: Download database.
+        _event_db: Event database.
         _manual_submission_service: Fetches the URL's metadata.
         _run_manager: Starts and executes runs.
         _cookies_path: Optional cookies file for yt-dlp authentication.
@@ -262,6 +320,7 @@ class AddDownload:
         config_store: ConfigStore,
         feed_db: FeedDatabase,
         download_db: DownloadDatabase,
+        event_db: EventDatabase,
         manual_submission_service: ManualSubmissionService,
         run_manager: RunManager,
         cookies_path: Path | None,
@@ -269,6 +328,7 @@ class AddDownload:
         self._config_store = config_store
         self._feed_db = feed_db
         self._download_db = download_db
+        self._event_db = event_db
         self._manual_submission_service = manual_submission_service
         self._run_manager = run_manager
         self._cookies_path = cookies_path
@@ -297,37 +357,45 @@ class AddDownload:
                 be read or is not downloadable yet.
             DatabaseOperationError: If a database operation fails.
         """
-        feed_config, _ = await require_runnable_feed(
-            self._config_store, self._feed_db, self._run_manager, feed_id
-        )
-        try:
-            download = await self._manual_submission_service.fetch_submission_download(
-                feed_id=feed_id,
-                feed_config=feed_config,
-                url=url,
-                cookies_path=self._cookies_path,
+        async with _refusals_recorded(self._event_db, feed_id, "add_download", url):
+            feed_config, _ = await require_runnable_feed(
+                self._config_store, self._feed_db, self._run_manager, feed_id
             )
-        except ManualSubmissionUnsupportedURLError as e:
-            logger.warning(
-                "Added URL could not be read.",
-                extra={"feed_id": feed_id, "url": url},
-                exc_info=e,
-            )
-            raise OperationRefusedError(
-                f"yt-dlp could not read {url}. Check that it is the URL of one "
-                "video or post and that it is public or covered by the cookies file."
-            ) from e
-        except ManualSubmissionUnavailableError as e:
-            raise OperationRefusedError(
-                f"{url} is not downloadable yet, such as a premiere or live stream "
-                "that has not started. Add it again once it is available."
-            ) from e
+            try:
+                download = (
+                    await self._manual_submission_service.fetch_submission_download(
+                        feed_id=feed_id,
+                        feed_config=feed_config,
+                        url=url,
+                        cookies_path=self._cookies_path,
+                    )
+                )
+            except ManualSubmissionUnsupportedURLError as e:
+                logger.warning(
+                    "Added URL could not be read.",
+                    extra={"feed_id": feed_id, "url": url},
+                    exc_info=e,
+                )
+                raise OperationRefusedError(
+                    f"yt-dlp could not read {url}. Check that it is the URL of one "
+                    "video or post and that it is public or covered by the cookies "
+                    "file."
+                ) from e
+            except ManualSubmissionUnavailableError as e:
+                raise OperationRefusedError(
+                    f"{url} is not downloadable yet, such as a premiere or live "
+                    "stream that has not started. Add it again once it is available."
+                ) from e
 
         # Inserting decides `new` in one statement, so two imports of one URL
-        # cannot both see it absent.
-        new = await self._download_db.insert_download_if_absent(download)
+        # cannot both see it absent. The run's ID is chosen first so the
+        # download's queued event names the import that queued it.
+        run_id = RunManager.new_run_id()
+        new = await self._download_db.insert_download_if_absent(
+            download, QueueCause.IMPORT, run_id
+        )
         if new:
-            run = await self._run_manager.start_import(feed_id, trigger)
+            run = await self._run_manager.start_import(feed_id, trigger, run_id)
             finished = await self._run_manager.wait(run.id, wait_seconds)
         else:
             logger.info(
@@ -335,10 +403,10 @@ class AddDownload:
                 extra={"feed_id": feed_id, "download_id": download.id},
             )
             finished = await self._run_manager.record_import_of_existing(
-                feed_id, trigger
+                feed_id, trigger, run_id
             )
         return AddDownloadResult(
-            **RunResult.from_run(finished).model_dump(),
+            **(await run_result(self._event_db, finished)).model_dump(),
             download_id=download.id,
             new=new,
         )
@@ -349,10 +417,12 @@ class GetRun:
 
     Attributes:
         _run_manager: Executes runs and lets callers wait on them.
+        _event_db: Event database.
     """
 
-    def __init__(self, run_manager: RunManager) -> None:
+    def __init__(self, run_manager: RunManager, event_db: EventDatabase) -> None:
         self._run_manager = run_manager
+        self._event_db = event_db
 
     async def __call__(self, run_id: str, wait_seconds: float) -> RunResult:
         """Return the run once it finishes or ``wait_seconds`` pass.
@@ -372,7 +442,7 @@ class GetRun:
             run = await self._run_manager.wait(run_id, wait_seconds)
         except RunNotFoundError as e:
             raise UnknownRunError(f'No run "{run_id}".', run_id=run_id) from e
-        return RunResult.from_run(run)
+        return await run_result(self._event_db, run)
 
 
 class RunList(BaseModel):
@@ -392,14 +462,20 @@ class ListRuns:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
         _run_db: Run database.
+        _event_db: Event database.
     """
 
     def __init__(
-        self, config_store: ConfigStore, feed_db: FeedDatabase, run_db: RunDatabase
+        self,
+        config_store: ConfigStore,
+        feed_db: FeedDatabase,
+        run_db: RunDatabase,
+        event_db: EventDatabase,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
         self._run_db = run_db
+        self._event_db = event_db
 
     async def __call__(
         self,
@@ -430,4 +506,4 @@ class ListRuns:
         runs = await self._run_db.list_runs(
             feed_id=feed_id, kind=kind, status=status, since=since, limit=limit
         )
-        return RunList(runs=[RunResult.from_run(run) for run in runs])
+        return RunList(runs=await run_results(self._event_db, runs))

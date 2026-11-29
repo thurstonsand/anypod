@@ -23,6 +23,7 @@ from ..db import (
     CallDatabase,
     ConfigRevisionDatabase,
     DownloadDatabase,
+    EventDatabase,
     FeedDatabase,
     RunDatabase,
 )
@@ -258,6 +259,7 @@ async def _init(
     app_state_db = AppStateDatabase(db_core)
     feed_db = FeedDatabase(db_core)
     download_db = DownloadDatabase(db_core)
+    event_db = EventDatabase(db_core)
     run_db = RunDatabase(db_core)
     call_db = CallDatabase(db_core)
     revision_db = ConfigRevisionDatabase(db_core)
@@ -294,6 +296,7 @@ async def _init(
     enqueuer = Enqueuer(
         ytdlp_wrapper=ytdlp_wrapper,
         download_db=download_db,
+        event_db=event_db,
         feed_db=feed_db,
     )
     media_processor = MediaProcessor(
@@ -373,6 +376,7 @@ async def _init(
         run_db=run_db,
         call_db=call_db,
         revision_db=revision_db,
+        event_db=event_db,
         file_manager=file_manager,
         path_manager=path_manager,
         data_coordinator=data_coordinator,

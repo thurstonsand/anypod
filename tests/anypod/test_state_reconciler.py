@@ -25,7 +25,14 @@ from anypod.data_coordinator.downloader import Downloader
 from anypod.data_coordinator.types import ArtifactDownloadResult, DownloadArtifact
 from anypod.db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSource
+from anypod.db.types import (
+    Download,
+    DownloadStatus,
+    Feed,
+    QueueCause,
+    SourceType,
+    TranscriptSource,
+)
 from anypod.exceptions import (
     DatabaseOperationError,
     FeedNotFoundError,
@@ -713,7 +720,11 @@ async def test_handle_constraint_changes_since_expansion_only(
         limit=-1,  # No keep_last limit
     )
     mock_download_db.requeue_downloads.assert_awaited_once_with(
-        FEED_ID, ["archived_1", "archived_2"], from_status=DownloadStatus.ARCHIVED
+        FEED_ID,
+        ["archived_1", "archived_2"],
+        from_status=DownloadStatus.ARCHIVED,
+        cause=QueueCause.RESTORED,
+        run_id=None,
     )
 
 
@@ -1889,7 +1900,7 @@ async def test_handle_transcript_config_changes_language_change(
         transcript_source=None,
     )
     mock_downloader.download_artifacts.assert_awaited_once()
-    dl_arg, cfg_arg, artifact_arg, cookies_arg = (
+    dl_arg, cfg_arg, artifact_arg, cookies_arg, run_id_arg = (
         mock_downloader.download_artifacts.call_args.args
     )
     assert dl_arg.id == "downloaded_3"
@@ -1897,6 +1908,7 @@ async def test_handle_transcript_config_changes_language_change(
     assert cfg_arg == feed_config
     assert artifact_arg == DownloadArtifact.TRANSCRIPT
     assert cookies_arg is None
+    assert run_id_arg is None
 
 
 @pytest.mark.asyncio

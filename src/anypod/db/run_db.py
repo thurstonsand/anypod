@@ -2,9 +2,11 @@
 
 A run's row moves through QUEUED, RUNNING and one finished status only
 through the transition methods here, each of which checks the status it
-expects to leave.
+expects to leave. Starting and finishing write ``run_started`` and
+``run_finished`` in the same transaction.
 """
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 import logging
 
@@ -12,9 +14,10 @@ from sqlalchemy import and_, delete, func, update
 from sqlmodel import col, select
 
 from ..exceptions import DatabaseOperationError, RunNotFoundError
+from . import events
 from .decorators import handle_db_errors
 from .sqlalchemy_core import SqlalchemyCore
-from .types import Run, RunKind, RunStatus
+from .types import Event, Run, RunKind, RunStatus
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +39,7 @@ class RunDatabase:
         run_id: str,
         from_statuses: tuple[RunStatus, ...],
         values: dict[str, object],
+        event: Callable[[Run], Event] | None,
     ) -> Run:
         """Update a run that is in one of ``from_statuses`` and return the new row.
 
@@ -43,6 +47,8 @@ class RunDatabase:
             run_id: The run identifier.
             from_statuses: Statuses the run may be in for the update to apply.
             values: Column values to set.
+            event: Builds the event the change writes, in the same transaction,
+                from the updated run; None for a change that writes none.
 
         Returns:
             The run after the update.
@@ -70,9 +76,10 @@ class RunDatabase:
                     f"{', '.join(from_statuses)}.",
                     feed_id=existing.feed_id,
                 )
+            run = await session.get_one(Run, run_id, populate_existing=True)
+            if event is not None:
+                session.add(event(run))
             await session.commit()
-            run = await session.get(Run, run_id, populate_existing=True)
-            assert run is not None
             return run
 
     @handle_db_errors("create run")
@@ -120,6 +127,7 @@ class RunDatabase:
                 "started_at": datetime.now(UTC),
                 "config_revision": config_revision,
             },
+            events.run_started,
         )
 
     @handle_db_errors("save run progress")
@@ -150,6 +158,7 @@ class RunDatabase:
                 "sync_cursor_before": run.sync_cursor_before,
                 "sync_cursor_after": run.sync_cursor_after,
             },
+            None,
         )
 
     @handle_db_errors("finish run")
@@ -182,6 +191,7 @@ class RunDatabase:
                 "current_title": None,
                 "current_started_at": None,
             },
+            events.run_finished,
         )
 
     @handle_db_errors("interrupt run")
@@ -208,6 +218,7 @@ class RunDatabase:
                 "current_title": None,
                 "current_started_at": None,
             },
+            events.run_finished,
         )
 
     @handle_db_errors("interrupt unfinished runs")
@@ -224,9 +235,16 @@ class RunDatabase:
             DatabaseOperationError: If the update fails.
         """
         async with self._db.session() as session:
-            stmt = (
+            unfinished = list(
+                (
+                    await session.execute(
+                        select(col(Run.id)).where(col(Run.status).in_(_UNFINISHED))
+                    )
+                ).scalars()
+            )
+            await session.execute(
                 update(Run)
-                .where(col(Run.status).in_(_UNFINISHED))
+                .where(col(Run.id).in_(unfinished))
                 .values(
                     status=RunStatus.INTERRUPTED,
                     finished_at=datetime.now(UTC),
@@ -235,9 +253,11 @@ class RunDatabase:
                     current_started_at=None,
                 )
             )
-            result = await session.execute(stmt)
+            for run_id in unfinished:
+                run = await session.get_one(Run, run_id, populate_existing=True)
+                session.add(events.run_finished(run))
             await session.commit()
-            return self._db.as_cursor_result(result).rowcount
+            return len(unfinished)
 
     @handle_db_errors("get run")
     async def get_run(self, run_id: str) -> Run:

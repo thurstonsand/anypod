@@ -17,13 +17,13 @@ from pydantic import BaseModel
 
 from ..config import ConfigSource, ConfigStore, FeedConfig, yaml_edit
 from ..config_applier import ConfigApplier
-from ..db import FeedDatabase, RunDatabase
+from ..db import EventDatabase, FeedDatabase, RunDatabase
 from ..exceptions import FeedNotFoundError, InvalidArgumentsError, OperationRefusedError
 from ..run_manager import RunManager
 from .config import new_warnings, require_feed_keys, trigger_for, unified_diff
 from .feed_checks import require_known_feed, unknown_feed_error
 from .feed_listing import FeedDownloadCounts
-from .run_result import RunResult
+from .run_result import RunResult, run_result, run_results
 from .status import FeedState, ListFeeds
 
 RECENT_RUNS = 5
@@ -173,6 +173,7 @@ class GetFeed:
         _config_store: Holds the configuration in force.
         _feed_db: Feed database.
         _run_db: Run database.
+        _event_db: Event database.
         _list_feeds: Reports every feed's state.
     """
 
@@ -181,11 +182,13 @@ class GetFeed:
         config_store: ConfigStore,
         feed_db: FeedDatabase,
         run_db: RunDatabase,
+        event_db: EventDatabase,
         list_feeds: ListFeeds,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
         self._run_db = run_db
+        self._event_db = event_db
         self._list_feeds = list_feeds
 
     async def __call__(self, feed_id: str) -> FeedDetail:
@@ -232,7 +235,7 @@ class GetFeed:
             sync_cursor=row.last_successful_sync if row else None,
             schedule=status.schedule,
             next_run_at=status.next_run_at,
-            recent_runs=[RunResult.from_run(run) for run in runs],
+            recent_runs=await run_results(self._event_db, runs),
             downloads=status.downloads,
             rss_url=status.rss_url,
             title=status.title,
@@ -246,6 +249,7 @@ class SetFeed:
 
     Attributes:
         _config_store: Holds the configuration in force.
+        _event_db: Event database.
         _config_applier: Records the change and starts its apply run.
         _run_manager: Executes the run.
     """
@@ -253,10 +257,12 @@ class SetFeed:
     def __init__(
         self,
         config_store: ConfigStore,
+        event_db: EventDatabase,
         config_applier: ConfigApplier,
         run_manager: RunManager,
     ) -> None:
         self._config_store = config_store
+        self._event_db = event_db
         self._config_applier = config_applier
         self._run_manager = run_manager
 
@@ -301,7 +307,7 @@ class SetFeed:
             revision=change.revision,
             previous_revision=change.previous_revision,
             diff=unified_diff(change.previous.config_text, change.current.config_text),
-            run=RunResult.from_run(run),
+            run=await run_result(self._event_db, run),
             warnings=new_warnings(change),
         )
 
@@ -312,6 +318,7 @@ class RemoveFeed:
     Attributes:
         _config_store: Holds the configuration in force.
         _feed_db: Feed database.
+        _event_db: Event database.
         _config_applier: Records the change and starts its apply run.
         _run_manager: Executes the run.
     """
@@ -320,11 +327,13 @@ class RemoveFeed:
         self,
         config_store: ConfigStore,
         feed_db: FeedDatabase,
+        event_db: EventDatabase,
         config_applier: ConfigApplier,
         run_manager: RunManager,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
+        self._event_db = event_db
         self._config_applier = config_applier
         self._run_manager = run_manager
 
@@ -394,7 +403,7 @@ class RemoveFeed:
             revision=revision,
             previous_revision=previous_revision,
             diff=diff,
-            run=RunResult.from_run(run),
+            run=await run_result(self._event_db, run),
             warnings=warnings,
             purged=purged,
         )

@@ -313,6 +313,7 @@ def test_prepare_downloads_info_args_passes_user_match_filters_unchanged(
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_select_post_entries_one_per_post_from_real_creator_dump(
     mock_create_subprocess_exec: AsyncMock,
+    tmp_path: Path,
 ) -> None:
     """A real creator dump, including posts we cannot access, yields one entry per post.
 
@@ -339,13 +340,14 @@ async def test_select_post_entries_one_per_post_from_real_creator_dump(
     proc.wait = AsyncMock()
     mock_create_subprocess_exec.return_value = proc
     result = await YtdlpCore.extract_downloads_info(
-        YtdlpArgs(), "https://patreon.com/LemonadeStand"
+        YtdlpArgs(), "https://patreon.com/LemonadeStand", tmp_path / "observed.jsonl"
     )
+    entries = result.payload.entries
 
-    default = PatreonHandler.select_post_entries(result.payload)
-    audio = PatreonHandler.select_post_entries(result.payload, prefer_audio=True)
+    default = PatreonHandler.select_post_entries(entries)
+    audio = PatreonHandler.select_post_entries(entries, prefer_audio=True)
 
-    assert len(result.payload) == 188
+    assert len(entries) == 188
     assert len(default) == 172
     assert not [i for i in default if "-" in i.required("id", str)]
     ep84_video = next(

@@ -11,9 +11,16 @@ from pathlib import Path
 from typing import Any
 
 from ..config import FeedConfig
-from ..db import DownloadDatabase
+from ..db import DownloadDatabase, EventDatabase
 from ..db.feed_db import FeedDatabase
-from ..db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSource
+from ..db.types import (
+    Download,
+    DownloadStatus,
+    Feed,
+    QueueCause,
+    SourceType,
+    TranscriptSource,
+)
 from ..exceptions import (
     DatabaseOperationError,
     DownloadNotFoundError,
@@ -40,6 +47,7 @@ class Enqueuer:
     Attributes:
         _feed_db: Database manager for feed record operations.
         _download_db: Database manager for download record operations.
+        _event_db: Database manager for the feeds' recorded history.
         _ytdlp_wrapper: Wrapper for yt-dlp metadata extraction operations.
     """
 
@@ -47,10 +55,12 @@ class Enqueuer:
         self,
         feed_db: FeedDatabase,
         download_db: DownloadDatabase,
+        event_db: EventDatabase,
         ytdlp_wrapper: YtdlpWrapper,
     ):
         self._feed_db = feed_db
         self._download_db = download_db
+        self._event_db = event_db
         self._ytdlp_wrapper = ytdlp_wrapper
         logger.debug("Enqueuer initialized.")
 
@@ -61,6 +71,8 @@ class Enqueuer:
         error_message: str,
         max_errors: int,
         from_status: DownloadStatus,
+        output: str | None,
+        run_id: str | None,
         log_params_base: dict[str, Any],
     ) -> bool:
         """Attempt to bump retries and log the outcome.
@@ -71,6 +83,8 @@ class Enqueuer:
             error_message: The error message to record.
             max_errors: Maximum allowed errors before transitioning to ERROR.
             from_status: The status the download was read in before its fetch.
+            output: What yt-dlp printed for the fetch, if anything.
+            run_id: The run that made the fetch, if any.
             log_params_base: Relevant logging parameters.
 
         Returns:
@@ -84,6 +98,8 @@ class Enqueuer:
                 error_message=error_message,
                 max_allowed_errors=max_errors,
                 from_status=from_status,
+                output=output,
+                run_id=run_id,
             )
         except DownloadStatusChangedError:
             logger.info(
@@ -205,6 +221,7 @@ class Enqueuer:
         feed_id: str,
         db_download_id: str,
         refetched_download: Download,
+        run_id: str | None,
         download_log_params: dict[str, Any],
     ) -> bool:
         """Check if refetched download is VOD and update DB status to QUEUED.
@@ -213,6 +230,7 @@ class Enqueuer:
             feed_id: The feed identifier.
             db_download_id: The download ID in the database.
             refetched_download: The refetched Download object.
+            run_id: The sync's run, if any.
             download_log_params: Relevant logging parameters.
 
         Returns:
@@ -226,8 +244,14 @@ class Enqueuer:
                 )
                 try:
                     await self._download_db.mark_as_queued_from_upcoming(
-                        feed_id, db_download_id
+                        feed_id, db_download_id, run_id
                     )
+                except DownloadStatusChangedError:
+                    logger.info(
+                        "Upcoming download changed status during the sync; left alone.",
+                        extra=download_log_params,
+                    )
+                    return False
                 except (DownloadNotFoundError, DatabaseOperationError) as e:
                     raise EnqueueError(
                         "Video became ready to download, but could not update status to QUEUED.",
@@ -258,7 +282,8 @@ class Enqueuer:
         feed: Feed,
         feed_config: FeedConfig,
         feed_log_params: dict[str, Any],
-        cookies_path: Path | None = None,
+        cookies_path: Path | None,
+        run_id: str | None,
     ) -> bool:
         """Process a single upcoming download by re-fetching metadata.
 
@@ -271,6 +296,7 @@ class Enqueuer:
             feed_config: The feed configuration object.
             feed_log_params: Relevant logging parameters.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
+            run_id: The sync's run, if any.
 
         Returns:
             True if the download was successfully transitioned to QUEUED.
@@ -315,6 +341,8 @@ class Enqueuer:
                 error_message,
                 feed_config.max_errors,
                 db_download.status,
+                e.logs,
+                run_id,
                 download_log_params,
             )
             return False
@@ -331,6 +359,8 @@ class Enqueuer:
                 error_message,
                 feed_config.max_errors,
                 db_download.status,
+                None,
+                run_id,
                 download_log_params,
             )
             return False
@@ -352,49 +382,54 @@ class Enqueuer:
                 error_message,
                 feed_config.max_errors,
                 db_download.status,
+                None,
+                run_id,
                 download_log_params,
             )
             return False
 
         return await self._update_status_to_queued_if_vod(
-            feed.id, db_download.id, refetched_download, download_log_params
+            feed.id, db_download.id, refetched_download, run_id, download_log_params
         )
 
     # --- Helpers for _fetch_and_process_feed_downloads ---
 
     # TODO: if this fails, download is potentially lost forever
     async def _handle_newly_fetched_download(
-        self, download: Download, log_params: dict[str, Any]
+        self, download: Download, run_id: str | None, log_params: dict[str, Any]
     ) -> bool:
-        """Handle a new download by upserting it to the database.
+        """Handle a new download by inserting it into the database.
 
         Args:
             download: The new Download object.
+            run_id: The sync's run, if any.
             log_params: Relevant logging parameters.
 
         Returns:
-            True if download status is QUEUED.
+            True if it was inserted as QUEUED.
         """
         logger.info(
             "New download found.",
             extra=log_params,
         )
         try:
-            await self._download_db.upsert_download(download)
+            inserted = await self._download_db.insert_download_if_absent(
+                download, QueueCause.DISCOVERED, run_id
+            )
         except DatabaseOperationError as e:
             raise EnqueueError(
                 "Failed to insert new download.",
                 download_id=download.id,
             ) from e
-        else:
-            logger.debug("Successfully upserted download.", extra=log_params)
-            return download.status == DownloadStatus.QUEUED
+        logger.debug("Inserted download.", extra={**log_params, "inserted": inserted})
+        return inserted and download.status == DownloadStatus.QUEUED
 
     async def _handle_existing_fetched_download(
         self,
         existing_db_download: Download,
         fetched_download: Download,
         feed_id: str,
+        run_id: str | None,
         log_params: dict[str, Any],
     ) -> bool:
         """Handle an existing download based on status comparison and metadata changes.
@@ -403,6 +438,7 @@ class Enqueuer:
             existing_db_download: The existing Download from the database.
             fetched_download: The newly fetched Download object.
             feed_id: The feed identifier.
+            run_id: The sync's run, if any.
             log_params: Logging parameters.
 
         Returns:
@@ -413,7 +449,7 @@ class Enqueuer:
             "existing_db_status": existing_db_download.status,
         }
 
-        updated_download, _ = merge_download_metadata(
+        updated_download, changed = merge_download_metadata(
             existing_db_download, fetched_download
         )
 
@@ -472,7 +508,7 @@ class Enqueuer:
             )
             try:
                 await self._download_db.update_download(
-                    updated_download, existing_db_download.status
+                    updated_download, existing_db_download.status, changed, run_id
                 )
             except DownloadStatusChangedError:
                 logger.info(
@@ -498,6 +534,7 @@ class Enqueuer:
         self,
         fetched_dl: Download,
         feed_id: str,
+        run_id: str | None,
         feed_log_params: dict[str, Any],
     ) -> bool:
         """Process a single fetched download.
@@ -505,6 +542,7 @@ class Enqueuer:
         Args:
             fetched_dl: The fetched Download object.
             feed_id: The feed identifier.
+            run_id: The sync's run, if any.
             feed_log_params: Relevant logging parameters.
 
         Returns:
@@ -529,14 +567,20 @@ class Enqueuer:
             )
             return False  # Did not result in a new QUEUED download
         except DownloadNotFoundError:
-            return await self._handle_newly_fetched_download(fetched_dl, log_params)
+            return await self._handle_newly_fetched_download(
+                fetched_dl, run_id, log_params
+            )
         else:
             return await self._handle_existing_fetched_download(
-                existing_db_download, fetched_dl, feed_id, log_params
+                existing_db_download, fetched_dl, feed_id, run_id, log_params
             )
 
     async def _handle_remaining_upcoming_downloads(
-        self, feed: Feed, feed_config: FeedConfig, cookies_path: Path | None = None
+        self,
+        feed: Feed,
+        feed_config: FeedConfig,
+        cookies_path: Path | None,
+        run_id: str | None,
     ) -> int:
         """Re-fetch metadata for existing UPCOMING downloads not processed by main feed.
 
@@ -552,6 +596,7 @@ class Enqueuer:
             feed: The Feed object from the database.
             feed_config: The configuration object for the feed.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
+            run_id: The sync's run, if any.
 
         Returns:
             The count of downloads successfully transitioned from 'upcoming' to 'queued'.
@@ -603,7 +648,7 @@ class Enqueuer:
         queued_count = 0
         for db_download in ready_downloads:
             if await self._process_single_upcoming_download(
-                db_download, feed, feed_config, feed_log_params, cookies_path
+                db_download, feed, feed_config, feed_log_params, cookies_path, run_id
             ):
                 queued_count += 1
 
@@ -614,7 +659,8 @@ class Enqueuer:
         feed: Feed,
         feed_config: FeedConfig,
         fetch_since_date: datetime,
-        cookies_path: Path | None = None,
+        cookies_path: Path | None,
+        run_id: str | None,
     ) -> tuple[int, int, datetime]:
         """Fetch download metadata for the feed URL within the given date range.
 
@@ -626,9 +672,10 @@ class Enqueuer:
             feed_config: The configuration object for the feed.
             fetch_since_date: Fetches downloads published after this date.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
+            run_id: The sync's run, if any.
 
         Returns:
-            A tuple of (count of downloads the source returned, count of downloads
+            A tuple of (count of entries the listing showed, count of downloads
             newly set to QUEUED status, sync timestamp)
         """
         feed_log_params = {"feed_id": feed.id, "feed_url": feed_config.url}
@@ -652,25 +699,33 @@ class Enqueuer:
         try:
             # this is guaranteed by earlier filtering
             assert feed.source_url is not None
-            # Fetch filtered video metadata for enqueuing
-            all_fetched_downloads = (
-                await self._ytdlp_wrapper.fetch_new_downloads_metadata(
-                    feed.id,
-                    feed.source_type,
-                    feed.source_url,
-                    feed.resolved_url,
-                    user_yt_cli_args,
-                    fetch_since_date,
-                    feed_config.keep_last,
-                    feed_config.transcript_lang,
-                    feed_config.transcript_source_priority,
-                    cookies_path,
-                    prefer_audio=feed_config.prefer_audio,
-                )
+            fetched = await self._ytdlp_wrapper.fetch_source(
+                feed.id,
+                feed.source_type,
+                feed.source_url,
+                feed.resolved_url,
+                user_yt_cli_args,
+                fetch_since_date,
+                feed_config.since,
+                feed_config.keep_last,
+                feed_config.transcript_lang,
+                feed_config.transcript_source_priority,
+                cookies_path,
+                prefer_audio=feed_config.prefer_audio,
             )
         except YtdlpError as e:
             raise EnqueueError(
                 "Could not fetch downloads metadata.",
+                feed_id=feed.id,
+                feed_url=feed_config.url,
+            ) from e
+        all_fetched_downloads = fetched.downloads
+
+        try:
+            await self._event_db.record_sightings(feed.id, run_id, fetched.sightings)
+        except DatabaseOperationError as e:
+            raise EnqueueError(
+                "Could not record what the source showed.",
                 feed_id=feed.id,
                 feed_url=feed_config.url,
             ) from e
@@ -689,7 +744,7 @@ class Enqueuer:
         queued_count = 0
         for fetched_dl in all_fetched_downloads:
             if await self._process_single_download(
-                fetched_dl, feed.id, feed_log_params
+                fetched_dl, feed.id, run_id, feed_log_params
             ):
                 queued_count += 1
 
@@ -697,14 +752,15 @@ class Enqueuer:
             "Identified downloads as newly QUEUED from main feed processing.",
             extra={**feed_log_params, "queued_count": queued_count},
         )
-        return len(all_fetched_downloads), queued_count, sync_timestamp
+        return len(fetched.sightings), queued_count, sync_timestamp
 
     async def enqueue_new_downloads(
         self,
         feed_id: str,
         feed_config: FeedConfig,
         fetch_since_date: datetime,
-        cookies_path: Path | None = None,
+        cookies_path: Path | None,
+        run_id: str | None,
     ) -> EnqueueResult:
         """Fetch media metadata for a feed and enqueue new downloads.
 
@@ -724,6 +780,7 @@ class Enqueuer:
             feed_config: The configuration object for the feed, containing URL and yt-dlp arguments.
             fetch_since_date: Fetching will only look for downloads published after this date.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
+            run_id: The sync's run, if any.
 
         Returns:
             What the fetch saw, how many downloads it newly set to QUEUED, and the
@@ -766,7 +823,7 @@ class Enqueuer:
             queued_from_feed_fetch,
             sync_timestamp,
         ) = await self._fetch_and_process_new_downloads(
-            feed, feed_config, fetch_since_date, cookies_path
+            feed, feed_config, fetch_since_date, cookies_path, run_id
         )
         logger.debug(
             "Downloads processed from feed.",
@@ -776,7 +833,7 @@ class Enqueuer:
         # Handle remaining UPCOMING downloads (only those with past published dates)
         queued_from_remaining_upcoming = (
             await self._handle_remaining_upcoming_downloads(
-                feed, feed_config, cookies_path
+                feed, feed_config, cookies_path, run_id
             )
         )
         logger.debug(
@@ -801,14 +858,16 @@ class Enqueuer:
         self,
         existing_download: Download,
         yt_args: list[str],
-        transcript_lang: str | None = None,
-        transcript_source_priority: list[TranscriptSource] | None = None,
-        cookies_path: Path | None = None,
+        transcript_lang: str | None,
+        transcript_source_priority: list[TranscriptSource] | None,
+        cookies_path: Path | None,
+        run_id: str | None,
     ) -> tuple[Download, list[str], bool, bool]:
         """Refresh metadata for a download.
 
         Fetches fresh metadata from yt-dlp, merges with the existing download,
-        and persists the result to the database.
+        and persists the result to the database, which records the refresh
+        whether or not anything changed.
 
         Args:
             existing_download: The current Download object from the database.
@@ -816,6 +875,7 @@ class Enqueuer:
             transcript_lang: Language code for transcripts (e.g., "en").
             transcript_source_priority: Ordered list of transcript sources to try.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
+            run_id: The run refreshing it, if any.
 
         Returns:
             A tuple of (updated_download, changed_fields, thumbnail_url_changed,
@@ -883,17 +943,9 @@ class Enqueuer:
             or "transcript_source" in changed_fields
         )
 
-        # Only persist if there are actual changes
-        if merged_download.content_equals(existing_download):
-            logger.debug(
-                "No metadata changes detected during refresh.",
-                extra=log_params,
-            )
-            return existing_download, [], False, False
-
         try:
-            await self._download_db.update_download(
-                merged_download, existing_download.status
+            await self._download_db.refresh_download_metadata(
+                merged_download, changed_fields, run_id
             )
         except (DownloadNotFoundError, DatabaseOperationError) as e:
             raise EnqueueError(

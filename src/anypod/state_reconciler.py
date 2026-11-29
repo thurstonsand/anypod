@@ -16,7 +16,14 @@ from .data_coordinator import Downloader
 from .data_coordinator.types import DownloadArtifact
 from .db import DownloadDatabase
 from .db.feed_db import FeedDatabase
-from .db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSource
+from .db.types import (
+    Download,
+    DownloadStatus,
+    Feed,
+    QueueCause,
+    SourceType,
+    TranscriptSource,
+)
 from .exceptions import (
     DatabaseOperationError,
     FeedNotFoundError,
@@ -491,7 +498,11 @@ class StateReconciler:
         download_ids = [dl.id for dl in downloads_to_restore]
         try:
             count_restored = await self._download_db.requeue_downloads(
-                feed_id, download_ids, from_status=DownloadStatus.ARCHIVED
+                feed_id,
+                download_ids,
+                from_status=DownloadStatus.ARCHIVED,
+                cause=QueueCause.RESTORED,
+                run_id=None,
             )
             logger.info(
                 f"Successfully restored {count_restored} archived downloads to QUEUED.",
@@ -694,6 +705,7 @@ class StateReconciler:
                 feed_config,
                 DownloadArtifact.TRANSCRIPT,
                 cookies_path,
+                None,
             )
 
             if result.transcript_downloaded:

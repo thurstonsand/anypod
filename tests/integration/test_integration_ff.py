@@ -9,6 +9,7 @@ duration detection from direct media URLs for individual YouTube videos.
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 from typing import Any
 
 import pytest
@@ -173,7 +174,12 @@ async def _get_direct_media_url_for_video(video_url: str) -> str:
     sufficient for duration probing purposes.
     """
     args = YtdlpArgs().skip_download().dump_json()
-    infos = (await YtdlpCore.extract_downloads_info(args, video_url)).payload
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        infos = (
+            await YtdlpCore.extract_downloads_info(
+                args, video_url, Path(tmp_dir) / "observed.jsonl"
+            )
+        ).payload.entries
     assert infos, "yt-dlp did not return any entries for the video URL"
     info = infos[0]
     formats = info.get("formats", list[dict[str, Any]])

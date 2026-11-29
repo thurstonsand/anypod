@@ -24,6 +24,7 @@ from ...db.types import (
     CallOutcome,
     ConfigSource,
     DownloadStatus,
+    EventType,
     RunKind,
     RunStatus,
     RunTrigger,
@@ -42,13 +43,14 @@ from ...operations import (
     FeedRemoval,
     FeedWriteResult,
     GuideTopic,
+    History,
     RemovedDownloads,
     RevisionList,
     RunList,
     RunResult,
     Status,
 )
-from ...operations.arguments import IsoDate, IsoDateOrDateTime
+from ...operations.arguments import IsoDate, IsoDateOrDateTime, IsoDateOrDateTimeEnd
 from ..call_recording import note_run
 from ..dependencies import OperationsDep
 
@@ -529,4 +531,38 @@ async def read_guide(
     """Return the operating guide for anypod's MCP tools, or one topic, as Markdown."""
     return Response(
         content=await operations.read_guide(topic), media_type=MARKDOWN_MEDIA_TYPE
+    )
+
+
+@router.get("/events")
+async def get_history(
+    operations: OperationsDep,
+    feed_id: str | None = None,
+    download_id: str | None = None,
+    run_id: str | None = None,
+    type: Annotated[
+        list[EventType] | None,
+        Query(
+            description="Repeat for several types. run_finished alone lists past runs."
+        ),
+    ] = None,
+    q: Annotated[
+        str | None,
+        Query(
+            description=(
+                "Case-insensitive substring of an event's download title, "
+                "download ID or source URL."
+            )
+        ),
+    ] = None,
+    since: IsoDateOrDateTime | None = None,
+    until: Annotated[
+        IsoDateOrDateTimeEnd | None,
+        Query(description="A date includes that whole day."),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> History:
+    """Return the recorded timeline of events, newest first."""
+    return await operations.get_history(
+        feed_id, download_id, q, run_id, type, since, until, limit
     )

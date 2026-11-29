@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from helpers.alembic import run_migrations
+from helpers.downloads import seed_download
 import httpx
 import httpx2
 from mcp import Client
@@ -33,6 +34,7 @@ from anypod.db import (
     CallDatabase,
     ConfigRevisionDatabase,
     DownloadDatabase,
+    EventDatabase,
     FeedDatabase,
     RunDatabase,
 )
@@ -226,7 +228,8 @@ async def server(
     await applier.record_boot()
     await applier.apply_boot()
 
-    await download_db.upsert_download(
+    await seed_download(
+        download_db,
         Download(
             feed_id="vergecast",
             id="ep1",
@@ -238,7 +241,7 @@ async def server(
             filesize=4,
             duration=60,
             status=DownloadStatus.DOWNLOADED,
-        )
+        ),
     )
     media = await path_manager.media_file_path("vergecast", "ep1", "mp4")
     media.parent.mkdir(parents=True, exist_ok=True)
@@ -257,6 +260,7 @@ async def server(
         feed_db=feed_db,
         download_db=download_db,
         run_db=run_db,
+        event_db=EventDatabase(core),
         call_db=CallDatabase(core),
         revision_db=revision_db,
         file_manager=file_manager,
