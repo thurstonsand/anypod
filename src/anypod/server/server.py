@@ -115,7 +115,7 @@ def create_admin_server(
         log_config=LOGGING_CONFIG,  # Use our own logging configuration
         access_log=False,  # We have our own logging middleware
         ws="none",  # We don't need websockets
-        lifespan="off",  # Disable signal handling - main server handles shutdown
+        lifespan="on",  # Serves the MCP server; the main server handles shutdown
         proxy_headers=False,  # We don't need proxy headers
     )
     server = uvicorn.Server(config)

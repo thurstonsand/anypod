@@ -5,7 +5,7 @@ the FastAPI application instance with all necessary middleware and routers.
 """
 
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 import logging
 
 from fastapi import FastAPI, HTTPException, Request
@@ -14,6 +14,7 @@ from fastapi.exception_handlers import http_exception_handler
 # from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
+from starlette.routing import Route
 
 from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
@@ -21,6 +22,7 @@ from ..file_manager import FileManager
 from ..operations import Operations
 from .call_recording import AdminCallRecorder
 from .errors import register_admin_error_handlers
+from .mcp import MCP_PATH, McpServer
 from .routers import admin, health, static
 
 logger = logging.getLogger(__name__)
@@ -64,15 +66,19 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         return response
 
 
-def _include_admin(app: FastAPI, operations: Operations) -> None:
-    """Serve the admin API on an app, recording every request.
+def _include_admin(app: FastAPI, operations: Operations, mcp: McpServer) -> None:
+    """Serve the admin API and the MCP server on an app, recording every call.
 
     Args:
-        app: The app to serve it on.
-        operations: The services the admin API calls.
+        app: The app to serve them on, whose lifespan enters ``mcp.run()``.
+        operations: The services both adapters call.
+        mcp: The MCP server.
     """
     register_admin_error_handlers(app)
     app.include_router(admin.router, tags=["admin"])
+    app.router.routes.append(
+        Route(MCP_PATH, endpoint=mcp.asgi_app, include_in_schema=False)
+    )
     app.add_middleware(AdminCallRecorder, record_call=operations.record_call)
 
 
@@ -132,15 +138,19 @@ def create_app(
     Returns:
         Configured FastAPI application instance.
     """
+    mcp = McpServer(operations) if include_admin else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
-        """Handle application lifespan events."""
-        try:
-            yield
-        finally:
-            if shutdown_callback:
-                await shutdown_callback()
+        """Serve the MCP server while the app runs, and shut down after."""
+        async with AsyncExitStack() as stack:
+            if mcp is not None:
+                await stack.enter_async_context(mcp.run())
+            try:
+                yield
+            finally:
+                if shutdown_callback:
+                    await shutdown_callback()
 
     app = FastAPI(
         title="Anypod",
@@ -175,9 +185,9 @@ def create_app(
     app.include_router(static.router, tags=["static"])
     app.include_router(health.router, tags=["health"])  # /api/health on public server
 
-    # Include the admin API in single-server mode
-    if include_admin:
-        _include_admin(app, operations)
+    # Include the admin API and MCP server in single-server mode
+    if mcp is not None:
+        _include_admin(app, operations, mcp)
 
     logger.debug("FastAPI application created successfully")
 
@@ -193,8 +203,8 @@ def create_admin_app(
     """Create and configure the admin FastAPI application instance.
 
     The admin app exposes private administration endpoints and should be bound
-    to a private interface/port (e.g., 127.0.0.1). It intentionally includes
-    only the admin router.
+    to a private interface/port (e.g., 127.0.0.1). It includes only the admin
+    API, the MCP server and the health check.
 
     Args:
         file_manager: The file manager instance.
@@ -205,10 +215,19 @@ def create_admin_app(
     Returns:
         Configured FastAPI application instance for admin APIs.
     """
+    mcp = McpServer(operations)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+        """Serve the MCP server while the app runs."""
+        async with mcp.run():
+            yield
+
     app = FastAPI(
         title="Anypod Admin",
         description="Private admin API for Anypod",
         version="0.1.0",
+        lifespan=lifespan,
     )
 
     # Reuse logging middleware for consistency
@@ -223,8 +242,8 @@ def create_admin_app(
     app.state.download_database = download_database
     app.state.operations = operations
 
-    # Include the admin API and health routers
-    _include_admin(app, operations)
+    # Include the admin API, MCP server and health routers
+    _include_admin(app, operations, mcp)
     app.include_router(health.router, tags=["health"])
 
     logger.debug("FastAPI admin application created successfully")

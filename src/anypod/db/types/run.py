@@ -33,6 +33,7 @@ class RunTrigger(StrEnum):
     """What asked for a run."""
 
     SCHEDULE = "schedule"
+    MCP = "mcp"
     API = "api"
     BOOT = "boot"
 

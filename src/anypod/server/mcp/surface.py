@@ -1,0 +1,337 @@
+"""Everything an MCP client sees: the server instructions and every tool.
+
+The text here is the agent surface's, character for character. A tool is
+added by declaring it below and listing it in ``TOOLS``.
+"""
+
+from typing import Any
+
+from pydantic import Field
+
+from ...db.types import (
+    CallOutcome,
+    DownloadStatus,
+    RunKind,
+    RunPhase,
+    RunStatus,
+    RunTrigger,
+)
+from ...operations import FeedState
+from ...operations.arguments import IsoDate, IsoDateOrDateTime
+from .tool import (
+    BOOLEAN,
+    INTEGER,
+    NULLABLE_STRING,
+    READ_ONLY,
+    STRING,
+    WRITES_ADDITIVE_ONLINE,
+    WRITES_DESTRUCTIVE,
+    WRITES_ONLINE,
+    Arguments,
+    Tool,
+    array_of,
+    enum_of,
+    object_of,
+)
+
+INSTRUCTIONS = """\
+Use anypod tools to manage a self-hosted anypod server, which turns YouTube \
+channels and playlists, Patreon creators and X posts into podcast RSS feeds: \
+add, change, test and remove feeds, sync them, add or remove single episodes, \
+and find out why an episode is missing, duplicated, late or failing.
+- Call read_guide before proceeding.
+- Start with get_status: it lists every feed_id and what is running or failing.
+- Tools that do work return a run. A run still going when the call returns \
+keeps going; follow it with get_run instead of calling the tool again."""
+
+HOLD_SECONDS = 30
+"""How long a call that starts a run, or reads one still going, holds for it."""
+
+_RUN = {
+    "run_id": STRING,
+    "feed_id": STRING,
+    "kind": enum_of(RunKind, nullable=False),
+    "status": enum_of(RunStatus, nullable=False),
+    "phase": enum_of(RunPhase, nullable=True),
+    "note": NULLABLE_STRING,
+}
+
+
+class NoArguments(Arguments):
+    """A tool that takes no arguments."""
+
+
+class ListDownloadsArguments(Arguments):
+    """Arguments of list_downloads."""
+
+    feed_id: str
+    status: DownloadStatus | None = Field(
+        default=None,
+        description=(
+            "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to "
+            "download), `DOWNLOADED` (in the RSS), `ERROR` (could not complete "
+            "the download), `SKIPPED` (removed on purpose), `ARCHIVED` (pruned "
+            "by `keep_last` or `since`)."
+        ),
+    )
+    query: str | None = Field(
+        default=None, description="Case-insensitive substring of the title."
+    )
+    published_after: IsoDate | None = Field(default=None, description="Inclusive.")
+    published_before: IsoDate | None = Field(default=None, description="Inclusive.")
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class GetRunArguments(Arguments):
+    """Arguments of get_run."""
+
+    run_id: str
+
+
+class SyncFeedArguments(Arguments):
+    """Arguments of sync_feed."""
+
+    feed_id: str
+    since: IsoDate | None = Field(
+        default=None,
+        description=(
+            "Moves the sync cursor back to this date first, so entries uploaded "
+            "on or after it are reconsidered."
+        ),
+    )
+
+
+class AddDownloadArguments(Arguments):
+    """Arguments of add_download."""
+
+    feed_id: str
+    url: str = Field(json_schema_extra={"format": "uri"})
+
+
+class RetryDownloadsArguments(Arguments):
+    """Arguments of retry_downloads."""
+
+    feed_id: str
+    download_ids: list[str] | None = Field(
+        default=None, description="Omit for every download in `ERROR`."
+    )
+
+
+class RefreshMetadataArguments(Arguments):
+    """Arguments of refresh_metadata."""
+
+    feed_id: str
+    download_ids: list[str]
+    include_transcript: bool = False
+
+
+class RemoveDownloadsArguments(Arguments):
+    """Arguments of remove_downloads."""
+
+    feed_id: str
+    download_ids: list[str]
+    reason: str = Field(description="One sentence on why.")
+
+
+class ListCallsArguments(Arguments):
+    """Arguments of list_calls."""
+
+    outcome: CallOutcome | None = None
+    name: str | None = Field(
+        default=None,
+        description="One tool or route, such as `set_feed` or `PATCH /feeds/{feed_id}`.",
+    )
+    since: IsoDateOrDateTime | None = None
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+GET_STATUS = Tool(
+    name="get_status",
+    description=(
+        "Reports the state of the server and of every feed: feed IDs, sync state, "
+        "failures, and what is running now. Start here when you do not know a "
+        "feed's ID or what is wrong."
+    ),
+    annotations=READ_ONLY,
+    arguments=NoArguments,
+    output_schema=object_of(
+        nullable=False,
+        running=object_of(nullable=True, **_RUN),
+        feeds=array_of(
+            object_of(
+                nullable=False,
+                feed_id=STRING,
+                title=NULLABLE_STRING,
+                state=enum_of(FeedState, nullable=False),
+                consecutive_failures=INTEGER,
+            )
+        ),
+    ),
+    call=lambda operations, _: operations.get_status(),
+)
+
+LIST_DOWNLOADS = Tool(
+    name="list_downloads",
+    description=(
+        "Lists a feed's downloads (its episodes), newest first. Use to find a "
+        "download_id, to see what is queued or failing, or to spot duplicates. It "
+        "shows only what anypod stored; for entries anypod saw in the source and "
+        "did not take, use get_history."
+    ),
+    annotations=READ_ONLY,
+    arguments=ListDownloadsArguments,
+    output_schema=object_of(
+        nullable=False,
+        downloads=array_of(
+            object_of(
+                nullable=False,
+                download_id=STRING,
+                title=STRING,
+                status=enum_of(DownloadStatus, nullable=False),
+                published=STRING,
+            )
+        ),
+        total=INTEGER,
+        truncated=NULLABLE_STRING,
+    ),
+    call=lambda operations, arguments: operations.list_downloads(
+        arguments.feed_id,
+        arguments.status,
+        arguments.query,
+        arguments.published_after,
+        arguments.published_before,
+        arguments.limit,
+        0,
+    ),
+)
+
+GET_RUN = Tool(
+    name="get_run",
+    description=(
+        "Returns one run's status, progress and errors, waiting up to 30 seconds "
+        "for a run still going. A run that downloads or transcribes can take "
+        "hours; check back later instead of calling in a loop."
+    ),
+    annotations=READ_ONLY,
+    arguments=GetRunArguments,
+    output_schema=object_of(nullable=False, **_RUN),
+    call=lambda operations, arguments: operations.get_run(
+        arguments.run_id, HOLD_SECONDS
+    ),
+)
+
+SYNC_FEED = Tool(
+    name="sync_feed",
+    description=(
+        "Syncs a feed now: fetches and downloads its new entries from the source."
+    ),
+    annotations=WRITES_ADDITIVE_ONLINE,
+    arguments=SyncFeedArguments,
+    output_schema=object_of(nullable=False, **_RUN),
+    call=lambda operations, arguments: operations.sync_feed(
+        arguments.feed_id, arguments.since, RunTrigger.MCP, HOLD_SECONDS
+    ),
+)
+
+ADD_DOWNLOAD = Tool(
+    name="add_download",
+    description=(
+        "Adds one video or post by URL to a feed. Use for manual feeds, and when "
+        "a scheduled feed's source does not list an episode that exists."
+    ),
+    annotations=WRITES_ADDITIVE_ONLINE,
+    arguments=AddDownloadArguments,
+    output_schema=object_of(nullable=False, **_RUN, download_id=STRING, new=BOOLEAN),
+    call=lambda operations, arguments: operations.add_download(
+        arguments.feed_id, arguments.url, RunTrigger.MCP, HOLD_SECONDS
+    ),
+)
+
+RETRY_DOWNLOADS = Tool(
+    name="retry_downloads",
+    description=(
+        "Queues downloads to be fetched again. Use to retry failed downloads, "
+        "replace a bad file, or restore a removed download."
+    ),
+    annotations=WRITES_ONLINE,
+    arguments=RetryDownloadsArguments,
+    output_schema=object_of(nullable=False, **_RUN),
+    call=lambda operations, arguments: operations.retry_downloads(
+        arguments.feed_id, arguments.download_ids, RunTrigger.MCP, HOLD_SECONDS
+    ),
+)
+
+REFRESH_METADATA = Tool(
+    name="refresh_metadata",
+    description=(
+        "Re-fetches metadata for existing downloads without downloading the media "
+        "again. Use when the source changed it after the download."
+    ),
+    annotations=WRITES_ONLINE,
+    arguments=RefreshMetadataArguments,
+    output_schema=object_of(nullable=False, **_RUN),
+    call=lambda operations, arguments: operations.refresh_metadata(
+        arguments.feed_id,
+        arguments.download_ids,
+        arguments.include_transcript,
+        RunTrigger.MCP,
+        HOLD_SECONDS,
+    ),
+)
+
+REMOVE_DOWNLOADS = Tool(
+    name="remove_downloads",
+    description=(
+        "Removes downloads from a feed and its RSS, deletes their media, and keeps "
+        "later syncs from fetching them again. Use for duplicates and unwanted "
+        "episodes; retry_downloads restores one."
+    ),
+    annotations=WRITES_DESTRUCTIVE,
+    arguments=RemoveDownloadsArguments,
+    output_schema=object_of(
+        nullable=False,
+        downloads=array_of(object_of(nullable=False, download_id=STRING, title=STRING)),
+    ),
+    call=lambda operations, arguments: operations.remove_downloads(
+        arguments.feed_id, arguments.download_ids, arguments.reason
+    ),
+)
+
+LIST_CALLS = Tool(
+    name="list_calls",
+    description=(
+        "Lists recorded calls to anypod's tools and admin API, newest first. Use "
+        "to find patterns in how tools are used."
+    ),
+    annotations=READ_ONLY,
+    arguments=ListCallsArguments,
+    output_schema=object_of(
+        nullable=False,
+        calls=array_of(
+            object_of(
+                nullable=False,
+                at=STRING,
+                name=STRING,
+                outcome=enum_of(CallOutcome, nullable=False),
+                error=NULLABLE_STRING,
+            )
+        ),
+        truncated=NULLABLE_STRING,
+    ),
+    call=lambda operations, arguments: operations.list_calls(
+        None, arguments.name, arguments.outcome, arguments.since, arguments.limit
+    ),
+)
+
+TOOLS: tuple[Tool[Any], ...] = (
+    GET_STATUS,
+    LIST_DOWNLOADS,
+    GET_RUN,
+    SYNC_FEED,
+    ADD_DOWNLOAD,
+    RETRY_DOWNLOADS,
+    REFRESH_METADATA,
+    REMOVE_DOWNLOADS,
+    LIST_CALLS,
+)
+"""Every tool, in the order ``tools/list`` lists them."""
