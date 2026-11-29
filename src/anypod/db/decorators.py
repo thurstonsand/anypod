@@ -1,6 +1,8 @@
 """Database operation decorators for consistent error handling."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
+import contextlib
 from functools import wraps
 import inspect
 from types import NoneType, UnionType
@@ -9,6 +11,37 @@ from typing import Any, Union, cast, get_args, get_origin, get_type_hints
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..exceptions import DatabaseOperationError
+
+
+async def _run_to_completion[T](operation: Awaitable[T]) -> T:
+    """Run a database operation to its end even if the calling task is cancelled.
+
+    A cancellation that lands inside a transaction makes SQLAlchemy discard
+    the connection without rolling it back, and SQLite's write lock stays
+    with it, so every other writer waits out the busy timeout and fails. The
+    operation runs in a task of its own instead, and a cancellation received
+    meanwhile is raised once it has finished.
+
+    Args:
+        operation: The database operation.
+
+    Returns:
+        The operation's result.
+
+    Raises:
+        asyncio.CancelledError: If the caller was cancelled while it ran,
+            chained to the error the operation raised, if any.
+    """
+    task = asyncio.ensure_future(operation)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError as cancelled:
+        if task.done():
+            raise
+        while not task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({task})
+        raise cancelled from None if task.cancelled() else task.exception()
 
 
 def _resolve_single_annotation(cls: type, attr_name: str) -> Any:
@@ -210,7 +243,7 @@ def _base_db_error_handler[**P, T](
                     ) from e
 
             try:
-                return await func(*args, **kwargs)
+                return await _run_to_completion(func(*args, **kwargs))
             except SQLAlchemyError as e:
                 raise DatabaseOperationError(
                     f"Failed to {operation}", **extracted_ids
