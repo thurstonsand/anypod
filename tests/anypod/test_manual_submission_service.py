@@ -125,15 +125,15 @@ async def test_fetch_submission_download_ytdlp_error_raises_unsupported(
 
 
 @pytest.mark.asyncio
-async def test_fetch_submission_download_empty_results_raises_unavailable(
+async def test_fetch_submission_download_empty_results_raises_unsupported(
     manual_submission_service: ManualSubmissionService,
     mock_ytdlp_wrapper: MagicMock,
     feed_config: FeedConfig,
 ) -> None:
-    """Empty download list from wrapper raises ManualSubmissionUnavailableError."""
+    """A URL yt-dlp finds no media at is unsupported, not merely not yet available."""
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = []
 
-    with pytest.raises(ManualSubmissionUnavailableError) as exc_info:
+    with pytest.raises(ManualSubmissionUnsupportedURLError) as exc_info:
         await manual_submission_service.fetch_submission_download(
             feed_id=FEED_ID,
             feed_config=feed_config,
