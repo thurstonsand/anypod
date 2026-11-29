@@ -42,6 +42,7 @@ class FeedScheduler:
         _config_store: Source of each feed's configuration.
         _run_manager: Starts and executes sync runs.
         _feed_semaphore: The feed lock shared with the RunManager.
+        _boot_pending: Feeds whose job's next invocation is their boot sync.
     """
 
     def __init__(
@@ -55,6 +56,7 @@ class FeedScheduler:
         self._config_store = config_store
         self._feed_semaphore = feed_semaphore
         self._run_manager = run_manager
+        self._boot_pending: set[str] = set()
 
         # Register event listeners
         self._scheduler.add_job_completed_listener(Run, self._job_completed_callback)
@@ -66,25 +68,29 @@ class FeedScheduler:
 
         logger.debug("FeedScheduler initialized.")
 
-    def schedule_feed(self, feed_id: str) -> None:
+    def schedule_feed(self, feed_id: str, run_immediately: bool) -> None:
         """Schedule (or reschedule) a single feed job on its configured cron schedule.
 
         The job carries only the feed ID; the sync run it starts reads the
-        feed's configuration when it begins.
+        feed's configuration when it begins. Running it immediately makes the
+        job's first invocation the feed's boot sync, so a cron tick that falls
+        during it is skipped like any overlapping tick.
 
         Args:
             feed_id: Unique feed identifier.
+            run_immediately: Also run the job once as soon as the scheduler starts.
         """
         feed_config = self._config_store.feeds[feed_id]
         assert feed_config.schedule is not None, "Manual feeds should not be scheduled"
+        if run_immediately:
+            self._boot_pending.add(feed_id)
         self._scheduler.schedule_job(
             job_id=FeedScheduler._feed_to_job_id(feed_id),
             cron_expression=feed_config.schedule,
             # TODO: evaluate if we want jitter
             jitter=0,
-            callback=FeedScheduler._sync_feed,
-            run_immediately=False,
-            run_manager=self._run_manager,
+            callback=self._sync_feed,
+            run_immediately=run_immediately,
             feed_id=feed_id,
         )
 
@@ -205,19 +211,22 @@ class FeedScheduler:
             return job_id.replace("feed_", "")
         return None
 
-    @staticmethod
-    async def _sync_feed(run_manager: RunManager, feed_id: str) -> Run:
-        """Start a scheduled sync of the feed and wait for it to finish.
+    async def _sync_feed(self, feed_id: str) -> Run:
+        """Start the feed's sync and wait for it to finish.
 
         Args:
-            run_manager: Starts and executes the sync run.
             feed_id: The feed identifier.
 
         Returns:
             The finished run.
         """
-        run = await run_manager.start_sync(feed_id, RunTrigger.SCHEDULE, since=None)
-        return await run_manager.wait(run.id, timeout=None)
+        if feed_id in self._boot_pending:
+            self._boot_pending.discard(feed_id)
+            trigger = RunTrigger.BOOT
+        else:
+            trigger = RunTrigger.SCHEDULE
+        run = await self._run_manager.start_sync(feed_id, trigger, since=None)
+        return await self._run_manager.wait(run.id, timeout=None)
 
     @staticmethod
     def _job_completed_callback(

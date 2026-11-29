@@ -111,7 +111,7 @@ def test_schedule_feed_with_valid_cron_succeeds(
     }
 
     scheduler = _scheduler(mock_run_manager, valid_config)
-    scheduler.schedule_feed("valid_feed")
+    scheduler.schedule_feed("valid_feed", run_immediately=False)
 
     assert scheduler.get_scheduled_feed_ids() == ["valid_feed"]
 
@@ -199,8 +199,8 @@ def test_get_scheduled_feed_ids_returns_correct_feeds(
 ):
     """Test that get_scheduled_feed_ids returns correct feed IDs."""
     scheduler = _scheduler(mock_run_manager, sample_feed_configs)
-    scheduler.schedule_feed("test_feed")
-    scheduler.schedule_feed("another_feed")
+    scheduler.schedule_feed("test_feed", run_immediately=False)
+    scheduler.schedule_feed("another_feed", run_immediately=False)
 
     scheduled_feeds = scheduler.get_scheduled_feed_ids()
     assert set(scheduled_feeds) == {"test_feed", "another_feed"}
@@ -216,7 +216,7 @@ async def test_next_run_at_follows_the_cron_schedule(
 ):
     """A scheduled feed's next run is its next 03:00; an unscheduled feed has none."""
     scheduler = _scheduler(mock_run_manager, sample_feed_configs)
-    scheduler.schedule_feed("test_feed")
+    scheduler.schedule_feed("test_feed", run_immediately=False)
     await scheduler.start()
     try:
         next_run = scheduler.next_run_at("test_feed")
@@ -265,29 +265,33 @@ def test_job_to_feed_id(job_id: str, expected_feed_id: str | None):
 
 
 @pytest.mark.asyncio
-async def test_sync_feed_starts_a_scheduled_sync_and_returns_it_finished(
-    mock_run_manager: MagicMock,
+async def test_feed_job_runs_its_boot_sync_first_then_scheduled_syncs(
+    mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
 ):
-    """A feed job starts a schedule-triggered sync and returns the finished run."""
+    """A job scheduled to run immediately starts a boot sync, then schedule syncs."""
     queued = Run(
         id="run_1",
         feed_id="test_feed",
         kind=RunKind.SYNC,
-        trigger=RunTrigger.SCHEDULE,
+        trigger=RunTrigger.BOOT,
         status=RunStatus.QUEUED,
         queued_at=datetime(2026, 11, 29, tzinfo=UTC),
     )
     finished = queued.model_copy(update={"status": RunStatus.SUCCEEDED})
     mock_run_manager.start_sync = AsyncMock(return_value=queued)
     mock_run_manager.wait = AsyncMock(return_value=finished)
+    scheduler = _scheduler(mock_run_manager, sample_feed_configs)
+    scheduler.schedule_feed("test_feed", run_immediately=True)
 
-    result = await FeedScheduler._sync_feed(mock_run_manager, "test_feed")
+    first = await scheduler._sync_feed("test_feed")
+    await scheduler._sync_feed("test_feed")
 
-    assert result.status == RunStatus.SUCCEEDED
-    mock_run_manager.start_sync.assert_awaited_once_with(
-        "test_feed", RunTrigger.SCHEDULE, since=None
-    )
-    mock_run_manager.wait.assert_awaited_once_with("run_1", timeout=None)
+    assert first.status == RunStatus.SUCCEEDED
+    assert [c.args for c in mock_run_manager.start_sync.await_args_list] == [
+        ("test_feed", RunTrigger.BOOT),
+        ("test_feed", RunTrigger.SCHEDULE),
+    ]
+    mock_run_manager.wait.assert_awaited_with("run_1", timeout=None)
 
 
 def test_cron_trigger_posix_sunday_and_timezone():
