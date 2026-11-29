@@ -108,14 +108,12 @@ def _choices(expected: str) -> str:
     return expected.replace("'", "")
 
 
-def describe_invalid_argument(
-    error: Mapping[str, Any], parameters: Sequence[str]
-) -> str:
-    """Describe one validation error as a sentence that names the fix.
+def _describe_invalid_value(error: Mapping[str, Any]) -> str:
+    """Describe one validation error about an argument's value as a sentence.
 
     Args:
-        error: One error from a pydantic ValidationError's ``errors()``.
-        parameters: The parameters the call accepts, named when one is unknown.
+        error: One error from a pydantic ValidationError's ``errors()``, other
+            than a missing or unknown argument.
 
     Returns:
         One sentence, such as ``limit is 500; the maximum is 100.``
@@ -124,8 +122,6 @@ def describe_invalid_argument(
     ctx: Mapping[str, Any] = error.get("ctx") or {}
     value = _shown(error.get("input"))
     match error["type"]:
-        case "missing":
-            return f"{name} is required."
         case "less_than_equal":
             return f"{name} is {_shown_number(error.get('input'))}; the maximum is {ctx['le']}."
         case "greater_than_equal":
@@ -155,30 +151,56 @@ def describe_invalid_argument(
                 f"{name} is {value}; expected a date such as {_DATE_EXAMPLE} "
                 f"or a date-time such as {_DATE_TIME_EXAMPLE}."
             )
-        case "extra_forbidden":
-            accepted = (
-                f" Parameters: {', '.join(parameters)}."
-                if parameters
-                else " It takes no parameters."
-            )
-            return f"{name} is not a parameter of this call.{accepted}"
         case "json_invalid":
             return "The request body is not valid JSON."
         case _:
             return f"{name} is {value}, which this call does not accept."
 
 
+def _listed(names: Sequence[str]) -> str:
+    """Join names as ``a``, ``a and b``, or ``a, b and c``."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 def describe_invalid_arguments(
     errors: Sequence[Mapping[str, Any]], parameters: Sequence[str]
 ) -> str:
-    """Describe every validation error of one request, one sentence each.
+    """Describe every validation error of one call in sentences that name the fix.
+
+    Unknown and missing arguments are each named in one sentence, followed by
+    the parameters the call accepts; every other error gets its own sentence.
 
     Args:
         errors: The errors from a pydantic ValidationError's ``errors()``.
-        parameters: The parameters the call accepts, named when one is unknown.
+        parameters: The parameters the call accepts.
 
     Returns:
-        The sentences, without repeats, joined by spaces.
+        The sentences, without repeats, joined by spaces, such as
+        ``sinse is not a parameter of this call. Parameters: since.``
     """
-    sentences = [describe_invalid_argument(error, parameters) for error in errors]
+    unknown = [
+        _argument_name(e["loc"]) for e in errors if e["type"] == "extra_forbidden"
+    ]
+    missing = [
+        _argument_name(e["loc"]) or "The request body"
+        for e in errors
+        if e["type"] == "missing"
+    ]
+    sentences: list[str] = []
+    if unknown:
+        verb = "is not a parameter" if len(unknown) == 1 else "are not parameters"
+        sentences.append(f"{_listed(unknown)} {verb} of this call.")
+    if missing:
+        sentences.append(
+            f"{_listed(missing)} {'is' if len(missing) == 1 else 'are'} required."
+        )
+    sentences.extend(
+        _describe_invalid_value(e)
+        for e in errors
+        if e["type"] not in ("extra_forbidden", "missing")
+    )
+    if parameters and (unknown or missing):
+        sentences.append(f"Parameters: {', '.join(parameters)}.")
+    elif unknown:
+        sentences.append("It takes no parameters.")
     return " ".join(dict.fromkeys(sentences))

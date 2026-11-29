@@ -268,7 +268,7 @@ async def test_unknown_feed_lists_the_feed_ids(
             "POST",
             f"/feeds/{SCHEDULED}/refresh-metadata",
             {"json": {"include_transcript": True}},
-            "download_ids is required.",
+            "download_ids is required. Parameters: download_ids, include_transcript.",
         ),
         (
             "POST",
