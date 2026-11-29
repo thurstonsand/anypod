@@ -240,7 +240,7 @@ async def test_shutdown_right_after_start_interrupts_the_run_and_releases_waiter
 async def test_shutdown_interrupts_running_and_queued_runs(
     run_manager: RunManager, run_db: RunDatabase, coordinator: MagicMock
 ) -> None:
-    """Shutting down records every unfinished run as interrupted."""
+    """Shutting down records every unfinished run as interrupted before waiters read it."""
 
     async def sync(*_args: Any) -> None:
         await asyncio.Event().wait()
@@ -249,8 +249,12 @@ async def test_shutdown_interrupts_running_and_queued_runs(
     running = await run_manager.start_sync(FEED_ID, RunTrigger.API, since=None)
     queued = await run_manager.start_sync(FEED_ID, RunTrigger.API, since=None)
     await _wait_for_status(run_db, running.id, RunStatus.RUNNING)
+    waiter = asyncio.create_task(run_manager.wait(running.id, timeout=None))
+    await asyncio.sleep(0)
 
     await run_manager.shutdown()
 
+    async with asyncio.timeout(5):
+        assert (await waiter).status == RunStatus.INTERRUPTED
     assert (await run_db.get_run(running.id)).status == RunStatus.INTERRUPTED
     assert (await run_db.get_run(queued.id)).status == RunStatus.INTERRUPTED
