@@ -222,6 +222,7 @@ async def server(
         )
     )
     media = await path_manager.media_file_path("vergecast", "ep1", "mp4")
+    media.parent.mkdir(parents=True, exist_ok=True)
     media.write_bytes(b"mp4!")
     (await path_manager.feed_xml_path("vergecast")).write_text("<rss>vergecast</rss>")
 

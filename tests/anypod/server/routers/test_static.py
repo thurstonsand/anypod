@@ -22,6 +22,7 @@ from anypod.exceptions import (
     FileOperationError,
 )
 from anypod.file_manager import FileManager
+from anypod.path_manager import PathManager
 from anypod.server.routers.static import router
 
 
@@ -209,6 +210,27 @@ def test_serve_media_file_not_found(client: TestClient, mock_file_manager: Mock)
 
     assert response.status_code == 404
     assert response.json()["detail"] == "File not found"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/media/unknown_feed/episode.mp4",
+        "/images/unknown_feed.jpg",
+        "/images/unknown_feed/episode.jpg",
+        "/transcripts/unknown_feed/episode.en.vtt",
+    ],
+)
+def test_serve_missing_file_creates_no_directory(
+    app: FastAPI, client: TestClient, tmp_path: Path, url: str
+):
+    """A request for a file that does not exist leaves the data directory alone."""
+    app.state.file_manager = FileManager(PathManager(tmp_path, "http://localhost"))
+
+    response = client.get(url)
+
+    assert response.status_code == 404
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_serve_media_file_operation_error(client: TestClient, mock_file_manager: Mock):

@@ -83,6 +83,7 @@ class ImageDownloader:
 
         # Get the target file path
         try:
+            await self._paths.feed_images_dir(feed_id)
             final_path = await self._paths.image_path(feed_id, None, "jpg")
         except ValueError as e:
             raise ImageDownloadError(

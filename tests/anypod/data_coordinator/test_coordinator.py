@@ -157,6 +157,7 @@ async def _served_download(
         _download(download_id, DownloadStatus.DOWNLOADED)
     )
     served = await paths.media_file_path(FEED_ID, download_id, "mp4")
+    served.parent.mkdir(parents=True, exist_ok=True)
     served.write_bytes(content)
     return served
 

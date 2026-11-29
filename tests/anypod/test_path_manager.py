@@ -341,16 +341,15 @@ async def test_media_file_path_generation(path_manager: PathManager):
 
 
 @pytest.mark.asyncio
-async def test_media_file_path_creates_parent_dir(path_manager: PathManager):
-    """Tests that media_file_path creates the parent directory."""
+async def test_media_file_path_creates_no_directory(path_manager: PathManager):
+    """A media file's path is only computed, so a read of a missing file creates nothing."""
     feed_id = "new_feed_dir"
     download_id = "first_video"
     ext = "webm"
 
     file_path = await path_manager.media_file_path(feed_id, download_id, ext)
 
-    # The parent directory should be created by the call to feed_data_dir
-    assert file_path.parent.exists()
+    assert not file_path.parent.exists()
     assert file_path.parent.name == feed_id
 
 
@@ -596,8 +595,8 @@ async def test_transcript_path_generation(path_manager: PathManager):
 
 
 @pytest.mark.asyncio
-async def test_transcript_path_creates_parent_dir(path_manager: PathManager):
-    """Tests that transcript_path creates the parent directory."""
+async def test_transcript_path_creates_no_directory(path_manager: PathManager):
+    """A transcript's path is only computed, so a read of a missing file creates nothing."""
     feed_id = "new_transcript_feed"
     download_id = "first_video"
     lang = "en"
@@ -605,8 +604,7 @@ async def test_transcript_path_creates_parent_dir(path_manager: PathManager):
 
     file_path = await path_manager.transcript_path(feed_id, download_id, lang, ext)
 
-    # The parent directory should be created by the call to feed_transcripts_dir
-    assert file_path.parent.exists()
+    assert not file_path.parent.exists()
     assert file_path.parent.name == feed_id
 
 
