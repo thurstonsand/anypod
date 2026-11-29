@@ -789,7 +789,10 @@ class YoutubeHandler:
                 "source_field": entry.published_source_field,
             },
         )
-        # Determine status: upcoming if live or scheduled, else queued
+        # Upcoming if on air, else queued. Without --ignore-no-formats-error or
+        # --wait-for-video, yt-dlp raises its "will begin" error for an
+        # announced stream, which a sync records as rejected with rule
+        # unavailable, so only a stream on air reaches this.
         status = (
             DownloadStatus.UPCOMING
             if entry.is_live or entry.live_status == "is_upcoming"
