@@ -154,9 +154,12 @@ class PodcastCategories:
 
     @staticmethod
     def _validate_single_category(
-        main: str, sub: str | None = None
+        main: object, sub: object = None
     ) -> tuple[str, str | None]:
         """Validate and canonicalize a single category.
+
+        ``main`` and ``sub`` come from YAML as written, so either can be any
+        type until it is checked here.
 
         Returns:
             Tuple of (canonical_main, canonical_sub)
@@ -164,6 +167,11 @@ class PodcastCategories:
         Raises:
             ValueError: If the category is invalid.
         """
+        if not isinstance(main, str) or not (sub is None or isinstance(sub, str)):
+            raise ValueError(
+                f"A category's main and sub must be text, such as main: Arts, "
+                f"sub: Books; got main {main!r} and sub {sub!r}."
+            )
         main_canonical = PodcastCategories._CANONICAL_MAIN.get(
             PodcastCategories._normalize(main)
         )
