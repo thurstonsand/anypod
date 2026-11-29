@@ -6,7 +6,7 @@ The `url` is the creator's page. Paid posts need the server's cookies file (the 
 
 Creators post the same episode in more than one form. Two patterns:
 
-- One post with several attachments, such as a video and an audio file. anypod takes one attachment per post: the video, or the audio when the feed sets `prefer_audio: true`. The others appear in history as `rejected` with rule `duplicate`.
+- One post with several attachments, such as a video and an audio file. anypod takes one attachment per post: the video, or the audio when the feed sets `prefer_audio: true`. The others appear in history as `rejected` with rule `duplicate`, or `filter` when the feed's filter rejects them first.
 - A separate post with the audio of a video post. These are different posts, so anypod takes both unless a filter says otherwise. Use the video-only recipe in the `filters` topic and check the result with `preview_feed`.
 
 ## Errors that are not failures

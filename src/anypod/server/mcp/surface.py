@@ -178,7 +178,10 @@ class PreviewFeedArguments(Arguments):
         default=50,
         ge=1,
         le=500,
-        description="How many of the source's newest entries to test.",
+        description=(
+            "How many of the source's newest videos or posts to test. A post can "
+            "return several entries."
+        ),
     )
     recapture: bool = Field(
         default=False,
