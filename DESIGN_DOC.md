@@ -176,6 +176,7 @@ TRUSTED_PROXIES=["192.168.1.0/24"]    # Trusted proxy IPs/networks for reverse p
 POT_PROVIDER_URL=http://bgutil-provider:4416  # Optional POT provider URL for YouTube PO tokens (default: None)
 YT_CHANNEL=stable                      # yt-dlp update channel: stable, nightly, master, or version (default: stable)
 YT_DLP_UPDATE_FREQ=12h                 # Minimum interval between yt-dlp --update-to invocations (default: 12h)
+HISTORY_RETENTION=365d                 # How long to keep finished runs and events; null keeps them forever (default: 365d)
 PUID=1000                             # User ID for non-root execution (Docker only)
 PGID=1000                             # Group ID for non-root execution (Docker only)
 ```
@@ -361,6 +362,34 @@ CREATE TABLE config_revision (
 ```
 
 One row per version of `feeds.yaml` that took effect, newest last. The same text can return as a later row, such as when a change is reverted; reading a revision returns its latest row.
+
+### Event Table
+
+```sql
+CREATE TABLE event (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,  -- insertion order, breaks ties within one instant
+  at           TEXT NOT NULL,                      -- when it happened (UTC)
+  type         TEXT NOT NULL,                      -- seen, rejected, queued, downloaded, failed, ...
+  feed_id      TEXT NOT NULL,
+  download_id  TEXT,                               -- the download or source entry it concerns
+  run_id       TEXT,                               -- the run it happened in
+  title        TEXT,
+  source_url   TEXT,                               -- matched by queries, not returned
+  summary      TEXT NOT NULL,                      -- one sentence in anypod's words
+  detail       TEXT NOT NULL                       -- JSON, facts specific to the type
+);
+```
+
+The event table is the recorded history: one row for each thing that happened, written by the code that made the decision at the moment it made it, and never changed afterwards. Nothing is inferred later.
+
+- **Download status changes.** Every `DownloadDatabase` method that changes a download's status adds its event (`queued` with `cause`, `upcoming`, `downloaded`, `failed` with `error`, `attempt`, `gave_up` and the last 20 lines of yt-dlp's `output`, `archived` with `rule`, `skipped` with `reason`) in the same transaction, so no status changes without one. A metadata fetch writes `metadata_refreshed` with the fields that `changed`.
+- **Runs and the cursor.** `RunDatabase` writes `run_started` and `run_finished` in the transitions that start and end a run, and `FeedDatabase` writes `cursor_moved` (cause `sync` or `rewind`) when it moves the sync cursor.
+- **What the source showed.** The listing extract also runs `--print-to-file "pre_process:%(.{id,title,webpage_url,upload_date,playlist_id})j" <tmp file>`, so yt-dlp writes every entry it extracts, before its match filters, while stdout still carries the ones it selects. From the two sets, the stderr `ERROR: [extractor] <id>:` lines and the handler's choice among a Patreon post's attachments, `YtdlpWrapper.fetch_source` turns each entry into a sighting: taken, or rejected by `unavailable`, `before_since`, `before_cursor`, `duplicate` (with `kept_download_id`), or otherwise `filter`. The enqueuer records them before it stores any download: `seen` the first time an entry appears (not for a download the feed already has), and `rejected` once per entry, again only when the rule changes or the entry was queued in between.
+- **Refusals.** A request anypod refuses for a known feed, such as an import of an unreadable URL or a `since` after the cursor, writes `request_rejected` with the `operation` and `error`.
+
+What `pre_process` can see is bounded by how yt-dlp lists. Under the lazy `--break-match-filters` on the upload date, the entry that breaks the listing reaches `pre_process` (when the playlist's own listing does not carry the upload date, as on YouTube, Patreon and RSS) and nothing after it does, so the history names at most one entry older than the cursor per sync, and none for an entry the feed already has, which is the usual breaker. `--playlist-items` (`keep_last`) stops the listing, so entries past it are never seen. An entry that fails extraction never reaches `pre_process` and is known only by its ID and error. A `--match-filters` rule on a field the playlist listing already carries, such as the title on YouTube, rejects the entry before extraction, and anypod sees nothing of it.
+
+Other code writes an event with one call: `await event_db.record(EventType.FEED_RETIRED, feed_id, "Retired: ...", run_id=..., detail={...})`. Events and finished runs older than `history_retention` (default `365d`, `null` keeps everything) are deleted by a daily maintenance job.
 
 ### AppState Table
 
@@ -631,7 +660,10 @@ Each endpoint is a thin route over one service in `operations/`. Endpoints that 
 | `GET /admin/runs`                                          | List runs, newest first (`feed_id`, `kind`, `status`, `since`, `limit`)                         |
 | `GET /admin/runs/{run_id}`                                 | One run's status, phase, current download, counts and errors                                    |
 | `GET /admin/calls`                                         | Recorded calls, newest first, with a per-name summary (`interface`, `name`, `outcome`, `since`, `limit`) |
+| `GET /admin/events`                                        | The recorded history, newest first (`feed_id`, `download_id`, `run_id`, `type`, `q`, `since`, `until`, `limit`), with `truncated` |
 | `/admin/mcp`                                               | The MCP server (Streamable HTTP): the same operations as tools, holding up to 30 seconds for a run |
+
+A finished run returned by any endpoint carries `events`: its newest 50 events, newest first.
 
 ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `POST /admin/feeds/{feed_id}/refresh`                                  | Trigger immediate feed processing (enqueue + download cycle)                               |
