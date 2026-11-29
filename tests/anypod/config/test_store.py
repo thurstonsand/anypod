@@ -358,6 +358,22 @@ def test_read_only_directory_refuses_writes(config_path: Path):
     assert config_path.read_text(encoding="utf-8") == CONFIG
 
 
+def test_replace_reports_a_lost_directory_permission_as_a_write_error(
+    store: ConfigStore, config_path: Path
+):
+    """A directory that became unsearchable after load fails as ConfigWriteError."""
+    config_path.parent.chmod(0o600)
+    try:
+        if os.access(config_path, os.R_OK):
+            pytest.skip("permissions do not bind this user, such as root")
+        with pytest.raises(ConfigWriteError):
+            store.replace(
+                CONFIG.replace("keep_last: 5", "keep_last: 9"), ConfigSource.API
+            )
+    finally:
+        config_path.parent.chmod(0o755)
+
+
 def test_write_through_a_symlink_replaces_its_target(
     tmp_path: Path, config_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -403,6 +419,7 @@ async def test_valid_hand_edit_is_taken_with_source_file(
         "yt_dlp_update_freq: .inf\n" + CONFIG,
         CONFIG.replace("feeds:", "Feeds:"),
         CONFIG.replace("defaults:", "DEFAULTS:"),
+        CONFIG.replace("defaults:", "defaults:\n    extra: &r {self: *r}"),
         "[]\n",
         "feeds: [\n",
     ],

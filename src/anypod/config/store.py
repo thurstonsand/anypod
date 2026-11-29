@@ -652,10 +652,10 @@ class ConfigStore:
         """
         directory = self._path.parent
         try:
-            mode = stat.S_IMODE(self._path.stat().st_mode)
-        except FileNotFoundError:
-            mode = 0o644
-        try:
+            try:
+                mode = stat.S_IMODE(self._path.stat().st_mode)
+            except FileNotFoundError:
+                mode = 0o644
             fd, temp_name = tempfile.mkstemp(
                 dir=directory, prefix=f".{self._path.name}.", suffix=".tmp"
             )
