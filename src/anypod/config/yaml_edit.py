@@ -442,7 +442,7 @@ def _scalar(value: Any, style: str | None) -> str:
 def _inline_comment(doc: _Doc, entry: _Entry) -> str:
     """Return the comment after a one-line entry's value, with its spacing."""
     value_end = entry.value.end_mark
-    if entry.value_end != entry.line + 1 or _mark_line(value_end) != entry.line:
+    if _mark_line(value_end) != entry.line:
         return ""
     rest = doc.lines[entry.line][_mark_column(value_end) :].rstrip("\r\n")
     return rest if rest.strip().startswith("#") else ""
