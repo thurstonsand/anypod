@@ -97,7 +97,7 @@ graph TD
 | **`StateReconciler`**        | Synchronize YAML configuration with database state on startup and config changes.                                                                                                                | Reconciles one feed at a time (`reconcile_feed`); startup loops over it. Handles feed creation/removal/updates; manages retention policy changes; preserves download history. |
 | **`Scheduler`**              | Start a sync run for each feed on its cron schedule.                                                                                                                                             | Async scheduler; cron expressions validated at startup; stateless job store. Jobs carry a feed ID; the run reads its config when it starts.                                   |
 | **`RunManager`**             | Execute every operation on a feed as a run, one at a time, and record it in the `run` table.                                                                                                     | Runs wait as `queued` for the shared feed lock; while running they store their phase, current download, counts and errors.                                                    |
-| **Database Classes**         | Persistent metadata store (status, retries, paths, etc.). Specialized classes for downloads, feeds and runs.                                                                                     | `DownloadDatabase` + `FeedDatabase` + `RunDatabase` + `SqlalchemyCore`; proper state transitions.                                                                             |
+| **Database Classes**         | Persistent metadata store (status, retries, paths, etc.). Specialized classes for downloads, feeds, runs and calls.                                                                                     | `DownloadDatabase` + `FeedDatabase` + `RunDatabase` + `CallDatabase` + `SqlalchemyCore`; proper state transitions.                                                                             |
 | **`FileManager`**            | All filesystem interaction: save/read/delete media, atomic RSS writes, directory hygiene, free‑space checks.                                                                                     | Centralized path management; future back‑ends (S3/GCS) become plug‑ins.                                                                                                       |
 | **`YtdlpWrapper`**           | Thin wrapper around `yt-dlp` for fetching media metadata and downloading media content.                                                                                                          | Handler-based system; abstracts `yt-dlp` specifics. Feed fetches run in steps: extract entries (yt-dlp), select (handler post-selection, no network), parse into downloads.   |
 | **`FeedGen`** (rss/)         | Generates RSS XML feed files based on current download metadata.                                                                                                                                 | Persists XML to disk atomically; uses database classes & `FileManager` for storage.                                                                                           |
@@ -108,6 +108,8 @@ graph TD
 | ↳ **`Pruner`**               | Implements retention policies by identifying and removing old/stale downloads and their files.                                                                                                   | Uses database classes for selection, `FileManager` for deletion.                                                                                                              |
 | **Operations (operations/)** | One service per admin job, with typed inputs and results.                                                                                                                                        | Framework-free, so the REST router and other adapters call the same services; refusals and failures are Anypod exceptions.                                                    |
 | **HTTP (FastAPI)**           | Serve RSS feeds, media files, and API endpoints.                                                                                                                                                 | Delegates look-ups to underlying components; zero business logic. The admin router parses requests, calls an operations service, and maps its exceptions to HTTP responses.   |
+| **MCP server (server/mcp/)** | Serve the operations services as MCP tools at `/admin/mcp`, beside the admin router.                                                                                                             | A second thin adapter returning the same result models. Stateless Streamable HTTP; one declaration per tool in `surface.py`, which holds every word a client sees.           |
+| **Call recording**           | Record every MCP tool call and `/admin` request in the `call` table.                                                                                                                             | Sits outside argument validation, so calls refused before any service runs are recorded too; `list_calls` and `GET /admin/calls` read them.                                    |
 
 ---
 
@@ -288,7 +290,7 @@ CREATE TABLE run (
   id                   TEXT NOT NULL PRIMARY KEY,   -- such as run_8f3k2a0b1c
   feed_id              TEXT NOT NULL,
   kind                 TEXT NOT NULL,               -- sync, import, retry, refresh_metadata
-  trigger              TEXT NOT NULL,               -- schedule, api, boot
+  trigger              TEXT NOT NULL,               -- schedule, mcp, api, boot
   status               TEXT NOT NULL,               -- queued, running, succeeded, failed, interrupted
   phase                TEXT,                        -- enqueue, download, prune, rss
   current_download_id  TEXT,                        -- the download being worked on
@@ -310,6 +312,25 @@ CREATE TABLE run (
 ```
 
 A run is one operation on a feed. `RunManager` records it `queued` when it is asked for, `running` once it holds the feed lock, and `succeeded` or `failed` (any recorded error fails it) when it ends. Runs still `queued` or `running` at startup, or cancelled at shutdown, become `interrupted`.
+
+### Call Table
+
+```sql
+CREATE TABLE call (
+  id                   INTEGER NOT NULL PRIMARY KEY,
+  at                   TEXT NOT NULL,               -- when the call arrived
+  interface            TEXT NOT NULL,               -- mcp, api
+  name                 TEXT NOT NULL,               -- tool name, or method and route such as POST /feeds/{feed_id}/sync
+  client               TEXT,                        -- MCP client name and version, or User-Agent
+  arguments            TEXT NOT NULL,               -- JSON, as sent; strings over 2,000 characters cut
+  outcome              TEXT NOT NULL,               -- ok, invalid_arguments, refused, error
+  error                TEXT,                        -- the sentence the caller got back
+  duration_ms          INTEGER NOT NULL,
+  run_id               TEXT                         -- the run the call returned, if any
+);
+```
+
+One row per MCP tool call and per `/admin` request; RSS and media requests and the MCP transport's own HTTP requests are not recorded. The MCP server records each tool call, including one naming a tool that does not exist and one the SDK refuses before the tool runs; an ASGI middleware records each admin request and reads its outcome from the response status. Rows older than `call_retention` (default `90d`, `null` to keep them) are deleted by a daily maintenance job.
 
 ### AppState Table
 
@@ -571,6 +592,8 @@ Each endpoint is a thin route over one service in `operations/`. Endpoints that 
 | `DELETE /admin/feeds/{feed_id}/downloads/{download_id}`    | Remove a download (`reason` required): deletes its files, rewrites RSS, leaves the row `SKIPPED` |
 | `GET /admin/runs`                                          | List runs, newest first (`feed_id`, `kind`, `status`, `since`, `limit`)                         |
 | `GET /admin/runs/{run_id}`                                 | One run's status, phase, current download, counts and errors                                    |
+| `GET /admin/calls`                                         | Recorded calls, newest first, with a per-name summary (`interface`, `name`, `outcome`, `since`, `limit`) |
+| `/admin/mcp`                                               | The MCP server (Streamable HTTP): the same operations as tools, holding up to 30 seconds for a run |
 
 ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `POST /admin/feeds/{feed_id}/refresh`                                  | Trigger immediate feed processing (enqueue + download cycle)                               |
