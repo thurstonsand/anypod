@@ -446,14 +446,41 @@ PREVIEW_FEED = Tool(
         nullable=False,
         status=enum_of(PreviewStatus, nullable=False),
         run=object_of(nullable=False, **_RUN),
+        revision=STRING,
+        capture=object_of(
+            nullable=False,
+            captured_at=STRING,
+            entries=INTEGER,
+            limit=INTEGER,
+            source_url=STRING,
+            yt_dlp_version=STRING,
+            errors=array_of(object_of(nullable=False, count=INTEGER, message=STRING)),
+        ),
+        summary=object_of(
+            nullable=False, selected=INTEGER, rejected=object_of(nullable=False)
+        ),
         entries=array_of(
             object_of(
                 nullable=False,
                 download_id=STRING,
                 title=NULLABLE_STRING,
+                upload_date=NULLABLE_STRING,
                 decision=enum_of(Decision, nullable=False),
                 rule=enum_of(RULES, nullable=True),
+                format=object_of(
+                    nullable=True,
+                    ext=NULLABLE_STRING,
+                    vcodec=NULLABLE_STRING,
+                    acodec=NULLABLE_STRING,
+                ),
+                existing_status=enum_of(DownloadStatus, nullable=True),
             )
+        ),
+        stopped=object_of(
+            nullable=True,
+            download_id=STRING,
+            title=NULLABLE_STRING,
+            upload_date=NULLABLE_STRING,
         ),
         changes=object_of(
             nullable=False,
@@ -461,6 +488,7 @@ PREVIEW_FEED = Tool(
             no_longer_selected=array_of(STRING),
         ),
         config_effects=array_of(STRING),
+        diff=STRING,
         not_replayable=array_of(STRING),
     ),
     call=lambda operations, arguments: operations.preview_feed(
