@@ -93,18 +93,18 @@ class FeedScheduler:
         cron = feed_config.schedule.cron_str
         if first_run is None and self._crons.get(feed_id) == cron:
             return
-        if first_run is not None:
-            self._first_runs[feed_id] = first_run
         self._scheduler.schedule_job(
             job_id=FeedScheduler._feed_to_job_id(feed_id),
             cron_expression=feed_config.schedule,
             # TODO: evaluate if we want jitter
             jitter=0,
             callback=self._sync_feed,
-            run_immediately=feed_id in self._first_runs,
+            run_immediately=first_run is not None or feed_id in self._first_runs,
             feed_id=feed_id,
         )
         self._crons[feed_id] = cron
+        if first_run is not None:
+            self._first_runs[feed_id] = first_run
 
     def unschedule_feed(self, feed_id: str) -> None:
         """Remove a feed's job, if it has one, so the feed stops syncing on a schedule.

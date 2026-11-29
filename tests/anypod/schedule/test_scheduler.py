@@ -342,6 +342,22 @@ async def test_start_runs_a_first_sync_scheduled_long_before_it(
     assert started_at <= next_run_at <= datetime.now(UTC)
 
 
+@pytest.mark.asyncio
+async def test_a_feed_whose_job_cannot_be_created_does_not_stop_the_scheduler(
+    mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
+):
+    """A first sync is recorded only once its job exists, so start() has nothing to miss."""
+    scheduler = _scheduler(mock_run_manager, sample_feed_configs)
+    scheduler._scheduler.schedule_job = MagicMock(side_effect=ValueError("no"))
+
+    with pytest.raises(ValueError):
+        scheduler.schedule_feed("test_feed", first_run=RunTrigger.BOOT)
+    await scheduler.start()
+    await scheduler.stop(wait_for_jobs=False)
+
+    assert scheduler._first_runs == {}
+
+
 def test_unschedule_feed_removes_its_job_and_ignores_unscheduled_feeds(
     mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
 ):

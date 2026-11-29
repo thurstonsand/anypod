@@ -94,3 +94,23 @@ def test_yt_args_accepts_other_arguments(yt_args: str, expected: list[str]):
     )
 
     assert feed.yt_args == expected
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    ["0 0 L * *", "0 0 1W * *", "0 0 ? * *", "0 0 * * 1#2", "61 * * * *"],
+)
+def test_schedule_the_scheduler_cannot_run_is_refused(schedule: str):
+    """A schedule croniter reads but APScheduler rejects, or would misread, is invalid config."""
+    with pytest.raises(ValidationError):
+        FeedConfig.model_validate({"url": "https://x.test", "schedule": schedule})
+
+
+@pytest.mark.parametrize(
+    "schedule", ["0 3 * * *", "@daily", "*/15 * * * *", "30 */2 * * 1-5", "0 0 * * 7"]
+)
+def test_schedule_the_scheduler_runs_is_accepted(schedule: str):
+    """Plain fields, ranges, lists, steps and shortcuts stay valid."""
+    feed = FeedConfig.model_validate({"url": "https://x.test", "schedule": schedule})
+
+    assert feed.schedule is not None

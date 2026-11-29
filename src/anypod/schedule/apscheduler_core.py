@@ -20,7 +20,6 @@ from apscheduler.events import (  # type: ignore
 from apscheduler.executors.asyncio import AsyncIOExecutor  # type: ignore
 from apscheduler.jobstores.memory import MemoryJobStore  # type: ignore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler  # type: ignore
-from apscheduler.triggers.cron import CronTrigger  # type: ignore
 from apscheduler.triggers.date import DateTrigger  # type: ignore
 from apscheduler.triggers.interval import IntervalTrigger  # type: ignore
 
@@ -76,16 +75,7 @@ class APSchedulerCore:
         Returns:
             CronTrigger instance with appropriate fields set.
         """
-        return CronTrigger(  # type: ignore
-            minute=expr.minute,
-            hour=expr.hour,
-            day=expr.day,
-            month=expr.month,
-            day_of_week=expr.apscheduler_day_of_week,
-            second=expr.second,
-            jitter=jitter,
-            timezone=self._timezone,
-        )
+        return expr.trigger(self._timezone, jitter)
 
     def _dispatch_job_completed_event(self, event: JobExecutionEvent) -> None:  # type: ignore
         """Dispatch job completion events to registered type-specific listeners.
