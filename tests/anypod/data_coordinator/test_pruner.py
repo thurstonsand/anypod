@@ -19,6 +19,7 @@ from anypod.db.types import Download, DownloadStatus
 from anypod.exceptions import (
     DatabaseOperationError,
     DownloadNotFoundError,
+    DownloadStatusChangedError,
     FileOperationError,
     PruneError,
 )
@@ -518,6 +519,40 @@ async def test_process_single_download_downloaded_file_deleted_successfully(
     mock_download_db.archive_download.assert_awaited_once_with(
         "test_feed", sample_downloaded_item.id, sample_downloaded_item.status
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "archive_error",
+    [
+        DownloadStatusChangedError(
+            "Download is SKIPPED, not DOWNLOADED.",
+            feed_id="test_feed",
+            download_id="test_dl_id_1",
+            expected=DownloadStatus.DOWNLOADED,
+            actual=DownloadStatus.SKIPPED,
+        ),
+        DatabaseOperationError("disk I/O error"),
+    ],
+)
+async def test_process_single_download_keeps_files_when_archive_does_not_apply(
+    pruner: Pruner,
+    mock_download_db: MagicMock,
+    mock_file_manager: AsyncMock,
+    sample_downloaded_item: Download,
+    archive_error: Exception,
+):
+    """A download whose archive is refused or fails keeps its media, image and transcript."""
+    mock_download_db.archive_download.side_effect = archive_error
+
+    with pytest.raises((DownloadStatusChangedError, PruneError)):
+        await pruner._process_single_download_for_pruning(
+            sample_downloaded_item, "test_feed"
+        )
+
+    mock_file_manager.delete_download_file.assert_not_called()
+    mock_file_manager.delete_image.assert_not_called()
+    mock_file_manager.delete_transcript.assert_not_called()
 
 
 @pytest.mark.asyncio
