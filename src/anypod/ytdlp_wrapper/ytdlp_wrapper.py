@@ -889,7 +889,9 @@ class YtdlpWrapper:
             could not extract, by the item's ID.
 
         Raises:
-            YtdlpApiError: If listing the source fails, or yt-dlp crashes.
+            YtdlpProcessError: If the extraction failed as a whole, as when a
+                signal ends it partway, rather than on some items.
+            YtdlpApiError: If listing the source fails.
         """
         handler = self._handler_selector.select(fetch_url)
         list_args = self._downloads_info_args(
@@ -962,6 +964,8 @@ class YtdlpWrapper:
             listing stopped.
 
         Raises:
+            YtdlpProcessError: If yt-dlp failed as a whole on these
+                arguments, as on a usage error or a crash, or was killed.
             YtdlpApiError: If yt-dlp is missing.
         """
         handler = self._handler_selector.select(fetch_url)

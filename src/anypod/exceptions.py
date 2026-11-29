@@ -364,6 +364,25 @@ class YtdlpApiError(YtdlpError):
         self.logs = logs
 
 
+class YtdlpProcessError(YtdlpApiError):
+    """Raised when a yt-dlp process fails as a whole, rather than on some entries.
+
+    Attributes:
+        exit_status: The status yt-dlp exited with, or None when a signal
+            killed it.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        exit_status: int | None,
+        url: str | None,
+        logs: str,
+    ):
+        super().__init__(message, url=url, logs=logs)
+        self.exit_status = exit_status
+
+
 class RSSGenerationError(AnypodError):
     """Raised when an error occurs during RSS feed generation.
 

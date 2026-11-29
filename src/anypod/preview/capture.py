@@ -443,7 +443,8 @@ class SourceCapturer:
             The stored capture.
 
         Raises:
-            YtdlpApiError: If discovering or listing the source fails.
+            YtdlpApiError: If discovering or listing the source fails, or
+                the extraction fails as a whole; nothing is stored then.
             CaptureEntryError: If an entry cannot be placed in the listing.
         """
         # The feed's own --cookies or --no-cookies replaces the server's file.

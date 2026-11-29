@@ -11,7 +11,7 @@ import re
 import secrets
 from typing import Any, cast
 
-from ...exceptions import YtdlpApiError, YtdlpDataError
+from ...exceptions import YtdlpApiError, YtdlpDataError, YtdlpProcessError
 from .args import YtdlpArgs
 from .info import YtdlpInfo
 
@@ -116,6 +116,56 @@ def _entry_errors(stderr: str) -> dict[str, str]:
         if match:
             errors.setdefault(match.group(1), match.group(2).strip())
     return errors
+
+
+# yt-dlp exits with 1 when some entries fail, each failure an ERROR line,
+# and with 101 when a break filter ends the listing; a crash prints a
+# traceback and exits with 1 too.
+_ENTRIES_FAILED = 1
+_CANCELLED = 101
+_TRACEBACK = "Traceback (most recent call last):"
+_FAILURE_LINES = 3
+
+
+def _process_failure(
+    returncode: int, stderr: str, url: str | None, logs: str
+) -> YtdlpProcessError | None:
+    """Return the error of a yt-dlp process that failed as a whole, if it did.
+
+    Success, an intentional stop and failures of recognized entries are
+    results; a signal, a usage error (exit 2), a crash and any other
+    nonzero exit are not.
+
+    Args:
+        returncode: The process's return code, negative for a signal.
+        stderr: yt-dlp's stderr.
+        url: The URL being listed, if any, for the error.
+        logs: The run's output, for the error.
+
+    Returns:
+        The error, carrying yt-dlp's last lines, or None for a result.
+    """
+    if returncode in (0, _CANCELLED) or (
+        returncode == _ENTRIES_FAILED
+        and _TRACEBACK not in stderr
+        and _entry_errors(stderr)
+    ):
+        return None
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    said = " ".join(lines[-_FAILURE_LINES:]) or "nothing on stderr"
+    if returncode < 0:
+        return YtdlpProcessError(
+            f"yt-dlp was killed by signal {-returncode}: {said}",
+            exit_status=None,
+            url=url,
+            logs=logs,
+        )
+    return YtdlpProcessError(
+        f"yt-dlp failed with exit status {returncode}: {said}",
+        exit_status=returncode,
+        url=url,
+        logs=logs,
+    )
 
 
 def _observation(line: str) -> YtdlpInfo | None:
@@ -302,7 +352,8 @@ class YtdlpCore:
         Raises:
             YtdlpApiError: If extraction fails or an unexpected error occurs.
         """
-        return await YtdlpCore._list_downloads(args, [url], url)
+        listing, _ = await YtdlpCore._list_downloads(args, [url], url)
+        return listing
 
     @staticmethod
     async def replay_downloads_info(
@@ -322,17 +373,25 @@ class YtdlpCore:
             What the listing reported, and raw yt-dlp logs.
 
         Raises:
+            YtdlpProcessError: If yt-dlp failed as a whole, as on a usage
+                error, a crash or a signal, rather than on some entries.
             YtdlpApiError: If yt-dlp is missing.
         """
-        return await YtdlpCore._list_downloads(
+        listing, failure = await YtdlpCore._list_downloads(
             args.simulate().load_info_json(info_json), [], url
         )
+        if failure is not None:
+            raise failure
+        return listing
 
     @staticmethod
     async def _list_downloads(
         args: YtdlpArgs, inputs: list[str], url: str
-    ) -> YtdlpRunResult[SourceListing]:
+    ) -> tuple[YtdlpRunResult[SourceListing], YtdlpProcessError | None]:
         """Run a listing and report what yt-dlp printed and observed.
+
+        A sync reads whatever the listing printed, whatever its exit; the
+        process failure is returned beside it for callers that refuse one.
 
         Args:
             args: The listing's arguments.
@@ -340,7 +399,8 @@ class YtdlpCore:
             url: The URL being listed, for errors.
 
         Returns:
-            What the listing reported, and raw yt-dlp logs.
+            What the listing reported with raw yt-dlp logs, and how the
+            process failed as a whole, if it did.
 
         Raises:
             YtdlpApiError: If yt-dlp is missing or fails on DNS resolution.
@@ -425,15 +485,16 @@ class YtdlpCore:
                     },
                 )
 
+        assert proc.returncode is not None
         return YtdlpRunResult(
             payload=SourceListing(
                 entries=entries,
                 observed=observed,
                 errors=_entry_errors(stderr_text),
-                cancelled=proc.returncode == 101,
+                cancelled=proc.returncode == _CANCELLED,
             ),
             logs=combined_logs,
-        )
+        ), _process_failure(proc.returncode, stderr_text, url, combined_logs)
 
     @staticmethod
     async def process_info_json(
@@ -454,7 +515,9 @@ class YtdlpCore:
             by the entry's ID.
 
         Raises:
-            YtdlpApiError: If yt-dlp is missing or crashes.
+            YtdlpProcessError: If yt-dlp failed as a whole, as on a signal,
+                a usage error or a crash, rather than on some entries.
+            YtdlpApiError: If yt-dlp is missing.
         """
         cmd = args.quiet().no_warnings().dump_json().skip_download().to_list()
         logger.debug("Running yt-dlp over an info JSON", extra={"cmd": cmd})
@@ -494,13 +557,12 @@ class YtdlpCore:
             await proc.wait()
 
         stderr_text = stderr.decode("utf-8", errors="replace")
-        # An entry yt-dlp cannot process is an ERROR line and exit code 1; a
-        # crash of yt-dlp itself prints a traceback.
-        if "Traceback (most recent call last):" in stderr_text:
-            raise YtdlpApiError(
-                message=f"yt-dlp crashed with exit code {proc.returncode}: {stderr_text}",
-                logs=_format_run_output("", stderr_text),
-            )
+        assert proc.returncode is not None
+        failure = _process_failure(
+            proc.returncode, stderr_text, None, _format_run_output("", stderr_text)
+        )
+        if failure is not None:
+            raise failure
         return _entry_errors(stderr_text)
 
     @staticmethod

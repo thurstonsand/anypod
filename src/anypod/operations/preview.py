@@ -31,7 +31,13 @@ from ..db.types import (
     RunTrigger,
     SourceType,
 )
-from ..exceptions import FeedNotFoundError, OperationRefusedError, RunNotFoundError
+from ..exceptions import (
+    FeedNotFoundError,
+    InvalidArgumentsError,
+    OperationRefusedError,
+    RunNotFoundError,
+    YtdlpProcessError,
+)
 from ..preview import (
     Capture,
     CaptureStore,
@@ -337,7 +343,9 @@ class PreviewFeed:
             OperationRefusedError: If the candidate is a manual feed, which
                 has no source, or its capture failed.
             DatabaseOperationError: If a database query fails.
-            YtdlpApiError: If yt-dlp crashes during the replay.
+            InvalidArgumentsError: Also if yt-dlp refuses to run the
+                candidate's arguments over the capture.
+            YtdlpApiError: If yt-dlp is missing or killed during the replay.
         """
         store_text, revision = self._config_store.text, self._config_store.revision
         current = self._config_store.feeds.get(feed_id)
@@ -373,9 +381,17 @@ class PreviewFeed:
             return PreviewCapturing(status=PreviewStatus.CAPTURING, run=captured)
 
         started = time.monotonic()
-        replayed = await replay(
-            self._ytdlp_wrapper, self._store, captured, candidate, limit
-        )
+        try:
+            replayed = await replay(
+                self._ytdlp_wrapper, self._store, captured, candidate, limit
+            )
+        except YtdlpProcessError as e:
+            if e.exit_status is None:
+                raise
+            raise InvalidArgumentsError(
+                f'yt-dlp cannot run feed "{feed_id}" as configured: '
+                f"{str(e).rstrip('.')}. Correct yt_args and preview again."
+            ) from e
         outcomes = replayed.outcomes
         logger.info(
             "Replayed a capture.",
@@ -393,14 +409,19 @@ class PreviewFeed:
             if edit is None:
                 baseline = {o.download_id: o.decision for o in outcomes}
             elif current is not None and current.url == candidate.url:
-                baseline = {
-                    o.download_id: o.decision
-                    for o in (
+                # A current config yt-dlp refuses decides nothing, so every
+                # entry the candidate decides has changed.
+                try:
+                    current_outcomes = (
                         await replay(
                             self._ytdlp_wrapper, self._store, captured, current, limit
                         )
                     ).outcomes
-                }
+                except YtdlpProcessError as e:
+                    if e.exit_status is None:
+                        raise
+                    current_outcomes = []
+                baseline = {o.download_id: o.decision for o in current_outcomes}
 
         existing = (
             await self._download_db.get_downloads_by_ids(
