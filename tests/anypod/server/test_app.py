@@ -2,6 +2,7 @@
 
 """Tests for the FastAPI application factory."""
 
+from importlib.metadata import version
 from unittest.mock import Mock
 
 from fastapi import FastAPI
@@ -80,7 +81,7 @@ def test_create_app_basic_creation(
 
     assert app.title == "Anypod"
     assert app.description == "Thin yt-dlp -> podcast solution"
-    assert app.version == "0.1.0"
+    assert app.version == version("anypod")
 
 
 def test_create_app_dependencies_attached(
