@@ -359,6 +359,30 @@ async def test_a_capture_killed_midway_is_not_kept_and_the_next_preview_captures
 
 
 @pytest.mark.asyncio
+async def test_a_capture_only_a_retry_can_fix_says_so(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capture killed partway can succeed again; one whose options yt-dlp refuses cannot."""
+    kill = tmp_path / "kill"
+    kill.write_text("i5mxp19n7m8")
+    monkeypatch.setenv("ANYPOD_SNAPSHOT_KILL", str(kill))
+    refused = {"yt_args": "--cookies-from-browser nosuchbrowser"}
+
+    killed = await server.admin.post(
+        "/feeds/yt/preview", params={"wait": 30}, json={}
+    )
+    unusable = await server.admin.post(
+        "/feeds/yt/preview", params={"wait": 30}, json={"set": refused}
+    )
+
+    assert killed.status_code == 409
+    assert killed.json()["error"].endswith("Call preview_feed again to retry it.")
+    assert unusable.status_code == 409
+    assert "nosuchbrowser" in unusable.json()["error"]
+    assert "retry" not in unusable.json()["error"]
+
+
+@pytest.mark.asyncio
 async def test_a_filter_yt_dlp_cannot_parse_is_refused_with_its_message(
     server: Server,
 ) -> None:
