@@ -62,6 +62,7 @@ feeds:
         schedule: manual
         metadata:
             title: "Picks"
+            category: "Arts > Books"
 """
 
 BROKEN_URL = "https://example.com/broken"
@@ -304,6 +305,20 @@ async def test_boot_applies_every_feed_and_schedules_its_boot_sync(
 
 
 # --- Changing a feed ---
+
+
+@pytest.mark.asyncio
+async def test_get_feed_returns_the_effective_config_in_the_forms_the_file_takes(
+    server: Server,
+) -> None:
+    """Values whose types are not plain JSON, such as a category, come back as config text."""
+    response = await server.admin.get("/feeds/picks")
+
+    assert response.status_code == 200
+    feed = response.json()
+    assert feed["config"]["schedule"] == "manual"
+    assert feed["config"]["metadata"]["category"] == ["Arts > Books"]
+    assert "enabled" in feed["from_defaults"]
 
 
 @pytest.mark.asyncio
@@ -695,7 +710,8 @@ async def test_put_config_replaces_the_file_and_applies_what_changed(
 ) -> None:
     """A whole-file replace applies the feeds it added, removed or changed."""
     text = CONFIG.replace("keep_last: 5", "keep_last: 2").replace(
-        '    picks:\n        schedule: manual\n        metadata:\n            title: "Picks"\n',
+        '    picks:\n        schedule: manual\n        metadata:\n            title: "Picks"\n'
+        '            category: "Arts > Books"\n',
         "",
     )
 
