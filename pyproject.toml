@@ -30,7 +30,7 @@ dependencies = [
     "sqlmodel>=0.0.39",
     "uvicorn[standard]>=0.52.3",
     "youtube-transcript-api>=1.2.3",
-    # Only parses yt_args in config validation; the image runs the self-updating /app/bin/yt-dlp for everything else.
+    # Only parses yt_args, in src/anypod/ytdlp_grammar.py; the self-updating /app/bin/yt-dlp binary does every listing and download.
     "yt-dlp>=2026.11.23",
 ]
 
@@ -120,6 +120,7 @@ select = [
     "PTH", # flake8-use-pathlib
     "RUF", # ruff-specific rules
     "D",   # pydocstyle checks
+    "TID251", # banned imports
 ]
 ignore = [
     "E501", # line too long (handled by line-length)
@@ -133,12 +134,18 @@ combine-as-imports = true
 force-sort-within-sections = true
 known-first-party = ["custom_components.godspeed", "tests"]
 
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"yt_dlp".msg = "Only src/anypod/ytdlp_grammar.py imports yt-dlp's library, which only parses yt_args; anything that reaches a source runs the yt-dlp binary."
+
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 "**/__init__.py" = ["D100", "D104"]
 "**/__main__.py" = ["D100", "D104"]
+"src/anypod/ytdlp_grammar.py" = ["TID251"]
+# A yt-dlp extractor plugin, which yt-dlp itself loads.
+"tests/helpers/snapshot_plugin/yt_dlp_plugins/extractor/anypod_snapshot.py" = ["TID251"]
 
 [tool.ruff.format]
 quote-style = "double"
