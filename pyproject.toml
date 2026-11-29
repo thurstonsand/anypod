@@ -61,7 +61,7 @@ exclude-newer-package = { yt-dlp = false, yt-dlp-ejs = false }
 
 [tool.pytest.ini_options]
 minversion = "7.0"
-pythonpath = ["src", "tests"]
+pythonpath = ["src", "tests", "scripts"]
 testpaths = ["tests"]
 addopts = "-ra -q --tb=short --disable-warnings --strict-markers -n 4"
 filterwarnings = ["error"]
@@ -147,7 +147,7 @@ skip-magic-trailing-comma = false
 line-ending = "auto"
 
 [tool.basedpyright]
-include = ["src", "tests"]
+include = ["src", "tests", "scripts"]
 exclude = ["**/node_modules", "**/__pycache__", ".venv", "build", "dist"]
 ignore = ["**/legacy/**"]
 typeCheckingMode = "strict"
@@ -156,6 +156,7 @@ pythonVersion = "3.14"
 pythonPlatform = "All"
 venvPath = "."
 venv = ".venv"
+extraPaths = ["src", "scripts"]
 useLibraryCodeForTypes = false
 strictListInference = true
 strictDictionaryInference = true
