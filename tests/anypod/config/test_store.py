@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 import hashlib
+import os
 from pathlib import Path
 import stat
 
@@ -118,6 +119,8 @@ def test_config_file_set_inside_the_file_is_ignored(
 
     assert store.path == Path("/config/feeds.yaml")
     assert any("config_file" in w for w in store.settings.config_warnings)
+    infos = {info.name: info for info in store.settings_info()}
+    assert infos["config_file"].source is SettingSource.DEFAULT
 
 
 def test_load_holds_file_text_and_revision(store: ConfigStore, config_path: Path):
@@ -343,6 +346,8 @@ def test_replace_writes_whole_file(store: ConfigStore, config_path: Path):
 @pytest.mark.usefixtures("read_only_dir")
 def test_read_only_directory_refuses_writes(config_path: Path):
     """A store that cannot replace the file says so and refuses to write."""
+    if os.access(config_path.parent, os.W_OK):
+        pytest.skip("permissions do not bind this user, such as root")
     store = ConfigStore.load()
 
     assert store.writable is False
@@ -351,6 +356,21 @@ def test_read_only_directory_refuses_writes(config_path: Path):
     with pytest.raises(ConfigWriteError):
         store.replace(CONFIG, ConfigSource.API)
     assert config_path.read_text(encoding="utf-8") == CONFIG
+
+
+def test_write_through_a_symlink_replaces_its_target(
+    tmp_path: Path, config_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A symlinked config file stays a symlink; the file it points to changes."""
+    link = tmp_path / "link" / "feeds.yaml"
+    link.parent.mkdir()
+    link.symlink_to(config_path)
+    monkeypatch.setenv("CONFIG_FILE", str(link))
+
+    ConfigStore.load().edit(set_keep_last(9), ConfigSource.API)
+
+    assert link.is_symlink()
+    assert "keep_last: 9" in config_path.read_text(encoding="utf-8")
 
 
 # --- hand edits ---
@@ -380,6 +400,7 @@ async def test_valid_hand_edit_is_taken_with_source_file(
         "on: true\n",
         "on: true\n" + CONFIG,
         CONFIG.replace('since: "2025-01-01"', "since: 2025-13-01"),
+        "yt_dlp_update_freq: .inf\n" + CONFIG,
         "[]\n",
         "feeds: [\n",
     ],
@@ -426,6 +447,28 @@ async def test_edit_splices_into_a_hand_edit_not_yet_watched(
     assert file_change.revision == change.previous_revision
 
 
+@pytest.mark.asyncio
+async def test_unreadable_file_is_retried_once_readable(
+    store: ConfigStore, config_path: Path
+):
+    """A hand edit that cannot be read yet is taken once it can be."""
+    hand_edit_other_since(config_path)
+    config_path.chmod(0o000)
+    if os.access(config_path, os.R_OK):
+        config_path.chmod(0o644)
+        pytest.skip("permissions do not bind this user, such as root")
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(anext(store.watch(NO_WATCH)), timeout=0.1)
+    assert store.status is ConfigStatus.INVALID_ON_DISK
+
+    config_path.chmod(0o644)
+    change = await asyncio.wait_for(anext(store.watch(NO_WATCH)), timeout=1)
+
+    assert change.diff.feeds_changed == {"other": frozenset({"since"})}
+    assert store.status is ConfigStatus.OK
+
+
 # --- settings ---
 
 
@@ -461,3 +504,16 @@ def test_settings_info_reports_value_source_and_shadowing(
         8024,
     )
     assert all(info.restart_required and info.description for info in infos.values())
+
+
+def test_settings_info_with_env_setting_part_of_a_feed(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An environment variable that sets one key of a feed does not break the report."""
+    monkeypatch.setenv("FEEDS__channel__enabled", "false")
+    store = ConfigStore.load()
+
+    infos = {info.name: info for info in store.settings_info()}
+
+    assert store.feeds["channel"].enabled is False
+    assert infos["log_level"].source is SettingSource.DEFAULT
