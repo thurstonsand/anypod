@@ -295,7 +295,7 @@ class ConfigStore:
     def __init__(self, settings: AppSettings) -> None:
         self._settings = settings
         self._boot_settings = settings
-        self._path = settings.config_file.expanduser()
+        self._path = settings.config_file.expanduser().resolve()
         self._writable = os.access(self._path.parent, os.W_OK) and not _is_mount_point(
             self._path
         )
@@ -408,8 +408,20 @@ class ConfigStore:
 
     @cached_property
     def _env_settings(self) -> frozenset[str]:
-        """Return the settings that environment variables or flags provide."""
-        return frozenset(load_settings_from_text("").model_fields_set)
+        """Return the settings that environment variables or flags provide.
+
+        The config is loaded again with every server setting removed from the
+        YAML, so the settings still set came from elsewhere. The feeds stay, so
+        an environment variable that sets part of a feed still validates.
+        """
+        feeds_only = {
+            key: value
+            for key, value in _raw(self.text).items()
+            if key in ("feeds", "defaults")
+        }
+        return frozenset(
+            load_settings_from_text(yaml.safe_dump(feeds_only)).model_fields_set
+        )
 
     def settings_info(self) -> list[SettingInfo]:
         """Return every server setting with its value, source and description.
@@ -422,9 +434,10 @@ class ConfigStore:
             aliases[name.lower()] = name
             if isinstance(field.validation_alias, str):
                 aliases[field.validation_alias.lower()] = name
+        # The loader ignores a config file path set inside the file.
         in_yaml = {
             aliases[key.lower()] for key in _raw(self.text) if key.lower() in aliases
-        }
+        } - {"config_file"}
         values = self._settings.model_dump(mode="json", exclude={"feeds"})
         defaults = AppSettings.model_construct().model_dump(
             mode="json", exclude={"feeds"}
@@ -467,17 +480,20 @@ class ConfigStore:
         try:
             return load_settings_from_text(text)
         except ConfigLoadError as e:
-            raise ConfigValidationError(
-                f"{self._path.name} is not valid YAML: {e.__cause__}",
-                config_file=str(self._path),
-            ) from e
+            message = (
+                str(e)
+                if e.__cause__ is None
+                else f"{self._path.name} is not valid YAML: {e.__cause__}"
+            )
+            raise ConfigValidationError(message, config_file=str(self._path)) from e
         except ValidationError as e:
             raise ConfigValidationError(
                 _describe(e), config_file=str(self._path)
             ) from e
         # Field validators raise TypeError for a value of the wrong type, and
-        # pydantic lets TypeError through instead of wrapping it.
-        except TypeError as e:
+        # converting a huge or infinite number raises OverflowError; pydantic
+        # wraps neither in a ValidationError.
+        except (TypeError, ArithmeticError) as e:
             raise ConfigValidationError(str(e), config_file=str(self._path)) from e
 
     def edit(self, splice: Callable[[str], str], source: ConfigSource) -> ConfigChange:
@@ -582,19 +598,17 @@ class ConfigStore:
         """Take a hand edit of the file, if one was saved since the last check."""
         try:
             file_stat = self._path.stat()
-        except FileNotFoundError:
-            self._seen = None
-            self._refuse_file(f"{self._path} does not exist.")
-            return
-        seen = (file_stat.st_mtime_ns, file_stat.st_size)
-        if seen == self._seen:
-            return
-        self._seen = seen
-        try:
+            seen = (file_stat.st_mtime_ns, file_stat.st_size)
+            if seen == self._seen:
+                return
             text = self._path.read_text(encoding="utf-8", newline="")
         except (OSError, UnicodeDecodeError) as e:
+            # Forget the file so a fix that keeps its size and mtime, such as
+            # a chmod, is read on the next check.
+            self._seen = None
             self._refuse_file(f"{self._path} cannot be read: {e}")
             return
+        self._seen = seen
         if text == self.text:
             self._status, self._error = ConfigStatus.OK, None
             return
