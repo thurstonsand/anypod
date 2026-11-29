@@ -330,7 +330,7 @@ CREATE TABLE call (
 );
 ```
 
-One row per MCP tool call and per `/admin` request; RSS and media requests and the MCP transport's own HTTP requests are not recorded. The MCP server records each tool call, including one naming a tool that does not exist and one the SDK refuses before the tool runs; an ASGI middleware records each admin request and reads its outcome from the response status. Rows older than `call_retention` (default `90d`, `null` to keep them) are deleted by a daily maintenance job.
+One row per MCP tool call and per `/admin` request; RSS and media requests and the MCP transport's own HTTP requests are not recorded. The MCP server records each tool call, including one naming a tool that does not exist and one the SDK refuses before the tool runs; an ASGI middleware records each admin request, reading its outcome from the response status and its run from the route. On protocol 2026-07-28, a call whose `Mcp-Name` header does not match the tool it names is refused by the MCP SDK before anypod sees it, so it is neither answered in anypod's words nor recorded. Rows older than `call_retention` (default `90d`, `null` to keep them) are deleted by a daily maintenance job.
 
 ### AppState Table
 
