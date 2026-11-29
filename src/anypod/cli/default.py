@@ -374,7 +374,6 @@ async def _init(
         download_db=download_db,
         ytdlp_wrapper=ytdlp_wrapper,
         downloader=downloader,
-        pruner=pruner,
         config_store=config_store,
         cookies_path=settings.cookies_path,
     )

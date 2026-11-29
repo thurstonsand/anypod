@@ -21,7 +21,6 @@ from anypod.config.types import (
     PodcastType,
 )
 from anypod.data_coordinator.downloader import Downloader
-from anypod.data_coordinator.pruner import Pruner
 from anypod.data_coordinator.types import ArtifactDownloadResult, DownloadArtifact
 from anypod.db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
@@ -31,7 +30,6 @@ from anypod.exceptions import (
     FeedNotFoundError,
     FileOperationError,
     ImageDownloadError,
-    PruneError,
     StateReconciliationError,
     YtdlpApiError,
 )
@@ -176,6 +174,7 @@ def mock_feed_db() -> MagicMock:
     # Configure async methods with AsyncMock
     mock.get_feeds = AsyncMock()
     mock.upsert_feed = AsyncMock()
+    mock.set_feed_enabled = AsyncMock()
 
     def _get_feed_by_id(feed_id: str) -> Feed:
         """Look the feed up in the configured ``get_feeds`` return value."""
@@ -208,15 +207,6 @@ def mock_downloader() -> MagicMock:
         return_value=ArtifactDownloadResult(transcript_downloaded=True)
     )
     return downloader
-
-
-@pytest.fixture
-def mock_pruner() -> MagicMock:
-    """Provides a MagicMock for Pruner."""
-    pruner = MagicMock(spec=Pruner)
-    # Make archive_feed an async mock since it's now async
-    pruner.archive_feed = AsyncMock()
-    return pruner
 
 
 @pytest.fixture
@@ -261,7 +251,6 @@ def state_reconciler(
     mock_download_db: MagicMock,
     mock_ytdlp_wrapper: MagicMock,
     mock_downloader: MagicMock,
-    mock_pruner: MagicMock,
     config_feeds: dict[str, FeedConfig],
 ) -> StateReconciler:
     """Provides a StateReconciler instance with mocked dependencies."""
@@ -272,7 +261,6 @@ def state_reconciler(
         mock_download_db,
         mock_ytdlp_wrapper,
         mock_downloader,
-        mock_pruner,
         config_store_with_feeds(config_feeds),
         None,
     )
@@ -396,28 +384,33 @@ async def test_handle_new_feed_database_error(
         await state_reconciler._handle_new_feed(NEW_FEED_ID, base_feed_config)
 
 
-# --- Tests for StateReconciler._handle_removed_feed ---
+# --- Tests for StateReconciler._retire_feed ---
 
 
 @pytest.mark.asyncio
-async def test_handle_removed_feed(
-    state_reconciler: StateReconciler, mock_pruner: MagicMock
+async def test_retire_feed_disables_it_and_deletes_nothing(
+    state_reconciler: StateReconciler,
+    mock_feed_db: MagicMock,
+    mock_file_manager: MagicMock,
+    mock_download_db: MagicMock,
 ) -> None:
-    """Removed feed is archived via pruner."""
-    await state_reconciler._handle_removed_feed(REMOVED_FEED_ID)
+    """A retired feed is disabled; its files and downloads are left alone."""
+    await state_reconciler._retire_feed(REMOVED_FEED_ID)
 
-    mock_pruner.archive_feed.assert_called_once_with(REMOVED_FEED_ID)
+    mock_feed_db.set_feed_enabled.assert_awaited_once_with(REMOVED_FEED_ID, False)
+    assert not mock_file_manager.mock_calls
+    assert not mock_download_db.mock_calls
 
 
 @pytest.mark.asyncio
-async def test_handle_removed_feed_pruner_error(
-    state_reconciler: StateReconciler, mock_pruner: MagicMock
+async def test_retire_feed_database_error(
+    state_reconciler: StateReconciler, mock_feed_db: MagicMock
 ) -> None:
-    """Pruner error during feed removal is wrapped."""
-    mock_pruner.archive_feed.side_effect = PruneError("Prune failed")
+    """A database error while retiring a feed is wrapped."""
+    mock_feed_db.set_feed_enabled.side_effect = DatabaseOperationError("db down")
 
     with pytest.raises(StateReconciliationError) as exc_info:
-        await state_reconciler._handle_removed_feed(REMOVED_FEED_ID)
+        await state_reconciler._retire_feed(REMOVED_FEED_ID)
 
     assert exc_info.value.feed_id == REMOVED_FEED_ID
 
@@ -1453,12 +1446,11 @@ async def test_handle_image_url_changes_ytdlp_download_returns_none(
 
 
 @pytest.mark.asyncio
-async def test_reconcile_feed_archives_feed_removed_from_config_once(
+async def test_reconcile_feed_retires_feed_removed_from_config_once(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
-    mock_pruner: MagicMock,
 ) -> None:
-    """A feed absent from the config is archived once; reconciling it again changes nothing."""
+    """A feed absent from the config is retired once; reconciling it again changes nothing."""
     mock_feed_db.get_feeds.return_value = [MOCK_DISABLED_FEED]
 
     first = await state_reconciler.reconcile_feed(REMOVED_FEED_ID)
@@ -1469,10 +1461,10 @@ async def test_reconcile_feed_archives_feed_removed_from_config_once(
     second = await state_reconciler.reconcile_feed(REMOVED_FEED_ID)
 
     assert (first, second) == (
-        FeedReconcileOutcome.REMOVED,
+        FeedReconcileOutcome.RETIRED,
         FeedReconcileOutcome.UNCHANGED,
     )
-    mock_pruner.archive_feed.assert_awaited_once_with(REMOVED_FEED_ID)
+    mock_feed_db.set_feed_enabled.assert_awaited_once_with(REMOVED_FEED_ID, False)
 
 
 # --- Tests for StateReconciler.reconcile_startup_state ---
@@ -1483,7 +1475,6 @@ async def test_reconcile_startup_state_all_scenarios(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
     mock_download_db: MagicMock,
-    mock_pruner: MagicMock,
     mock_ytdlp_wrapper: MagicMock,
     base_feed_config: FeedConfig,
     config_feeds: dict[str, FeedConfig],
@@ -1536,8 +1527,8 @@ async def test_reconcile_startup_state_all_scenarios(
     assert new_feed_call is not None
     assert new_feed_call.source_url == NEW_FEED_URL
 
-    # Verify removed feed was archived
-    mock_pruner.archive_feed.assert_called_once_with(REMOVED_FEED_ID)
+    # Verify removed feed was retired
+    mock_feed_db.set_feed_enabled.assert_awaited_once_with(REMOVED_FEED_ID, False)
 
 
 @pytest.mark.asyncio
@@ -2303,10 +2294,9 @@ async def test_handle_existing_feed_transcript_lang_removed(
 
 
 @pytest.mark.asyncio
-async def test_reconcile_local_state_archives_removed_and_disables_paused_without_ytdlp(
+async def test_reconcile_local_state_retires_removed_and_disables_paused_without_ytdlp(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
-    mock_pruner: MagicMock,
     mock_ytdlp_wrapper: MagicMock,
     base_feed_config: FeedConfig,
     config_feeds: dict[str, FeedConfig],
@@ -2343,7 +2333,7 @@ async def test_reconcile_local_state_archives_removed_and_disables_paused_withou
     known_scheduled = await state_reconciler.reconcile_local_state()
 
     assert known_scheduled == [FEED_ID]
-    mock_pruner.archive_feed.assert_awaited_once_with(REMOVED_FEED_ID)
+    mock_feed_db.set_feed_enabled.assert_awaited_once_with(REMOVED_FEED_ID, False)
     mock_feed_db.upsert_feed.assert_awaited_once()
     disabled_arg = mock_feed_db.upsert_feed.call_args.args[0]
     assert disabled_arg.id == "paused_feed"

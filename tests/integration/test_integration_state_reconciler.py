@@ -18,7 +18,6 @@ from anypod.config.types import (
     PodcastType,
 )
 from anypod.data_coordinator.downloader import Downloader
-from anypod.data_coordinator.pruner import Pruner
 from anypod.db import DownloadDatabase, FeedDatabase
 from anypod.db.types import Download, DownloadStatus, Feed, SourceType
 from anypod.ffmpeg import FFmpeg
@@ -50,7 +49,6 @@ def state_reconciler(
     download_db: DownloadDatabase,
     ytdlp_wrapper: YtdlpWrapper,
     downloader: Downloader,
-    pruner: Pruner,
     file_manager: FileManager,
     path_manager: PathManager,
     ffprobe: FFProbe,
@@ -68,7 +66,6 @@ def state_reconciler(
         download_db,
         ytdlp_wrapper,
         downloader,
-        pruner,
         config_store_with_feeds(config_feeds),
         None,
     )
@@ -220,13 +217,13 @@ async def test_reconciliation_is_idempotent(
 
 
 @pytest.mark.asyncio
-async def test_feed_removal_archives_downloads(
+async def test_feed_removal_retires_feed_and_keeps_its_downloads(
     state_reconciler: StateReconciler,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     path_manager: PathManager,
 ) -> None:
-    """Removed feed has all downloads archived and files deleted."""
+    """A removed feed stops syncing; its downloads and media stay as they were."""
     # Setup: Create feed with downloads
     feed = Feed(
         id="to_remove",
@@ -278,7 +275,7 @@ async def test_feed_removal_archives_downloads(
     db_feed = await feed_db.get_feed_by_id("to_remove")
     assert db_feed.is_enabled is False
 
-    # Check all downloads are archived
+    # Check every download keeps its status
     for status in [
         DownloadStatus.DOWNLOADED,
         DownloadStatus.QUEUED,
@@ -287,15 +284,10 @@ async def test_feed_removal_archives_downloads(
         downloads = await download_db.get_downloads_by_status(
             status, feed_id="to_remove"
         )
-        assert len(downloads) == 0
+        assert len(downloads) == 1
 
-    archived = await download_db.get_downloads_by_status(
-        DownloadStatus.ARCHIVED, feed_id="to_remove"
-    )
-    assert len(archived) == 3
-
-    # Check file was deleted
-    assert not media_path.exists()
+    # Check the media file is still there
+    assert media_path.exists()
 
 
 @pytest.mark.asyncio
