@@ -392,10 +392,12 @@ class _ConfigWriter:
         runs = await self._config_applier.apply(change, reason)
         before = _settings_in(change.previous.config_text)
         after = _settings_in(change.current.config_text)
+        # A setting written as null differs from one not written at all, whose
+        # default applies.
         touched = {
             name
             for name in before.keys() | after.keys()
-            if before.get(name) != after.get(name)
+            if name not in before or name not in after or before[name] != after[name]
         }
         pending = set(self._config_store.restart_pending)
         from_env = {

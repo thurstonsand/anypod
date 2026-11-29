@@ -1087,6 +1087,46 @@ async def test_patch_settings_reports_restart_required_and_env_shadowing(
     )
 
 
+async def _null_history_retention(server: Server, interface: str) -> dict[str, Any]:
+    """Write history_retention as null through one interface; return the result."""
+    if interface == "patch":
+        response = await server.admin.patch(
+            "/config",
+            json={"section": "settings", "set": {"history_retention": None}},
+        )
+        return response.json()
+    if interface == "put":
+        response = await server.admin.put(
+            "/config",
+            content=f"history_retention: null\n{server.store.text}".encode(),
+            headers={"Content-Type": "application/yaml"},
+        )
+        return response.json()
+    async with server.mcp() as client:
+        result = await client.call_tool(
+            "set_config",
+            {
+                "section": "settings",
+                "reason": "Keep the history forever.",
+                "set": {"history_retention": None},
+            },
+        )
+    return result.structured_content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interface", ["patch", "put", "mcp"])
+async def test_a_setting_written_as_null_reports_the_restart_it_needs(
+    server: Server, interface: str
+) -> None:
+    """A null overrides a setting's default, so the write needs a restart."""
+    result = await _null_history_retention(server, interface)
+    status = (await server.admin.get("/status")).json()
+
+    assert result["restart_required"] == ["history_retention"]
+    assert status["config"]["restart_required"] == ["history_retention"]
+
+
 @pytest.mark.asyncio
 async def test_put_config_replaces_the_file_and_applies_what_changed(
     server: Server, config_path: Path
