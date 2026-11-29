@@ -270,9 +270,10 @@ class Pruner:
     async def _process_single_download_for_pruning(
         self, download: Download, feed_id: str
     ) -> bool:
-        """Process a single download for pruning.
+        """Archive a single download, then delete its files if it was DOWNLOADED.
 
-        Handles file deletion (if DOWNLOADED) and database archival.
+        The download is archived first, so a download that changed status
+        meanwhile, or whose archive fails, keeps its files.
 
         Args:
             download: The Download object to process.
@@ -282,6 +283,8 @@ class Pruner:
             True if a file was successfully deleted, False otherwise.
 
         Raises:
+            DownloadStatusChangedError: If the download changed status since it
+                was read; it is left as it is.
             PruneError: If any step in the pruning process fails.
         """
         log_params: dict[str, Any] = {
@@ -291,38 +294,37 @@ class Pruner:
         }
         logger.debug("Processing single download for pruning.", extra=log_params)
 
-        file_deleted = False
-
-        # Delete file+thumbnail+transcript if the download is DOWNLOADED
-        if download.status == DownloadStatus.DOWNLOADED:
-            try:
-                await self._handle_file_deletion(download, feed_id)
-            except FileNotFoundError:
-                logger.warning(
-                    "File not found during pruning, but DB record will still be archived.",
-                    extra={**log_params, "download_id": download.id},
-                )
-            else:
-                file_deleted = True
-
-            try:
-                await self._handle_image_deletion(download, feed_id)
-            except PruneError:
-                logger.warning(
-                    "Image deletion failed during pruning, continuing with DB archival.",
-                    extra=log_params,
-                )
-
-            try:
-                await self._handle_transcript_deletion(download, feed_id)
-            except PruneError:
-                logger.warning(
-                    "Transcript deletion failed during pruning, continuing with DB archival.",
-                    extra=log_params,
-                )
-
-        # Always archive the download
         await self._archive_download(download, feed_id)
+
+        if download.status != DownloadStatus.DOWNLOADED:
+            return False
+
+        file_deleted = False
+        try:
+            await self._handle_file_deletion(download, feed_id)
+        except FileNotFoundError:
+            logger.warning(
+                "File not found while pruning an archived download.",
+                extra=log_params,
+            )
+        else:
+            file_deleted = True
+
+        try:
+            await self._handle_image_deletion(download, feed_id)
+        except PruneError:
+            logger.warning(
+                "Image deletion failed while pruning an archived download.",
+                extra=log_params,
+            )
+
+        try:
+            await self._handle_transcript_deletion(download, feed_id)
+        except PruneError:
+            logger.warning(
+                "Transcript deletion failed while pruning an archived download.",
+                extra=log_params,
+            )
 
         return file_deleted
 
