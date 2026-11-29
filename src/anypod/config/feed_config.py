@@ -39,6 +39,22 @@ _RESERVED_YT_ARGS: dict[str, str | None] = {
 }
 
 
+# yt-dlp's short options that take a value. A cluster such as -qj sets every
+# flag in it up to the first of these, whose value is the rest of the cluster.
+YT_DLP_SHORT_FLAGS_WITH_VALUE = frozenset("2INOPRSafoprtu")
+
+
+def _reserved_short_flag(arg: str) -> str | None:
+    """Return the first reserved flag in a short-option cluster, or None."""
+    for letter in arg[1:]:
+        flag = f"-{letter}"
+        if flag in _RESERVED_YT_ARGS:
+            return flag
+        if letter in YT_DLP_SHORT_FLAGS_WITH_VALUE:
+            return None
+    return None
+
+
 class FeedConfig(BaseModel):
     """Configuration for a single podcast feed.
 
@@ -248,8 +264,10 @@ class FeedConfig(BaseModel):
                     if written in _RESERVED_YT_ARGS
                     else next(iter(matches), None)
                 )
+            elif arg.startswith("-"):
+                name = _reserved_short_flag(arg)
             else:
-                name = arg[:2] if arg[:2] in _RESERVED_YT_ARGS else None
+                name = None
             if name is None:
                 continue
             field = _RESERVED_YT_ARGS[name]
