@@ -234,7 +234,9 @@ class DynamicYamlConfigSettingsSource(YamlConfigSettingsSource):
                 else path.read_text(encoding="utf-8", newline="")
             )
             data: Any = yaml.safe_load(text)
-        except (OSError, yaml.YAMLError) as e:
+        # PyYAML raises a plain ValueError for an impossible date or time, such
+        # as the unquoted 2026-13-01.
+        except (OSError, yaml.YAMLError, ValueError) as e:
             raise ConfigLoadError(
                 "Failed to load or parse YAML configuration file.",
                 config_file=str(path),

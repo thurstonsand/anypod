@@ -2,6 +2,7 @@
 
 """Tests for splicing edits into the text of feeds.yaml."""
 
+from collections.abc import Callable
 import difflib
 from pathlib import Path
 from typing import Any, cast
@@ -534,6 +535,29 @@ def test_remove_feed_whose_anchor_another_feed_uses_is_refused():
 
     with pytest.raises(YamlEditError):
         remove_feed(text, "base")
+
+
+EDITS_OF_FEED_A: list[Callable[[str], str]] = [
+    lambda text: set_feed_keys(text, "a", {"keep_last": 1}, []),
+    lambda text: remove_feed(text, "a"),
+    lambda text: replace_feed_block(text, "a", "url: v\nschedule: manual\n"),
+    lambda text: set_section_keys(text, Section.DEFAULTS, {"keep_last": 1}, []),
+]
+
+
+@pytest.mark.parametrize("edit", EDITS_OF_FEED_A)
+def test_edit_of_text_with_an_impossible_date_raises(edit: Callable[[str], str]):
+    """An unquoted date YAML cannot build is reported as an edit error."""
+    text = "feeds:\n  a:\n    url: u\n    schedule: '@daily'\n    since: 2025-13-01\n"
+
+    with pytest.raises(YamlEditError):
+        edit(text)
+
+
+def test_replace_block_with_an_impossible_date_raises():
+    """A block holding an unquoted date YAML cannot build is refused."""
+    with pytest.raises(YamlEditError):
+        replace_feed_block(LIVE_LIKE, "channel", "url: u\nsince: 2025-13-01\n")
 
 
 def test_remove_unknown_feed_raises():

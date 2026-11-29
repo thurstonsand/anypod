@@ -605,9 +605,27 @@ def _unset_path(
     return _join(lines[:start], lines[end:])
 
 
-def _load(text: str) -> dict[str, Any]:
-    """Return the data of ``feeds.yaml`` text, with an empty file as no keys."""
-    data = yaml.safe_load(text)
+def _construct(text: str, what: str, feed_id: str | None) -> Any:
+    """Return the data of YAML text.
+
+    Raises:
+        YamlEditError: If the text is not YAML or holds a value YAML cannot
+            build, such as the unquoted date ``2026-13-01``.
+    """
+    try:
+        return yaml.safe_load(text)
+    # PyYAML raises a plain ValueError for an impossible date or time.
+    except (yaml.YAMLError, ValueError) as e:
+        raise YamlEditError(f"{what}: {e}", feed_id) from e
+
+
+def _load(text: str, feed_id: str | None) -> dict[str, Any]:
+    """Return the data of ``feeds.yaml`` text, with an empty file as no keys.
+
+    Raises:
+        YamlEditError: If the text cannot be loaded.
+    """
+    data = _construct(text, "feeds.yaml cannot be loaded", feed_id)
     return {} if data is None else cast(dict[str, Any], data)
 
 
@@ -653,13 +671,12 @@ def _checked(candidate: str, expected: dict[str, Any], feed_id: str | None) -> s
         YamlEditError: If the candidate does not parse, or its data differs
             from ``expected``.
     """
-    try:
-        actual = _load(candidate)
-    except yaml.YAMLError as e:
-        raise YamlEditError(
-            f"The edit would leave feeds.yaml unparseable, so it was not made: {e}",
-            feed_id,
-        ) from e
+    data = _construct(
+        candidate,
+        "The edit would leave feeds.yaml unparseable, so it was not made",
+        feed_id,
+    )
+    actual = {} if data is None else cast(dict[str, Any], data)
     if actual != expected:
         raise YamlEditError(
             "The edit would change feeds.yaml beyond the keys it names, so it was "
@@ -771,7 +788,7 @@ def set_feed_keys(
             f"No feed '{feed_id}' in feeds.yaml, so there is nothing to unset.",
             feed_id,
         )
-    expected = _load(text)
+    expected = _load(text, feed_id)
     for key, value in values.items():
         path = ["feeds", feed_id, *_split(key, feed_id)]
         text = _set_path(text, path, _value_leaf(copy.deepcopy(value)), feed_id)
@@ -805,10 +822,10 @@ def replace_feed_block(text: str, feed_id: str, block: str) -> str:
             differ from the edit.
     """
     leaf = _block_leaf(block, feed_id)
-    expected = _load(text)
+    expected = _load(text, feed_id)
     path = ["feeds", feed_id]
     candidate = _set_path(text, path, leaf, feed_id)
-    _expect_set(expected, path, yaml.safe_load(block))
+    _expect_set(expected, path, _construct(block, "yaml is not valid YAML", feed_id))
     return _checked(candidate, expected, feed_id)
 
 
@@ -833,7 +850,7 @@ def remove_feed(text: str, feed_id: str) -> str:
     candidate = _unset_path(
         text, path, 1, f"No feed '{feed_id}' in feeds.yaml.", feed_id
     )
-    expected = _load(text)
+    expected = _load(text, feed_id)
     _expect_unset(expected, path, 1)
     return _checked(candidate, expected, feed_id)
 
@@ -892,7 +909,7 @@ def set_section_keys(
                 doc.require_editable(entry, refusal)
             paths[key] = [existing[0].key if existing else key]
 
-    expected = _load(text)
+    expected = _load(text, None)
     for key, value in values.items():
         text = _set_path(text, paths[key], _value_leaf(copy.deepcopy(value)), None)
         _expect_set(expected, paths[key], copy.deepcopy(value))

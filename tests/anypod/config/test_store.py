@@ -379,6 +379,7 @@ async def test_valid_hand_edit_is_taken_with_source_file(
         "tz: 42\n" + CONFIG,
         "on: true\n",
         "on: true\n" + CONFIG,
+        CONFIG.replace('since: "2025-01-01"', "since: 2025-13-01"),
         "[]\n",
         "feeds: [\n",
     ],
