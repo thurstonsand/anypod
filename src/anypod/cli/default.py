@@ -363,6 +363,7 @@ async def _init(
         file_manager=file_manager,
         state_reconciler=state_reconciler,
         scheduler=scheduler,
+        data_coordinator=data_coordinator,
     )
     await config_applier.record_boot()
     operations = Operations.create(

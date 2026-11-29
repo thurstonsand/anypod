@@ -202,6 +202,7 @@ async def server(
         file_manager,
         reconciler,
         scheduler,
+        coordinator,
     )
     await applier.record_boot()
     await applier.apply_boot()
@@ -362,6 +363,21 @@ async def test_patch_changes_one_line_applies_it_and_the_next_sync_uses_it(
     assert body["run"]["config_revision"] == body["revision"]
     assert sync.json()["status"] == "succeeded"
     assert coordinator.synced_with[-1][1].keep_last == 9
+
+
+@pytest.mark.asyncio
+async def test_a_metadata_change_rewrites_the_rss_of_a_manual_feed(
+    server: Server, coordinator: MagicMock
+) -> None:
+    """A manual feed never syncs on its own, so the apply rewrites its RSS."""
+    response = await server.admin.patch(
+        "/feeds/picks",
+        params={"wait": 5},
+        json={"set": {"metadata.title": "Picks Weekly"}},
+    )
+
+    assert response.json()["run"]["status"] == "succeeded"
+    coordinator.regenerate_rss.assert_awaited_once_with("picks")
 
 
 @pytest.mark.asyncio

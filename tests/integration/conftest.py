@@ -377,6 +377,7 @@ def config_applier(
     ytdlp_wrapper: YtdlpWrapper,
     downloader: Downloader,
     feed_scheduler: FeedScheduler,
+    data_coordinator: DataCoordinator,
     cookies_path: Path | None,
 ) -> ConfigApplier:
     """Provide a ConfigApplier that reconciles feeds with real dependencies."""
@@ -399,6 +400,7 @@ def config_applier(
         file_manager,
         state_reconciler,
         feed_scheduler,
+        data_coordinator,
     )
 
 
