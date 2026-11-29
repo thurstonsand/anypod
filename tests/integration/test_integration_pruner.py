@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from helpers.downloads import seed_download
 import pytest
 import pytest_asyncio
 
@@ -245,7 +246,7 @@ async def populated_test_data(
 
     # Insert all downloads into database
     for download in SAMPLE_DOWNLOADS:
-        await download_db.upsert_download(download)
+        await seed_download(download_db, download)
 
     # Create files and images for DOWNLOADED items
     for download in SAMPLE_DOWNLOADS:
@@ -293,6 +294,7 @@ async def test_prune_feed_downloads_keep_last_success(
         feed_id=TEST_FEED_ID,
         keep_last=keep_last,
         prune_before_date=None,
+        run_id=None,
     )
 
     # Expected to be pruned (based on published date order, keeping 2 most recent):
@@ -380,6 +382,7 @@ async def test_prune_feed_downloads_since_date_success(
         feed_id=TEST_FEED_ID,
         keep_last=None,
         prune_before_date=prune_before_date,
+        run_id=None,
     )
 
     # Should archive items published before the cutoff (older than 4 days):
@@ -441,6 +444,7 @@ async def test_prune_feed_downloads_combined_rules(
         feed_id=TEST_FEED_ID,
         keep_last=keep_last,
         prune_before_date=prune_before_date,
+        run_id=None,
     )
 
     # Union of candidates for pruning:
@@ -494,6 +498,7 @@ async def test_prune_feed_downloads_no_candidates(
         feed_id=TEST_FEED_ID,
         keep_last=keep_last,
         prune_before_date=prune_before_date,
+        run_id=None,
     )
 
     assert archived_count == 0
@@ -534,6 +539,7 @@ async def test_prune_feed_downloads_missing_files(
         feed_id=TEST_FEED_ID,
         keep_last=2,
         prune_before_date=None,
+        run_id=None,
     )
 
     # Should still archive all expected items
@@ -576,6 +582,7 @@ async def test_prune_feed_downloads_empty_feed(
         feed_id=empty_feed_id,
         keep_last=5,
         prune_before_date=datetime.now(UTC),
+        run_id=None,
     )
 
     assert archived_count == 0
@@ -638,12 +645,13 @@ async def test_prune_feed_downloads_only_excluded_statuses(
     ]
 
     for download in excluded_downloads:
-        await download_db.upsert_download(download)
+        await seed_download(download_db, download)
 
     archived_count, files_deleted_count = await pruner.prune_feed_downloads(
         feed_id=feed_id,
         keep_last=1,
         prune_before_date=datetime.now(UTC),
+        run_id=None,
     )
 
     # Nothing should be pruned since SKIPPED and ARCHIVED are excluded
@@ -704,7 +712,7 @@ async def test_prune_feed_downloads_large_dataset(
             updated_at=BASE_PUBLISH_DATE - timedelta(days=i),
         )
         large_downloads.append(download)
-        await download_db.upsert_download(download)
+        await seed_download(download_db, download)
 
         # Create files for DOWNLOADED items
         if download.status == DownloadStatus.DOWNLOADED:
@@ -715,6 +723,7 @@ async def test_prune_feed_downloads_large_dataset(
         feed_id=feed_id,
         keep_last=10,
         prune_before_date=None,
+        run_id=None,
     )
 
     # Should archive 40 items (50 - 10 kept)
@@ -745,6 +754,7 @@ async def test_prune_feed_downloads_zero_keep_last(
         feed_id=TEST_FEED_ID,
         keep_last=0,
         prune_before_date=None,
+        run_id=None,
     )
 
     # Should prune nothing because keep_last=0 is treated as "ignore this rule"
@@ -765,6 +775,7 @@ async def test_prune_feed_downloads_future_date(
         feed_id=TEST_FEED_ID,
         keep_last=None,
         prune_before_date=future_date,
+        run_id=None,
     )
 
     # Should archive all prunable items (NOT SKIPPED or ARCHIVED):

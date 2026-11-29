@@ -439,7 +439,7 @@ async def test_scheduler_with_real_run_manager_and_file_download(
     )
 
     initial_sync_time = datetime(2014, 11, 10, 12, 0, 0, tzinfo=UTC)
-    await feed_db.mark_sync_success(feed_id, sync_time=initial_sync_time)
+    await feed_db.mark_sync_success(feed_id, initial_sync_time, None)
 
     feed_configs[feed_id] = create_feed_config(
         url=BIG_BUCK_BUNNY_SHORT_URL,

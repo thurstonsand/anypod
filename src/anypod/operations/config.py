@@ -28,7 +28,7 @@ from ..config import (
 )
 from ..config.types import FeedMetadataOverrides
 from ..config_applier import ConfigApplier
-from ..db import ConfigRevisionDatabase
+from ..db import ConfigRevisionDatabase, EventDatabase
 from ..db.types import Run, RunTrigger
 from ..exceptions import (
     ConfigRevisionNotFoundError,
@@ -36,7 +36,7 @@ from ..exceptions import (
     UnknownRevisionError,
 )
 from ..run_manager import RunManager
-from .run_result import RunResult
+from .run_result import RunResult, run_result
 
 CONFIG_FILE_NAME = "feeds.yaml"
 RECENT_REVISIONS = 10
@@ -132,12 +132,16 @@ def _settings_in(text: str) -> dict[str, Any]:
 
 
 async def wait_for_runs(
-    run_manager: RunManager, runs: Sequence[Run], wait_seconds: float
+    run_manager: RunManager,
+    event_db: EventDatabase,
+    runs: Sequence[Run],
+    wait_seconds: float,
 ) -> list[RunResult]:
     """Hold up to ``wait_seconds`` in total for runs to finish, then return them.
 
     Args:
         run_manager: Executes the runs.
+        event_db: Event database.
         runs: The runs, as started.
         wait_seconds: Seconds to hold in total for all of them.
 
@@ -145,14 +149,16 @@ async def wait_for_runs(
         Each run in whatever state it reached, in the order given.
 
     Raises:
-        DatabaseOperationError: If reading a run fails.
+        DatabaseOperationError: If reading a run or its events fails.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait_seconds
     results: list[RunResult] = []
     for run in runs:
         remaining = max(0.0, deadline - loop.time())
-        results.append(RunResult.from_run(await run_manager.wait(run.id, remaining)))
+        results.append(
+            await run_result(event_db, await run_manager.wait(run.id, remaining))
+        )
     return results
 
 
@@ -362,6 +368,7 @@ class _ConfigWriter:
 
     Attributes:
         _config_store: Holds the configuration in force.
+        _event_db: Event database.
         _config_applier: Records the change and starts its apply runs.
         _run_manager: Executes the runs.
     """
@@ -369,10 +376,12 @@ class _ConfigWriter:
     def __init__(
         self,
         config_store: ConfigStore,
+        event_db: EventDatabase,
         config_applier: ConfigApplier,
         run_manager: RunManager,
     ) -> None:
         self._config_store = config_store
+        self._event_db = event_db
         self._config_applier = config_applier
         self._run_manager = run_manager
 
@@ -398,7 +407,9 @@ class _ConfigWriter:
             revision=change.revision,
             previous_revision=change.previous_revision,
             diff=unified_diff(change.previous.config_text, change.current.config_text),
-            runs=await wait_for_runs(self._run_manager, runs, wait_seconds),
+            runs=await wait_for_runs(
+                self._run_manager, self._event_db, runs, wait_seconds
+            ),
             warnings=new_warnings(change),
             restart_required=sorted(touched & pending),
             shadowed_by_env=sorted(touched & from_env),

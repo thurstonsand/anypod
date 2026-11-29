@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from helpers.downloads import seed_download
 import pytest
 
 from anypod.config import FeedConfig
@@ -153,7 +154,7 @@ async def setup_feed_with_initial_sync(
     # Use November 10, 2014 at 12:00 to ensure Big Buck Bunny (published 2014-11-10 14:05:55) is in range
     # With hourly cron, this creates a 2-hour window from 12:00-14:00 that includes the video
     initial_sync_time = datetime(2014, 11, 10, 12, 0, 0, tzinfo=UTC)
-    await feed_db.mark_sync_success(feed_id, sync_time=initial_sync_time)
+    await feed_db.mark_sync_success(feed_id, initial_sync_time, None)
 
     return await feed_db.get_feed_by_id(feed_id)
 
@@ -171,7 +172,7 @@ async def setup_feed_with_channel_sync(
     # Set sync timestamp for July 9, 2024 to include newest coletdjnz videos (July 10, 2024)
     # With hourly cron, this creates a 2-hour window that includes the videos
     initial_sync_time = datetime(2024, 7, 9, 22, 0, 0, tzinfo=UTC)
-    await feed_db.mark_sync_success(feed_id, sync_time=initial_sync_time)
+    await feed_db.mark_sync_success(feed_id, initial_sync_time, None)
 
     return await feed_db.get_feed_by_id(feed_id)
 
@@ -298,7 +299,7 @@ async def test_sync_incremental_processing(
         discovered_at=BIG_BUCK_BUNNY_PUBLISHED,
         updated_at=BIG_BUCK_BUNNY_PUBLISHED,
     )
-    await download_db.upsert_download(existing_download)
+    await seed_download(download_db, existing_download)
 
     # Create a dummy file for the existing download
     feed_data_dir = Path(file_manager._paths.base_data_dir) / feed_id
@@ -461,7 +462,7 @@ async def test_sync_with_retention_pruning(
             discovered_at=base_time.replace(day=i + 1),
             updated_at=base_time.replace(day=i + 1),
         )
-        await download_db.upsert_download(old_download)
+        await seed_download(download_db, old_download)
         old_downloads.append(old_download)
 
         # Create dummy files for old downloads
@@ -633,7 +634,7 @@ async def test_date_filtering_behavior(
     await create_test_feed(feed_db, feed_id, url, source_type, resolved_url)
 
     # Set sync timestamp - this determines the date filtering window
-    await feed_db.mark_sync_success(feed_id, sync_time=sync_timestamp)
+    await feed_db.mark_sync_success(feed_id, sync_timestamp, None)
 
     tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
 
@@ -688,7 +689,7 @@ async def test_refresh_metadata_with_thumbnail_refresh(
         remote_thumbnail_url=None,
         thumbnail_ext=None,
     )
-    await download_db.upsert_download(existing_download)
+    await seed_download(download_db, existing_download)
 
     feed_data_dir = Path(file_manager._paths.base_data_dir) / feed_id
     feed_data_dir.mkdir(parents=True, exist_ok=True)

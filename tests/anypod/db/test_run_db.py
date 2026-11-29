@@ -11,21 +11,35 @@ from helpers.alembic import run_migrations
 import pytest
 import pytest_asyncio
 
-from anypod.db import RunDatabase
+from anypod.db import EventDatabase, RunDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Run, RunError, RunKind, RunPhase, RunStatus, RunTrigger
+from anypod.db.types import (
+    EventType,
+    Run,
+    RunError,
+    RunKind,
+    RunPhase,
+    RunStatus,
+    RunTrigger,
+)
 from anypod.exceptions import DatabaseOperationError, RunNotFoundError
 
 BASE_TIME = datetime(2026, 11, 20, 12, 0, 0, tzinfo=UTC)
 
 
 @pytest_asyncio.fixture
-async def run_db(tmp_path: Path) -> AsyncGenerator[RunDatabase]:
-    """Provides a RunDatabase over a freshly migrated database."""
+async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
+    """Provides a freshly migrated database."""
     run_migrations(tmp_path / "anypod.db")
-    core = SqlalchemyCore(db_dir=tmp_path)
-    yield RunDatabase(core)
-    await core.close()
+    db_core = SqlalchemyCore(db_dir=tmp_path)
+    yield db_core
+    await db_core.close()
+
+
+@pytest_asyncio.fixture
+async def run_db(core: SqlalchemyCore) -> RunDatabase:
+    """Provides a RunDatabase over the test database."""
+    return RunDatabase(core)
 
 
 def _queued_run(
@@ -81,6 +95,57 @@ async def test_run_lifecycle_keeps_progress_and_clears_current_on_finish(
     assert finished.phase == RunPhase.DOWNLOAD
     assert finished.current_download_id is None
     assert finished.seen_count == 12
+
+
+async def _run_events(core: SqlalchemyCore, run_id: str) -> list[tuple[EventType, str]]:
+    events, _ = await EventDatabase(core).list_events(
+        feed_id=None,
+        download_id=None,
+        run_id=run_id,
+        query=None,
+        types=None,
+        since=None,
+        until=None,
+        limit=10,
+    )
+    return [(e.type, e.summary) for e in reversed(events)]
+
+
+@pytest.mark.asyncio
+async def test_starting_and_finishing_a_run_records_both(
+    run_db: RunDatabase, core: SqlalchemyCore
+) -> None:
+    """run_started and run_finished name the run's trigger, outcome and counts."""
+    await run_db.create_run(_queued_run("run_1"))
+    running = await run_db.start_run("run_1", "3fa9c1")
+    running.seen_count, running.queued_count, running.downloaded_count = 3, 1, 1
+    await run_db.save_progress(running)
+    await run_db.finish_run("run_1", RunStatus.SUCCEEDED)
+
+    assert await _run_events(core, "run_1") == [
+        (EventType.RUN_STARTED, "Sync started, asked for by api."),
+        (
+            EventType.RUN_FINISHED,
+            "Sync succeeded: saw 3, queued 1, downloaded 1, failed 0, archived 0.",
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_interrupting_unfinished_runs_records_each_end(
+    run_db: RunDatabase, core: SqlalchemyCore
+) -> None:
+    """A run left unfinished by a stopped process ends with run_finished too."""
+    await run_db.create_run(_queued_run("run_1", kind=RunKind.REFRESH_METADATA))
+    await run_db.start_run("run_1", "3fa9c1")
+
+    await run_db.interrupt_unfinished_runs()
+
+    assert (await _run_events(core, "run_1"))[-1] == (
+        EventType.RUN_FINISHED,
+        "Refresh metadata was interrupted before it finished: saw 0, queued 0, "
+        "downloaded 0, failed 0, archived 0.",
+    )
 
 
 @pytest.mark.asyncio

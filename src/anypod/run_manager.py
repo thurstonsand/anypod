@@ -28,11 +28,6 @@ type ApplyWork = Callable[[RunTracker], Awaitable[FeedConfig | None]]
 _RUN_ID_ALPHABET = string.ascii_lowercase + string.digits
 
 
-def _new_run_id() -> str:
-    """Return a new random run identifier, such as ``run_8f3k2a0b1c``."""
-    return "run_" + "".join(secrets.choice(_RUN_ID_ALPHABET) for _ in range(10))
-
-
 def failed_apply_error(last_apply: Run | None) -> str | None:
     """Return why a feed's latest finished apply run failed, or None if it did not.
 
@@ -229,8 +224,18 @@ class RunManager:
                 "Run task failed.", extra={"run_id": task.get_name()}, exc_info=error
             )
 
+    @staticmethod
+    def new_run_id() -> str:
+        """Return a new random run identifier, such as ``run_8f3k2a0b1c``."""
+        return "run_" + "".join(secrets.choice(_RUN_ID_ALPHABET) for _ in range(10))
+
     async def _start(
-        self, feed_id: str, kind: RunKind, trigger: RunTrigger, work: RunWork
+        self,
+        feed_id: str,
+        kind: RunKind,
+        trigger: RunTrigger,
+        work: RunWork,
+        run_id: str,
     ) -> Run:
         """Record a queued run and start it in the background.
 
@@ -239,6 +244,7 @@ class RunManager:
             kind: What the run does.
             trigger: What asked for the run.
             work: The run's work, given the run's tracker.
+            run_id: The run's identifier.
 
         Returns:
             The run as recorded, still queued.
@@ -247,7 +253,7 @@ class RunManager:
             DatabaseOperationError: If recording the run fails.
         """
         run = Run(
-            id=_new_run_id(),
+            id=run_id,
             feed_id=feed_id,
             kind=kind,
             trigger=trigger,
@@ -292,7 +298,9 @@ class RunManager:
                 feed_id, await self._feed_config(feed_id), run, since
             )
 
-        return await self._start(feed_id, RunKind.SYNC, trigger, work)
+        return await self._start(
+            feed_id, RunKind.SYNC, trigger, work, self.new_run_id()
+        )
 
     async def start_apply(
         self, feed_id: str, trigger: RunTrigger, work: ApplyWork
@@ -322,7 +330,9 @@ class RunManager:
             if applied is not None and not run.has_errors:
                 self._applied[feed_id] = applied
 
-        return await self._start(feed_id, RunKind.APPLY, trigger, apply)
+        return await self._start(
+            feed_id, RunKind.APPLY, trigger, apply, self.new_run_id()
+        )
 
     async def start_retry(
         self, feed_id: str, trigger: RunTrigger, download_ids: list[str] | None
@@ -347,14 +357,17 @@ class RunManager:
                 feed_id, await self._feed_config(feed_id), run, download_ids
             )
 
-        return await self._start(feed_id, RunKind.RETRY, trigger, work)
+        return await self._start(
+            feed_id, RunKind.RETRY, trigger, work, self.new_run_id()
+        )
 
-    async def start_import(self, feed_id: str, trigger: RunTrigger) -> Run:
+    async def start_import(self, feed_id: str, trigger: RunTrigger, run_id: str) -> Run:
         """Start a run that downloads a download just added by URL.
 
         Args:
             feed_id: The feed receiving the download, which is already stored.
             trigger: What asked for the import.
+            run_id: The run's identifier, chosen when the download was stored.
 
         Returns:
             The run, still queued.
@@ -368,9 +381,11 @@ class RunManager:
                 feed_id, await self._feed_config(feed_id), run
             )
 
-        return await self._start(feed_id, RunKind.IMPORT, trigger, work)
+        return await self._start(feed_id, RunKind.IMPORT, trigger, work, run_id)
 
-    async def record_import_of_existing(self, feed_id: str, trigger: RunTrigger) -> Run:
+    async def record_import_of_existing(
+        self, feed_id: str, trigger: RunTrigger, run_id: str
+    ) -> Run:
         """Record an import that ends at once because the feed already has the download.
 
         The run does no work, so it does not wait for the feed lock.
@@ -378,6 +393,7 @@ class RunManager:
         Args:
             feed_id: The feed the URL was added to.
             trigger: What asked for the import.
+            run_id: The run's identifier.
 
         Returns:
             The run, succeeded.
@@ -386,7 +402,7 @@ class RunManager:
             DatabaseOperationError: If recording the run fails.
         """
         run = Run(
-            id=_new_run_id(),
+            id=run_id,
             feed_id=feed_id,
             kind=RunKind.IMPORT,
             trigger=trigger,
@@ -428,7 +444,9 @@ class RunManager:
                 include_transcript,
             )
 
-        return await self._start(feed_id, RunKind.REFRESH_METADATA, trigger, work)
+        return await self._start(
+            feed_id, RunKind.REFRESH_METADATA, trigger, work, self.new_run_id()
+        )
 
     async def wait(self, run_id: str, timeout: float | None) -> Run:
         """Wait until a run finishes or ``timeout`` seconds pass, then return it.

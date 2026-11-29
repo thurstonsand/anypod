@@ -1,0 +1,552 @@
+"""Builders for each type of event, holding the sentence anypod writes for it.
+
+Every event that code writes is built here, so its ``summary`` and ``detail``
+read the same wherever it happens. The database classes add the events
+their transitions cause in the same transaction; other code records one with
+``EventDatabase.record``.
+"""
+
+from datetime import UTC, date, datetime
+from typing import Any
+
+from .types import (
+    ArchiveRule,
+    CursorCause,
+    Download,
+    DownloadStatus,
+    Event,
+    EventType,
+    QueueCause,
+    Rejection,
+    RejectionRule,
+    Run,
+    RunStatus,
+    Sighting,
+)
+
+
+def new_event(
+    type: EventType,
+    feed_id: str,
+    summary: str,
+    *,
+    download_id: str | None = None,
+    run_id: str | None = None,
+    title: str | None = None,
+    source_url: str | None = None,
+    detail: dict[str, Any] | None = None,
+) -> Event:
+    """Build an event that happens now.
+
+    Args:
+        type: What happened.
+        feed_id: The feed it happened to.
+        summary: One sentence saying what happened, in anypod's words.
+        download_id: The download or source entry it concerns, if any.
+        run_id: The run it happens in, if any.
+        title: The download's or entry's title, if known.
+        source_url: The download's or entry's URL, if known.
+        detail: Facts specific to the event's type.
+
+    Returns:
+        The event, ready to be added.
+    """
+    return Event(
+        at=datetime.now(UTC),
+        type=type,
+        feed_id=feed_id,
+        download_id=download_id,
+        run_id=run_id,
+        title=title,
+        source_url=source_url,
+        summary=summary,
+        detail=detail or {},
+    )
+
+
+def _download_event(
+    type: EventType,
+    download: Download,
+    summary: str,
+    run_id: str | None,
+    detail: dict[str, Any],
+) -> Event:
+    """Build an event about one download."""
+    return new_event(
+        type,
+        download.feed_id,
+        summary,
+        download_id=download.id,
+        run_id=run_id,
+        title=download.title,
+        source_url=download.source_url,
+        detail=detail,
+    )
+
+
+def _status_word(status: DownloadStatus) -> str:
+    return status.value.lower()
+
+
+def _queued_summary(cause: QueueCause, previous: DownloadStatus | None) -> str:
+    match cause, previous:
+        case QueueCause.DISCOVERED, None:
+            return "Queued: a sync found it in the source."
+        case QueueCause.DISCOVERED, DownloadStatus.UPCOMING:
+            return "Queued: it was announced and can now be downloaded."
+        case QueueCause.DISCOVERED, DownloadStatus.ERROR:
+            return "Queued again: the source still lists it after it failed."
+        case QueueCause.DISCOVERED, _:
+            return f"Queued again: the source lists it and it was {_status_word(previous)}."
+        case QueueCause.RETRY, None:
+            return "Queued for a retry."
+        case QueueCause.RETRY, DownloadStatus.QUEUED:
+            return "Queued for a retry, with its failed attempts reset."
+        case QueueCause.RETRY, _:
+            return f"Queued for a retry; it was {_status_word(previous)}."
+        case QueueCause.IMPORT, _:
+            return "Queued: added to the feed by URL."
+        case QueueCause.RESTORED, _:
+            return (
+                "Queued: restored from archived because the feed's since or "
+                "keep_last now covers it."
+            )
+
+
+def queued(
+    download: Download,
+    cause: QueueCause,
+    previous: DownloadStatus | None,
+    run_id: str | None,
+) -> Event:
+    """Build the event for a download becoming QUEUED.
+
+    Args:
+        download: The download, as queued.
+        cause: Why it was queued.
+        previous: Its status before, or None for a new download.
+        run_id: The run that queued it, if any.
+
+    Returns:
+        The event.
+    """
+    return _download_event(
+        EventType.QUEUED,
+        download,
+        _queued_summary(cause, previous),
+        run_id,
+        {"cause": cause.value},
+    )
+
+
+def upcoming(download: Download, run_id: str | None) -> Event:
+    """Build the event for a download announced but not yet downloadable.
+
+    Args:
+        download: The download, as stored.
+        run_id: The run that found it, if any.
+
+    Returns:
+        The event.
+    """
+    published = download.published.date().isoformat()
+    return _download_event(
+        EventType.UPCOMING,
+        download,
+        f"Upcoming: announced for {published} and not downloadable yet.",
+        run_id,
+        {},
+    )
+
+
+def _size(size: int) -> str:
+    if size >= 1_000_000:
+        return f"{size / 1_000_000:.1f} MB"
+    return f"{size / 1_000:.0f} KB"
+
+
+def _clock(seconds: int) -> str:
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def downloaded(download: Download, seconds_taken: int, run_id: str | None) -> Event:
+    """Build the event for a download's media landing on disk and in the RSS.
+
+    Args:
+        download: The download, as marked DOWNLOADED.
+        seconds_taken: How long the attempt took, conversion included.
+        run_id: The run that downloaded it, if any.
+
+    Returns:
+        The event.
+    """
+    return _download_event(
+        EventType.DOWNLOADED,
+        download,
+        f"Downloaded: {download.ext}, {_size(download.filesize)}, "
+        f"{_clock(download.duration)} long, in {seconds_taken} s.",
+        run_id,
+        {
+            "ext": download.ext,
+            "filesize": download.filesize,
+            "duration": download.duration,
+            "seconds_taken": seconds_taken,
+        },
+    )
+
+
+# How many of an attempt's last output lines its failed event keeps.
+_FAILURE_OUTPUT_LINES = 20
+
+
+def _tail(output: str | None) -> str | None:
+    """Return the last non-empty lines of an attempt's output."""
+    if not output:
+        return None
+    lines = [line for line in output.splitlines() if line.strip()]
+    return "\n".join(lines[-_FAILURE_OUTPUT_LINES:]) or None
+
+
+def failed(
+    download: Download,
+    error: str,
+    attempt: int,
+    max_attempts: int | None,
+    gave_up: bool,
+    output: str | None,
+    run_id: str | None,
+) -> Event:
+    """Build the event for a failed download attempt.
+
+    Args:
+        download: The download, as left by the failure.
+        error: What failed.
+        attempt: Which consecutive failed attempt this is.
+        max_attempts: Attempts before anypod gives up, or None for a
+            re-download that keeps the episode it has whatever happens.
+        gave_up: Whether this failure moved the download to ERROR.
+        output: What yt-dlp printed for the attempt, if anything; the event
+            keeps its last lines.
+        run_id: The run that made the attempt, if any.
+
+    Returns:
+        The event.
+    """
+    first_line = error.strip().splitlines()[0] if error.strip() else "unknown error"
+    if max_attempts is None:
+        summary = f"Re-download failed; the earlier file stays: {first_line}"
+    elif gave_up:
+        summary = (
+            f"Attempt {attempt} of {max_attempts} failed, so it is now ERROR "
+            f"until retried: {first_line}"
+        )
+    else:
+        summary = f"Attempt {attempt} of {max_attempts} failed: {first_line}"
+    return _download_event(
+        EventType.FAILED,
+        download,
+        summary,
+        run_id,
+        {
+            "error": error,
+            "attempt": attempt,
+            "gave_up": gave_up,
+            "output": _tail(output),
+        },
+    )
+
+
+_ARCHIVE_SUMMARIES = {
+    ArchiveRule.KEEP_LAST: "Archived: it is older than the newest keep_last downloads; its media is deleted.",
+    ArchiveRule.SINCE: "Archived: it was published before since; its media is deleted.",
+}
+
+
+def archived(download: Download, rule: ArchiveRule, run_id: str | None) -> Event:
+    """Build the event for a download being archived.
+
+    Args:
+        download: The download, as archived.
+        rule: The retention rule that archived it.
+        run_id: The run that archived it, if any.
+
+    Returns:
+        The event.
+    """
+    return _download_event(
+        EventType.ARCHIVED,
+        download,
+        _ARCHIVE_SUMMARIES[rule],
+        run_id,
+        {"rule": rule.value},
+    )
+
+
+def skipped(download: Download, reason: str) -> Event:
+    """Build the event for a download removed on purpose.
+
+    Args:
+        download: The download, as skipped.
+        reason: Why it was removed, as the caller gave it.
+
+    Returns:
+        The event.
+    """
+    return _download_event(
+        EventType.SKIPPED,
+        download,
+        f"Removed from the feed: {reason}",
+        None,
+        {"reason": reason},
+    )
+
+
+def metadata_refreshed(
+    download: Download, changed: list[str], run_id: str | None
+) -> Event:
+    """Build the event for a download's metadata being fetched again.
+
+    Args:
+        download: The download, as updated.
+        changed: The fields whose value changed.
+        run_id: The run that fetched it, if any.
+
+    Returns:
+        The event.
+    """
+    summary = (
+        f"Metadata re-fetched; changed: {', '.join(changed)}."
+        if changed
+        else "Metadata re-fetched; nothing changed."
+    )
+    return _download_event(
+        EventType.METADATA_REFRESHED,
+        download,
+        summary,
+        run_id,
+        {"changed": changed},
+    )
+
+
+def _iso(day: date | None) -> str | None:
+    return day.isoformat() if day else None
+
+
+def seen(feed_id: str, sighting: Sighting, run_id: str | None) -> Event:
+    """Build the event for a sync finding an entry in the source for the first time.
+
+    Args:
+        feed_id: The feed synced.
+        sighting: The entry as the sync saw it.
+        run_id: The sync's run, if any.
+
+    Returns:
+        The event.
+    """
+    summary = (
+        f"Seen in the source for the first time, uploaded {sighting.upload_date.isoformat()}."
+        if sighting.upload_date
+        else "Seen in the source for the first time."
+    )
+    return new_event(
+        EventType.SEEN,
+        feed_id,
+        summary,
+        download_id=sighting.download_id,
+        run_id=run_id,
+        title=sighting.title,
+        source_url=sighting.source_url,
+        detail={"upload_date": _iso(sighting.upload_date)},
+    )
+
+
+def _rejected_summary(rejection: Rejection, upload_date: date | None) -> str:
+    detail = rejection.detail
+    uploaded = (
+        f"uploaded {upload_date.isoformat()}" if upload_date else "upload date unknown"
+    )
+    match rejection.rule:
+        case RejectionRule.BEFORE_CURSOR:
+            return f"Rejected: {uploaded}, before the sync cursor {detail['cursor']}."
+        case RejectionRule.BEFORE_SINCE:
+            return f"Rejected: {uploaded}, before since {detail['since']}."
+        case RejectionRule.DUPLICATE:
+            return (
+                "Rejected: another attachment of the same post, "
+                f"{detail['kept_download_id']}, is the one kept."
+            )
+        case RejectionRule.UNAVAILABLE:
+            return f"Rejected: yt-dlp could not use it: {detail['error']}"
+        case RejectionRule.FILTER:
+            return f"Rejected: {uploaded}, and the feed's yt_args filtered it out."
+
+
+def rejected(
+    feed_id: str, sighting: Sighting, rejection: Rejection, run_id: str | None
+) -> Event:
+    """Build the event for a sync turning down an entry it saw.
+
+    Args:
+        feed_id: The feed synced.
+        sighting: The entry as the sync saw it.
+        rejection: Why it was turned down.
+        run_id: The sync's run, if any.
+
+    Returns:
+        The event.
+    """
+    return new_event(
+        EventType.REJECTED,
+        feed_id,
+        _rejected_summary(rejection, sighting.upload_date),
+        download_id=sighting.download_id,
+        run_id=run_id,
+        title=sighting.title,
+        source_url=sighting.source_url,
+        detail={
+            "rule": rejection.rule.value,
+            "upload_date": _iso(sighting.upload_date),
+            **rejection.detail,
+        },
+    )
+
+
+def cursor_moved(
+    feed_id: str,
+    before: datetime,
+    after: datetime,
+    cause: CursorCause,
+    run_id: str | None,
+) -> Event:
+    """Build the event for a feed's sync cursor moving.
+
+    Args:
+        feed_id: The feed whose cursor moved.
+        before: The cursor before.
+        after: The cursor now.
+        cause: Why it moved.
+        run_id: The run that moved it, if any.
+
+    Returns:
+        The event.
+    """
+    since_day, to_day = before.date().isoformat(), after.date().isoformat()
+    match cause:
+        case CursorCause.SYNC:
+            summary = (
+                f"Sync cursor moved from {since_day} to {to_day}: later syncs take "
+                f"entries uploaded on or after {to_day}."
+            )
+        case CursorCause.REWIND:
+            summary = (
+                f"Sync cursor rewound from {since_day} to {to_day}, so entries "
+                f"uploaded on or after {to_day} are reconsidered."
+            )
+        case _:
+            summary = f"Sync cursor moved from {since_day} to {to_day} ({cause.value})."
+    return new_event(
+        EventType.CURSOR_MOVED,
+        feed_id,
+        summary,
+        run_id=run_id,
+        detail={
+            "from": before.isoformat(),
+            "to": after.isoformat(),
+            "cause": cause.value,
+        },
+    )
+
+
+def _run_name(run: Run) -> str:
+    return run.kind.value.replace("_", " ").capitalize()
+
+
+def _run_detail(run: Run) -> dict[str, Any]:
+    return {
+        "kind": run.kind.value,
+        "trigger": run.trigger.value,
+        "status": run.status.value,
+        "counts": {
+            "seen": run.seen_count,
+            "queued": run.queued_count,
+            "downloaded": run.downloaded_count,
+            "failed": run.failed_count,
+            "archived": run.archived_count,
+        },
+    }
+
+
+def run_started(run: Run) -> Event:
+    """Build the event for a run taking the feed lock and starting work.
+
+    Args:
+        run: The run, now RUNNING.
+
+    Returns:
+        The event.
+    """
+    return new_event(
+        EventType.RUN_STARTED,
+        run.feed_id,
+        f"{_run_name(run)} started, asked for by {run.trigger.value}.",
+        run_id=run.id,
+        detail=_run_detail(run),
+    )
+
+
+def run_finished(run: Run) -> Event:
+    """Build the event for a run ending.
+
+    Args:
+        run: The run, in its finished status.
+
+    Returns:
+        The event.
+    """
+    counts = (
+        f"saw {run.seen_count}, queued {run.queued_count}, downloaded "
+        f"{run.downloaded_count}, failed {run.failed_count}, archived "
+        f"{run.archived_count}"
+    )
+    match run.status:
+        case RunStatus.SUCCEEDED:
+            summary = f"{_run_name(run)} succeeded: {counts}."
+        case RunStatus.FAILED:
+            noun = "error" if len(run.errors) == 1 else "errors"
+            summary = (
+                f"{_run_name(run)} failed with {len(run.errors)} {noun}: {counts}."
+            )
+        case _:
+            summary = f"{_run_name(run)} was interrupted before it finished: {counts}."
+    return new_event(
+        EventType.RUN_FINISHED,
+        run.feed_id,
+        summary,
+        run_id=run.id,
+        detail=_run_detail(run),
+    )
+
+
+def request_rejected(
+    feed_id: str, operation: str, error: str, source_url: str | None
+) -> Event:
+    """Build the event for a request anypod refused.
+
+    Args:
+        feed_id: The feed the request named.
+        operation: The operation refused, named as the tool that asks for it.
+        error: The refusal, as the caller received it.
+        source_url: The URL the request carried, if any.
+
+    Returns:
+        The event.
+    """
+    return new_event(
+        EventType.REQUEST_REJECTED,
+        feed_id,
+        f"Refused {operation}: {error}",
+        source_url=source_url,
+        detail={"operation": operation, "error": error},
+    )

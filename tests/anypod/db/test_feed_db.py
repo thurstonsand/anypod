@@ -8,13 +8,14 @@ from pathlib import Path
 import time
 
 from helpers.alembic import run_migrations
+from helpers.downloads import seed_download
 import pytest
 import pytest_asyncio
 
 from anypod.config.types import PodcastCategories
-from anypod.db import DownloadDatabase, FeedDatabase
+from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType
+from anypod.db.types import Download, DownloadStatus, EventType, Feed, SourceType
 from anypod.exceptions import FeedNotFoundError
 
 # --- Fixtures ---
@@ -43,6 +44,12 @@ async def feed_db(db_core: SqlalchemyCore) -> FeedDatabase:
 async def download_db(db_core: SqlalchemyCore) -> DownloadDatabase:
     """Provides a DownloadDatabase instance for testing."""
     return DownloadDatabase(db_core)
+
+
+@pytest_asyncio.fixture
+async def event_db(db_core: SqlalchemyCore) -> EventDatabase:
+    """Provides an EventDatabase over the test database."""
+    return EventDatabase(db_core)
 
 
 @pytest.fixture
@@ -253,9 +260,9 @@ async def test_delete_feed_deletes_its_downloads_and_spares_other_feeds(
     await feed_db.upsert_feed(sample_feed)
     await feed_db.upsert_feed(minimal_feed)
     for download in sample_downloads:
-        await download_db.upsert_download(download)
+        await seed_download(download_db, download)
     kept = sample_downloads[0].model_copy(update={"feed_id": minimal_feed.id})
-    await download_db.upsert_download(kept)
+    await seed_download(download_db, kept)
 
     deleted = await feed_db.delete_feed(sample_feed.id)
 
@@ -341,33 +348,87 @@ async def test_get_feeds_all_and_filtered(feed_db: FeedDatabase):
 
 
 @pytest.mark.asyncio
-async def test_mark_sync_success(feed_db: FeedDatabase, sample_feed: Feed):
-    """Test marking a feed sync as successful."""
-    # Set up feed with some failures
+async def test_mark_sync_success(
+    feed_db: FeedDatabase, event_db: EventDatabase, sample_feed: Feed
+):
+    """A successful sync moves the cursor and resets failures; a move to another day is recorded."""
     sample_feed.consecutive_failures = 3
+    sample_feed.last_successful_sync = datetime(2026, 11, 20, 4, tzinfo=UTC)
     await feed_db.upsert_feed(sample_feed)
 
-    # Mark sync success
-    await feed_db.mark_sync_success(sample_feed.id)
+    await feed_db.mark_sync_success(
+        sample_feed.id, datetime(2026, 11, 29, 4, tzinfo=UTC), "run_1"
+    )
+    await feed_db.mark_sync_success(
+        sample_feed.id, datetime(2026, 11, 29, 9, tzinfo=UTC), "run_2"
+    )
 
-    # Verify changes
     updated_feed = await feed_db.get_feed_by_id(sample_feed.id)
-    assert updated_feed.last_successful_sync is not None
+    assert updated_feed.last_successful_sync == datetime(2026, 11, 29, 9, tzinfo=UTC)
     assert updated_feed.consecutive_failures == 0
-
-    # Verify timestamp is recent
-    current_time = datetime.now(UTC)
-    time_diff = abs((current_time - updated_feed.last_successful_sync).total_seconds())
-    assert time_diff < 5, "last_successful_sync should be close to current time"
+    events, _ = await event_db.list_events(
+        feed_id=sample_feed.id,
+        download_id=None,
+        run_id=None,
+        query=None,
+        types=[EventType.CURSOR_MOVED],
+        since=None,
+        until=None,
+        limit=10,
+    )
+    assert [(e.run_id, e.detail) for e in events] == [
+        (
+            "run_1",
+            {
+                "from": "2026-11-20T04:00:00+00:00",
+                "to": "2026-11-29T04:00:00+00:00",
+                "cause": "sync",
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio
 async def test_mark_sync_success_not_found(feed_db: FeedDatabase):
     """Test marking sync success for non-existent feed."""
     with pytest.raises(FeedNotFoundError) as exc_info:
-        await feed_db.mark_sync_success("non_existent_feed")
+        await feed_db.mark_sync_success("non_existent_feed", datetime.now(UTC), None)
 
     assert exc_info.value.feed_id == "non_existent_feed"
+
+
+@pytest.mark.asyncio
+async def test_rewind_sync_cursor_records_the_rewind(
+    feed_db: FeedDatabase, event_db: EventDatabase, sample_feed: Feed
+):
+    """Rewinding the cursor records where it moved from and to."""
+    sample_feed.last_successful_sync = datetime(2026, 11, 29, 4, tzinfo=UTC)
+    await feed_db.upsert_feed(sample_feed)
+
+    await feed_db.rewind_sync_cursor(
+        sample_feed.id, datetime(2026, 11, 5, tzinfo=UTC), "run_2"
+    )
+
+    events, _ = await event_db.list_events(
+        feed_id=sample_feed.id,
+        download_id=None,
+        run_id="run_2",
+        query=None,
+        types=None,
+        since=None,
+        until=None,
+        limit=10,
+    )
+    assert [
+        (e.type, e.detail["from"], e.detail["to"], e.detail["cause"]) for e in events
+    ] == [
+        (
+            EventType.CURSOR_MOVED,
+            "2026-11-29T04:00:00+00:00",
+            "2026-11-05T00:00:00+00:00",
+            "rewind",
+        )
+    ]
 
 
 # --- Tests for FeedDatabase.mark_sync_failure ---
@@ -587,7 +648,7 @@ async def test_total_downloads_property(
 
     # Insert sample downloads
     for download in sample_downloads:
-        await download_db.upsert_download(download)
+        await seed_download(download_db, download)
 
     # Retrieve the feed and check total_downloads
     retrieved_feed = await feed_db.get_feed_by_id(sample_feed.id)
@@ -686,7 +747,7 @@ async def test_total_downloads_property_mixed_statuses(
 
     # Insert all downloads
     for download in downloads:
-        await download_db.upsert_download(download)
+        await seed_download(download_db, download)
 
     # Retrieve the feed and check total_downloads
     retrieved_feed = await feed_db.get_feed_by_id(sample_feed.id)

@@ -9,6 +9,7 @@ import re
 from unittest.mock import AsyncMock, MagicMock
 
 from helpers.alembic import run_migrations
+from helpers.downloads import seed_download
 import pytest
 import pytest_asyncio
 
@@ -17,7 +18,7 @@ from anypod.data_coordinator import DataCoordinator, RunTracker
 from anypod.data_coordinator.downloader import Downloader
 from anypod.data_coordinator.enqueuer import Enqueuer
 from anypod.data_coordinator.pruner import Pruner
-from anypod.db import DownloadDatabase, FeedDatabase, RunDatabase
+from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, RunDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     Download,
@@ -153,8 +154,8 @@ async def _served_download(
     core: SqlalchemyCore, paths: PathManager, download_id: str, content: bytes
 ) -> Path:
     """Store a DOWNLOADED mp4 download and its served file."""
-    await DownloadDatabase(core).upsert_download(
-        _download(download_id, DownloadStatus.DOWNLOADED)
+    await seed_download(
+        DownloadDatabase(core), _download(download_id, DownloadStatus.DOWNLOADED)
     )
     served = await paths.media_file_path(FEED_ID, download_id, "mp4")
     served.parent.mkdir(parents=True, exist_ok=True)
@@ -168,8 +169,8 @@ async def test_download_phase_skips_a_download_removed_after_the_list_was_read(
 ) -> None:
     """A download no longer QUEUED when its turn comes is not downloaded."""
     download_db = DownloadDatabase(core)
-    await download_db.upsert_download(_download("kept", DownloadStatus.QUEUED))
-    await download_db.upsert_download(_download("removed", DownloadStatus.QUEUED))
+    await seed_download(download_db, _download("kept", DownloadStatus.QUEUED))
+    await seed_download(download_db, _download("removed", DownloadStatus.QUEUED))
     downloader = MagicMock(spec=Downloader)
     downloader.get_ready_downloads = AsyncMock(
         return_value=[
@@ -179,7 +180,7 @@ async def test_download_phase_skips_a_download_removed_after_the_list_was_read(
     )
     downloader.download_one = AsyncMock()
     coordinator = _coordinator(core, downloader, MagicMock(spec=RSSFeedGenerator))
-    await download_db.skip_download(FEED_ID, "removed")
+    await download_db.skip_download(FEED_ID, "removed", "Removed by the user.")
     tracker = await _started_run(core, RunKind.RETRY)
 
     await coordinator.retry(FEED_ID, FEED_CONFIG, tracker, download_ids=None)
@@ -308,12 +309,12 @@ async def test_download_removed_while_it_is_fetched_stays_skipped(
 ) -> None:
     """A download set to SKIPPED during its fetch stays SKIPPED and its fetched file is discarded."""
     download_db = DownloadDatabase(core)
-    await download_db.upsert_download(_download("ep", DownloadStatus.QUEUED))
+    await seed_download(download_db, _download("ep", DownloadStatus.QUEUED))
 
     async def fetch(
         download: Download, _yt_args: object, target_dir: Path, **_kwargs: object
     ) -> DownloadedMedia:
-        await download_db.skip_download(FEED_ID, download.id)
+        await download_db.skip_download(FEED_ID, download.id, "Removed by the user.")
         fetched = target_dir / f"{download.id}.mp4"
         fetched.write_bytes(b"fetched")
         return DownloadedMedia(file_path=fetched, logs="")
@@ -345,10 +346,10 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
 ) -> None:
     """A metadata refresh does not write back a download removed during its fetch."""
     download_db = DownloadDatabase(core)
-    await download_db.upsert_download(_download("ep", DownloadStatus.DOWNLOADED))
+    await seed_download(download_db, _download("ep", DownloadStatus.DOWNLOADED))
 
     async def fetch(*_args: object, **_kwargs: object) -> list[Download]:
-        await download_db.skip_download(FEED_ID, "ep")
+        await download_db.skip_download(FEED_ID, "ep", "Removed by the user.")
         retitled = _download("ep", DownloadStatus.QUEUED)
         retitled.title = "Retitled"
         return [retitled]
@@ -357,7 +358,7 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
     ytdlp_wrapper.fetch_new_downloads_metadata = AsyncMock(side_effect=fetch)
     downloader = MagicMock(spec=Downloader)
     coordinator = DataCoordinator(
-        Enqueuer(FeedDatabase(core), download_db, ytdlp_wrapper),
+        Enqueuer(FeedDatabase(core), download_db, EventDatabase(core), ytdlp_wrapper),
         downloader,
         MagicMock(spec=Pruner),
         MagicMock(spec=RSSFeedGenerator),
@@ -382,12 +383,12 @@ async def test_download_removed_while_its_fetch_fails_keeps_its_retry_state(
 ) -> None:
     """A fetch that fails after its download was removed records nothing on it."""
     download_db = DownloadDatabase(core)
-    await download_db.upsert_download(_download("ep", DownloadStatus.QUEUED))
+    await seed_download(download_db, _download("ep", DownloadStatus.QUEUED))
 
     async def fetch(
         download: Download, _yt_args: object, _target_dir: Path, **_kwargs: object
     ) -> DownloadedMedia:
-        await download_db.skip_download(FEED_ID, download.id)
+        await download_db.skip_download(FEED_ID, download.id, "Removed by the user.")
         raise YtdlpApiError("Connection reset.", FEED_ID, download.id)
 
     ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)

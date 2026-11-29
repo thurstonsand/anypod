@@ -12,13 +12,14 @@ from ...config import ConfigSource, ConfigStatus, Section
 from ...db.types import (
     CallOutcome,
     DownloadStatus,
+    EventType,
     RunKind,
     RunPhase,
     RunStatus,
     RunTrigger,
 )
 from ...operations import FeedEdit, FeedState, GuideTopic
-from ...operations.arguments import IsoDate, IsoDateOrDateTime
+from ...operations.arguments import IsoDate, IsoDateOrDateTime, IsoDateOrDateTimeEnd
 from .tool import (
     BOOLEAN,
     INTEGER,
@@ -49,6 +50,16 @@ keeps going; follow it with get_run instead of calling the tool again."""
 HOLD_SECONDS = 30
 """How long a call that starts a run, or reads one still going, holds for it."""
 
+_EVENT = object_of(
+    nullable=False,
+    at=STRING,
+    type=enum_of(EventType, nullable=False),
+    feed_id=STRING,
+    download_id=NULLABLE_STRING,
+    run_id=NULLABLE_STRING,
+    summary=STRING,
+)
+
 _RUN = {
     "run_id": STRING,
     "feed_id": STRING,
@@ -56,6 +67,7 @@ _RUN = {
     "status": enum_of(RunStatus, nullable=False),
     "phase": enum_of(RunPhase, nullable=True),
     "note": NULLABLE_STRING,
+    "events": {"type": ["array", "null"], "items": _EVENT},
 }
 
 
@@ -96,6 +108,27 @@ class ListDownloadsArguments(Arguments):
     published_after: IsoDate | None = Field(default=None, description="Inclusive.")
     published_before: IsoDate | None = Field(default=None, description="Inclusive.")
     limit: int = Field(default=20, ge=1, le=100)
+
+
+class GetHistoryArguments(Arguments):
+    """Arguments of get_history."""
+
+    feed_id: str | None = None
+    download_id: str | None = None
+    query: str | None = Field(
+        default=None,
+        description=(
+            "Case-insensitive substring of an event's download title, download ID "
+            "or source URL."
+        ),
+    )
+    run_id: str | None = None
+    types: list[EventType] | None = Field(
+        default=None, description="`run_finished` alone lists past runs."
+    )
+    since: IsoDateOrDateTime | None = None
+    until: IsoDateOrDateTimeEnd | None = None
+    limit: int = Field(default=50, ge=1, le=200)
 
 
 class GetConfigArguments(Arguments):
@@ -307,6 +340,28 @@ LIST_DOWNLOADS = Tool(
         arguments.published_before,
         arguments.limit,
         0,
+    ),
+)
+
+GET_HISTORY = Tool(
+    name="get_history",
+    description=(
+        "Returns the recorded timeline of events, newest first. Use to find out "
+        "why an episode is missing, duplicated, late or failing. It holds only "
+        "what anypod saw; to check what the source lists now, use preview_feed."
+    ),
+    annotations=READ_ONLY,
+    arguments=GetHistoryArguments,
+    output_schema=object_of(nullable=False, events=array_of(_EVENT), truncated=INTEGER),
+    call=lambda operations, arguments: operations.get_history(
+        arguments.feed_id,
+        arguments.download_id,
+        arguments.query,
+        arguments.run_id,
+        arguments.types,
+        arguments.since,
+        arguments.until,
+        arguments.limit,
     ),
 )
 
@@ -530,6 +585,7 @@ TOOLS: tuple[Tool[Any], ...] = (
     GET_STATUS,
     GET_FEED,
     LIST_DOWNLOADS,
+    GET_HISTORY,
     GET_CONFIG,
     GET_RUN,
     SET_FEED,

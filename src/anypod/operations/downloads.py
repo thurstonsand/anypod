@@ -413,7 +413,7 @@ class RemoveDownloads:
 
         skipped: list[Download] = []
         for download in downloads:
-            await self._download_db.skip_download(feed_id, download.id)
+            await self._download_db.skip_download(feed_id, download.id, reason)
             # A run that finished downloading it just before the skip may have
             # changed its file; once skipped, no run writes it again.
             skipped.append(

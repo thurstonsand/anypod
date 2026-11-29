@@ -9,6 +9,7 @@ feed state changes, and retention policy changes.
 from datetime import UTC, datetime
 
 from helpers.config_store import config_store_with_feeds
+from helpers.downloads import seed_download
 import pytest
 
 from anypod.config import FeedConfig
@@ -246,7 +247,7 @@ async def test_feed_removal_retires_feed_and_keeps_its_downloads(
     ]
 
     for dl in downloads:
-        await download_db.upsert_download(dl)
+        await seed_download(download_db, dl)
 
     # Create file for downloaded item and mark as downloaded
     await write_test_media_file("to_remove", "dl1", "mp4", "test content", path_manager)
@@ -263,6 +264,8 @@ async def test_feed_removal_retires_feed_and_keeps_its_downloads(
         download_logs="",
         thumbnail_ext=None,
         from_status=DownloadStatus.QUEUED,
+        seconds_taken=1,
+        run_id=None,
     )
 
     # Execute reconciliation with empty config (feed removed)
@@ -422,7 +425,7 @@ async def test_since_expansion_restores_downloads(
     ]
 
     for dl in downloads:
-        await download_db.upsert_download(dl)
+        await seed_download(download_db, dl)
 
     # Change since to middle date - should restore only one download
     config_feeds |= {
@@ -482,7 +485,7 @@ async def test_keep_last_increase_restores_downloads(
             DownloadStatus.DOWNLOADED,
             datetime(2024, 10 - i, 1, tzinfo=UTC),
         )
-        await download_db.upsert_download(dl)
+        await seed_download(download_db, dl)
 
     # Add 3 archived downloads (older)
     for i in range(3):
@@ -492,7 +495,7 @@ async def test_keep_last_increase_restores_downloads(
             DownloadStatus.ARCHIVED,
             datetime(2024, 7 - i, 1, tzinfo=UTC),
         )
-        await download_db.upsert_download(dl)
+        await seed_download(download_db, dl)
 
     # Increase keep_last from 2 to 4 (should restore 2 of the 3 archived downloads)
     config_feeds |= {

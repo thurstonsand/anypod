@@ -101,6 +101,59 @@
                   "string",
                   "null"
                 ]
+              },
+              "events": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "seen",
+                        "rejected",
+                        "upcoming",
+                        "queued",
+                        "downloaded",
+                        "failed",
+                        "archived",
+                        "skipped",
+                        "metadata_refreshed",
+                        "cursor_moved",
+                        "config_applied",
+                        "feed_retired",
+                        "feed_purged",
+                        "request_rejected",
+                        "run_started",
+                        "run_finished"
+                      ]
+                    },
+                    "feed_id": {
+                      "type": "string"
+                    },
+                    "download_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "run_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           },
@@ -225,6 +278,59 @@
                     "string",
                     "null"
                   ]
+                },
+                "events": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "seen",
+                          "rejected",
+                          "upcoming",
+                          "queued",
+                          "downloaded",
+                          "failed",
+                          "archived",
+                          "skipped",
+                          "metadata_refreshed",
+                          "cursor_moved",
+                          "config_applied",
+                          "feed_retired",
+                          "feed_purged",
+                          "request_rejected",
+                          "run_started",
+                          "run_finished"
+                        ]
+                      },
+                      "feed_id": {
+                        "type": "string"
+                      },
+                      "download_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "run_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "summary": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -322,6 +428,146 @@
               "string",
               "null"
             ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Returns the recorded timeline of events, newest first. Use to find out why an episode is missing, duplicated, late or failing. It holds only what anypod saw; to check what the source lists now, use preview_feed.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "download_id": {
+            "type": "string"
+          },
+          "query": {
+            "description": "Case-insensitive substring of an event's download title, download ID or source URL.",
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "types": {
+            "description": "`run_finished` alone lists past runs.",
+            "items": {
+              "enum": [
+                "seen",
+                "rejected",
+                "upcoming",
+                "queued",
+                "downloaded",
+                "failed",
+                "archived",
+                "skipped",
+                "metadata_refreshed",
+                "cursor_moved",
+                "config_applied",
+                "feed_retired",
+                "feed_purged",
+                "request_rejected",
+                "run_started",
+                "run_finished"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              }
+            ]
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "format": "date-time",
+                "type": "string"
+              }
+            ]
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "get_history",
+      "outputSchema": {
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "seen",
+                    "rejected",
+                    "upcoming",
+                    "queued",
+                    "downloaded",
+                    "failed",
+                    "archived",
+                    "skipped",
+                    "metadata_refreshed",
+                    "cursor_moved",
+                    "config_applied",
+                    "feed_retired",
+                    "feed_purged",
+                    "request_rejected",
+                    "run_started",
+                    "run_finished"
+                  ]
+                },
+                "feed_id": {
+                  "type": "string"
+                },
+                "download_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "run_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "summary": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "truncated": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -443,6 +689,59 @@
               "string",
               "null"
             ]
+          },
+          "events": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "seen",
+                    "rejected",
+                    "upcoming",
+                    "queued",
+                    "downloaded",
+                    "failed",
+                    "archived",
+                    "skipped",
+                    "metadata_refreshed",
+                    "cursor_moved",
+                    "config_applied",
+                    "feed_retired",
+                    "feed_purged",
+                    "request_rejected",
+                    "run_started",
+                    "run_finished"
+                  ]
+                },
+                "feed_id": {
+                  "type": "string"
+                },
+                "download_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "run_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "summary": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "type": "object"
@@ -545,6 +844,59 @@
                   "string",
                   "null"
                 ]
+              },
+              "events": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "seen",
+                        "rejected",
+                        "upcoming",
+                        "queued",
+                        "downloaded",
+                        "failed",
+                        "archived",
+                        "skipped",
+                        "metadata_refreshed",
+                        "cursor_moved",
+                        "config_applied",
+                        "feed_retired",
+                        "feed_purged",
+                        "request_rejected",
+                        "run_started",
+                        "run_finished"
+                      ]
+                    },
+                    "feed_id": {
+                      "type": "string"
+                    },
+                    "download_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "run_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           },
@@ -657,6 +1009,59 @@
                     "string",
                     "null"
                   ]
+                },
+                "events": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "seen",
+                          "rejected",
+                          "upcoming",
+                          "queued",
+                          "downloaded",
+                          "failed",
+                          "archived",
+                          "skipped",
+                          "metadata_refreshed",
+                          "cursor_moved",
+                          "config_applied",
+                          "feed_retired",
+                          "feed_purged",
+                          "request_rejected",
+                          "run_started",
+                          "run_finished"
+                        ]
+                      },
+                      "feed_id": {
+                        "type": "string"
+                      },
+                      "download_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "run_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "summary": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -756,6 +1161,59 @@
                   "string",
                   "null"
                 ]
+              },
+              "events": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "seen",
+                        "rejected",
+                        "upcoming",
+                        "queued",
+                        "downloaded",
+                        "failed",
+                        "archived",
+                        "skipped",
+                        "metadata_refreshed",
+                        "cursor_moved",
+                        "config_applied",
+                        "feed_retired",
+                        "feed_purged",
+                        "request_rejected",
+                        "run_started",
+                        "run_finished"
+                      ]
+                    },
+                    "feed_id": {
+                      "type": "string"
+                    },
+                    "download_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "run_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           },
@@ -840,6 +1298,59 @@
               "string",
               "null"
             ]
+          },
+          "events": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "seen",
+                    "rejected",
+                    "upcoming",
+                    "queued",
+                    "downloaded",
+                    "failed",
+                    "archived",
+                    "skipped",
+                    "metadata_refreshed",
+                    "cursor_moved",
+                    "config_applied",
+                    "feed_retired",
+                    "feed_purged",
+                    "request_rejected",
+                    "run_started",
+                    "run_finished"
+                  ]
+                },
+                "feed_id": {
+                  "type": "string"
+                },
+                "download_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "run_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "summary": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "type": "object"
@@ -916,6 +1427,59 @@
               "string",
               "null"
             ]
+          },
+          "events": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "seen",
+                    "rejected",
+                    "upcoming",
+                    "queued",
+                    "downloaded",
+                    "failed",
+                    "archived",
+                    "skipped",
+                    "metadata_refreshed",
+                    "cursor_moved",
+                    "config_applied",
+                    "feed_retired",
+                    "feed_purged",
+                    "request_rejected",
+                    "run_started",
+                    "run_finished"
+                  ]
+                },
+                "feed_id": {
+                  "type": "string"
+                },
+                "download_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "run_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "summary": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "download_id": {
             "type": "string"
@@ -999,6 +1563,59 @@
               "string",
               "null"
             ]
+          },
+          "events": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "seen",
+                    "rejected",
+                    "upcoming",
+                    "queued",
+                    "downloaded",
+                    "failed",
+                    "archived",
+                    "skipped",
+                    "metadata_refreshed",
+                    "cursor_moved",
+                    "config_applied",
+                    "feed_retired",
+                    "feed_purged",
+                    "request_rejected",
+                    "run_started",
+                    "run_finished"
+                  ]
+                },
+                "feed_id": {
+                  "type": "string"
+                },
+                "download_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "run_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "summary": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "type": "object"
@@ -1080,6 +1697,59 @@
               "string",
               "null"
             ]
+          },
+          "events": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "seen",
+                    "rejected",
+                    "upcoming",
+                    "queued",
+                    "downloaded",
+                    "failed",
+                    "archived",
+                    "skipped",
+                    "metadata_refreshed",
+                    "cursor_moved",
+                    "config_applied",
+                    "feed_retired",
+                    "feed_purged",
+                    "request_rejected",
+                    "run_started",
+                    "run_finished"
+                  ]
+                },
+                "feed_id": {
+                  "type": "string"
+                },
+                "download_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "run_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "summary": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "type": "object"

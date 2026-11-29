@@ -23,6 +23,7 @@ from anypod.db import (
     AppStateDatabase,
     CallDatabase,
     ConfigRevisionDatabase,
+    EventDatabase,
     RunDatabase,
 )
 from anypod.db.download_db import DownloadDatabase
@@ -235,6 +236,7 @@ def test_images() -> dict[str, Path]:
 
 @pytest.fixture
 def enqueuer(
+    db_core: SqlalchemyCore,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     ytdlp_wrapper: YtdlpWrapper,
@@ -244,7 +246,7 @@ def enqueuer(
     Returns:
         Enqueuer instance configured with test databases and wrapper.
     """
-    return Enqueuer(feed_db, download_db, ytdlp_wrapper)
+    return Enqueuer(feed_db, download_db, EventDatabase(db_core), ytdlp_wrapper)
 
 
 @pytest.fixture
@@ -438,6 +440,7 @@ def operations(
         run_db=run_db,
         call_db=call_db,
         revision_db=ConfigRevisionDatabase(db_core),
+        event_db=EventDatabase(db_core),
         file_manager=file_manager,
         path_manager=path_manager,
         data_coordinator=data_coordinator,

@@ -10,7 +10,7 @@ import logging
 from ..config import ConfigStore
 from ..data_coordinator.downloader import Downloader
 from ..data_coordinator.enqueuer import Enqueuer
-from ..db import AppStateDatabase, DownloadDatabase, FeedDatabase
+from ..db import AppStateDatabase, DownloadDatabase, EventDatabase, FeedDatabase
 from ..db.sqlalchemy_core import SqlalchemyCore
 from ..db.types import Download, DownloadStatus
 from ..exceptions import DatabaseOperationError, EnqueueError, StateReconciliationError
@@ -89,7 +89,7 @@ async def run_debug_enqueuer_mode(
             config_store,
             settings.cookies_path,
         )
-        enqueuer = Enqueuer(feed_db, download_db, ytdlp_wrapper)
+        enqueuer = Enqueuer(feed_db, download_db, EventDatabase(db_core), ytdlp_wrapper)
     except Exception as e:
         logger.critical(
             "Failed to initialize components for Enqueuer debug mode.", exc_info=e
@@ -131,6 +131,7 @@ async def run_debug_enqueuer_mode(
                 feed_config=feed_config,
                 fetch_since_date=fetch_since_date,
                 cookies_path=settings.cookies_path,
+                run_id=None,
             )
             total_newly_queued_count += result.queued
             processed_feeds_count += 1

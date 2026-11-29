@@ -5,6 +5,7 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
+from helpers.downloads import seed_download
 import pytest
 
 from anypod.config import FeedConfig
@@ -133,6 +134,7 @@ async def enqueue_test_items(
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
             cookies_path=cookies_path,
+            run_id=None,
         )
     ).queued
     return newly_queued_count
@@ -405,7 +407,7 @@ async def test_download_queued_handles_invalid_urls(
         discovered_at=published_time,
         updated_at=published_time,
     )
-    await download_db.upsert_download(invalid_download)
+    await seed_download(download_db, invalid_download)
 
     # Verify it's queued
     queued_downloads = await download_db.get_downloads_by_status(
@@ -483,7 +485,7 @@ async def test_download_queued_retry_logic_max_errors(
         discovered_at=published_time,
         updated_at=published_time,
     )
-    await download_db.upsert_download(invalid_download)
+    await seed_download(download_db, invalid_download)
 
     # Run downloader - first failure, should bump retry
     success_count, failure_count = await downloader.download_queued(
@@ -546,7 +548,7 @@ async def test_download_queued_mixed_success_and_failure(
         discovered_at=published_time,
         updated_at=published_time,
     )
-    await download_db.upsert_download(invalid_download)
+    await seed_download(download_db, invalid_download)
 
     # Verify we have at least 2 queued items
     queued_downloads = await download_db.get_downloads_by_status(

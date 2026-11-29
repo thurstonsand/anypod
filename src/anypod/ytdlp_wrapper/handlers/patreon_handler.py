@@ -559,6 +559,21 @@ class PatreonHandler:
         return args.referer(_PATREON_REFERER)
 
     @staticmethod
+    def post_url(info: YtdlpInfo) -> str:
+        """Return the URL of the post an entry belongs to.
+
+        Args:
+            info: One entry as yt-dlp printed it.
+
+        Returns:
+            The post's URL, shared by every attachment of the post.
+        """
+        playlist_url = info.get("playlist_webpage_url", str)
+        if playlist_url and "/posts/" in playlist_url:
+            return playlist_url
+        return info.required("webpage_url", str)
+
+    @staticmethod
     def select_post_entries(
         ytdlp_infos: list[YtdlpInfo],
         *,
@@ -571,7 +586,7 @@ class PatreonHandler:
         so ids cannot group a post. Entries from a multi-item post share that
         post as their ``playlist_webpage_url``; a single-item post's
         ``playlist_webpage_url`` is the creator page, so it is keyed by its own
-        ``webpage_url``. Per post, selects:
+        ``webpage_url`` (see :meth:`post_url`). Per post, selects:
         - audio when ``prefer_audio=True`` (falling back to video if audio-less)
         - video when ``prefer_audio=False`` (falling back to audio for audio-only posts)
         Image attachments are always discarded.
@@ -585,13 +600,7 @@ class PatreonHandler:
         """
         grouped: dict[str, list[YtdlpInfo]] = {}
         for info in ytdlp_infos:
-            playlist_url = info.get("playlist_webpage_url", str)
-            post_url = (
-                playlist_url
-                if playlist_url and "/posts/" in playlist_url
-                else info.required("webpage_url", str)
-            )
-            grouped.setdefault(post_url, []).append(info)
+            grouped.setdefault(PatreonHandler.post_url(info), []).append(info)
 
         selected: list[YtdlpInfo] = []
         preferred_order = (

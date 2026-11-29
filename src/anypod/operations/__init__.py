@@ -18,6 +18,7 @@ from ..db import (
     CallDatabase,
     ConfigRevisionDatabase,
     DownloadDatabase,
+    EventDatabase,
     FeedDatabase,
     RunDatabase,
 )
@@ -69,6 +70,7 @@ from .feeds import (
     SetFeed,
 )
 from .guide import GuideTopic, ReadGuide
+from .history import EventResult, GetHistory, History
 from .run_result import CurrentDownload, RunCounts, RunResult, SyncCursor
 from .runs import (
     AddDownload,
@@ -119,6 +121,7 @@ class Operations:
         record_call: Records a call an adapter received.
         list_calls: Lists recorded calls.
         read_guide: Reads the operating guide for the tools.
+        get_history: Reads the recorded timeline of events.
     """
 
     get_status: GetStatus
@@ -142,6 +145,7 @@ class Operations:
     record_call: RecordCall
     list_calls: ListCalls
     read_guide: ReadGuide
+    get_history: GetHistory
 
     @classmethod
     def create(
@@ -152,6 +156,7 @@ class Operations:
         run_db: RunDatabase,
         call_db: CallDatabase,
         revision_db: ConfigRevisionDatabase,
+        event_db: EventDatabase,
         file_manager: FileManager,
         path_manager: PathManager,
         data_coordinator: DataCoordinator,
@@ -171,6 +176,7 @@ class Operations:
             run_db: Run database.
             call_db: Call database.
             revision_db: Records each version of feeds.yaml that took effect.
+            event_db: Event database.
             file_manager: File manager for media, images, and transcripts.
             path_manager: Builds feed URLs.
             data_coordinator: Rewrites RSS outside a run.
@@ -190,24 +196,29 @@ class Operations:
         return cls(
             get_status=GetStatus(config_store, list_feeds, run_db, ytdlp_wrapper),
             list_feeds=list_feeds,
-            get_feed=GetFeed(config_store, feed_db, run_db, list_feeds),
-            set_feed=SetFeed(config_store, config_applier, run_manager),
-            remove_feed=RemoveFeed(config_store, feed_db, config_applier, run_manager),
+            get_feed=GetFeed(config_store, feed_db, run_db, event_db, list_feeds),
+            set_feed=SetFeed(config_store, event_db, config_applier, run_manager),
+            remove_feed=RemoveFeed(
+                config_store, feed_db, event_db, config_applier, run_manager
+            ),
             get_config=GetConfig(config_store, revision_db),
-            set_config=SetConfig(config_store, config_applier, run_manager),
-            replace_config=ReplaceConfig(config_store, config_applier, run_manager),
+            set_config=SetConfig(config_store, event_db, config_applier, run_manager),
+            replace_config=ReplaceConfig(
+                config_store, event_db, config_applier, run_manager
+            ),
             list_config_revisions=ListConfigRevisions(revision_db),
-            sync_feed=SyncFeed(config_store, feed_db, run_manager),
+            sync_feed=SyncFeed(config_store, feed_db, event_db, run_manager),
             retry_downloads=RetryDownloads(
-                config_store, feed_db, download_db, run_manager
+                config_store, feed_db, download_db, event_db, run_manager
             ),
             refresh_metadata=RefreshMetadata(
-                config_store, feed_db, download_db, run_manager
+                config_store, feed_db, download_db, event_db, run_manager
             ),
             add_download=AddDownload(
                 config_store,
                 feed_db,
                 download_db,
+                event_db,
                 manual_submission_service,
                 run_manager,
                 cookies_path,
@@ -217,8 +228,9 @@ class Operations:
             remove_downloads=RemoveDownloads(
                 config_store, feed_db, download_db, file_manager, data_coordinator
             ),
-            get_run=GetRun(run_manager),
-            list_runs=ListRuns(config_store, feed_db, run_db),
+            get_run=GetRun(run_manager, event_db),
+            list_runs=ListRuns(config_store, feed_db, run_db, event_db),
+            get_history=GetHistory(config_store, feed_db, event_db),
             record_call=RecordCall(call_db),
             list_calls=ListCalls(call_db),
             read_guide=ReadGuide(),
@@ -240,6 +252,7 @@ __all__ = [
     "DownloadRow",
     "DownloadSummary",
     "ErrorCount",
+    "EventResult",
     "FeedDetail",
     "FeedDownloadCounts",
     "FeedEdit",
@@ -252,9 +265,11 @@ __all__ = [
     "GetConfig",
     "GetDownload",
     "GetFeed",
+    "GetHistory",
     "GetRun",
     "GetStatus",
     "GuideTopic",
+    "History",
     "LastRun",
     "ListCalls",
     "ListConfigRevisions",

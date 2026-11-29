@@ -1,10 +1,16 @@
 """The Run object every operation that starts or reads a run returns."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
 
-from ..db.types import Run, RunError, RunKind, RunPhase, RunStatus, RunTrigger
+from ..db import EventDatabase
+from ..db.types import Event, Run, RunError, RunKind, RunPhase, RunStatus, RunTrigger
+from .history import EventResult
+
+# How many of a finished run's events come with it; get_history has the rest.
+RUN_EVENTS_LIMIT = 50
 
 
 class CurrentDownload(BaseModel):
@@ -71,6 +77,8 @@ class RunResult(BaseModel):
         finished_at: When the run ended.
         elapsed_seconds: Seconds the run has worked, or worked in total.
         note: For a run still queued or running, how to follow it.
+        events: For a finished run, its newest events, newest first; null
+            while it is still going.
     """
 
     run_id: str
@@ -89,13 +97,16 @@ class RunResult(BaseModel):
     finished_at: datetime | None
     elapsed_seconds: int | None
     note: str | None
+    events: list[EventResult] | None
 
     @classmethod
-    def from_run(cls, run: Run) -> RunResult:
+    def from_run(cls, run: Run, events: Sequence[Event] | None) -> RunResult:
         """Build the result from a run's row.
 
         Args:
             run: The run's database row.
+            events: The run's newest events once it has finished; None while
+                it is still going.
 
         Returns:
             The run as callers see it.
@@ -148,4 +159,42 @@ class RunResult(BaseModel):
             finished_at=run.finished_at,
             elapsed_seconds=elapsed_seconds,
             note=note,
+            events=None
+            if events is None
+            else [EventResult.from_event(event) for event in events],
         )
+
+
+async def run_results(event_db: EventDatabase, runs: Sequence[Run]) -> list[RunResult]:
+    """Build the results of runs, each finished one with its newest events.
+
+    Args:
+        event_db: Event database.
+        runs: The runs' database rows.
+
+    Returns:
+        The runs as callers see them, in the order given.
+
+    Raises:
+        DatabaseOperationError: If reading the events fails.
+    """
+    events = await event_db.events_of_runs(
+        [run.id for run in runs if run.status.finished], RUN_EVENTS_LIMIT
+    )
+    return [RunResult.from_run(run, events.get(run.id)) for run in runs]
+
+
+async def run_result(event_db: EventDatabase, run: Run) -> RunResult:
+    """Build the result of one run, with its newest events once finished.
+
+    Args:
+        event_db: Event database.
+        run: The run's database row.
+
+    Returns:
+        The run as callers see it.
+
+    Raises:
+        DatabaseOperationError: If reading the events fails.
+    """
+    return (await run_results(event_db, [run]))[0]

@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
+from helpers.downloads import seed_download
 import pytest
 
 from anypod.config import FeedConfig
@@ -138,6 +139,7 @@ async def test_enqueue_new_downloads_success(
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
             cookies_path=cookies_path,
+            run_id=None,
         )
     ).queued
 
@@ -207,6 +209,7 @@ async def test_enqueue_new_downloads_invalid_url(
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
             cookies_path=cookies_path,
+            run_id=None,
         )
     ).queued
 
@@ -251,6 +254,7 @@ async def test_enqueue_new_downloads_with_date_filter(
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
             cookies_path=cookies_path,
+            run_id=None,
         )
     ).queued
 
@@ -297,7 +301,7 @@ async def test_enqueue_handles_existing_upcoming_downloads(
         discovered_at=BIG_BUCK_BUNNY_PUBLISHED,
         updated_at=BIG_BUCK_BUNNY_PUBLISHED,
     )
-    await download_db.upsert_download(upcoming_download)
+    await seed_download(download_db, upcoming_download)
 
     # Verify it's in UPCOMING status
     upcoming_downloads = await download_db.get_downloads_by_status(
@@ -313,6 +317,7 @@ async def test_enqueue_handles_existing_upcoming_downloads(
             feed_config=feed_config,
             fetch_since_date=MIN_SYNC_DATE,
             cookies_path=cookies_path,
+            run_id=None,
         )
     ).queued
 
@@ -372,7 +377,7 @@ async def test_enqueue_handles_existing_downloaded_items(
         discovered_at=BIG_BUCK_BUNNY_PUBLISHED,
         updated_at=BIG_BUCK_BUNNY_PUBLISHED,
     )
-    await download_db.upsert_download(downloaded_item)
+    await seed_download(download_db, downloaded_item)
 
     # Run enqueuer
     queued_count = (
@@ -381,6 +386,7 @@ async def test_enqueue_handles_existing_downloaded_items(
             feed_config=feed_config,
             fetch_since_date=MIN_SYNC_DATE,
             cookies_path=cookies_path,
+            run_id=None,
         )
     ).queued
 
@@ -427,6 +433,7 @@ async def test_enqueue_multiple_runs_idempotent(
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
             cookies_path=cookies_path,
+            run_id=None,
         )
     ).queued
     assert first_queued_count >= 1
@@ -443,6 +450,7 @@ async def test_enqueue_multiple_runs_idempotent(
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
             cookies_path=cookies_path,
+            run_id=None,
         )
     ).queued
 
@@ -488,6 +496,7 @@ async def test_enqueue_with_impossible_filter(
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
             cookies_path=cookies_path,
+            run_id=None,
         )
     ).queued
 
@@ -541,6 +550,7 @@ async def test_enqueue_feed_metadata_partial_overrides(
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
             cookies_path=cookies_path,
+            run_id=None,
         )
     ).queued
 
