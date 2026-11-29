@@ -812,6 +812,25 @@ async def test_purge_deletes_a_feed_for_good_and_works_once_retired(
 
 
 @pytest.mark.asyncio
+async def test_a_purged_feeds_remaining_events_are_read_by_its_feed_id(
+    server: Server,
+) -> None:
+    """Only feed_purged outlives a purge; a feed ID nothing knows is still refused."""
+    await server.admin.delete("/feeds/vergecast", params={"purge": "true", "wait": 5})
+
+    history = await server.admin.get("/events", params={"feed_id": "vergecast"})
+    async with server.mcp() as client:
+        by_mcp = await client.call_tool("get_history", {"feed_id": "vergecast"})
+    mistyped = await server.admin.get("/events", params={"feed_id": "vergecst"})
+
+    assert history.status_code == 200
+    assert "feed_purged" in [e["type"] for e in history.json()["events"]]
+    assert by_mcp.structured_content["events"] == history.json()["events"]
+    assert mistyped.status_code == 404
+    assert mistyped.json() == {"error": 'No feed "vergecst". Feeds: picks.'}
+
+
+@pytest.mark.asyncio
 async def test_purge_of_a_configured_feed_retires_and_deletes_it_in_one_call(
     server: Server, config_path: Path
 ) -> None:

@@ -116,10 +116,16 @@ class GetHistory:
             The matching events, newest first, and how many older ones were cut.
 
         Raises:
-            UnknownFeedError: If ``feed_id`` names a feed that does not exist.
+            UnknownFeedError: If ``feed_id`` is neither configured, in the
+                database, nor named by any event; a purged feed's events keep
+                it readable.
             DatabaseOperationError: If the query fails.
         """
-        if feed_id is not None and feed_id not in self._config_store.feeds:
+        if (
+            feed_id is not None
+            and feed_id not in self._config_store.feeds
+            and not await self._event_db.has_feed_events(feed_id)
+        ):
             await require_known_feed(self._config_store, self._feed_db, feed_id)
         events, total = await self._event_db.list_events(
             feed_id=feed_id,
