@@ -218,13 +218,8 @@ def _is_comment(line: str) -> bool:
     return line.lstrip().startswith("#")
 
 
-def _text_end(node: Node, lines: list[str]) -> int:
-    """Return the line after the last line of a value's own text.
-
-    A block scalar's content can hold lines that look like blank lines or
-    comments, so its end comes from the parser rather than from the text. Only
-    a keep-chomped (``|+``) scalar owns the blank lines after its content.
-    """
+def _last_node(node: Node) -> Node:
+    """Return the node whose text ends a block-style value."""
     visited: set[int] = set()
     while (
         isinstance(node, MappingNode | SequenceNode)
@@ -236,13 +231,37 @@ def _text_end(node: Node, lines: list[str]) -> int:
         visited.add(id(node))
         last = cast(list[Any], node.value)[-1]
         node = last[1] if isinstance(node, MappingNode) else last
+    return node
+
+
+def _is_kept(node: Node, lines: list[str]) -> bool:
+    """Return whether a value ends in a keep-chomped (``|+``) block scalar.
+
+    Such a scalar owns every blank line after its content, so a blank line
+    inserted after it becomes part of its value.
+    """
+    node = _last_node(node)
+    if not isinstance(node, ScalarNode) or node.style not in ("|", ">"):
+        return False
+    start = node.start_mark
+    return "+" in lines[_mark_line(start)][_mark_column(start) :].split()[0]
+
+
+def _text_end(node: Node, lines: list[str]) -> int:
+    """Return the line after the last line of a value's own text.
+
+    A block scalar's content can hold lines that look like blank lines or
+    comments, so its end comes from the parser rather than from the text. Only
+    a keep-chomped (``|+``) scalar owns the blank lines after its content.
+    """
+    kept = _is_kept(node, lines)
+    node = _last_node(node)
     end_mark = node.end_mark
     end = _mark_line(end_mark) + (1 if _mark_column(end_mark) else 0)
     if not isinstance(node, ScalarNode) or node.style not in ("|", ">"):
         return max(end, _mark_line(node.start_mark) + 1)
     start = _mark_line(node.start_mark)
-    header = lines[start][_mark_column(node.start_mark) :].split()
-    if "+" not in header[0]:
+    if not kept:
         while end > start + 1 and not lines[end - 1].strip():
             end -= 1
     return end
@@ -516,7 +535,8 @@ def _insert(
 
     A nested entry goes after the last line of its parent, with a blank line
     first when the mapping's entries are separated by blank lines or the line
-    above is a comment that would otherwise read as the new entry's. A top-level
+    above is a comment that would otherwise read as the new entry's, unless the
+    entry above ends in a ``|+`` scalar that would take the blank line. A top-level
     ``defaults`` goes before ``feeds``, a server setting after the other
     settings or at the top, and ``feeds`` at the end.
     """
@@ -526,7 +546,9 @@ def _insert(
         separated = len(entries) >= 2 and any(
             not lines[i].strip() for i in range(entries[-2].end, entries[-1].lead_start)
         )
-        blank = ["\n"] if separated or _is_comment(lines[at - 1]) else []
+        wanted = separated or _is_comment(lines[at - 1])
+        kept = bool(entries) and _is_kept(entries[-1].value, lines)
+        blank = ["\n"] if wanted and not kept else []
         return _join(lines[:at], blank, new, lines[at:])
 
     feeds = _find(entries, "feeds", doc.feed_id)
@@ -540,7 +562,9 @@ def _insert(
         at = entries[0].lead_start
         return _join(lines[:at], new, ["\n"], lines[at:])
     content = lines[: doc.end]
-    blank = ["\n"] if any(line.strip() for line in content) else []
+    wanted = any(line.strip() for line in content)
+    kept = bool(entries) and _is_kept(entries[-1].value, lines)
+    blank = ["\n"] if wanted and not kept else []
     return _join(content, blank, new, lines[doc.end :])
 
 

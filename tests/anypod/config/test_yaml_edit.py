@@ -609,6 +609,22 @@ def test_remove_feed_after_keep_chomped_scalar_keeps_the_scalar_whole():
     )
 
 
+def test_new_feed_after_keep_chomped_scalar_adds_no_blank_line():
+    """A separator after a |+ scalar would join its value, so none is added."""
+    text = (
+        "feeds:\n"
+        "  a:\n    url: u\n    schedule: '@daily'\n\n"
+        "  b:\n    schedule: manual\n    metadata:\n      title: B\n"
+        "      description: |+\n        hi\n"
+    )
+
+    after = set_feed_keys(
+        text, "c", {"url": "https://x.test", "schedule": "@daily"}, []
+    )
+
+    assert after == text + "  c:\n    url: https://x.test\n    schedule: '@daily'\n"
+
+
 def test_feed_block_terminates_on_a_recursive_alias():
     """A feed whose value refers to itself is read without looping."""
     text = "feeds:\n  a: &r\n    url: u\n    x:\n      - *r\n"
