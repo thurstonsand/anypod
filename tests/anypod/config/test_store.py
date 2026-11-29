@@ -389,6 +389,44 @@ def test_write_through_a_symlink_replaces_its_target(
     assert "keep_last: 9" in config_path.read_text(encoding="utf-8")
 
 
+def test_unsetting_a_feeds_last_key_leaves_it_on_defaults(config_path: Path):
+    """A feed with no keys of its own is valid when defaults supply them."""
+    config_path.write_text(
+        "defaults:\n  schedule: manual\n  metadata:\n    title: T\n"
+        "feeds:\n  only:\n    keep_last: 5\n",
+        encoding="utf-8",
+    )
+    store = ConfigStore.load()
+
+    store.edit(
+        lambda text: set_feed_keys(text, "only", {}, ["keep_last"]), ConfigSource.API
+    )
+
+    assert store.feeds["only"].keep_last is None
+    assert store.feeds["only"].is_manual
+
+
+@pytest.mark.asyncio
+async def test_watch_follows_a_symlink_switched_to_another_file(
+    tmp_path: Path, config_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A link switched to a new file, as a Kubernetes ConfigMap update does, is read."""
+    link = tmp_path / "link" / "feeds.yaml"
+    link.parent.mkdir()
+    link.symlink_to(config_path)
+    monkeypatch.setenv("CONFIG_FILE", str(link))
+    store = ConfigStore.load()
+    updated = tmp_path / "config" / "feeds.v2.yaml"
+    updated.write_text(CONFIG.replace("keep_last: 5", "keep_last: 7"), encoding="utf-8")
+    link.unlink()
+    link.symlink_to(updated)
+
+    change = await asyncio.wait_for(anext(store.watch(NO_WATCH)), timeout=1)
+
+    assert change.diff.feeds_changed == {"channel": frozenset({"keep_last"})}
+    assert store.path == link
+
+
 # --- hand edits ---
 
 

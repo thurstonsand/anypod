@@ -119,7 +119,7 @@ def _apply_feed_defaults(yaml_data: dict[str, Any]) -> dict[str, Any]:
     """Merge top-level YAML ``defaults`` into each entry under ``feeds``.
 
     Feed-specific keys (including explicit ``None`` values) take precedence over
-    defaults. Nested ``metadata`` dicts are merged one level deep.
+    defaults, and a feed with no keys at all takes every default. Nested ``metadata`` dicts are merged one level deep.
     """
     raw_defaults = yaml_data.get("defaults")
     raw_feeds = yaml_data.get("feeds")
@@ -137,6 +137,10 @@ def _apply_feed_defaults(yaml_data: dict[str, Any]) -> dict[str, Any]:
 
     merged_feeds: dict[str, Any] = {}
     for feed_id, feed_val in cast(dict[str, Any], raw_feeds).items():
+        # A feed that sets nothing of its own, such as one whose last key was
+        # unset, takes everything from defaults.
+        if feed_val is None:
+            feed_val = {}
         if not isinstance(feed_val, dict):
             merged_feeds[feed_id] = feed_val
             continue
