@@ -14,6 +14,7 @@ import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from helpers.config_store import config_store_with_feeds
 from pydantic import ValidationError
 import pytest
 from pytest_mock import MockerFixture
@@ -84,7 +85,7 @@ def test_init_with_valid_feeds_succeeds(
 
     scheduler = FeedScheduler(
         ready_feed_ids=ready_feed_ids,
-        feed_configs=sample_feed_configs,
+        config_store=config_store_with_feeds(sample_feed_configs),
         data_coordinator=mock_data_coordinator,
     )
 
@@ -120,7 +121,7 @@ def test_init_with_valid_cron_succeeds(
     # Should not raise any exception
     scheduler = FeedScheduler(
         ready_feed_ids=["valid_feed"],
-        feed_configs=valid_config,
+        config_store=config_store_with_feeds(valid_config),
         data_coordinator=mock_data_coordinator,
     )
 
@@ -163,7 +164,7 @@ def test_init_with_empty_ready_feeds(
     """Test that __init__ works with empty ready feeds list."""
     scheduler = FeedScheduler(
         ready_feed_ids=[],
-        feed_configs={},
+        config_store=config_store_with_feeds({}),
         data_coordinator=mock_data_coordinator,
     )
 
@@ -201,7 +202,7 @@ async def test_schedule_maintenance_job_dispatches_without_warning(
 
     feed_scheduler = FeedScheduler(
         ready_feed_ids=[],
-        feed_configs={},
+        config_store=config_store_with_feeds({}),
         data_coordinator=mock_data_coordinator,
     )
     feed_scheduler.schedule_maintenance_job(
@@ -232,7 +233,7 @@ def test_get_scheduled_feed_ids_returns_correct_feeds(
 
     scheduler = FeedScheduler(
         ready_feed_ids=ready_feed_ids,
-        feed_configs=sample_feed_configs,
+        config_store=config_store_with_feeds(sample_feed_configs),
         data_coordinator=mock_data_coordinator,
     )
 
@@ -287,7 +288,7 @@ async def test_process_feed_with_context_sets_context_and_calls_coordinator(
     result = await FeedScheduler._process_feed_with_context(
         mock_data_coordinator,
         "test_feed",
-        sample_feed_config,
+        config_store_with_feeds({"test_feed": sample_feed_config}),
         Semaphore(1),
     )
 

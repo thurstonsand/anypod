@@ -14,7 +14,7 @@ from alembic.config import Config as AlembicConfig
 
 from alembic import command as alembic_command
 
-from ..config import AppSettings, MediaConversionPreset
+from ..config import AppSettings, ConfigStore, MediaConversionPreset
 from ..data_coordinator import DataCoordinator, Downloader, Enqueuer, Pruner
 from ..db import AppStateDatabase, DownloadDatabase, FeedDatabase
 from ..db.sqlalchemy_core import SqlalchemyCore
@@ -171,7 +171,7 @@ async def graceful_shutdown(
 async def _reconcile_and_start_scheduler(
     state_reconciler: StateReconciler,
     scheduler: FeedScheduler,
-    settings: AppSettings,
+    config_store: ConfigStore,
     known_scheduled_feeds: list[str],
 ) -> None:
     """Run upstream startup reconciliation in the background and start the scheduler.
@@ -184,14 +184,12 @@ async def _reconcile_and_start_scheduler(
     Args:
         state_reconciler: StateReconciler for upstream feed reconciliation.
         scheduler: FeedScheduler to register jobs on and start.
-        settings: Application settings containing feed configs and cookies path.
+        config_store: Source of every feed's configuration.
         known_scheduled_feeds: Enabled, non-manual feed IDs already present in SQLite.
     """
     ready_feeds: list[str] = []
     try:
-        ready_feeds = await state_reconciler.reconcile_startup_state(
-            settings.feeds, settings.cookies_path
-        )
+        ready_feeds = await state_reconciler.reconcile_startup_state()
     except StateReconciliationError as e:
         logger.error(
             "Background state reconciliation encountered a critical error; "
@@ -204,25 +202,26 @@ async def _reconcile_and_start_scheduler(
             exc_info=e,
         )
 
+    feeds = config_store.feeds
     ready_set = set(ready_feeds)
     for feed_id in ready_feeds:
-        scheduler.schedule_feed(feed_id, settings.feeds[feed_id], run_immediately=True)
+        scheduler.schedule_feed(feed_id, run_immediately=True)
 
     # Preserve cron scheduling for already-known DB feeds whose startup fetch
     # failed transiently, so they self-heal on their next cron tick.
     for feed_id in known_scheduled_feeds:
-        if feed_id not in ready_set and feed_id in settings.feeds:
-            feed_cfg = settings.feeds[feed_id]
+        if feed_id not in ready_set and feed_id in feeds:
+            feed_cfg = feeds[feed_id]
             if feed_cfg.enabled and not feed_cfg.is_manual:
                 logger.warning(
                     "Startup reconciliation failed for existing feed; scheduling for "
                     "next cron tick without immediate run.",
                     extra={"feed_id": feed_id},
                 )
-                scheduler.schedule_feed(feed_id, feed_cfg, run_immediately=False)
+                scheduler.schedule_feed(feed_id, run_immediately=False)
 
     manual_feed_ids = [
-        fid for fid, cfg in settings.feeds.items() if cfg.enabled and cfg.is_manual
+        fid for fid, cfg in feeds.items() if cfg.enabled and cfg.is_manual
     ]
     scheduled_ids = scheduler.get_scheduled_feed_ids()
     if not scheduled_ids and manual_feed_ids:
@@ -234,7 +233,7 @@ async def _reconcile_and_start_scheduler(
         logger.warning(
             "No enabled feeds ready after startup reconciliation. "
             "HTTP server remains running; check feed configuration or upstream errors above.",
-            extra={"configured_feeds": len(settings.feeds)},
+            extra={"configured_feeds": len(feeds)},
         )
 
     await scheduler.start()
@@ -245,7 +244,7 @@ async def _reconcile_and_start_scheduler(
 
 
 async def _init(
-    settings: AppSettings,
+    config_store: ConfigStore,
 ) -> tuple[
     SqlalchemyCore,
     FileManager,
@@ -259,6 +258,7 @@ async def _init(
     StateReconciler,
     list[str],
 ]:
+    settings = config_store.settings
     _validate_runtime_paths(settings)
 
     # Initialize path manager
@@ -354,20 +354,22 @@ async def _init(
         ytdlp_wrapper=ytdlp_wrapper,
         downloader=downloader,
         pruner=pruner,
+        config_store=config_store,
+        cookies_path=settings.cookies_path,
     )
-    known_scheduled_feeds = await state_reconciler.reconcile_local_state(settings.feeds)
+    known_scheduled_feeds = await state_reconciler.reconcile_local_state()
 
     # Initialize scheduler (feeds will be registered by background reconciliation)
     feed_semaphore = asyncio.Semaphore(1)
     manual_feed_runner = ManualFeedRunner(
         data_coordinator=data_coordinator,
-        feed_configs=settings.feeds,
+        config_store=config_store,
         feed_semaphore=feed_semaphore,
     )
     manual_submission_service = ManualSubmissionService(ytdlp_wrapper)
     scheduler = FeedScheduler(
         ready_feed_ids=[],
-        feed_configs=settings.feeds,
+        config_store=config_store,
         data_coordinator=data_coordinator,
         feed_semaphore=feed_semaphore,
         timezone=settings.effective_timezone,
@@ -394,7 +396,7 @@ async def _init(
     )
 
 
-async def default(settings: AppSettings) -> None:
+async def default(config_store: ConfigStore) -> None:
     """Main async entry point for default mode.
 
     Initializes local state and HTTP servers immediately, then runs upstream
@@ -402,8 +404,9 @@ async def default(settings: AppSettings) -> None:
     never blocks health checks or cached RSS/media serving.
 
     Args:
-        settings: Application settings object containing configuration.
+        config_store: Store holding the application settings and feed configurations.
     """
+    settings = config_store.settings
     logger.debug(
         "Starting Anypod in default mode.",
         extra={"config_file": str(settings.config_file)},
@@ -426,7 +429,7 @@ async def default(settings: AppSettings) -> None:
             manual_submission_service,
             state_reconciler,
             known_scheduled_feeds,
-        ) = await _init(settings)
+        ) = await _init(config_store)
 
         # Create HTTP server with shutdown callback
         server = create_server(
@@ -438,7 +441,7 @@ async def default(settings: AppSettings) -> None:
             ytdlp_wrapper=ytdlp_wrapper,
             manual_feed_runner=manual_feed_runner,
             manual_submission_service=manual_submission_service,
-            feed_configs=settings.feeds,
+            config_store=config_store,
             cookies_path=settings.cookies_path,
             shutdown_callback=lambda: graceful_shutdown(
                 scheduler, manual_feed_runner, db_core, reconcile_task
@@ -448,7 +451,7 @@ async def default(settings: AppSettings) -> None:
 
         servers = [server]
         log_extra: dict[str, object] = {
-            "configured_feeds": len(settings.feeds),
+            "configured_feeds": len(config_store.feeds),
             "server_host": settings.server_host,
             "server_port": settings.server_port,
         }
@@ -472,7 +475,7 @@ async def default(settings: AppSettings) -> None:
                 ytdlp_wrapper=ytdlp_wrapper,
                 manual_feed_runner=manual_feed_runner,
                 manual_submission_service=manual_submission_service,
-                feed_configs=settings.feeds,
+                config_store=config_store,
                 cookies_path=settings.cookies_path,
             )
             servers.append(admin_server)
@@ -484,7 +487,9 @@ async def default(settings: AppSettings) -> None:
         )
 
         # Log actionable startup summary with RSS and admin URLs
-        enabled_feed_ids = [fid for fid, cfg in settings.feeds.items() if cfg.enabled]
+        enabled_feed_ids = [
+            fid for fid, cfg in config_store.feeds.items() if cfg.enabled
+        ]
         summary_paths = PathManager(
             base_data_dir=settings.data_dir, base_url=settings.base_url
         )
@@ -506,7 +511,7 @@ async def default(settings: AppSettings) -> None:
             _reconcile_and_start_scheduler(
                 state_reconciler,
                 scheduler,
-                settings,
+                config_store,
                 known_scheduled_feeds,
             )
         )

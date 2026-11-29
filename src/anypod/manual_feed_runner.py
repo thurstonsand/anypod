@@ -10,7 +10,7 @@ import asyncio
 import logging
 from typing import Any
 
-from .config import FeedConfig
+from .config import ConfigStore
 from .data_coordinator import DataCoordinator
 from .data_coordinator.types import ProcessingResults
 
@@ -22,7 +22,7 @@ class ManualFeedRunner:
 
     Attributes:
         _data_coordinator: Orchestrates enqueue/download/prune/RSS stages.
-        _feed_configs: Mapping of feed identifiers to configuration objects.
+        _config_store: Source of each feed's configuration.
         _feed_semaphore: Semaphore shared with the scheduler to limit concurrency.
         _queued_tasks: Registry of currently scheduled asyncio tasks per feed.
         _lock: Async lock guarding access to ``_queued_tasks``.
@@ -31,23 +31,22 @@ class ManualFeedRunner:
     def __init__(
         self,
         data_coordinator: DataCoordinator,
-        feed_configs: dict[str, FeedConfig],
+        config_store: ConfigStore,
         feed_semaphore: asyncio.Semaphore,
     ) -> None:
         self._data_coordinator = data_coordinator
-        self._feed_configs = feed_configs
+        self._config_store = config_store
         self._feed_semaphore = feed_semaphore
         self._queued_tasks: dict[str, asyncio.Task[ProcessingResults | None]] = {}
         self._lock = asyncio.Lock()
 
-    async def _run_feed(
-        self, feed_id: str, feed_config: FeedConfig
-    ) -> ProcessingResults | None:
+    async def _run_feed(self, feed_id: str) -> ProcessingResults | None:
         """Execute coordinator work for ``feed_id`` while holding the semaphore.
+
+        The feed's configuration is read from the store once the semaphore is held.
 
         Args:
             feed_id: Feed to process.
-            feed_config: Configuration snapshot for the feed.
 
         Returns:
             Processing results returned by :class:`DataCoordinator`.
@@ -61,6 +60,7 @@ class ManualFeedRunner:
             async with self._lock:
                 self._queued_tasks.pop(feed_id, None)
             logger.info("Manual feed processing started.", extra=log_params)
+            feed_config = self._config_store.feeds[feed_id]
             results = await self._data_coordinator.process_feed(feed_id, feed_config)
         logger.info(
             "Manual feed processing completed.",
@@ -95,12 +95,11 @@ class ManualFeedRunner:
 
         return _callback
 
-    async def trigger(self, feed_id: str, feed_config: FeedConfig) -> None:
+    async def trigger(self, feed_id: str) -> None:
         """Queue a manual run if another task is not already pending.
 
         Args:
-            feed_id: Identifier of the manual-only feed.
-            feed_config: Configuration for the feed.
+            feed_id: Identifier of the feed to process.
         """
         async with self._lock:
             existing_task = self._queued_tasks.get(feed_id)
@@ -111,7 +110,7 @@ class ManualFeedRunner:
                 )
                 return
 
-            task = asyncio.create_task(self._run_feed(feed_id, feed_config))
+            task = asyncio.create_task(self._run_feed(feed_id))
             self._queued_tasks[feed_id] = task
             task.add_done_callback(self._task_done_callback(feed_id))
 

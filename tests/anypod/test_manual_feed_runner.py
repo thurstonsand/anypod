@@ -6,6 +6,7 @@ import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
+from helpers.config_store import config_store_with_feeds
 import pytest
 
 from anypod.config import FeedConfig
@@ -51,7 +52,7 @@ def manual_feed_runner(
     """Create a ManualFeedRunner with mocked dependencies."""
     return ManualFeedRunner(
         data_coordinator=mock_data_coordinator,
-        feed_configs=feed_configs,
+        config_store=config_store_with_feeds(feed_configs),
         feed_semaphore=feed_semaphore,
     )
 
@@ -89,9 +90,8 @@ async def test_trigger_creates_task_when_none_exists(
         return sample_processing_results
 
     mock_data_coordinator.process_feed = slow_process
-    feed_config = feed_configs[FEED_ID]
 
-    await manual_feed_runner.trigger(FEED_ID, feed_config)
+    await manual_feed_runner.trigger(FEED_ID)
 
     # Wait for task to be in queued_tasks (before it acquires semaphore)
     # Check immediately after trigger - task should be queued
@@ -115,22 +115,21 @@ async def test_trigger_creates_task_before_previous_starts_running(
     locked_semaphore = asyncio.Semaphore(0)
     runner = ManualFeedRunner(
         data_coordinator=mock_data_coordinator,
-        feed_configs=feed_configs,
+        config_store=config_store_with_feeds(feed_configs),
         feed_semaphore=locked_semaphore,
     )
 
     mock_data_coordinator.process_feed = AsyncMock(
         return_value=sample_processing_results
     )
-    feed_config = feed_configs[FEED_ID]
 
     # First trigger - task is queued but blocked by semaphore
-    await runner.trigger(FEED_ID, feed_config)
+    await runner.trigger(FEED_ID)
     first_task = runner._queued_tasks.get(FEED_ID)
     assert first_task is not None
 
     # Second trigger - should detect existing task
-    await runner.trigger(FEED_ID, feed_config)
+    await runner.trigger(FEED_ID)
     second_check = runner._queued_tasks.get(FEED_ID)
 
     # Should still be the same task
@@ -152,10 +151,9 @@ async def test_trigger_creates_new_task_after_previous_completes(
     mock_data_coordinator.process_feed = AsyncMock(
         return_value=sample_processing_results
     )
-    feed_config = feed_configs[FEED_ID]
 
     # First trigger
-    await manual_feed_runner.trigger(FEED_ID, feed_config)
+    await manual_feed_runner.trigger(FEED_ID)
     first_task = manual_feed_runner._queued_tasks.get(FEED_ID)
     assert first_task is not None
 
@@ -163,7 +161,7 @@ async def test_trigger_creates_new_task_after_previous_completes(
     await first_task
 
     # Second trigger after first completes
-    await manual_feed_runner.trigger(FEED_ID, feed_config)
+    await manual_feed_runner.trigger(FEED_ID)
     second_task = manual_feed_runner._queued_tasks.get(FEED_ID)
 
     assert second_task is not None
@@ -188,13 +186,12 @@ async def test_run_feed_acquires_and_releases_semaphore(
     mock_data_coordinator.process_feed = AsyncMock(
         return_value=sample_processing_results
     )
-    feed_config = feed_configs[FEED_ID]
 
     # Semaphore starts with value 1
     assert feed_semaphore._value == 1  # type: ignore[attr-defined]
 
     # Create task manually to avoid trigger() complications
-    task = asyncio.create_task(manual_feed_runner._run_feed(FEED_ID, feed_config))
+    task = asyncio.create_task(manual_feed_runner._run_feed(FEED_ID))
 
     # Brief wait to let task acquire semaphore
     await asyncio.sleep(0.01)
@@ -220,14 +217,13 @@ async def test_run_feed_removes_task_from_queued_tasks(
     mock_data_coordinator.process_feed = AsyncMock(
         return_value=sample_processing_results
     )
-    feed_config = feed_configs[FEED_ID]
 
     # Manually add a dummy task to queued_tasks
     dummy_task = asyncio.create_task(asyncio.sleep(0))
     manual_feed_runner._queued_tasks[FEED_ID] = dummy_task
 
     # Run the feed
-    await manual_feed_runner._run_feed(FEED_ID, feed_config)
+    await manual_feed_runner._run_feed(FEED_ID)
 
     # Task should have been removed during execution
     assert FEED_ID not in manual_feed_runner._queued_tasks
@@ -249,7 +245,7 @@ async def test_run_feed_calls_data_coordinator_with_correct_args(
     )
     feed_config = feed_configs[FEED_ID]
 
-    await manual_feed_runner._run_feed(FEED_ID, feed_config)
+    await manual_feed_runner._run_feed(FEED_ID)
 
     mock_data_coordinator.process_feed.assert_awaited_once_with(FEED_ID, feed_config)
 
@@ -263,7 +259,6 @@ async def test_run_feed_propagates_coordinator_errors(
     """Run feed propagates DataCoordinatorError from coordinator."""
     error = DataCoordinatorError("Coordination failed")
     mock_data_coordinator.process_feed = AsyncMock(side_effect=error)
-    feed_config = feed_configs[FEED_ID]
 
     with pytest.raises(DataCoordinatorError):
-        await manual_feed_runner._run_feed(FEED_ID, feed_config)
+        await manual_feed_runner._run_feed(FEED_ID)
