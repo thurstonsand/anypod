@@ -3,7 +3,7 @@
 Every admin error response is ``{"error": "<sentence>"}``, where the sentence
 says what failed and, where there is one, the request that would succeed.
 Refusals carry their sentence from the operations layer; invalid arguments
-are described by ``anypod.operations.arguments``; any other error is
+are described by ``anypod.validation_sentences``; any other error is
 reported as an internal failure.
 """
 
@@ -26,7 +26,7 @@ from ..exceptions import (
     UnknownRunError,
     describe_error,
 )
-from ..operations.arguments import describe_invalid_arguments
+from ..validation_sentences import describe_invalid_arguments
 
 logger = logging.getLogger(__name__)
 

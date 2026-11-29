@@ -25,15 +25,17 @@ import yaml
 from yaml.events import MappingStartEvent, NodeEvent
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
-from ..exceptions import AnypodError
+from ..exceptions import OperationRefusedError
 
 _NULL_TAG = "tag:yaml.org,2002:null"
 _NO_WRAP = 2**31 - 1
 _DEFAULT_STEP = 2
 
 
-class YamlEditError(AnypodError):
+class YamlEditError(OperationRefusedError):
     """Raised when an edit cannot be spliced into ``feeds.yaml``.
+
+    The message says why and what to send instead.
 
     Attributes:
         feed_id: The feed the edit targets, or None for an edit of the

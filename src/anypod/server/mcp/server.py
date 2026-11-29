@@ -44,8 +44,8 @@ from ...exceptions import (
     describe_error,
 )
 from ...operations import Operations
-from ...operations.arguments import describe_invalid_arguments
 from ...operations.status import anypod_version
+from ...validation_sentences import describe_invalid_arguments
 from ..errors import UNEXPECTED_FAILURE
 from .surface import INSTRUCTIONS, TOOLS
 
