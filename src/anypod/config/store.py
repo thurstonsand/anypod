@@ -383,6 +383,8 @@ class ConfigStore:
 
         Raises:
             UnknownFeedError: If the configuration does not define the feed.
+            YamlEditError: If the feed is a YAML alias of a mapping written
+                elsewhere, so it has no block of its own.
         """
         config = self._settings.feeds.get(feed_id)
         if config is None:

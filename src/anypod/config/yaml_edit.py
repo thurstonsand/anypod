@@ -89,6 +89,11 @@ class _Entry:
         )
 
     @property
+    def aliased(self) -> bool:
+        """Return whether the value is an alias of a node written elsewhere."""
+        return not self.line <= _mark_line(self.value.start_mark) < self.end
+
+    @property
     def value_below(self) -> bool:
         """Return whether the value starts on a line after the key's own line."""
         return _mark_line(self.value.start_mark) > self.line
@@ -133,7 +138,7 @@ class _Doc:
         """
         value = entry.value
         if isinstance(value, MappingNode):
-            if not entry.line <= _mark_line(value.start_mark) < entry.end:
+            if entry.aliased:
                 raise YamlEditError(
                     f"'{entry.key}' is an alias of a mapping written elsewhere in "
                     "the file, which the editor cannot change. Write it out in place.",
@@ -781,6 +786,26 @@ def _require_disjoint(
                 )
 
 
+def _feed(doc: _Doc, feed_id: str) -> _Entry | None:
+    """Return a feed's entry, or None when the file has no such feed.
+
+    Raises:
+        YamlEditError: If the feed is an alias of a mapping written elsewhere.
+    """
+    resolved = _resolve(doc, ["feeds", feed_id])
+    if len(resolved.chain) < 2:
+        return None
+    entry = resolved.chain[1][0]
+    if entry.aliased:
+        raise YamlEditError(
+            f"Feed '{feed_id}' is a YAML alias of a mapping written elsewhere in "
+            "feeds.yaml, which the editor cannot read or change. Replace the whole "
+            "file to write the feed out in place.",
+            feed_id,
+        )
+    return entry
+
+
 def feed_block(text: str, feed_id: str) -> str:
     """Return a feed's block, in the form ``replace_feed_block`` accepts.
 
@@ -795,13 +820,13 @@ def feed_block(text: str, feed_id: str) -> str:
         The feed's block.
 
     Raises:
-        YamlEditError: If the text is not YAML, or it has no such feed.
+        YamlEditError: If the text is not YAML, it has no such feed, or the
+            feed is an alias.
     """
     doc = _parse(text, feed_id)
-    resolved = _resolve(doc, ["feeds", feed_id])
-    if len(resolved.chain) < 2:
+    entry = _feed(doc, feed_id)
+    if entry is None:
         raise YamlEditError(f"No feed '{feed_id}' in feeds.yaml.", feed_id)
-    entry = resolved.chain[-1][0]
     lines = doc.lines
     if entry.is_empty or entry.value_below:
         body = lines[entry.line + 1 : entry.end]
@@ -838,10 +863,10 @@ def set_feed_keys(
     """
     _require_disjoint(values, unset, feed_id)
     doc = _parse(text, feed_id)
-    resolved = _resolve(doc, ["feeds", feed_id])
-    if len(resolved.chain) == 2:
+    entry = _feed(doc, feed_id)
+    if entry is not None:
         doc.require_editable(
-            resolved.chain[1][0],
+            entry,
             f"Feed '{feed_id}' uses YAML anchors, aliases or flow-style mappings, "
             "which set and unset cannot edit. Send the feed's whole block as yaml "
             "instead.",
@@ -881,9 +906,10 @@ def replace_feed_block(text: str, feed_id: str, block: str) -> str:
         The new text.
 
     Raises:
-        YamlEditError: If ``block`` is not a YAML mapping, or the result would
-            differ from the edit.
+        YamlEditError: If ``block`` is not a YAML mapping, the feed is an alias,
+            or the result would differ from the edit.
     """
+    _feed(_parse(text, feed_id), feed_id)
     leaf = _block_leaf(block, feed_id)
     expected = _load(text, feed_id)
     path = ["feeds", feed_id]

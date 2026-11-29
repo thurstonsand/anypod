@@ -564,6 +564,25 @@ def test_edit_through_an_alias_is_refused():
         set_feed_keys(text, "a", {"keep_last": 3}, [])
 
 
+EDITS_OF_FEED_OTHER: list[Callable[[str], str]] = [
+    lambda text: feed_block(text, "other"),
+    lambda text: set_feed_keys(text, "other", {"keep_last": 3}, []),
+    lambda text: replace_feed_block(text, "other", "url: v\nschedule: '@daily'\n"),
+]
+
+
+@pytest.mark.parametrize("edit", EDITS_OF_FEED_OTHER)
+def test_aliased_feed_is_refused(edit: Callable[[str], str]):
+    """A feed whose value is an alias of another feed is neither read nor edited."""
+    text = (
+        "feeds:\n  base: &b\n    url: u\n    schedule: '@daily'\n"
+        "  other: *b  # my feed\n"
+    )
+
+    with pytest.raises(YamlEditError):
+        edit(text)
+
+
 def test_remove_feed_whose_anchor_another_feed_uses_is_refused():
     """A removal that would leave a dangling alias is refused, not written."""
     text = (
