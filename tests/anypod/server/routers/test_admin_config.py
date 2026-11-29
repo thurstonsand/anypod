@@ -154,6 +154,7 @@ class Server:
         store: ConfigStore,
         scheduler: FeedScheduler,
         applier: ConfigApplier,
+        feed_db: FeedDatabase,
         download_db: DownloadDatabase,
         path_manager: PathManager,
         mcp_http: httpx2.AsyncClient,
@@ -163,6 +164,7 @@ class Server:
         self.store = store
         self.scheduler = scheduler
         self.applier = applier
+        self.feed_db = feed_db
         self.download_db = download_db
         self.path_manager = path_manager
         self._mcp_http = mcp_http
@@ -221,6 +223,7 @@ async def server(
         run_manager,
         run_db,
         feed_db,
+        event_db,
         file_manager,
         reconciler,
         scheduler,
@@ -303,6 +306,7 @@ async def server(
             store,
             scheduler,
             applier,
+            feed_db,
             download_db,
             path_manager,
             mcp_http,
@@ -403,8 +407,113 @@ async def test_patch_changes_one_line_applies_it_and_the_next_sync_uses_it(
         "succeeded",
     )
     assert body["run"]["config_revision"] == body["revision"]
+    assert [
+        (e["summary"], e["detail"])
+        for e in body["run"]["events"]
+        if e["type"] == "config_applied"
+    ] == [
+        (
+            "Config took effect (api); changed: keep_last.",
+            {
+                "revision": body["revision"],
+                "changed_keys": ["keep_last"],
+                "source": "api",
+            },
+        )
+    ]
     assert sync.json()["status"] == "succeeded"
     assert coordinator.synced_with[-1][1].keep_last == 9
+
+
+@pytest.mark.asyncio
+async def test_applies_queued_behind_a_sync_record_what_each_put_in_effect(
+    server: Server, coordinator: MagicMock
+) -> None:
+    """Two writes waiting on a sync: the first apply puts both in effect, the second nothing."""
+    gate = asyncio.Event()
+
+    async def sync(*_: Any) -> None:
+        await gate.wait()
+
+    coordinator.sync.side_effect = sync
+    syncing = (await server.admin.post("/feeds/vergecast/sync")).json()
+    first = await server.admin.patch(
+        "/feeds/vergecast", json={"set": {"metadata.title": "The Vergecast"}}
+    )
+    second = await server.admin.patch(
+        "/feeds/vergecast", json={"set": {"keep_last": 9}}
+    )
+    gate.set()
+    await server.admin.get(f"/runs/{syncing['run_id']}", params={"wait": 5})
+    applied = [
+        (
+            await server.admin.get(
+                f"/runs/{write.json()['run']['run_id']}", params={"wait": 5}
+            )
+        ).json()["events"]
+        for write in (first, second)
+    ]
+
+    assert [
+        [e["detail"] for e in events if e["type"] == "config_applied"]
+        for events in applied
+    ] == [
+        [
+            {
+                "revision": second.json()["revision"],
+                "changed_keys": ["keep_last", "metadata.title"],
+                "source": "api",
+            }
+        ],
+        [
+            {
+                "revision": second.json()["revision"],
+                "changed_keys": [],
+                "source": "api",
+            }
+        ],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_url_change_resets_the_cursor_and_records_why(server: Server) -> None:
+    """The apply that resets the cursor for a new url records the move and its cause."""
+    await server.feed_db.mark_sync_success(
+        "vergecast", datetime(2026, 11, 20, tzinfo=UTC), None
+    )
+
+    response = await server.admin.patch(
+        "/feeds/vergecast",
+        params={"wait": 5},
+        json={"set": {"url": "https://example.com/vergecast-new"}},
+    )
+
+    run = response.json()["run"]
+    assert [(e["type"], e["detail"]) for e in run["events"]] == [
+        ("run_finished", run["events"][0]["detail"]),
+        (
+            "config_applied",
+            {
+                "revision": response.json()["revision"],
+                "changed_keys": ["url"],
+                "source": "api",
+            },
+        ),
+        (
+            "cursor_moved",
+            {
+                "from": "2026-11-20T00:00:00+00:00",
+                "to": "2005-01-01T00:00:00+00:00",
+                "cause": "url_changed",
+            },
+        ),
+        ("run_started", run["events"][-1]["detail"]),
+    ]
+    assert run["events"][2]["summary"] == (
+        "Sync cursor reset from 2026-11-20 to 2005-01-01 because the feed's url "
+        "changed, so the next sync reconsiders entries uploaded on or after "
+        "2005-01-01."
+    )
 
 
 @pytest.mark.asyncio
@@ -580,17 +689,71 @@ async def test_retire_keeps_downloads_and_rss_and_adding_the_block_back_restores
     assert "# The Verge's weekly show" in retired_text
     assert removed.json()["purged"] is None
     assert removed.json()["run"]["status"] == "succeeded"
+    assert [e["type"] for e in removed.json()["run"]["events"]] == [
+        "run_finished",
+        "feed_retired",
+        "run_started",
+    ]
     assert _states(retired_status)["vergecast"] == "retired"
     assert (rss.status_code, rss.text) == (200, "<rss>vergecast</rss>")
     assert (media.status_code, media.content) == (200, b"mp4!")
     assert episode.status == DownloadStatus.DOWNLOADED
     assert retired_scheduled is False
     assert restored.json()["run"]["status"] == "succeeded"
+    assert [
+        e["summary"]
+        for e in restored.json()["run"]["events"]
+        if e["type"] == "config_applied"
+    ] == ["Config took effect (api) for a feed that had no config in effect."]
     assert _states(restored_status)["vergecast"] == "active"
     assert server.scheduler.is_scheduled("vergecast")
     assert (
         await server.download_db.get_download_by_id("vergecast", "ep1")
     ).status == DownloadStatus.DOWNLOADED
+
+
+@pytest.mark.asyncio
+async def test_removing_a_paused_feed_records_its_retirement(server: Server) -> None:
+    """A feed paused with enabled: false and then removed is retired in its history."""
+    await server.admin.patch(
+        "/feeds/vergecast", params={"wait": 5}, json={"set": {"enabled": False}}
+    )
+
+    removed = await server.admin.delete("/feeds/vergecast", params={"wait": 5})
+
+    assert [e["type"] for e in removed.json()["run"]["events"]] == [
+        "run_finished",
+        "feed_retired",
+        "run_started",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_removal_queued_behind_another_apply_is_recorded_once(
+    server: Server, coordinator: MagicMock
+) -> None:
+    """An apply that already finds the feed gone retires it; the removal's own apply adds nothing."""
+    gate = asyncio.Event()
+
+    async def sync(*_: Any) -> None:
+        await gate.wait()
+
+    coordinator.sync.side_effect = sync
+    syncing = (await server.admin.post("/feeds/vergecast/sync")).json()
+    await server.admin.patch("/feeds/vergecast", json={"set": {"keep_last": 9}})
+    removed = await server.admin.delete("/feeds/vergecast")
+    gate.set()
+    await server.admin.get(f"/runs/{syncing['run_id']}", params={"wait": 5})
+    await server.admin.get(
+        f"/runs/{removed.json()['run']['run_id']}", params={"wait": 5}
+    )
+
+    history = (
+        await server.admin.get(
+            "/events", params={"feed_id": "vergecast", "type": "feed_retired"}
+        )
+    ).json()
+    assert len(history["events"]) == 1
 
 
 @pytest.mark.asyncio
@@ -608,6 +771,7 @@ async def test_purge_deletes_a_feed_for_good_and_works_once_retired(
     status = (await server.admin.get("/status")).json()
     rss = await server.public.get("/feeds/vergecast.xml")
     feed = await server.admin.get("/feeds/vergecast")
+    history = (await server.admin.get("/events", params={"limit": 200})).json()
 
     assert again.status_code == 409
     assert again.json() == {
@@ -623,6 +787,14 @@ async def test_purge_deletes_a_feed_for_good_and_works_once_retired(
     )
     assert body["purged"] == {"downloads": 1, "files": 2}
     assert body["run"]["status"] == "succeeded"
+    assert [
+        (e["type"], e["run_id"], e["detail"])
+        for e in history["events"]
+        if e["feed_id"] == "vergecast"
+    ] == [
+        ("run_finished", body["run"]["run_id"], history["events"][0]["detail"]),
+        ("feed_purged", body["run"]["run_id"], {"downloads": 1, "files": 2}),
+    ]
     assert "vergecast" not in _states(status)
     assert rss.status_code == 404
     assert feed.status_code == 404

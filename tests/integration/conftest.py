@@ -402,6 +402,7 @@ def config_applier(
         run_manager,
         run_db,
         feed_db,
+        EventDatabase(db_core),
         file_manager,
         state_reconciler,
         feed_scheduler,

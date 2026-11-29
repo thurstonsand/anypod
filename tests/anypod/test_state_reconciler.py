@@ -26,6 +26,7 @@ from anypod.data_coordinator.types import ArtifactDownloadResult, DownloadArtifa
 from anypod.db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
 from anypod.db.types import (
+    CursorCause,
     Download,
     DownloadStatus,
     Feed,
@@ -182,7 +183,7 @@ def mock_feed_db() -> MagicMock:
     # Configure async methods with AsyncMock
     mock.get_feeds = AsyncMock()
     mock.upsert_feed = AsyncMock()
-    mock.set_feed_enabled = AsyncMock()
+    mock.retire_feed = AsyncMock()
 
     def _get_feed_by_id(feed_id: str) -> Feed:
         """Look the feed up in the configured ``get_feeds`` return value."""
@@ -403,9 +404,9 @@ async def test_retire_feed_disables_it_and_deletes_nothing(
     mock_download_db: MagicMock,
 ) -> None:
     """A retired feed is disabled; its files and downloads are left alone."""
-    await state_reconciler._retire_feed(REMOVED_FEED_ID)
+    await state_reconciler._retire_feed(REMOVED_FEED_ID, None)
 
-    mock_feed_db.set_feed_enabled.assert_awaited_once_with(REMOVED_FEED_ID, False)
+    mock_feed_db.retire_feed.assert_awaited_once_with(REMOVED_FEED_ID, None)
     assert not mock_file_manager.mock_calls
     assert not mock_download_db.mock_calls
 
@@ -415,10 +416,10 @@ async def test_retire_feed_database_error(
     state_reconciler: StateReconciler, mock_feed_db: MagicMock
 ) -> None:
     """A database error while retiring a feed is wrapped."""
-    mock_feed_db.set_feed_enabled.side_effect = DatabaseOperationError("db down")
+    mock_feed_db.retire_feed.side_effect = DatabaseOperationError("db down")
 
     with pytest.raises(StateReconciliationError) as exc_info:
-        await state_reconciler._retire_feed(REMOVED_FEED_ID)
+        await state_reconciler._retire_feed(REMOVED_FEED_ID, None)
 
     assert exc_info.value.feed_id == REMOVED_FEED_ID
 
@@ -436,7 +437,7 @@ async def test_handle_existing_feed_no_changes(
     existing_feed = deepcopy(MOCK_FEED)
 
     result = await state_reconciler._handle_existing_feed(
-        existing_feed.id, base_feed_config, existing_feed
+        existing_feed.id, base_feed_config, existing_feed, None, None
     )
 
     assert result is False
@@ -459,7 +460,7 @@ async def test_handle_existing_feed_enable(
     config.enabled = True
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, disabled_feed
+        FEED_ID, config, disabled_feed, None, None
     )
 
     assert result is True
@@ -483,7 +484,9 @@ async def test_handle_existing_feed_disable(
     config = deepcopy(base_feed_config)
     config.enabled = False
 
-    result = await state_reconciler._handle_existing_feed(FEED_ID, config, enabled_feed)
+    result = await state_reconciler._handle_existing_feed(
+        FEED_ID, config, enabled_feed, None, None
+    )
 
     assert result is True
     mock_feed_db.upsert_feed.assert_called_once()
@@ -511,7 +514,7 @@ async def test_handle_existing_feed_url_change(
     mock_ytdlp_wrapper.fetch_playlist_metadata.return_value = new_feed_metadata
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, existing_feed
+        FEED_ID, config, existing_feed, None, None
     )
 
     assert result is True
@@ -550,7 +553,7 @@ async def test_handle_existing_feed_manual_to_scheduled_rediscovers_the_source(
     mock_ytdlp_wrapper.fetch_playlist_metadata.side_effect = fetched
 
     await state_reconciler._handle_existing_feed(
-        FEED_ID, base_feed_config, existing_feed
+        FEED_ID, base_feed_config, existing_feed, None, None
     )
 
     mock_ytdlp_wrapper.discover_feed_properties.assert_awaited_once()
@@ -574,7 +577,7 @@ async def test_handle_existing_feed_metadata_changes(
     existing_feed.description = "Old Description"
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, feed_config_with_metadata, existing_feed
+        FEED_ID, feed_config_with_metadata, existing_feed, None, None
     )
 
     assert result is True
@@ -614,7 +617,7 @@ async def test_handle_existing_feed_since_removal_resets_sync_timestamp(
     mock_download_db.get_downloads_by_status.return_value = []
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, existing_feed
+        FEED_ID, config, existing_feed, None, None
     )
 
     assert result is True
@@ -645,7 +648,7 @@ async def test_handle_existing_feed_enable_with_since(
     config.since = since_date
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, disabled_feed
+        FEED_ID, config, disabled_feed, None, None
     )
 
     assert result is True
@@ -680,6 +683,7 @@ async def test_handle_constraint_changes_no_changes(
         config_keep_last=db_feed.keep_last,
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
     assert result is None
@@ -710,9 +714,10 @@ async def test_handle_constraint_changes_since_expansion_only(
         config_keep_last=None,
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == earlier_since
+    assert new_sync == (earlier_since, CursorCause.SINCE_CHANGED)
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
         feed_id=FEED_ID,
@@ -751,9 +756,10 @@ async def test_handle_constraint_changes_since_removal_only(
         config_keep_last=None,
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == MIN_SYNC_DATE
+    assert new_sync == (MIN_SYNC_DATE, CursorCause.SINCE_CHANGED)
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
         feed_id=FEED_ID,
@@ -779,6 +785,7 @@ async def test_handle_constraint_changes_since_stricter_no_restoration(
         config_keep_last=None,
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
     assert new_sync is None
@@ -811,9 +818,10 @@ async def test_handle_constraint_changes_keep_last_increase_only(
         config_keep_last=new_keep_last,  # Increase from 5 to 10
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == MIN_SYNC_DATE
+    assert new_sync == (MIN_SYNC_DATE, CursorCause.KEEP_LAST_CHANGED)
     expected_limit = new_keep_last - db_feed.total_downloads_internal
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
@@ -849,9 +857,10 @@ async def test_handle_constraint_changes_since_removal_with_keep_last_limit(
         config_keep_last=new_keep_last,  # But keep_last limits restoration
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == MIN_SYNC_DATE
+    assert new_sync == (MIN_SYNC_DATE, CursorCause.SINCE_CHANGED)
     expected_limit = new_keep_last - db_feed.total_downloads_internal
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
@@ -881,9 +890,10 @@ async def test_handle_constraint_changes_since_expansion_blocked_by_keep_last(
         config_keep_last=5,  # Already at limit
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == earlier_since
+    assert new_sync == (earlier_since, CursorCause.SINCE_CHANGED)
     mock_download_db.get_downloads_by_status.assert_not_called()
 
 
@@ -913,9 +923,10 @@ async def test_handle_constraint_changes_both_policies_change(
         config_keep_last=new_keep_last,  # Increase from 5 to 8
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == earlier_since
+    assert new_sync == (earlier_since, CursorCause.SINCE_CHANGED)
     expected_limit = new_keep_last - db_feed.total_downloads_internal
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
@@ -954,9 +965,10 @@ async def test_handle_constraint_changes_since_expansion_limited_by_new_keep_las
         config_keep_last=new_keep_last,  # Add keep_last allowing only 2 more
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == expanded_since
+    assert new_sync == (expanded_since, CursorCause.SINCE_CHANGED)
     expected_limit = new_keep_last - db_feed.total_downloads_internal
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
@@ -986,9 +998,10 @@ async def test_handle_constraint_changes_no_archived_downloads(
         config_keep_last=None,
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == earlier_since
+    assert new_sync == (earlier_since, CursorCause.SINCE_CHANGED)
     mock_download_db.requeue_downloads.assert_not_called()
 
 
@@ -1014,6 +1027,7 @@ async def test_handle_constraint_changes_database_error(
             config_keep_last=None,
             db_feed=db_feed,
             log_params=log_params,
+            run_id=None,
         )
 
     assert exc_info.value.feed_id == FEED_ID
@@ -1041,9 +1055,10 @@ async def test_keep_last_removed_with_since_sets_sync_to_since(
         config_keep_last=None,  # removal
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == datetime(2024, 6, 1, tzinfo=UTC)
+    assert new_sync == (datetime(2024, 6, 1, tzinfo=UTC), CursorCause.KEEP_LAST_CHANGED)
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
         feed_id=FEED_ID,
@@ -1074,9 +1089,10 @@ async def test_keep_last_increase_with_since_sets_sync_to_since(
         config_keep_last=5,  # increase
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == datetime(2024, 6, 1, tzinfo=UTC)
+    assert new_sync == (datetime(2024, 6, 1, tzinfo=UTC), CursorCause.KEEP_LAST_CHANGED)
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
         feed_id=FEED_ID,
@@ -1103,6 +1119,7 @@ async def test_handle_constraint_changes_keep_last_decrease_no_restoration(
         config_keep_last=5,  # decrease from 10 to 5
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
     assert new_sync is None
@@ -1128,9 +1145,10 @@ async def test_keep_last_removed_without_since_sets_sync_to_min(
         config_keep_last=None,  # removal
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == MIN_SYNC_DATE
+    assert new_sync == (MIN_SYNC_DATE, CursorCause.KEEP_LAST_CHANGED)
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
         feed_id=FEED_ID,
@@ -1158,15 +1176,40 @@ async def test_keep_last_increase_no_archived_no_since_sets_sync_to_min(
         config_keep_last=5,  # increase
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == MIN_SYNC_DATE
+    assert new_sync == (MIN_SYNC_DATE, CursorCause.KEEP_LAST_CHANGED)
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
         feed_id=FEED_ID,
         published_after=None,
         limit=2,
     )
+
+
+@pytest.mark.asyncio
+async def test_since_added_under_a_roomy_keep_last_blames_since(
+    state_reconciler: StateReconciler, mock_download_db: MagicMock
+) -> None:
+    """Adding since resets the cursor through keep_last's room, and the cause is since."""
+    db_feed = deepcopy(MOCK_FEED)
+    db_feed.since = None
+    db_feed.keep_last = 10
+    db_feed.total_downloads_internal = 3
+    mock_download_db.get_downloads_by_status.return_value = []
+    since = datetime(2024, 10, 1, tzinfo=UTC)
+
+    new_sync = await state_reconciler._handle_constraint_changes(
+        FEED_ID,
+        config_since=since,
+        config_keep_last=10,
+        db_feed=db_feed,
+        log_params={"feed_id": FEED_ID},
+        run_id=None,
+    )
+
+    assert new_sync == (since, CursorCause.SINCE_CHANGED)
 
 
 @pytest.mark.asyncio
@@ -1189,9 +1232,10 @@ async def test_keep_last_increase_no_archived_with_since_sets_sync_to_since(
         config_keep_last=5,  # increase
         db_feed=db_feed,
         log_params=log_params,
+        run_id=None,
     )
 
-    assert new_sync == since_date
+    assert new_sync == (since_date, CursorCause.KEEP_LAST_CHANGED)
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
         DownloadStatus.ARCHIVED,
         feed_id=FEED_ID,
@@ -1506,18 +1550,18 @@ async def test_reconcile_feed_retires_feed_removed_from_config_once(
     """A feed absent from the config is retired once; reconciling it again changes nothing."""
     mock_feed_db.get_feeds.return_value = [MOCK_DISABLED_FEED]
 
-    first = await state_reconciler.reconcile_feed(REMOVED_FEED_ID)
+    first = await state_reconciler.reconcile_feed(REMOVED_FEED_ID, None)
 
     mock_feed_db.get_feeds.return_value = [
         MOCK_DISABLED_FEED.model_copy(update={"is_enabled": False})
     ]
-    second = await state_reconciler.reconcile_feed(REMOVED_FEED_ID)
+    second = await state_reconciler.reconcile_feed(REMOVED_FEED_ID, None)
 
     assert (first, second) == (
         FeedReconcileOutcome.RETIRED,
         FeedReconcileOutcome.UNCHANGED,
     )
-    mock_feed_db.set_feed_enabled.assert_awaited_once_with(REMOVED_FEED_ID, False)
+    mock_feed_db.retire_feed.assert_awaited_once_with(REMOVED_FEED_ID, None)
 
 
 # --- Tests for StateReconciler.reconcile_startup_state ---
@@ -1581,7 +1625,7 @@ async def test_reconcile_startup_state_all_scenarios(
     assert new_feed_call.source_url == NEW_FEED_URL
 
     # Verify removed feed was retired
-    mock_feed_db.set_feed_enabled.assert_awaited_once_with(REMOVED_FEED_ID, False)
+    mock_feed_db.retire_feed.assert_awaited_once_with(REMOVED_FEED_ID, None)
 
 
 @pytest.mark.asyncio
@@ -1741,7 +1785,7 @@ async def test_handle_existing_manual_feed_updates_metadata_and_image(
     mock_image_downloader.download_feed_image_direct.return_value = "jpg"
 
     result = await state_reconciler._handle_existing_feed(
-        "manual", manual_config, db_feed
+        "manual", manual_config, db_feed, None, None
     )
 
     assert result is True
@@ -2305,7 +2349,7 @@ async def test_handle_existing_feed_transcript_lang_added(
     mock_ytdlp_wrapper.download_transcript_only.return_value = "vtt"
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, existing_feed
+        FEED_ID, config, existing_feed, None, None
     )
 
     assert result is True
@@ -2334,7 +2378,7 @@ async def test_handle_existing_feed_transcript_lang_removed(
     mock_download_db.get_downloads_by_status.return_value = downloads
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, existing_feed
+        FEED_ID, config, existing_feed, None, None
     )
 
     assert result is True
@@ -2386,7 +2430,7 @@ async def test_reconcile_local_state_retires_removed_and_disables_paused_without
 
     await state_reconciler.reconcile_local_state()
 
-    mock_feed_db.set_feed_enabled.assert_awaited_once_with(REMOVED_FEED_ID, False)
+    mock_feed_db.retire_feed.assert_awaited_once_with(REMOVED_FEED_ID, None)
     mock_feed_db.upsert_feed.assert_awaited_once()
     disabled_arg = mock_feed_db.upsert_feed.call_args.args[0]
     assert disabled_arg.id == "paused_feed"

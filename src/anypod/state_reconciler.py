@@ -17,6 +17,7 @@ from .data_coordinator.types import DownloadArtifact
 from .db import DownloadDatabase
 from .db.feed_db import FeedDatabase
 from .db.types import (
+    CursorCause,
     Download,
     DownloadStatus,
     Feed,
@@ -313,7 +314,8 @@ class StateReconciler:
         config_keep_last: int | None,
         db_feed: Feed,
         log_params: dict[str, Any],
-    ) -> datetime | None:
+        run_id: str | None,
+    ) -> tuple[datetime, CursorCause] | None:
         """Handle since/keep_last changes: restoration and sync timestamp resets.
 
         This method considers both retention policies simultaneously to determine
@@ -326,9 +328,11 @@ class StateReconciler:
             config_keep_last: The 'keep_last' value from config (or None).
             db_feed: The existing Feed from database.
             log_params: Logging parameters for context.
+            run_id: The apply run making the change, if any.
 
         Returns:
-            new_last_successful_sync: datetime to set, or None if no change needed
+            The last_successful_sync to set and the change that resets it, or
+            None if no change needed.
 
         Raises:
             StateReconciliationError: If database operations fail.
@@ -340,7 +344,14 @@ class StateReconciler:
         if not since_changed and not keep_last_changed:
             return None
 
-        new_sync: datetime | None = None
+        new_sync: tuple[datetime, CursorCause] | None = None
+        # The keep_last branches reset the cursor whenever keep_last leaves
+        # room, which a since change alone can reach.
+        keep_last_cause = (
+            CursorCause.KEEP_LAST_CHANGED
+            if keep_last_changed
+            else CursorCause.SINCE_CHANGED
+        )
         # Default to since if it exists
         restoration_cutoff_date = config_since
         match (db_feed.since, config_since):
@@ -368,7 +379,7 @@ class StateReconciler:
                 should_restore = True
                 restoration_cutoff_date = None
                 # Reset sync to minimum baseline when since is removed
-                new_sync = MIN_SYNC_DATE
+                new_sync = (MIN_SYNC_DATE, CursorCause.SINCE_CHANGED)
             case (db_since, config_since) if config_since < db_since:
                 # Expanding 'since' to earlier date - restore downloads between the dates, setting back sync time
                 logger.info(
@@ -382,7 +393,7 @@ class StateReconciler:
                 should_restore = True
                 restoration_cutoff_date = config_since
                 # Reset sync to expanded since date to allow discovery of unseen items
-                new_sync = config_since
+                new_sync = (config_since, CursorCause.SINCE_CHANGED)
             case (db_since, config_since):
                 # Unchanged or `since` filter made stricter - no restoration needed
                 # Pruner will handle this case automatically
@@ -422,7 +433,7 @@ class StateReconciler:
                 restore_limit = available_slots
                 # If we haven't decided on a new sync yet, baseline to since/MIN
                 if new_sync is None:
-                    new_sync = config_since if config_since else MIN_SYNC_DATE
+                    new_sync = (config_since or MIN_SYNC_DATE, keep_last_cause)
             case (db_keep_last, None, _):
                 # Removing 'keep_last' filter - potentially restore downloads based on since
                 logger.info(
@@ -436,7 +447,7 @@ class StateReconciler:
                 should_restore = True
                 restore_limit = -1
                 if new_sync is None:
-                    new_sync = config_since if config_since else MIN_SYNC_DATE
+                    new_sync = (config_since or MIN_SYNC_DATE, keep_last_cause)
             case (_, config_keep_last, _):
                 # Keep_last exists and is less than total downloads - constrains restoration
                 # This overrides any since expansion since we're at/above the limit
@@ -502,7 +513,7 @@ class StateReconciler:
                 download_ids,
                 from_status=DownloadStatus.ARCHIVED,
                 cause=QueueCause.RESTORED,
-                run_id=None,
+                run_id=run_id,
             )
             logger.info(
                 f"Successfully restored {count_restored} archived downloads to QUEUED.",
@@ -936,7 +947,8 @@ class StateReconciler:
         feed_id: str,
         feed_config: FeedConfig,
         db_feed: Feed,
-        cookies_path: Path | None = None,
+        cookies_path: Path | None,
+        run_id: str | None,
     ) -> bool:
         """Handle an existing feed by applying configuration changes.
 
@@ -945,6 +957,7 @@ class StateReconciler:
             feed_config: The FeedConfig from YAML.
             db_feed: The existing Feed from database.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
+            run_id: The apply run making the changes, if any.
 
         Returns:
             True if any changes were applied.
@@ -973,9 +986,9 @@ class StateReconciler:
             }
         )
 
-        if (
-            not db_feed.is_enabled and feed_config.enabled
-        ) or db_feed.source_url != fetched_feed.source_url:
+        cursor_cause: CursorCause | None = None
+        url_changed = db_feed.source_url != fetched_feed.source_url
+        if (not db_feed.is_enabled and feed_config.enabled) or url_changed:
             logger.info(
                 "Feed metadata reset due to enablement or URL change.",
                 extra=log_params,
@@ -985,6 +998,9 @@ class StateReconciler:
             )
             updated_feed.last_failed_sync = None
             updated_feed.consecutive_failures = 0
+            cursor_cause = (
+                CursorCause.URL_CHANGED if url_changed else CursorCause.ENABLED
+            )
 
         if db_feed.since is not None and feed_config.since is None:
             logger.info(
@@ -992,12 +1008,18 @@ class StateReconciler:
                 extra={**log_params, "old_since": db_feed.since, "new_since": None},
             )
             updated_feed.last_successful_sync = MIN_SYNC_DATE
+            cursor_cause = CursorCause.SINCE_CHANGED
 
         new_sync = await self._handle_constraint_changes(
-            feed_id, feed_config.since, feed_config.keep_last, db_feed, log_params
+            feed_id,
+            feed_config.since,
+            feed_config.keep_last,
+            db_feed,
+            log_params,
+            run_id,
         )
         if new_sync is not None:
-            updated_feed.last_successful_sync = new_sync
+            updated_feed.last_successful_sync, cursor_cause = new_sync
 
         if feed_config.is_manual:
             new_image_ext = await self._download_manual_image_override(
@@ -1022,7 +1044,7 @@ class StateReconciler:
         if updated_feed != db_feed:
             logger.debug("Feed configuration changes applied.", extra=log_params)
             try:
-                await self._feed_db.upsert_feed(updated_feed)
+                await self._feed_db.upsert_feed(updated_feed, cursor_cause, run_id)
             except DatabaseOperationError as e:
                 raise StateReconciliationError(
                     "Failed to update feed configuration.",
@@ -1033,7 +1055,7 @@ class StateReconciler:
         logger.debug("No feed configuration changes detected.", extra=log_params)
         return False
 
-    async def _retire_feed(self, feed_id: str) -> None:
+    async def _retire_feed(self, feed_id: str, run_id: str | None) -> None:
         """Retire a feed the config no longer lists: stop syncing it, keep its data.
 
         Its downloads, media, artwork and RSS stay as they are and keep being
@@ -1041,12 +1063,13 @@ class StateReconciler:
 
         Args:
             feed_id: The feed identifier.
+            run_id: The apply run retiring it, if any.
 
         Raises:
             StateReconciliationError: If the feed cannot be disabled.
         """
         try:
-            await self._feed_db.set_feed_enabled(feed_id, False)
+            await self._feed_db.retire_feed(feed_id, run_id)
         except DatabaseOperationError as e:
             raise StateReconciliationError(
                 "Failed to retire feed.",
@@ -1090,7 +1113,7 @@ class StateReconciler:
             if feed_config is None:
                 if db_feed.is_enabled:
                     try:
-                        await self._retire_feed(db_feed.id)
+                        await self._retire_feed(db_feed.id, None)
                     except StateReconciliationError as e:
                         logger.warning(
                             "Failed to retire removed feed during local reconciliation.",
@@ -1144,7 +1167,9 @@ class StateReconciler:
                 feed_id=feed_id,
             ) from e
 
-    async def reconcile_feed(self, feed_id: str) -> FeedReconcileOutcome:
+    async def reconcile_feed(
+        self, feed_id: str, run_id: str | None
+    ) -> FeedReconcileOutcome:
         """Reconcile one feed's database state with its configuration in the store.
 
         - A feed in the config but not the database is inserted.
@@ -1153,6 +1178,7 @@ class StateReconciler:
 
         Args:
             feed_id: The feed identifier.
+            run_id: The apply run reconciling it, if any.
 
         Returns:
             What reconciliation did to the feed.
@@ -1167,7 +1193,7 @@ class StateReconciler:
         if feed_config is None:
             if db_feed is None or not db_feed.is_enabled:
                 return FeedReconcileOutcome.UNCHANGED
-            await self._retire_feed(feed_id)
+            await self._retire_feed(feed_id, run_id)
             return FeedReconcileOutcome.RETIRED
 
         if db_feed is None:
@@ -1175,7 +1201,7 @@ class StateReconciler:
             return FeedReconcileOutcome.CREATED
 
         if await self._handle_existing_feed(
-            feed_id, feed_config, db_feed, self._cookies_path
+            feed_id, feed_config, db_feed, self._cookies_path, run_id
         ):
             return FeedReconcileOutcome.UPDATED
         return FeedReconcileOutcome.UNCHANGED
@@ -1222,7 +1248,7 @@ class StateReconciler:
                 },
             )
             try:
-                outcome = await self.reconcile_feed(feed_id)
+                outcome = await self.reconcile_feed(feed_id, None)
             except (StateReconciliationError, YtdlpError) as e:
                 failed_feeds[feed_id] = str(e)
                 logger.warning(
@@ -1246,7 +1272,7 @@ class StateReconciler:
             if db_feed.id in config_feeds or not db_feed.is_enabled:
                 continue
             try:
-                outcome = await self.reconcile_feed(db_feed.id)
+                outcome = await self.reconcile_feed(db_feed.id, None)
             except StateReconciliationError as e:
                 logger.warning(
                     "Failed to retire removed feed, continuing with others.",
