@@ -13,12 +13,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import logging
 
-from .config import ConfigChange, ConfigStore, FeedConfig
+from .config import ConfigChange, ConfigStore, FeedConfig, feed_changed_keys
 from .data_coordinator import DataCoordinator, RunTracker
-from .db import ConfigRevisionDatabase, FeedDatabase, RunDatabase
+from .db import (
+    ConfigRevisionDatabase,
+    EventDatabase,
+    FeedDatabase,
+    RunDatabase,
+    events,
+)
 from .db.types import ConfigRevision, ConfigSource, Run, RunStatus, RunTrigger
 from .exceptions import (
-    FeedNotFoundError,
     OperationRefusedError,
     RSSGenerationError,
     StateReconciliationError,
@@ -68,10 +73,13 @@ class ConfigApplier:
         _run_manager: Starts and executes runs.
         _run_db: Run database, for a purge's deletion of the feed's runs.
         _feed_db: Feed database.
+        _event_db: Event database.
         _file_manager: Deletes a purged feed's files.
         _state_reconciler: Reconciles a feed with its configuration.
         _scheduler: Schedules each feed's syncs.
         _data_coordinator: Rewrites the RSS of a feed whose config changed.
+        _in_effect: The config each feed's latest successful apply in this
+            process put in effect, which ``config_applied`` compares with.
     """
 
     def __init__(
@@ -81,6 +89,7 @@ class ConfigApplier:
         run_manager: RunManager,
         run_db: RunDatabase,
         feed_db: FeedDatabase,
+        event_db: EventDatabase,
         file_manager: FileManager,
         state_reconciler: StateReconciler,
         scheduler: FeedScheduler,
@@ -91,10 +100,12 @@ class ConfigApplier:
         self._run_manager = run_manager
         self._run_db = run_db
         self._feed_db = feed_db
+        self._event_db = event_db
         self._file_manager = file_manager
         self._state_reconciler = state_reconciler
         self._scheduler = scheduler
         self._data_coordinator = data_coordinator
+        self._in_effect: dict[str, FeedConfig] = {}
 
     async def record_boot(self) -> None:
         """Record the version loaded at boot, unless it is already the latest one.
@@ -138,15 +149,18 @@ class ConfigApplier:
         )
 
     async def start_apply(
-        self, feed_id: str, trigger: RunTrigger, purge: bool
+        self,
+        feed_id: str,
+        trigger: RunTrigger,
+        purge: bool,
     ) -> StartedApply:
         """Start a run that makes the configuration in force take effect for a feed.
 
         Args:
             feed_id: The feed to apply, configured or not.
             trigger: Who made the change being applied.
-            purge: Also delete the feed's media, RSS, downloads, runs and row,
-                which it refuses while the feed is in the config.
+            purge: Also delete the feed's media, RSS, downloads, runs, history
+                and row, which it refuses while the feed is in the config.
 
         Returns:
             The run, still queued, and for a purge what it will have deleted.
@@ -251,6 +265,13 @@ class ConfigApplier:
         previous apply failed, even when the row is unchanged, since that
         apply may have failed after updating the row and before the RSS.
 
+        An apply of a configured feed that ends without errors writes
+        ``config_applied``, with the revision and source of the config it
+        reconciled, which a later write may have replaced while the run
+        waited. A feed that leaves the config with a config in effect is
+        retired once: by the reconcile, or here for a paused feed, whose
+        already disabled row the reconcile leaves alone.
+
         Returns:
             The feed's config that was reconciled, or None for a feed not in
             the config.
@@ -264,8 +285,9 @@ class ConfigApplier:
         # reconcile_feed reads the feed's config before its first await, so
         # this is the config it reconciles even if a write lands meanwhile.
         feed_config = self._config_store.feeds.get(feed_id)
+        revision, source = self._config_store.revision, self._config_store.source
         try:
-            outcome = await self._state_reconciler.reconcile_feed(feed_id)
+            outcome = await self._state_reconciler.reconcile_feed(feed_id, run.run_id)
         except (StateReconciliationError, YtdlpError) as e:
             await run.record_error(e)
             outcome = None
@@ -281,7 +303,15 @@ class ConfigApplier:
                 await self._data_coordinator.regenerate_rss(feed_id)
             except RSSGenerationError as e:
                 await run.record_error(e)
+        if feed_config is None and outcome is not None:
+            if outcome is FeedReconcileOutcome.UNCHANGED and feed_id in self._in_effect:
+                await self._feed_db.retire_feed(feed_id, run.run_id)
+            self._in_effect.pop(feed_id, None)
         if purged is None:
+            if feed_config is not None and not run.has_errors:
+                await self._record_applied(
+                    feed_id, feed_config, revision, source, run.run_id
+                )
             return feed_config
         # Checked after the last await before the deletion, so a restore saved
         # while this run waited or reconciled keeps the feed's data.
@@ -290,8 +320,29 @@ class ConfigApplier:
                 f'Feed "{feed_id}" is in feeds.yaml again, so it was not purged. '
                 "Remove it again with purge to delete its data."
             )
-        purged.set_result(await self._purge(feed_id))
+        purged.set_result(await self._purge(feed_id, run.run_id))
         return None
+
+    async def _record_applied(
+        self,
+        feed_id: str,
+        feed_config: FeedConfig,
+        revision: str,
+        source: ConfigSource,
+        run_id: str,
+    ) -> None:
+        """Write ``config_applied`` against the config in effect before, and replace it."""
+        previous = self._in_effect.get(feed_id)
+        await self._event_db.append(
+            events.config_applied(
+                feed_id,
+                revision,
+                source,
+                None if previous is None else feed_changed_keys(previous, feed_config),
+                run_id,
+            )
+        )
+        self._in_effect[feed_id] = feed_config
 
     def _align_schedule(
         self,
@@ -316,18 +367,16 @@ class ConfigApplier:
         else:
             self._scheduler.schedule_feed(feed_id, first_run=trigger)
 
-    async def _purge(self, feed_id: str) -> FeedPurge:
-        """Delete a feed's files, then its finished runs, downloads and row.
+    async def _purge(self, feed_id: str, run_id: str) -> FeedPurge:
+        """Delete a feed's files, its finished runs, then its row, downloads and history.
 
         Files go first, so a purge that fails partway leaves the row, and the
-        purge can be asked for again.
+        purge can be asked for again. Of the feed's history, ``feed_purged``
+        remains, with the purging run's own end.
         """
         files = await self._file_manager.delete_feed_files(feed_id)
         await self._run_db.delete_feed_runs(feed_id)
-        try:
-            downloads = await self._feed_db.delete_feed(feed_id)
-        except FeedNotFoundError:
-            downloads = 0
+        downloads = await self._feed_db.purge_feed(feed_id, files, run_id)
         logger.info(
             "Feed purged.",
             extra={"feed_id": feed_id, "downloads": downloads, "files": files},

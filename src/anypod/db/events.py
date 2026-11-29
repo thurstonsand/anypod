@@ -6,11 +6,13 @@ their transitions cause in the same transaction; other code records one with
 ``EventDatabase.record``.
 """
 
+from collections.abc import Set
 from datetime import UTC, date, datetime
 from typing import Any
 
 from .types import (
     ArchiveRule,
+    ConfigSource,
     CursorCause,
     Download,
     DownloadStatus,
@@ -425,6 +427,14 @@ def rejected(
     )
 
 
+_CURSOR_RESET_REASONS = {
+    CursorCause.URL_CHANGED: "the feed's url changed",
+    CursorCause.SINCE_CHANGED: "since changed",
+    CursorCause.KEEP_LAST_CHANGED: "keep_last changed",
+    CursorCause.ENABLED: "the feed was enabled again",
+}
+
+
 def cursor_moved(
     feed_id: str,
     before: datetime,
@@ -457,7 +467,11 @@ def cursor_moved(
                 f"uploaded on or after {to_day} are reconsidered."
             )
         case _:
-            summary = f"Sync cursor moved from {since_day} to {to_day} ({cause.value})."
+            summary = (
+                f"Sync cursor reset from {since_day} to {to_day} because "
+                f"{_CURSOR_RESET_REASONS[cause]}, so the next sync reconsiders "
+                f"entries uploaded on or after {to_day}."
+            )
     return new_event(
         EventType.CURSOR_MOVED,
         feed_id,
@@ -468,6 +482,95 @@ def cursor_moved(
             "to": after.isoformat(),
             "cause": cause.value,
         },
+    )
+
+
+def config_applied(
+    feed_id: str,
+    revision: str,
+    source: ConfigSource,
+    changed_keys: Set[str] | None,
+    run_id: str,
+) -> Event:
+    """Build the event for a revision of ``feeds.yaml`` taking effect for a feed.
+
+    Args:
+        feed_id: The feed it took effect for.
+        revision: The revision whose config the apply reconciled.
+        source: Who made the change being applied.
+        changed_keys: The feed's keys whose effective value differs from the
+            config last in effect for it; None when none was, as at boot or
+            for a feed just added.
+        run_id: The apply run.
+
+    Returns:
+        The event.
+    """
+    if changed_keys is None and source is ConfigSource.BOOT:
+        summary = "Config took effect at boot."
+    elif changed_keys is None:
+        summary = (
+            f"Config took effect ({source.value}) for a feed that had no config "
+            "in effect."
+        )
+    elif changed_keys:
+        summary = (
+            f"Config took effect ({source.value}); changed: "
+            f"{', '.join(sorted(changed_keys))}."
+        )
+    else:
+        summary = f"Config took effect ({source.value}); nothing in this feed changed."
+    return new_event(
+        EventType.CONFIG_APPLIED,
+        feed_id,
+        summary,
+        run_id=run_id,
+        detail={
+            "revision": revision,
+            "changed_keys": None if changed_keys is None else sorted(changed_keys),
+            "source": source.value,
+        },
+    )
+
+
+def feed_retired(feed_id: str, run_id: str | None) -> Event:
+    """Build the event for a feed leaving ``feeds.yaml``.
+
+    Args:
+        feed_id: The feed retired.
+        run_id: The apply run that retired it, if any.
+
+    Returns:
+        The event.
+    """
+    return new_event(
+        EventType.FEED_RETIRED,
+        feed_id,
+        "Retired: the feed is no longer in feeds.yaml, so it stops syncing; its "
+        "downloads and RSS are still served.",
+        run_id=run_id,
+    )
+
+
+def feed_purged(feed_id: str, downloads: int, files: int, run_id: str) -> Event:
+    """Build the event for a feed's data being deleted for good.
+
+    Args:
+        feed_id: The feed purged.
+        downloads: How many downloads were deleted.
+        files: How many files were deleted.
+        run_id: The apply run that purged it.
+
+    Returns:
+        The event.
+    """
+    return new_event(
+        EventType.FEED_PURGED,
+        feed_id,
+        f"Purged: deleted {downloads} downloads, {files} files, and the feed's "
+        "earlier runs and history.",
+        run_id=run_id,
+        detail={"downloads": downloads, "files": files},
     )
 
 

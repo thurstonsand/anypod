@@ -12,6 +12,7 @@ from .store import (
     SettingInfo,
     SettingSource,
     config_revision,
+    feed_changed_keys,
 )
 from .types import MediaConversionPreset
 from .yaml_edit import Section, YamlEditError
@@ -34,4 +35,5 @@ __all__ = [
     "SettingSource",
     "YamlEditError",
     "config_revision",
+    "feed_changed_keys",
 ]

@@ -364,6 +364,7 @@ async def _init(
         run_manager=run_manager,
         run_db=run_db,
         feed_db=feed_db,
+        event_db=event_db,
         file_manager=file_manager,
         state_reconciler=state_reconciler,
         scheduler=scheduler,
