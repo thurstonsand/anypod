@@ -137,6 +137,7 @@ async def run_debug_ytdlp_mode(settings: AppSettings, paths: PathManager) -> Non
                                 await ytdlp_wrapper.download_media_to_file(
                                     download,
                                     feed_config.yt_args,
+                                    await paths.new_staging_dir(feed_id, download.id),
                                     cookies_path=settings.cookies_path,
                                 )
                             )

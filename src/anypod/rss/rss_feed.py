@@ -4,6 +4,8 @@ This module provides the RSSFeedGenerator class for creating RSS podcast
 feeds from download metadata and persisting the XML to disk for serving, including integration with the feedgen library.
 """
 
+import asyncio
+from collections import defaultdict
 import logging
 
 import aiofiles.os
@@ -26,6 +28,8 @@ class RSSFeedGenerator:
     Attributes:
         _download_db: Database manager for querying download data.
         _paths: Path manager for resolving URLs and download paths.
+        _feed_locks: One lock per feed, held from reading its downloads to
+            publishing its XML.
     """
 
     def __init__(
@@ -35,6 +39,7 @@ class RSSFeedGenerator:
     ):
         self._download_db = download_db
         self._paths = paths
+        self._feed_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         logger.debug("RSSFeedGenerator initialized.")
 
     async def _get_feed_downloads(self, feed_id: str) -> list[Download]:
@@ -86,7 +91,32 @@ class RSSFeedGenerator:
             "Generating RSS feed XML.",
             extra={"feed_id": feed_id},
         )
+        # Without the lock, a run's generation that read the downloads before
+        # a removal could publish after the removal's own, putting it back.
+        async with self._feed_locks[feed_id]:
+            num_episodes = await self._write_feed(feed_id, feed)
+        logger.info(
+            "RSS feed generated and saved.",
+            extra={
+                "feed_id": feed_id,
+                "url": self._paths.feed_url(feed_id),
+                "num_episodes": num_episodes,
+            },
+        )
 
+    async def _write_feed(self, feed_id: str, feed: Feed) -> int:
+        """Read the feed's downloads and publish its XML.
+
+        Args:
+            feed_id: The feed identifier.
+            feed: Feed database object containing metadata.
+
+        Returns:
+            How many episodes the XML lists.
+
+        Raises:
+            RSSGenerationError: If feed generation fails.
+        """
         downloads = await self._get_feed_downloads(feed_id)
         feed_xml = (
             FeedgenCore(
@@ -108,12 +138,4 @@ class RSSFeedGenerator:
             raise RSSGenerationError(
                 "Failed to persist RSS XML to disk.", feed_id=feed_id
             ) from e
-
-        logger.info(
-            "RSS feed generated and saved.",
-            extra={
-                "feed_id": feed_id,
-                "url": self._paths.feed_url(feed_id),
-                "num_episodes": len(downloads),
-            },
-        )
+        return len(downloads)

@@ -142,12 +142,7 @@ class Operations:
             list_downloads=ListDownloads(config_store, feed_db, download_db),
             get_download=GetDownload(config_store, feed_db, download_db),
             remove_download=RemoveDownload(
-                config_store,
-                feed_db,
-                download_db,
-                run_db,
-                file_manager,
-                data_coordinator,
+                config_store, feed_db, download_db, file_manager, data_coordinator
             ),
             get_run=GetRun(run_manager),
             list_runs=ListRuns(config_store, feed_db, run_db),

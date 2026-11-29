@@ -17,6 +17,7 @@ from ..exceptions import (
     DatabaseOperationError,
     DownloadError,
     DownloadNotFoundError,
+    DownloadStatusChangedError,
     EnqueueError,
     FeedNotFoundError,
     PruneError,
@@ -208,14 +209,14 @@ class DataCoordinator:
                 continue
             await run.start_download(download)
             try:
-                await self._downloader.download_one(
+                downloaded = await self._downloader.download_one(
                     download, feed_config, self._cookies_path
                 )
             except DownloadError as e:
                 await run.record_error(e, download_id=download.id)
                 await run.count(failed=1)
             else:
-                await run.count(downloaded=1)
+                await run.count(downloaded=int(downloaded))
             await run.end_download()
 
     async def _prune(
@@ -356,7 +357,8 @@ class DataCoordinator:
 
         A changed thumbnail URL fetches the thumbnail again, and changed
         transcript metadata, or ``include_transcript``, fetches the transcript.
-        The downloads keep their status and media files.
+        The downloads keep their status and media files; one whose status
+        changes during its refresh, such as by being removed, is left as it is.
 
         Args:
             feed_id: The feed identifier.
@@ -402,6 +404,11 @@ class DataCoordinator:
                     transcript_metadata_changed=transcript_metadata_changed,
                     force_transcript=include_transcript,
                     cookies_path=self._cookies_path,
+                )
+            except DownloadStatusChangedError:
+                logger.info(
+                    "Download changed status while it was refreshed; left alone.",
+                    extra=log_params,
                 )
             except (EnqueueError, DownloadError) as e:
                 await run.record_error(e, download_id=download_id)
