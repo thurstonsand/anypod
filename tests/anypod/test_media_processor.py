@@ -161,7 +161,6 @@ async def test_off_preset_leaves_media_untouched(
     processor = MediaProcessor(
         ffmpeg=MagicMock(spec=FFmpeg),
         ffprobe=MagicMock(spec=FFProbe),
-        paths=path_manager,
         custom_script_path=tmp_path / "post_process.sh",
     )
     feed_dir = await path_manager.feed_data_dir("show")
@@ -205,7 +204,6 @@ echo "converted to mp4"
     custom_proc = MediaProcessor(
         ffmpeg=MagicMock(spec=FFmpeg),
         ffprobe=MagicMock(spec=FFProbe),
-        paths=path_manager,
         custom_script_path=hook,
     )
 
@@ -244,7 +242,6 @@ async def test_custom_hook_nonzero_exit_raises_media_processing_error(
     custom_proc = MediaProcessor(
         ffmpeg=MagicMock(spec=FFmpeg),
         ffprobe=MagicMock(spec=FFProbe),
-        paths=path_manager,
         custom_script_path=hook,
     )
 
@@ -295,7 +292,6 @@ async def test_custom_hook_invokes_thumbnail_embed_when_enabled(
     custom_proc = MediaProcessor(
         ffmpeg=mock_ffmpeg,
         ffprobe=mock_ffprobe,
-        paths=path_manager,
         custom_script_path=hook,
     )
 

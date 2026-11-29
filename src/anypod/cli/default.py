@@ -331,7 +331,6 @@ async def _init(
     media_processor = MediaProcessor(
         ffmpeg=ffmpeg,
         ffprobe=ffprobe,
-        paths=path_manager,
         custom_script_path=settings.effective_custom_conversion_script,
     )
     downloader = Downloader(
@@ -355,6 +354,11 @@ async def _init(
     )
 
     # Phase 1: fast local-only reconciliation before binding HTTP servers
+    if abandoned := await file_manager.delete_abandoned_staging_dirs():
+        logger.info(
+            "Deleted staging directories left by unfinished downloads.",
+            extra={"feed_count": abandoned},
+        )
     state_reconciler = StateReconciler(
         file_manager=file_manager,
         image_downloader=image_downloader,
