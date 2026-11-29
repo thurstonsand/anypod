@@ -70,7 +70,8 @@
                   "apply",
                   "import",
                   "retry",
-                  "refresh_metadata"
+                  "refresh_metadata",
+                  "capture"
                 ]
               },
               "status": {
@@ -200,7 +201,8 @@
                     "apply",
                     "import",
                     "retry",
-                    "refresh_metadata"
+                    "refresh_metadata",
+                    "capture"
                   ]
                 },
                 "status": {
@@ -564,7 +566,8 @@
               "apply",
               "import",
               "retry",
-              "refresh_metadata"
+              "refresh_metadata",
+              "capture"
             ]
           },
           "status": {
@@ -672,7 +675,8 @@
                   "apply",
                   "import",
                   "retry",
-                  "refresh_metadata"
+                  "refresh_metadata",
+                  "capture"
                 ]
               },
               "status": {
@@ -790,7 +794,8 @@
                     "apply",
                     "import",
                     "retry",
-                    "refresh_metadata"
+                    "refresh_metadata",
+                    "capture"
                   ]
                 },
                 "status": {
@@ -895,7 +900,8 @@
                   "apply",
                   "import",
                   "retry",
-                  "refresh_metadata"
+                  "refresh_metadata",
+                  "capture"
                 ]
               },
               "status": {
@@ -985,7 +991,8 @@
               "apply",
               "import",
               "retry",
-              "refresh_metadata"
+              "refresh_metadata",
+              "capture"
             ]
           },
           "status": {
@@ -1067,7 +1074,8 @@
               "apply",
               "import",
               "retry",
-              "refresh_metadata"
+              "refresh_metadata",
+              "capture"
             ]
           },
           "status": {
@@ -1156,7 +1164,8 @@
               "apply",
               "import",
               "retry",
-              "refresh_metadata"
+              "refresh_metadata",
+              "capture"
             ]
           },
           "status": {
@@ -1243,7 +1252,8 @@
               "apply",
               "import",
               "retry",
-              "refresh_metadata"
+              "refresh_metadata",
+              "capture"
             ]
           },
           "status": {

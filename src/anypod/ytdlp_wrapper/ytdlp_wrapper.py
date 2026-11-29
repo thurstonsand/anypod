@@ -5,7 +5,9 @@ for metadata fetching and media downloading, integrating with source-specific
 handlers for different platforms.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
+import json
 import logging
 from pathlib import Path
 import re
@@ -39,7 +41,7 @@ from .core import SourceListing, YtdlpArgs, YtdlpCore, YtdlpInfo
 from .feed_rules import keep_last_items, since_filter
 from .handlers import HandlerSelector, PatreonHandler, YoutubeHandler
 from .handlers.base_handler import SourceHandlerBase
-from .types import DownloadedMedia, EntrySelection, SourceFetch
+from .types import DownloadedMedia, EntrySelection, SourceFetch, SourceReplay
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +194,31 @@ def _sightings(
                 rejection=Rejection(RejectionRule.UNAVAILABLE, {"error": error}),
             )
     return list(sightings.values())
+
+
+def loadable_listing(
+    listing: YtdlpInfo, entries: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Return a listing of ``entries`` that yt-dlp can process with ``--load-info-json``.
+
+    The listing keeps the source playlist's own fields but drops its
+    ``webpage_url``, from which yt-dlp lists the whole source again when
+    processing a loaded listing fails, and ``requested_entries``, which makes
+    it look for entries past the ones given.
+
+    Args:
+        listing: The source's listing, as ``--dump-single-json`` printed it.
+        entries: The entries the listing holds, in source order.
+
+    Returns:
+        The listing as an info JSON object.
+    """
+    fields = {
+        key: value
+        for key, value in listing.to_dict().items()
+        if key not in ("webpage_url", "requested_entries", "entries")
+    }
+    return {**fields, "entries": entries}
 
 
 class YtdlpWrapper:
@@ -826,6 +853,187 @@ class YtdlpWrapper:
             if info.required("id", str) not in kept_ids
         }
         return EntrySelection(selected=selected, duplicates=duplicates)
+
+    async def capture_source(
+        self,
+        source_type: SourceType,
+        fetch_url: str,
+        source_args: list[str],
+        limit: int,
+        cookies_path: Path | None,
+        listing_path: Path,
+        on_entry: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> tuple[YtdlpInfo, dict[str, str]]:
+        """List a source's newest ``limit`` items and extract each one in full.
+
+        The listing is flat, which costs a request per page, so it says in
+        what order the source lists its items, including the ones that fail.
+        yt-dlp then extracts every listed item, which is the slow part, with
+        the arguments a sync lists the source with, minus the feed's own
+        selection: no ``since``, no ``keep_last`` and only ``source_args``
+        from its ``yt_args``.
+
+        Args:
+            source_type: The source type of the feed.
+            fetch_url: The URL a sync fetches the feed's downloads from.
+            source_args: The options in the feed's ``yt_args`` that change
+                what the source returns.
+            limit: How many of the source's newest items to list.
+            cookies_path: Cookies file for authentication, used by this
+                capture alone.
+            listing_path: Where to write the flat listing for yt-dlp to load.
+            on_entry: Called with each extracted entry, in source order.
+
+        Returns:
+            The flat listing, and the error yt-dlp printed for each item it
+            could not extract, by the item's ID.
+
+        Raises:
+            YtdlpApiError: If listing the source fails, or yt-dlp crashes.
+        """
+        handler = self._handler_selector.select(fetch_url)
+        list_args = self._downloads_info_args(
+            handler, source_type, source_args, None, limit, cookies_path
+        )
+        listing = (await YtdlpCore.extract_playlist_info(list_args, fetch_url)).payload
+        # A single video's listing is the video itself, already extracted.
+        loadable = (
+            loadable_listing(listing, listing.required("entries", list[dict[str, Any]]))
+            if listing.is_collection()
+            else listing.to_dict()
+        )
+        async with aiofiles.open(listing_path, "w", encoding="utf-8") as file:
+            await file.write(json.dumps(loadable))
+        extract_args = (
+            self._downloads_info_args(
+                handler, source_type, source_args, None, None, cookies_path
+            )
+            .no_clean_info_json()
+            .load_info_json(listing_path)
+        )
+        errors = await YtdlpCore.process_info_json(extract_args, on_entry)
+        return listing, errors
+
+    async def replay_capture(
+        self,
+        source_type: SourceType,
+        source_url: str,
+        fetch_url: str,
+        user_yt_cli_args: list[str],
+        since: datetime | None,
+        prefer_audio: bool,
+        listing_path: Path,
+        stored: list[YtdlpInfo],
+    ) -> SourceReplay:
+        """Decide what a feed's config takes from stored entries, as a sync decides it.
+
+        yt-dlp lists the stored entries with the arguments a sync lists the
+        source with, ``since`` standing where a sync's cursor stands, so it
+        decides the filters, the format choice and where ``since`` ends the
+        listing, offline. The handler's selection and the rules come from the
+        code a sync uses. yt-dlp ignores ``--playlist-items`` on stored
+        entries, so the caller applies ``keep_last`` by storing only the
+        entries it lists.
+
+        A stored entry carries every field, so yt-dlp checks the feed's
+        filters and ``since`` on it before the stage at which a sync, whose
+        listing gives only some fields by then, observes entries. An entry
+        it drops there gets the rule a sync gives one it observes and does
+        not print. When ``since`` cut the listing short, a second listing
+        without match filters shows which entries pass the checks yt-dlp
+        makes before ``since``, such as ``--dateafter``; the first of them
+        ``since`` rejects is where the listing stopped.
+
+        Args:
+            source_type: The source type of the feed.
+            source_url: The feed's ``url``.
+            fetch_url: The URL the entries were listed from; it picks the
+                source handler.
+            user_yt_cli_args: The ``yt_args`` to test, without the options a
+                replay cannot run offline.
+            since: The feed's ``since``.
+            prefer_audio: Prefer audio attachment over video on multi-attachment
+                sources (currently Patreon).
+            listing_path: The stored listing, every entry extracted in full.
+            stored: The entries the listing holds, in its order.
+
+        Returns:
+            The sightings, the entries a sync would take, and where the
+            listing stopped.
+
+        Raises:
+            YtdlpApiError: If yt-dlp is missing.
+        """
+        handler = self._handler_selector.select(fetch_url)
+        args = self._downloads_info_args(
+            handler, source_type, user_yt_cli_args, since, None, None
+        ).no_clean_info_json()
+        listing = (
+            await YtdlpCore.replay_downloads_info(args, listing_path, fetch_url)
+        ).payload
+        selection = self.select_download_entries(
+            fetch_url, listing.entries, prefer_audio
+        )
+        # A handler parses an entry yt-dlp printed with no file extension as
+        # filtered out.
+        taken = {
+            info.required("id", str): info
+            for info in selection.selected
+            if info.get("ext", str)
+        }
+        listed = source_type != SourceType.SINGLE_VIDEO
+        cursor = since.date() if listed and since else None
+        sighted = {
+            sighting.download_id: sighting
+            for sighting in _sightings(
+                listing,
+                selection,
+                set(taken),
+                cursor,
+                cursor,
+                [source_url, fetch_url] if listed else [],
+            )
+        }
+        stop: str | None = None
+        if listing.cancelled and cursor is not None:
+            unfiltered = (
+                self._downloads_info_args(
+                    handler, source_type, user_yt_cli_args, None, None, None
+                )
+                .no_clean_info_json()
+                .no_match_filters()
+            )
+            checked = (
+                await YtdlpCore.replay_downloads_info(
+                    unfiltered, listing_path, fetch_url
+                )
+            ).payload
+            stop = next(
+                (
+                    info.required("id", str)
+                    for info in checked.observed
+                    if (uploaded := _upload_day(info)) is None or uploaded < cursor
+                ),
+                None,
+            )
+        sightings: list[Sighting] = []
+        reached: set[str] = set()
+        stopped_at: str | None = None
+        for info in stored:
+            download_id = info.required("id", str)
+            if download_id in reached or stopped_at is not None:
+                continue
+            reached.add(download_id)
+            if (sighting := sighted.pop(download_id, None)) is not None:
+                sightings.append(sighting)
+            else:
+                sightings.append(
+                    _sighting(info, _unprinted_rejection(info, None, cursor, cursor))
+                )
+            if download_id == stop:
+                stopped_at = download_id
+        sightings.extend(sighted.values())
+        return SourceReplay(sightings=sightings, taken=taken, stopped_at=stopped_at)
 
     async def parse_downloads(
         self,

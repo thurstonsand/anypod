@@ -3,11 +3,13 @@
 The RunManager records a run as queued when it is asked for, runs it in the
 background once it holds the feed lock, and records how it finished. The
 lock is shared with the scheduler's maintenance jobs, so one run works at a
-time and the others wait as queued.
+time and the others wait as queued. A capture, which only reads a source
+for a preview, runs without the lock.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime
 import logging
 import secrets
@@ -183,7 +185,9 @@ class RunManager:
             raise apply_failed_refusal(feed_id, error)
         return feed_config
 
-    async def _execute(self, run_id: str, feed_id: str, work: RunWork) -> None:
+    async def _execute(
+        self, run_id: str, feed_id: str, work: RunWork, exclusive: bool
+    ) -> None:
         """Wait for the feed lock, do the run's work, and record how it finished.
 
         The work reads the feed's configuration once the lock is held, so a
@@ -194,11 +198,13 @@ class RunManager:
             run_id: The run identifier.
             feed_id: The feed the run operates on.
             work: The run's work.
+            exclusive: Whether the run holds the feed lock; one that does not
+                starts at once.
         """
         set_context_id(run_id)
         log_params = {"run_id": run_id, "feed_id": feed_id}
         try:
-            async with self._feed_lock:
+            async with self._feed_lock if exclusive else nullcontext():
                 tracker = RunTracker(
                     self._run_db,
                     await self._run_db.start_run(run_id, self._config_store.revision),
@@ -275,6 +281,7 @@ class RunManager:
         trigger: RunTrigger,
         work: RunWork,
         run_id: str,
+        exclusive: bool,
     ) -> Run:
         """Record a queued run and start it in the background.
 
@@ -284,6 +291,7 @@ class RunManager:
             trigger: What asked for the run.
             work: The run's work, given the run's tracker.
             run_id: The run's identifier.
+            exclusive: Whether the run waits for the feed lock.
 
         Returns:
             The run as recorded, still queued.
@@ -301,7 +309,9 @@ class RunManager:
         )
         await self._run_db.create_run(run)
         self._finished[run.id] = asyncio.Event()
-        task = asyncio.create_task(self._execute(run.id, feed_id, work), name=run.id)
+        task = asyncio.create_task(
+            self._execute(run.id, feed_id, work, exclusive), name=run.id
+        )
         task.add_done_callback(self._log_task_failure)
         self._tasks[run.id] = task
         logger.info(
@@ -338,7 +348,7 @@ class RunManager:
             )
 
         return await self._start(
-            feed_id, RunKind.SYNC, trigger, work, self.new_run_id()
+            feed_id, RunKind.SYNC, trigger, work, self.new_run_id(), exclusive=True
         )
 
     async def start_apply(
@@ -370,7 +380,7 @@ class RunManager:
                 self._applied[feed_id] = applied
 
         return await self._start(
-            feed_id, RunKind.APPLY, trigger, apply, self.new_run_id()
+            feed_id, RunKind.APPLY, trigger, apply, self.new_run_id(), exclusive=True
         )
 
     async def start_retry(
@@ -397,7 +407,7 @@ class RunManager:
             )
 
         return await self._start(
-            feed_id, RunKind.RETRY, trigger, work, self.new_run_id()
+            feed_id, RunKind.RETRY, trigger, work, self.new_run_id(), exclusive=True
         )
 
     async def start_import(self, feed_id: str, trigger: RunTrigger, run_id: str) -> Run:
@@ -420,7 +430,9 @@ class RunManager:
                 feed_id, await self._feed_config(feed_id, run), run
             )
 
-        return await self._start(feed_id, RunKind.IMPORT, trigger, work, run_id)
+        return await self._start(
+            feed_id, RunKind.IMPORT, trigger, work, run_id, exclusive=True
+        )
 
     async def record_import_of_existing(
         self, feed_id: str, trigger: RunTrigger, run_id: str
@@ -484,7 +496,37 @@ class RunManager:
             )
 
         return await self._start(
-            feed_id, RunKind.REFRESH_METADATA, trigger, work, self.new_run_id()
+            feed_id,
+            RunKind.REFRESH_METADATA,
+            trigger,
+            work,
+            self.new_run_id(),
+            exclusive=True,
+        )
+
+    async def start_capture(
+        self, feed_id: str, trigger: RunTrigger, work: RunWork
+    ) -> Run:
+        """Start a run that captures a feed's source for previews.
+
+        A capture reads the source and writes nothing a sync reads, so it
+        does not wait for the feed lock: a preview behind an hour-long
+        download would be no use. It takes no feed config from the store,
+        since the feed it previews may not exist yet.
+
+        Args:
+            feed_id: The feed being previewed, which may not be configured.
+            trigger: What asked for the capture.
+            work: Captures the source.
+
+        Returns:
+            The run, still queued.
+
+        Raises:
+            DatabaseOperationError: If recording the run fails.
+        """
+        return await self._start(
+            feed_id, RunKind.CAPTURE, trigger, work, self.new_run_id(), exclusive=False
         )
 
     async def wait(self, run_id: str, timeout: float | None) -> Run:
