@@ -55,7 +55,7 @@ and find out why an episode is missing, duplicated, late or failing.
 - Tools that do work return a run. A run still going when the call returns \
 keeps going; follow it with get_run instead of calling the tool again."""
 
-HOLD_SECONDS = 30
+HOLD_SECONDS = 20
 """How long a call that starts a run, or reads one still going, holds for it."""
 
 _EVENT = object_of(
@@ -419,7 +419,7 @@ GET_CONFIG = Tool(
 GET_RUN = Tool(
     name="get_run",
     description=(
-        "Returns one run's status, progress and errors, waiting up to 30 seconds "
+        "Returns one run's status, progress and errors, waiting up to 20 seconds "
         "for a run still going. A run that downloads or transcribes can take "
         "hours; check back later instead of calling in a loop."
     ),

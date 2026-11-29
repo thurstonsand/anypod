@@ -537,7 +537,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Returns one run's status, progress and errors, waiting up to 30 seconds for a run still going. A run that downloads or transcribes can take hours; check back later instead of calling in a loop.",
+      "description": "Returns one run's status, progress and errors, waiting up to 20 seconds for a run still going. A run that downloads or transcribes can take hours; check back later instead of calling in a loop.",
       "inputSchema": {
         "properties": {
           "run_id": {

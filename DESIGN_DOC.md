@@ -709,7 +709,7 @@ Each endpoint is a thin route over one service in `operations/`. Endpoints that 
 | `GET /admin/calls`                                         | Recorded calls, newest first, with a per-name summary (`interface`, `name`, `outcome`, `since`, `limit`) |
 | `GET /admin/events`                                        | The recorded history, newest first (`feed_id`, `download_id`, `run_id`, `type`, `q`, `since`, `until`, `limit`), with `truncated` |
 | `GET /admin/guide`                                         | The operating guide the MCP `read_guide` tool returns, as Markdown (`topic`)                   |
-| `/admin/mcp`                                               | The MCP server (Streamable HTTP): the same operations as tools, holding up to 30 seconds for a run |
+| `/admin/mcp`                                               | The MCP server (Streamable HTTP): the same operations as tools, holding up to 20 seconds for a run |
 
 A finished run returned by any endpoint carries `events`: its newest 50 events, newest first.
 
