@@ -24,7 +24,7 @@ from anypod.config import (
 )
 from anypod.config.config import DynamicYamlConfigSettingsSource
 from anypod.config.yaml_edit import remove_feed, set_feed_keys, set_section_keys
-from anypod.exceptions import UnknownFeedError
+from anypod.exceptions import FileOperationError, UnknownFeedError
 
 CONFIG = """\
 defaults:
@@ -358,15 +358,15 @@ def test_read_only_directory_refuses_writes(config_path: Path):
     assert config_path.read_text(encoding="utf-8") == CONFIG
 
 
-def test_replace_reports_a_lost_directory_permission_as_a_write_error(
+def test_replace_reports_a_lost_directory_permission_as_a_write_failure(
     store: ConfigStore, config_path: Path
 ):
-    """A directory that became unsearchable after load fails as ConfigWriteError."""
+    """A directory that became unsearchable after load fails as FileOperationError."""
     config_path.parent.chmod(0o600)
     try:
         if os.access(config_path, os.R_OK):
             pytest.skip("permissions do not bind this user, such as root")
-        with pytest.raises(ConfigWriteError):
+        with pytest.raises(FileOperationError):
             store.replace(
                 CONFIG.replace("keep_last: 5", "keep_last: 9"), ConfigSource.API
             )

@@ -25,7 +25,14 @@ from typing import Any, cast
 from pydantic import ValidationError
 import yaml
 
-from ..exceptions import AnypodError, ConfigLoadError, UnknownFeedError
+from ..exceptions import (
+    ConfigLoadError,
+    FileOperationError,
+    InvalidArgumentsError,
+    OperationRefusedError,
+    UnknownFeedError,
+)
+from ..validation_sentences import describe_invalid_arguments
 from . import yaml_edit
 from .config import AppSettings, load_settings_from_text
 from .feed_config import FeedConfig
@@ -37,8 +44,10 @@ _MOUNTINFO = Path("/proc/self/mountinfo")
 _OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 
-class ConfigValidationError(AnypodError):
+class ConfigValidationError(InvalidArgumentsError):
     """Raised when candidate config text is not a valid configuration.
+
+    The message names each field that is wrong and what is wrong with it.
 
     Attributes:
         config_file: Path to the config file the text was meant for.
@@ -49,8 +58,11 @@ class ConfigValidationError(AnypodError):
         self.config_file = config_file
 
 
-class ConfigWriteError(AnypodError):
-    """Raised when the store refuses or fails to write the config file.
+class ConfigWriteError(OperationRefusedError):
+    """Raised when the store refuses to write the config file.
+
+    It refuses when it cannot replace the file, and while the file on disk is
+    invalid, for every write but a whole-file replace.
 
     Attributes:
         config_file: Path to the config file.
@@ -259,13 +271,20 @@ def _is_mount_point(path: Path) -> bool:
 
 
 def _describe(error: ValidationError) -> str:
-    """Render a validation error as one line per problem, ``where: what``."""
+    """Describe a validation error as one line per problem, naming each field.
+
+    A validator's own message, which anypod wrote, is kept as ``where: what``;
+    pydantic's built-in checks are rewritten into anypod's sentences.
+    """
     problems: list[str] = []
     for detail in error.errors():
-        where = ".".join(str(part) for part in detail["loc"])
-        what = detail["msg"].removeprefix("Value error, ")
-        problems.append(f"{where}: {what}" if where else what)
-    return "\n".join(problems)
+        if detail["type"] == "value_error":
+            where = ".".join(str(part) for part in detail["loc"])
+            what = detail["msg"].removeprefix("Value error, ")
+            problems.append(f"{where}: {what}" if where else what)
+        else:
+            problems.append(describe_invalid_arguments([detail], ()))
+    return "\n".join(dict.fromkeys(problems))
 
 
 class ConfigStore:
@@ -515,8 +534,9 @@ class ConfigStore:
             The change.
 
         Raises:
-            ConfigWriteError: If the file cannot be replaced, the file on disk
-                is invalid, or writing fails.
+            ConfigWriteError: If the file cannot be replaced or the file on disk
+                is invalid.
+            FileOperationError: If writing fails.
             YamlEditError: If the splice fails.
             ConfigValidationError: If the result is not a valid configuration.
         """
@@ -544,7 +564,8 @@ class ConfigStore:
             The change.
 
         Raises:
-            ConfigWriteError: If the file cannot be replaced or writing fails.
+            ConfigWriteError: If the file cannot be replaced.
+            FileOperationError: If writing fails.
             ConfigValidationError: If ``text`` is not a valid configuration.
         """
         self._require_writable()
@@ -656,7 +677,7 @@ class ConfigStore:
         followed.
 
         Raises:
-            ConfigWriteError: If writing fails.
+            FileOperationError: If writing fails.
         """
         target = self._path.resolve()
         directory = target.parent
@@ -685,8 +706,8 @@ class ConfigStore:
             finally:
                 os.close(directory_fd)
         except OSError as e:
-            raise ConfigWriteError(
-                f"Failed to write {self._path}: {e}", config_file=str(self._path)
+            raise FileOperationError(
+                f"Failed to write {self._path}: {e}", file_name=str(self._path)
             ) from e
         # The next check reads the file back rather than trusting a stamp taken
         # now, which could belong to a save that landed after the rename.
