@@ -23,6 +23,7 @@ Your self-hosted, YAML-driven bridge from `yt-dlp`–supported sources (YouTube 
   - [HTTP endpoints](#http-endpoints)
     - [Public endpoints](#public-endpoints)
     - [Admin endpoints (trusted/local access only)](#admin-endpoints-trustedlocal-access-only)
+    - [MCP server](#mcp-server)
   - [Reverse proxies](#reverse-proxies)
   - [Limitations and Notes](#limitations-and-notes)
     - [Scheduling and Rate Limiting](#scheduling-and-rate-limiting)
@@ -246,28 +247,31 @@ For the complete list of environment variables, see [docs/configuration.md](docs
 
 Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 
-- `GET /admin/status` – versions, the run in progress, the queue length, and every feed's state
-- `GET /admin/feeds` – every feed (active, disabled or retired) with its last run, next scheduled sync, failure count and per-status download counts
-- `GET /admin/feeds/{feed_id}` – one feed in full: its YAML block, the effective config, the keys it inherits from `defaults`, the sync cursor, recent runs and download counts
-- `PATCH /admin/feeds/{feed_id}` – `{"set": {"keep_last": 10}, "unset": [...], "reason": "..."}` changes keys in the feed's block, keeping the rest of the block and its comments; on a new `feed_id` it creates the feed
-- `PUT /admin/feeds/{feed_id}` – `{"yaml": "..."}` or `{"config": {...}}` replaces the feed's whole block
-- `DELETE /admin/feeds/{feed_id}` – retire a feed: its block leaves `feeds.yaml` and it stops syncing, while its downloads, media and RSS stay served; adding the block back restores it. `?purge=true` also deletes its media, RSS, downloads and history for good, and works on a feed already retired
-- `POST /admin/feeds/{feed_id}/preview` – test what the feed's config, or an edit to it (`set`, `unset` or `yaml`, as `PATCH` and `PUT` take them), would select from its source, on a feed that exists or one that does not yet; writes nothing. Returns each entry as `selected` or `rejected` with the rule, where `since` ends the listing a sync would make (`stopped`), the downloads it `would_add` or no longer selects, what a write would also do (`config_effects`), and the diff of `feeds.yaml`. `limit` (default 50, up to 500) sets how many of the source's newest entries are tested, `recapture: true` fetches the source again, and `show` is `all`, `selected`, `rejected` or `changes`
-- `GET /admin/config` – `feeds.yaml`, the `defaults` every feed inherits, every server setting with its value and source, and the last 10 revisions; `?revision=` reads an earlier version, and `Accept: application/yaml` returns only the file with its revision as the `ETag`
-- `PATCH /admin/config` – `{"section": "defaults" | "settings", "set": {...}, "unset": [...]}` changes the defaults (applied at once) or a server setting (applied at the next restart, reported in `restart_required`; one set by an environment variable is reported in `shadowed_by_env`)
-- `PUT /admin/config` – replace the whole file, sent as `application/yaml`; the one config write allowed while the file on disk is invalid
-- `GET /admin/config/revisions` – the versions of `feeds.yaml` that took effect, newest first, with when, the source (`api`, `mcp`, `file`, `boot`) and the reason
-- `POST /admin/feeds/{feed_id}/sync` – sync a feed now; `{"since": "2026-11-05"}` moves the sync cursor back to that day first
-- `POST /admin/feeds/{feed_id}/retry` – fetch downloads again: `{"download_ids": [...]}` in any status (also restores removed ones), or every `ERROR` download with no body. A downloaded episode stays in the feed while it is fetched again, and keeps its file if the fetch fails
-- `POST /admin/feeds/{feed_id}/refresh-metadata` – re-fetch metadata for `{"download_ids": [...]}` without downloading media again (`"include_transcript": true` also fetches transcripts)
-- `GET /admin/feeds/{feed_id}/downloads` – list downloads, newest first (supports `?status=`, `?q=`, `?published_after=`, `?published_before=`, `?limit=`, `?offset=`)
-- `GET /admin/feeds/{feed_id}/downloads/{download_id}` – a download's stored columns (supports `?fields=`)
-- `POST /admin/feeds/{feed_id}/downloads` – add one video or post by URL to any feed, scheduled or manual
-- `DELETE /admin/feeds/{feed_id}/downloads/{download_id}?reason=...` – remove a download: deletes its media, thumbnail and transcript, rewrites the RSS, and keeps it `SKIPPED` so later syncs leave it alone
-- `GET /admin/runs` – list runs, newest first (supports `?feed_id=`, `?kind=`, `?status=`, `?since=`, `?limit=`)
-- `GET /admin/runs/{run_id}` – one run's status, phase, current download, counts and errors
-- `GET /admin/calls` – recorded MCP tool calls and admin API requests, newest first, with a per-tool summary of outcomes and the most frequent errors (supports `?interface=`, `?name=`, `?outcome=`, `?since=`, `?limit=`)
-- `GET /admin/events` – the recorded history of what anypod saw and did, newest first (supports `?feed_id=`, `?download_id=`, `?run_id=`, `?type=` (repeatable), `?q=`, `?since=`, `?until=`, `?limit=`); answers why an episode is missing, duplicated, late or failing
+<!-- BEGIN GENERATED: admin-api (scripts/generate_readme_reference.py) -->
+- `GET /admin/status` – Report the state of the server and of every feed.
+- `GET /admin/feeds` – Report the state of every feed, configured or retired.
+- `GET /admin/feeds/{feed_id}` – Return one feed in full, configured or retired.
+- `PATCH /admin/feeds/{feed_id}` – Set and unset keys in a feed's block, creating the feed when it is new. Query: `wait`. Body: `set`, `unset`, `reason`.
+- `PUT /admin/feeds/{feed_id}` – Replace a feed's whole block, creating the feed when it is new. Query: `wait`. Body: `yaml`, `config`, `reason`.
+- `DELETE /admin/feeds/{feed_id}` – Retire a feed: remove its block from feeds.yaml and stop syncing it. Query: `reason`, `purge`, `wait`.
+- `POST /admin/feeds/{feed_id}/preview` – Test what a feed's config, or an edit to it, selects from its source. Query: `wait`. Body: `set`, `unset`, `yaml`, `limit`, `recapture`, `show`.
+- `POST /admin/feeds/{feed_id}/sync` – Sync a feed now: fetch and download its new entries from the source. Query: `wait`. Body: `since`.
+- `POST /admin/feeds/{feed_id}/retry` – Queue downloads to be fetched again, whatever their status. Query: `wait`. Body: `download_ids`.
+- `POST /admin/feeds/{feed_id}/refresh-metadata` – Re-fetch downloads' metadata without downloading their media again. Query: `wait`. Body: `download_ids`, `include_transcript`.
+- `GET /admin/feeds/{feed_id}/downloads` – List a feed's downloads (its episodes), newest first. Query: `status`, `q`, `published_after`, `published_before`, `limit`, `offset`.
+- `POST /admin/feeds/{feed_id}/downloads` – Add one video or post by URL to a feed, scheduled or manual. Query: `wait`. Body: `url`.
+- `GET /admin/feeds/{feed_id}/downloads/{download_id}` – Return a download's stored columns. Query: `fields`.
+- `DELETE /admin/feeds/{feed_id}/downloads/{download_id}` – Remove a download from its feed and RSS, delete its media, and keep it skipped. Query: `reason`.
+- `GET /admin/config` – Return feeds.yaml, the defaults every feed inherits, and the server settings. With `Accept: application/yaml`, return only the file's text, with its revision as the `ETag`. Query: `revision`.
+- `PUT /admin/config` – Replace feeds.yaml whole; the one write allowed while the file is invalid. Query: `reason`, `wait`. Body: the whole file as `application/yaml`.
+- `PATCH /admin/config` – Change the defaults every feed inherits, or a server setting. Query: `wait`. Body: `section`, `set`, `unset`, `reason`.
+- `GET /admin/config/revisions` – List the versions of feeds.yaml that took effect, newest first. Query: `limit`.
+- `GET /admin/runs` – List runs, newest first. Query: `feed_id`, `kind`, `status`, `since`, `limit`.
+- `GET /admin/runs/{run_id}` – Return one run's status, progress and errors. Query: `wait`.
+- `GET /admin/calls` – List recorded calls to anypod's tools and admin API, newest first. Query: `interface`, `name`, `outcome`, `since`, `limit`.
+- `GET /admin/guide` – Return the operating guide for anypod's MCP tools, or one topic, as Markdown. Query: `topic`.
+- `GET /admin/events` – Return the recorded timeline of events, newest first. Query: `feed_id`, `download_id`, `run_id`, `type`, `q`, `since`, `until`, `limit`.
+<!-- END GENERATED: admin-api -->
 
 Every operation on a feed (sync, retry, metadata refresh, adding a URL, applying a config change) is a run, executed one at a time; a run waiting for another is `queued`. Capturing a source for a preview is a run too, of kind `capture`, which runs beside the others because it only reads the source and records no history. A preview keeps the capture under `tmp/.preview/` for 6 hours and tests every later config against it offline in about a second; while the capture is still going it returns `{"status": "capturing", "run": …}`, and sending the same request again picks it up. The endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50) and return when the run finishes or the time is up. A finished run carries `events`, the newest 50 things it did. Errors come back as `{"error": "<what failed and what to send instead>"}`.
 
@@ -306,7 +310,45 @@ curl -X POST http://127.0.0.1:8025/admin/feeds/manual_drop/downloads \
 
 ### MCP server
 
-The admin server also serves an MCP server named `anypod` at `/admin/mcp` (Streamable HTTP), with tools over the same operations as the admin API. Point any MCP client at it, for example `http://127.0.0.1:8025/admin/mcp`. The server keeps no sessions, so a client keeps working across an Anypod restart, and it does not check the `Host` or `Origin` header, so it works behind a reverse proxy under any hostname. Tools that start a run hold for up to 30 seconds and then return the run, which keeps going.
+The admin server also serves an MCP server named `anypod` at `/admin/mcp`, over Streamable HTTP, with tools over the same operations as the admin API. Its URL is `http://127.0.0.1:8025/admin/mcp` on the admin port, or `https://<your host>/admin/mcp` on the main port in single-server mode.
+
+Any MCP client that speaks Streamable HTTP can connect with that URL; nothing else is needed. For example, in Claude Code:
+
+```bash
+claude mcp add --transport http anypod http://127.0.0.1:8025/admin/mcp
+```
+
+and in a client configured with JSON:
+
+```json
+{ "mcpServers": { "anypod": { "type": "http", "url": "http://127.0.0.1:8025/admin/mcp" } } }
+```
+
+The server keeps no sessions, so a client keeps working across an Anypod restart, and it does not check the `Host` or `Origin` header, so it works behind a reverse proxy under any hostname. Tools that start a run hold for up to 30 seconds and then return the run, which keeps going; `get_run` follows it.
+
+`read_guide` returns the operating guide: how the tools combine to add or change a feed, write yt-dlp filters, and find out why an episode is missing, duplicated, late or failing, with topics on filters, Patreon, sources and every config field. The server's instructions tell an agent to read it first, and `get_status` names it too, for clients that do not show instructions. `GET /admin/guide` serves the same text.
+
+The tools:
+
+<!-- BEGIN GENERATED: mcp-tools (scripts/generate_readme_reference.py) -->
+- `read_guide` – The operating guide for these tools: how to combine them to add or change a feed, write yt-dlp filters, and find out why an episode is missing, duplicated, late or failing.
+- `get_status` – Reports the state of the server and of every feed: feed IDs, sync state, failures, and what is running now. Start here when you do not know a feed's ID or what is wrong.
+- `get_feed` – Returns one feed in full: its raw YAML, the effective config after defaults, the sync cursor, the schedule, recent runs and download counts. Use before changing a feed and to check how it is doing.
+- `list_downloads` – Lists a feed's downloads (its episodes), newest first. Use to find a download_id, to see what is queued or failing, or to spot duplicates. It shows only what anypod stored; for entries anypod saw in the source and did not take, use get_history.
+- `get_history` – Returns the recorded timeline of events, newest first. Use to find out why an episode is missing, duplicated, late or failing. It holds only what anypod saw; to check what the source lists now, use preview_feed.
+- `get_config` – Returns feeds.yaml, the defaults every feed inherits, and the server settings. Use before changing defaults or settings, and to read an earlier revision of the file.
+- `get_run` – Returns one run's status, progress and errors, waiting up to 30 seconds for a run still going. A run that downloads or transcribes can take hours; check back later instead of calling in a loop.
+- `preview_feed` – Tests what a feed would select from its source. With no edit it tests the feed's current config; with an edit it tests that change. Works for new feeds as well. Use before set_feed changes url, yt_args, since or keep_last, and to check whether the source lists an episode at all. Caches the source for 6 hours.
+- `set_feed` – Creates or changes a feed in feeds.yaml, applied without a restart. Changing url, since or keep_last can add, archive or restore downloads; preview_feed shows the effect first.
+- `set_config` – Changes the defaults every feed inherits, or a server setting, in feeds.yaml. Defaults apply at once; a server setting applies at the next restart.
+- `remove_feed` – Retires a feed: removes its block from feeds.yaml and stops syncing it. Its downloads and RSS keep being served, and adding the block back with set_feed restores it.
+- `sync_feed` – Syncs a feed now: fetches and downloads its new entries from the source.
+- `add_download` – Adds one video or post by URL to a feed. Use for manual feeds, and when a scheduled feed's source does not list an episode that exists.
+- `retry_downloads` – Queues downloads to be fetched again. Use to retry failed downloads, replace a bad file, or restore a removed download.
+- `refresh_metadata` – Re-fetches metadata for existing downloads without downloading the media again. Use when the source changed it after the download.
+- `remove_downloads` – Removes downloads from a feed and its RSS, deletes their media, and keeps later syncs from fetching them again. Use for duplicates and unwanted episodes; retry_downloads restores one.
+- `list_calls` – Lists recorded calls to anypod's tools and admin API, newest first. Use to find patterns in how tools are used.
+<!-- END GENERATED: mcp-tools -->
 
 Every MCP tool call and every `/admin` request is recorded, including ones refused for invalid arguments, so `GET /admin/calls` (or the `list_calls` tool) shows the calls agents get wrong. Calls are kept for `CALL_RETENTION` (default `90d`; `null` keeps them forever).
 
