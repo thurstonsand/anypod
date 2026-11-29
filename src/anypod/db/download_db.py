@@ -192,14 +192,16 @@ class DownloadDatabase:
         feed_id_from="download.feed_id",
         download_id_from="download.id",
     )
-    async def update_download(self, download: Download) -> None:
-        """Update an existing download, provided it is still in ``download.status``.
+    async def update_download(
+        self, download: Download, from_status: DownloadStatus
+    ) -> None:
+        """Update an existing download, provided it is still in ``from_status``.
 
         Unlike upsert_download, this method fails if the download does not exist.
 
         Args:
-            download: The Download object with updated fields, as read with its
-                current status.
+            download: The Download object with updated fields.
+            from_status: The status the caller read the download in.
 
         Raises:
             DownloadNotFoundError: If no download with matching (feed_id, id) exists.
@@ -220,7 +222,7 @@ class DownloadDatabase:
 
         async with self._db.session() as session:
             await self._guarded_update(
-                session, download.feed_id, download.id, download.status, data
+                session, download.feed_id, download.id, from_status, data
             )
             await session.commit()
 
