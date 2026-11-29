@@ -288,9 +288,10 @@ async def test_add_download_starts_an_import_by_mcp(
             "get_statuss",
             {},
             "invalid_arguments",
-            'No tool "get_statuss". Tools: get_status, list_downloads, get_run, '
-            "sync_feed, add_download, retry_downloads, refresh_metadata, "
-            "remove_downloads, list_calls.",
+            'No tool "get_statuss". Tools: get_status, get_feed, list_downloads, '
+            "get_config, get_run, set_feed, set_config, remove_feed, sync_feed, "
+            "add_download, retry_downloads, refresh_metadata, remove_downloads, "
+            "list_calls.",
         ),
         (
             "sync_feed",

@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import Field
 
+from ...config import ConfigSource, ConfigStatus, Section
 from ...db.types import (
     CallOutcome,
     DownloadStatus,
@@ -16,7 +17,7 @@ from ...db.types import (
     RunStatus,
     RunTrigger,
 )
-from ...operations import FeedState
+from ...operations import FeedEdit, FeedState
 from ...operations.arguments import IsoDate, IsoDateOrDateTime
 from .tool import (
     BOOLEAN,
@@ -26,6 +27,7 @@ from .tool import (
     STRING,
     WRITES_ADDITIVE_ONLINE,
     WRITES_DESTRUCTIVE,
+    WRITES_DESTRUCTIVE_IDEMPOTENT,
     WRITES_ONLINE,
     Arguments,
     Tool,
@@ -61,6 +63,12 @@ class NoArguments(Arguments):
     """A tool that takes no arguments."""
 
 
+class GetFeedArguments(Arguments):
+    """Arguments of get_feed."""
+
+    feed_id: str
+
+
 class ListDownloadsArguments(Arguments):
     """Arguments of list_downloads."""
 
@@ -82,10 +90,66 @@ class ListDownloadsArguments(Arguments):
     limit: int = Field(default=20, ge=1, le=100)
 
 
+class GetConfigArguments(Arguments):
+    """Arguments of get_config."""
+
+    revision: str | None = Field(default=None, description="Omit for the current file.")
+
+
 class GetRunArguments(Arguments):
     """Arguments of get_run."""
 
     run_id: str
+
+
+_REASON = "One sentence on why."
+
+
+class SetFeedArguments(Arguments):
+    """Arguments of set_feed."""
+
+    feed_id: str
+    reason: str = Field(description=_REASON)
+    set: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            'Keys to set, such as `{"keep_last": 10, "metadata.title": "The '
+            'Vergecast"}`. The rest of the block, comments included, stays as '
+            "written. `null` overrides a default with nothing."
+        ),
+    )
+    unset: list[str] | None = Field(
+        default=None, description="Keys to remove, so their defaults apply."
+    )
+    yaml: str | None = Field(
+        default=None,
+        description=(
+            "The feed's whole block as YAML, without the feed ID line. Replaces "
+            "the block and its comments. Not combinable with `set` or `unset`."
+        ),
+    )
+
+
+class SetConfigArguments(Arguments):
+    """Arguments of set_config."""
+
+    section: Section
+    reason: str = Field(description=_REASON)
+    set: dict[str, Any] | None = Field(
+        default=None, description="Keys in that section."
+    )
+    unset: list[str] | None = Field(default=None, description="Keys in that section.")
+
+
+class RemoveFeedArguments(Arguments):
+    """Arguments of remove_feed."""
+
+    feed_id: str
+    reason: str = Field(description=_REASON)
+    purge: bool = Field(
+        default=False,
+        description="`true` also deletes the feed's media, RSS and history for good.",
+    )
 
 
 class SyncFeedArguments(Arguments):
@@ -130,7 +194,7 @@ class RemoveDownloadsArguments(Arguments):
 
     feed_id: str
     download_ids: list[str]
-    reason: str = Field(description="One sentence on why.")
+    reason: str = Field(description=_REASON)
 
 
 class ListCallsArguments(Arguments):
@@ -156,6 +220,7 @@ GET_STATUS = Tool(
     arguments=NoArguments,
     output_schema=object_of(
         nullable=False,
+        config=object_of(nullable=False, status=enum_of(ConfigStatus, nullable=False)),
         running=object_of(nullable=True, **_RUN),
         feeds=array_of(
             object_of(
@@ -168,6 +233,25 @@ GET_STATUS = Tool(
         ),
     ),
     call=lambda operations, _: operations.get_status(),
+)
+
+GET_FEED = Tool(
+    name="get_feed",
+    description=(
+        "Returns one feed in full: its raw YAML, the effective config after "
+        "defaults, the sync cursor, the schedule, recent runs and download counts. "
+        "Use before changing a feed and to check how it is doing."
+    ),
+    annotations=READ_ONLY,
+    arguments=GetFeedArguments,
+    output_schema=object_of(
+        nullable=False,
+        feed_id=STRING,
+        yaml=NULLABLE_STRING,
+        state=enum_of(FeedState, nullable=False),
+        recent_runs=array_of(object_of(nullable=False, **_RUN)),
+    ),
+    call=lambda operations, arguments: operations.get_feed(arguments.feed_id),
 )
 
 LIST_DOWNLOADS = Tool(
@@ -205,6 +289,27 @@ LIST_DOWNLOADS = Tool(
     ),
 )
 
+GET_CONFIG = Tool(
+    name="get_config",
+    description=(
+        "Returns feeds.yaml, the defaults every feed inherits, and the server "
+        "settings. Use before changing defaults or settings, and to read an "
+        "earlier revision of the file."
+    ),
+    annotations=READ_ONLY,
+    arguments=GetConfigArguments,
+    output_schema=object_of(
+        nullable=False,
+        yaml=STRING,
+        revision=STRING,
+        status=enum_of(ConfigStatus, nullable=False),
+        settings=array_of(
+            object_of(nullable=False, name=STRING, value={}, restart_required=BOOLEAN)
+        ),
+    ),
+    call=lambda operations, arguments: operations.get_config(arguments.revision),
+)
+
 GET_RUN = Tool(
     name="get_run",
     description=(
@@ -217,6 +322,82 @@ GET_RUN = Tool(
     output_schema=object_of(nullable=False, **_RUN),
     call=lambda operations, arguments: operations.get_run(
         arguments.run_id, HOLD_SECONDS
+    ),
+)
+
+SET_FEED = Tool(
+    name="set_feed",
+    description=(
+        "Creates or changes a feed in feeds.yaml, applied without a restart. "
+        "Changing url, since or keep_last can add, archive or restore downloads; "
+        "preview_feed shows the effect first."
+    ),
+    annotations=WRITES_DESTRUCTIVE_IDEMPOTENT,
+    arguments=SetFeedArguments,
+    output_schema=object_of(
+        nullable=False,
+        revision=STRING,
+        diff=STRING,
+        run=object_of(nullable=False, **_RUN),
+        warnings=array_of(STRING),
+    ),
+    call=lambda operations, arguments: operations.set_feed(
+        arguments.feed_id,
+        FeedEdit(set=arguments.set, unset=arguments.unset, yaml=arguments.yaml),
+        ConfigSource.MCP,
+        arguments.reason,
+        HOLD_SECONDS,
+    ),
+)
+
+SET_CONFIG = Tool(
+    name="set_config",
+    description=(
+        "Changes the defaults every feed inherits, or a server setting, in "
+        "feeds.yaml. Defaults apply at once; a server setting applies at the next "
+        "restart."
+    ),
+    annotations=WRITES_DESTRUCTIVE_IDEMPOTENT,
+    arguments=SetConfigArguments,
+    output_schema=object_of(
+        nullable=False,
+        revision=STRING,
+        diff=STRING,
+        runs=array_of(object_of(nullable=False, **_RUN)),
+        warnings=array_of(STRING),
+    ),
+    call=lambda operations, arguments: operations.set_config(
+        arguments.section,
+        arguments.set or {},
+        arguments.unset or [],
+        ConfigSource.MCP,
+        arguments.reason,
+        HOLD_SECONDS,
+    ),
+)
+
+REMOVE_FEED = Tool(
+    name="remove_feed",
+    description=(
+        "Retires a feed: removes its block from feeds.yaml and stops syncing it. "
+        "Its downloads and RSS keep being served, and adding the block back with "
+        "set_feed restores it."
+    ),
+    annotations=WRITES_DESTRUCTIVE,
+    arguments=RemoveFeedArguments,
+    output_schema=object_of(
+        nullable=False,
+        revision=STRING,
+        diff=STRING,
+        run=object_of(nullable=False, **_RUN),
+        warnings=array_of(STRING),
+    ),
+    call=lambda operations, arguments: operations.remove_feed(
+        arguments.feed_id,
+        arguments.purge,
+        ConfigSource.MCP,
+        arguments.reason,
+        HOLD_SECONDS,
     ),
 )
 
@@ -325,8 +506,13 @@ LIST_CALLS = Tool(
 
 TOOLS: tuple[Tool[Any], ...] = (
     GET_STATUS,
+    GET_FEED,
     LIST_DOWNLOADS,
+    GET_CONFIG,
     GET_RUN,
+    SET_FEED,
+    SET_CONFIG,
+    REMOVE_FEED,
     SYNC_FEED,
     ADD_DOWNLOAD,
     RETRY_DOWNLOADS,
