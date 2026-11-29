@@ -1,7 +1,7 @@
 """Preconditions operations check before they act, with the refusal for each.
 
-An operation that starts a run needs the feed in the config, enabled, and
-set up in the database. An operation that reads needs the feed in the
+An operation that starts a run needs the feed in the config, enabled, set
+up in the database, and its latest config change applied. An operation that reads needs the feed in the
 database only, so retired feeds stay readable. Each refusal names what the
 caller could send instead.
 """
@@ -18,6 +18,7 @@ from ..exceptions import (
     UnknownDownloadError,
     UnknownFeedError,
 )
+from ..run_manager import RunManager, apply_failed_refusal
 
 
 def _quoted(values: Iterable[str]) -> str:
@@ -41,13 +42,19 @@ def unknown_feed_error(feed_id: str, feed_ids: Iterable[str]) -> UnknownFeedErro
 
 
 async def require_runnable_feed(
-    config_store: ConfigStore, feed_db: FeedDatabase, feed_id: str
+    config_store: ConfigStore,
+    feed_db: FeedDatabase,
+    run_manager: RunManager,
+    feed_id: str,
 ) -> tuple[FeedConfig, Feed]:
     """Return a feed's config and row, requiring it to be configured, enabled and set up.
+
+    A feed whose latest config change failed to apply does not run either.
 
     Args:
         config_store: Source of every feed's configuration.
         feed_db: Feed database.
+        run_manager: Knows each feed's latest apply.
         feed_id: The feed identifier.
 
     Returns:
@@ -55,7 +62,8 @@ async def require_runnable_feed(
 
     Raises:
         UnknownFeedError: If the configuration does not define the feed.
-        OperationRefusedError: If the feed is disabled or not yet in the database.
+        OperationRefusedError: If the feed is disabled, not yet in the
+            database, or failed to apply its latest config change.
         DatabaseOperationError: If reading the feed fails.
     """
     feed_config = config_store.feeds.get(feed_id)
@@ -73,6 +81,9 @@ async def require_runnable_feed(
             f'Feed "{feed_id}" is in feeds.yaml but anypod has not set it up '
             "yet. Try again once startup finishes."
         ) from e
+    error = await run_manager.apply_error(feed_id)
+    if error is not None:
+        raise apply_failed_refusal(feed_id, error)
     return feed_config, feed
 
 

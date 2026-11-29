@@ -33,7 +33,7 @@ from anypod.db import (
 )
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, Feed, SourceType
-from anypod.exceptions import YtdlpApiError
+from anypod.exceptions import RSSGenerationError, YtdlpApiError
 from anypod.file_manager import FileManager
 from anypod.image_downloader import ImageDownloader
 from anypod.manual_submission_service import ManualSubmissionService
@@ -381,6 +381,23 @@ async def test_a_metadata_change_rewrites_the_rss_of_a_manual_feed(
 
 
 @pytest.mark.asyncio
+async def test_resending_a_write_whose_rss_rewrite_failed_rewrites_it(
+    server: Server, coordinator: MagicMock
+) -> None:
+    """The row was updated before the RSS failed, so the retry finds it unchanged and still rewrites."""
+    coordinator.regenerate_rss.side_effect = [RSSGenerationError("disk full"), None]
+    edit = {"set": {"metadata.title": "Picks Weekly"}}
+
+    failed = await server.admin.patch("/feeds/picks", params={"wait": 5}, json=edit)
+    retried = await server.admin.patch("/feeds/picks", params={"wait": 5}, json=edit)
+
+    assert failed.json()["run"]["status"] == "failed"
+    assert retried.json()["run"]["status"] == "succeeded"
+    assert coordinator.regenerate_rss.await_count == 2
+    assert _states((await server.admin.get("/status")).json())["picks"] == "active"
+
+
+@pytest.mark.asyncio
 async def test_put_adds_a_feed_with_its_comment_and_schedules_it(
     server: Server, config_path: Path
 ) -> None:
@@ -607,15 +624,27 @@ async def test_a_new_feed_that_fails_to_apply_is_not_scheduled(
 
 
 @pytest.mark.asyncio
-async def test_a_feed_whose_apply_fails_shows_apply_failed_until_an_apply_succeeds(
-    server: Server,
+async def test_a_feed_whose_apply_fails_does_not_run_until_an_apply_succeeds(
+    server: Server, coordinator: MagicMock
 ) -> None:
-    """A URL the source cannot list fails the apply; fixing the URL clears the state."""
+    """An unreadable url fails the apply, and the feed stops: no sync prunes by the new keep_last.
+
+    The database keeps the old source after the failed apply while the store
+    holds keep_last 1, so a sync would archive every episode but one.
+    """
+    syncs_before = len(coordinator.synced_with)
     failed = await server.admin.patch(
-        "/feeds/vergecast", params={"wait": 5}, json={"set": {"url": BROKEN_URL}}
+        "/feeds/vergecast",
+        params={"wait": 5},
+        json={"set": {"url": BROKEN_URL, "keep_last": 1}},
     )
     failed_status = (await server.admin.get("/status")).json()
     scheduled_while_failed = server.scheduler.is_scheduled("vergecast")
+    sync = await server.admin.post("/feeds/vergecast/sync", params={"wait": 5})
+    retry = await server.admin.post("/feeds/vergecast/retry", params={"wait": 5})
+    syncs_while_failed = len(coordinator.synced_with) - syncs_before
+    downloads = (await server.admin.get("/feeds/vergecast")).json()["downloads"]
+
     fixed = await server.admin.patch(
         "/feeds/vergecast",
         params={"wait": 5},
@@ -627,9 +656,15 @@ async def test_a_feed_whose_apply_fails_shows_apply_failed_until_an_apply_succee
     assert failed.json()["run"]["status"] == "failed"
     assert vergecast["state"] == "apply_failed"
     assert vergecast["error"] == "The source could not be listed."
-    assert scheduled_while_failed
+    assert not scheduled_while_failed
+    assert sync.status_code == 409
+    assert "The source could not be listed." in sync.json()["error"]
+    assert retry.status_code == 409
+    assert syncs_while_failed == 0
+    assert downloads["archived"] == 0
     assert fixed.json()["run"]["status"] == "succeeded"
     assert _states(fixed_status)["vergecast"] == "active"
+    assert server.scheduler.is_scheduled("vergecast")
 
 
 # --- The config as a whole ---
