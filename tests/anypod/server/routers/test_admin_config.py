@@ -1127,12 +1127,16 @@ async def test_hand_edits_apply_with_source_file_and_an_invalid_save_is_held_bac
         _save_like_an_editor(
             config_path, CONFIG.replace("keep_last: 5", "keep_last: 4")
         )
+        # The revision is recorded before its apply run is created, so wait
+        # for the run itself.
         async with asyncio.timeout(5):
-            while (await server.admin.get("/config/revisions")).json()["revisions"][0][
-                "source"
-            ] != "file":
+            while (
+                applied := (
+                    await server.admin.get("/runs", params={"kind": "apply"})
+                ).json()
+            )["runs"][0]["trigger"] != "file":
                 await asyncio.sleep(0.01)
-        applied = (await server.admin.get("/runs", params={"kind": "apply"})).json()
+        revision = (await server.admin.get("/config/revisions")).json()["revisions"][0]
 
         _save_like_an_editor(
             config_path, CONFIG.replace("keep_last: 5", "keep_last: x")
@@ -1159,6 +1163,7 @@ async def test_hand_edits_apply_with_source_file_and_an_invalid_save_is_held_bac
 
     newest = applied["runs"][0]
     assert (newest["feed_id"], newest["trigger"]) == ("vergecast", "file")
+    assert revision["source"] == "file"
     assert (
         status["config"]["error"]
         == 'feeds.vergecast.keep_last is "x"; expected an integer.'
