@@ -35,15 +35,15 @@ def upgrade() -> None:
         sa.Column("detail", sa.JSON(), nullable=False),
     )
     op.create_index("idx_event_feed_at", "event", ["feed_id", "at"])
-    op.create_index("idx_event_feed_download", "event", ["feed_id", "download_id"])
-    op.create_index("idx_event_run", "event", ["run_id"])
+    op.create_index("idx_event_download_at", "event", ["download_id", "at"])
+    op.create_index("idx_event_run_at", "event", ["run_id", "at"])
     op.create_index("idx_event_at", "event", ["at"])
 
 
 def downgrade() -> None:
     """Downgrade schema."""
     op.drop_index("idx_event_at", table_name="event")
-    op.drop_index("idx_event_run", table_name="event")
-    op.drop_index("idx_event_feed_download", table_name="event")
+    op.drop_index("idx_event_run_at", table_name="event")
+    op.drop_index("idx_event_download_at", table_name="event")
     op.drop_index("idx_event_feed_at", table_name="event")
     op.drop_table("event")

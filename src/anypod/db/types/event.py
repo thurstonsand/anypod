@@ -145,7 +145,7 @@ class Event(SQLModel, table=True):
 
     __table_args__ = (
         Index("idx_event_feed_at", "feed_id", "at"),
-        Index("idx_event_feed_download", "feed_id", "download_id"),
-        Index("idx_event_run", "run_id"),
+        Index("idx_event_download_at", "download_id", "at"),
+        Index("idx_event_run_at", "run_id", "at"),
         Index("idx_event_at", "at"),
     )
