@@ -33,7 +33,7 @@ For individual lint/type tools, dev server/debug scripts, coverage runs, Docker 
 - **yt-dlp Wrapper** (`ytdlp_wrapper/`): Handler-based system for different sources
 - **RSS Generation** (`rss/`): feedgen-based RSS feed creation
 - **Operations** (`operations/`): One framework-free service per admin job, called by the admin router
-- **Server** (`server/`): FastAPI app serving RSS/media endpoints; see `README.md` for admin API endpoint reference
+- **Server** (`server/`): FastAPI app serving RSS/media endpoints; see `README.md` for admin API endpoint reference. The MCP server (`server/mcp/`) is a second adapter over `operations/`; every word a client sees is in `server/mcp/surface.py`, pinned by a snapshot test
 - **Scheduler** (`schedule/`): APScheduler-based feed scheduling
 
 ## Development Notes
