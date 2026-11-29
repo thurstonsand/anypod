@@ -30,6 +30,8 @@ _RESERVED_YT_ARGS: dict[str, str | None] = {
     "--lazy-playlist": None,
     "--flat-playlist": None,
     "--dump-json": None,
+    "--dump-single-json": None,
+    "--print": None,
     "--skip-download": None,
     "--paths": None,
     "--output": None,
