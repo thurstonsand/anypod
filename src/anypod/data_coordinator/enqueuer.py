@@ -20,6 +20,7 @@ from ..exceptions import (
     EnqueueError,
     FeedNotFoundError,
     YtdlpApiError,
+    YtdlpError,
 )
 from ..metadata import merge_download_metadata
 from ..ytdlp_wrapper import YtdlpWrapper
@@ -427,6 +428,12 @@ class Enqueuer:
                     extra=current_log_params,
                 )
                 return False
+            case (DownloadStatus.SKIPPED, _):
+                logger.debug(
+                    "Existing SKIPPED item found in feed; it stays skipped.",
+                    extra=current_log_params,
+                )
+                return False
             case (
                 DownloadStatus.UPCOMING as existing_status,
                 DownloadStatus.UPCOMING as fetched_status,
@@ -641,7 +648,7 @@ class Enqueuer:
                     prefer_audio=feed_config.prefer_audio,
                 )
             )
-        except YtdlpApiError as e:
+        except YtdlpError as e:
             raise EnqueueError(
                 "Could not fetch downloads metadata.",
                 feed_id=feed.id,
