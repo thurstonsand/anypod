@@ -10,7 +10,6 @@ import logging
 from ..config import ConfigStore
 from ..data_coordinator.downloader import Downloader
 from ..data_coordinator.enqueuer import Enqueuer
-from ..data_coordinator.pruner import Pruner
 from ..db import AppStateDatabase, DownloadDatabase, FeedDatabase
 from ..db.sqlalchemy_core import SqlalchemyCore
 from ..db.types import Download, DownloadStatus
@@ -79,7 +78,6 @@ async def run_debug_enqueuer_mode(
         downloader = Downloader(
             download_db, file_manager, ytdlp_wrapper, ffprobe, ffmpeg, media_processor
         )
-        pruner = Pruner(feed_db, download_db, file_manager)
         image_downloader = ImageDownloader(paths, ytdlp_wrapper, ffprobe, ffmpeg)
         state_reconciler = StateReconciler(
             file_manager,
@@ -88,7 +86,6 @@ async def run_debug_enqueuer_mode(
             download_db,
             ytdlp_wrapper,
             downloader,
-            pruner,
             config_store,
             settings.cookies_path,
         )
