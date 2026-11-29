@@ -14,19 +14,20 @@ from datetime import UTC, datetime, timedelta
 import logging
 
 from .config import ConfigChange, ConfigStore
-from .data_coordinator import RunTracker
+from .data_coordinator import DataCoordinator, RunTracker
 from .db import ConfigRevisionDatabase, FeedDatabase, RunDatabase
 from .db.types import ConfigRevision, ConfigSource, Run, RunStatus, RunTrigger
 from .exceptions import (
     FeedNotFoundError,
     OperationRefusedError,
+    RSSGenerationError,
     StateReconciliationError,
     YtdlpError,
 )
 from .file_manager import FileManager
 from .run_manager import RunManager
 from .schedule import FeedScheduler
-from .state_reconciler import StateReconciler
+from .state_reconciler import FeedReconcileOutcome, StateReconciler
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,7 @@ class ConfigApplier:
         _file_manager: Deletes a purged feed's files.
         _state_reconciler: Reconciles a feed with its configuration.
         _scheduler: Schedules each feed's syncs.
+        _data_coordinator: Rewrites the RSS of a feed whose config changed.
     """
 
     def __init__(
@@ -82,6 +84,7 @@ class ConfigApplier:
         file_manager: FileManager,
         state_reconciler: StateReconciler,
         scheduler: FeedScheduler,
+        data_coordinator: DataCoordinator,
     ) -> None:
         self._config_store = config_store
         self._revision_db = revision_db
@@ -91,6 +94,7 @@ class ConfigApplier:
         self._file_manager = file_manager
         self._state_reconciler = state_reconciler
         self._scheduler = scheduler
+        self._data_coordinator = data_coordinator
 
     async def record_boot(self) -> None:
         """Record the version loaded at boot, unless it is already the latest one.
@@ -237,30 +241,40 @@ class ConfigApplier:
         run: RunTracker,
         purged: asyncio.Future[FeedPurge] | None,
     ) -> None:
-        """Reconcile a feed, align its schedule, and purge it when asked.
+        """Reconcile a feed, align its schedule, rewrite its RSS, and purge it when asked.
 
         A failed reconcile is recorded on the run, which then fails, and the
-        schedule is still aligned, so a feed already set up keeps syncing.
+        schedule is still aligned, so a feed already set up keeps syncing. A
+        feed the reconcile updated gets its RSS rewritten, so a metadata change
+        reaches podcast apps without waiting for a sync, which a manual feed
+        never has.
 
         Raises:
             OperationRefusedError: If a purge finds the feed back in the config.
             DatabaseOperationError: If a database operation fails.
             FileOperationError: If a purge cannot delete the feed's files.
         """
-        if purged is not None and feed_id in self._config_store.feeds:
+        try:
+            outcome = await self._state_reconciler.reconcile_feed(feed_id)
+        except (StateReconciliationError, YtdlpError) as e:
+            await run.record_error(e)
+            outcome = None
+        await self._align_schedule(feed_id, trigger, reconciled=outcome is not None)
+        if outcome is FeedReconcileOutcome.UPDATED:
+            try:
+                await self._data_coordinator.regenerate_rss(feed_id)
+            except RSSGenerationError as e:
+                await run.record_error(e)
+        if purged is None:
+            return
+        # Checked after the last await before the deletion, so a restore saved
+        # while this run waited or reconciled keeps the feed's data.
+        if feed_id in self._config_store.feeds:
             raise OperationRefusedError(
                 f'Feed "{feed_id}" is in feeds.yaml again, so it was not purged. '
                 "Remove it again with purge to delete its data."
             )
-        try:
-            await self._state_reconciler.reconcile_feed(feed_id)
-            reconciled = True
-        except (StateReconciliationError, YtdlpError) as e:
-            await run.record_error(e)
-            reconciled = False
-        await self._align_schedule(feed_id, trigger, reconciled)
-        if purged is not None:
-            purged.set_result(await self._purge(feed_id))
+        purged.set_result(await self._purge(feed_id))
 
     async def _align_schedule(
         self, feed_id: str, trigger: RunTrigger, reconciled: bool
