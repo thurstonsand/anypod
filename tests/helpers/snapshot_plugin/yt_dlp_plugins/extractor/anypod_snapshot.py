@@ -13,6 +13,9 @@ and an item of it is ``…/item/<id>``; the host picks anypod's source handler.
 yt-dlp loads this file as a plugin when its directory's parent is on
 ``PYTHONPATH``, and reads the snapshots from ``ANYPOD_SNAPSHOT_DIR``.
 
+An item carries the value of the ``anypod_jar`` cookie yt-dlp sends for
+it, if any, as ``anypod_jar``, so a test can tell which cookies file it read.
+
 When ``ANYPOD_SNAPSHOT_KILL`` names a file holding an item's ID, the yt-dlp
 process extracting that item kills itself, once: it deletes the file first.
 """
@@ -163,7 +166,10 @@ class AnypodSnapshotIE(InfoExtractor):
         if item.error is not None:
             raise ExtractorError(item.error, expected=True, video_id=item_id)
         if item.video is not None:
-            return cast("_InfoDict", dict(item.video))
+            video = dict(item.video)
+            if (jar := self._get_cookies(url).get("anypod_jar")) is not None:
+                video["anypod_jar"] = jar.value
+            return cast("_InfoDict", video)
         return cast(
             "_InfoDict",
             {
