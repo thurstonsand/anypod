@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import json
 import logging
 import re
+import secrets
 from typing import Any, cast
 
 from ...exceptions import YtdlpApiError
@@ -67,28 +68,21 @@ class SourceListing:
             extraction, is not in it.
         errors: The message of each ``ERROR: [extractor] <id>:`` line yt-dlp
             printed, by that ID: an entry's, or the listing's own.
-        listings: The IDs of the playlists yt-dlp finished listing, even when
-            every entry in them failed. A listing that failed itself, or that
-            a ``--break-match-filters`` ended, has none.
     """
 
     entries: list[YtdlpInfo]
     observed: list[YtdlpInfo]
     errors: dict[str, str]
-    listings: set[str]
 
 
 # What anypod observes travels on stdout beside the selected entries, as lines
 # a tag sets apart from the entries' JSON objects. A file would take a path,
 # which yt-dlp expands as an output template that a feed's yt_args, such as
-# --trim-filenames, can rewrite. The observed fields are what anypod's own
-# checks need, and none of the formats, which run to megabytes per playlist.
-_OBSERVED_TAG = "anypod-observed "
-_OBSERVED_TEMPLATE = (
-    _OBSERVED_TAG + "%(.{id,title,webpage_url,upload_date,playlist_id})j"
-)
-_LISTING_TAG = "anypod-listing "
-_LISTING_TEMPLATE = _LISTING_TAG + "%(id)j"
+# --trim-filenames, can rewrite. The tag is new for each listing, so nothing
+# a feed's own --print writes can pass for an observation. The observed fields
+# are what anypod's own checks need, and none of the formats, which run to
+# megabytes per playlist.
+_OBSERVED_FIELDS = "%(.{id,title,webpage_url,upload_date,playlist_id})j"
 
 _EXTRACTOR_ERROR = re.compile(r"^ERROR: \[[^\]]+\] ([^\s:]+): (.+)$")
 
@@ -113,46 +107,43 @@ def _entry_errors(stderr: str) -> dict[str, str]:
     return errors
 
 
-def _tagged(line: str, tag: str) -> Any | None:
-    """Return the JSON value of a line yt-dlp printed with ``tag``, if it parses.
+def _observation(line: str) -> YtdlpInfo | None:
+    """Return the entry an observation line describes, or None if it is not one.
 
-    A record that does not parse is left out, so a problem recording what
-    anypod observed never changes what a sync selects.
+    An observation that does not parse, or names no ID, is left out, so a
+    problem recording what anypod observed never changes what a sync selects.
     """
     try:
-        return json.loads(line.removeprefix(tag))
+        value = json.loads(line)
     except json.JSONDecodeError:
-        logger.warning(f"Failed to parse observation: {line[:100]}")
-        return None
+        value = None
+    if isinstance(value, dict):
+        info = YtdlpInfo(cast(dict[str, Any], value))
+        if isinstance(info.get_raw("id"), str):
+            return info
+    logger.warning(f"Dropped an unreadable observation: {line[:100]}")
+    return None
 
 
-def _listing_lines(
-    text: str,
-) -> tuple[list[YtdlpInfo], list[YtdlpInfo], set[str]]:
-    """Split a listing's stdout into selected entries, observed entries and listings.
+def _listing_lines(text: str, tag: str) -> tuple[list[YtdlpInfo], list[YtdlpInfo]]:
+    """Split a listing's stdout into the selected entries and the observed ones.
 
     Args:
         text: yt-dlp's stdout.
+        tag: The prefix of this listing's observation lines.
 
     Returns:
-        The selected entries and the observed entries, each in order, and
-        the IDs of the playlists listed.
+        The selected entries and the observed entries, each in order.
     """
     selected: list[str] = []
     observed: list[YtdlpInfo] = []
-    listings: set[str] = set()
     for line in text.splitlines():
-        if line.startswith(_OBSERVED_TAG):
-            value = _tagged(line, _OBSERVED_TAG)
-            if isinstance(value, dict):
-                observed.append(YtdlpInfo(cast(dict[str, Any], value)))
-        elif line.startswith(_LISTING_TAG):
-            value = _tagged(line, _LISTING_TAG)
-            if isinstance(value, str):
-                listings.add(value)
+        if line.startswith(tag):
+            if (info := _observation(line.removeprefix(tag))) is not None:
+                observed.append(info)
         else:
             selected.append(line)
-    return _json_lines("\n".join(selected)), observed, listings
+    return _json_lines("\n".join(selected)), observed
 
 
 def _json_lines(text: str) -> list[YtdlpInfo]:
@@ -282,8 +273,8 @@ class YtdlpCore:
         """Extract download metadata without downloading media content.
 
         Besides the entries it selects, yt-dlp prints every entry it extracts
-        before its match filters run, and each playlist it finishes. That adds
-        no request: the entries are the ones the listing extracts anyway.
+        before its match filters run. That adds no request: the entries are
+        the ones the listing extracts anyway.
 
         Args:
             args: YtdlpArgs object containing command-line arguments for yt-dlp.
@@ -295,13 +286,13 @@ class YtdlpCore:
         Raises:
             YtdlpApiError: If extraction fails or an unexpected error occurs.
         """
+        tag = f"anypod-{secrets.token_hex(8)} "
         cli_cmd_prefix = (
             args.quiet()
             .no_warnings()
             .dump_json()
             .skip_download()
-            .print_template("pre_process", _OBSERVED_TEMPLATE)
-            .print_template("playlist", _LISTING_TEMPLATE)
+            .print_template("pre_process", tag + _OBSERVED_FIELDS)
             .to_list()
         )
         cmd = [*cli_cmd_prefix, url]
@@ -344,7 +335,7 @@ class YtdlpCore:
         stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
         combined_logs = _format_run_output(stdout_text, stderr_text)
 
-        entries, observed, listings = _listing_lines(stdout_text)
+        entries, observed = _listing_lines(stdout_text, tag)
 
         if proc.returncode != 0:
             if stderr_text.strip():
@@ -380,7 +371,6 @@ class YtdlpCore:
                 entries=entries,
                 observed=observed,
                 errors=_entry_errors(stderr_text),
-                listings=listings,
             ),
             logs=combined_logs,
         )
