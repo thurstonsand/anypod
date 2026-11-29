@@ -6,19 +6,15 @@ with the FastAPI application and all necessary dependencies.
 
 from collections.abc import Awaitable, Callable
 import logging
-from pathlib import Path
 
 import uvicorn
 
-from ..config import AppSettings, ConfigStore
-from ..data_coordinator import DataCoordinator
+from ..config import AppSettings
 from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
 from ..file_manager import FileManager
 from ..logging_config import LOGGING_CONFIG
-from ..manual_feed_runner import ManualFeedRunner
-from ..manual_submission_service import ManualSubmissionService
-from ..ytdlp_wrapper import YtdlpWrapper
+from ..operations import Operations
 from .app import create_admin_app, create_app
 
 logger = logging.getLogger(__name__)
@@ -29,12 +25,7 @@ def create_server(
     file_manager: FileManager,
     feed_database: FeedDatabase,
     download_database: DownloadDatabase,
-    data_coordinator: DataCoordinator,
-    ytdlp_wrapper: YtdlpWrapper,
-    manual_feed_runner: ManualFeedRunner,
-    manual_submission_service: ManualSubmissionService,
-    config_store: ConfigStore,
-    cookies_path: Path | None,
+    operations: Operations,
     shutdown_callback: Callable[[], Awaitable[None]] | None = None,
     include_admin: bool = False,
 ) -> uvicorn.Server:
@@ -45,12 +36,7 @@ def create_server(
         file_manager: The file manager instance.
         feed_database: The feed database instance.
         download_database: The download database instance.
-        data_coordinator: The data coordinator instance.
-        ytdlp_wrapper: The yt-dlp wrapper instance.
-        manual_feed_runner: Shared manual feed runner.
-        manual_submission_service: Service for manual submission metadata lookups.
-        config_store: Source of every feed's configuration.
-        cookies_path: Path to cookies.txt file for authentication.
+        operations: Admin operation services served by the admin routes.
         shutdown_callback: Optional callback to execute during shutdown.
         include_admin: When true, mount admin routes on the main app (single-server mode).
 
@@ -62,12 +48,7 @@ def create_server(
         file_manager=file_manager,
         feed_database=feed_database,
         download_database=download_database,
-        config_store=config_store,
-        data_coordinator=data_coordinator,
-        ytdlp_wrapper=ytdlp_wrapper,
-        manual_feed_runner=manual_feed_runner,
-        manual_submission_service=manual_submission_service,
-        cookies_path=cookies_path,
+        operations=operations,
         shutdown_callback=shutdown_callback,
         include_admin=include_admin,
     )
@@ -105,12 +86,7 @@ def create_admin_server(
     file_manager: FileManager,
     feed_database: FeedDatabase,
     download_database: DownloadDatabase,
-    data_coordinator: DataCoordinator,
-    ytdlp_wrapper: YtdlpWrapper,
-    manual_feed_runner: ManualFeedRunner,
-    manual_submission_service: ManualSubmissionService,
-    config_store: ConfigStore,
-    cookies_path: Path | None,
+    operations: Operations,
 ) -> uvicorn.Server:
     """Create and configure a uvicorn HTTP server for the admin FastAPI app.
 
@@ -119,12 +95,7 @@ def create_admin_server(
         file_manager: The file manager instance.
         feed_database: The feed database instance.
         download_database: The download database instance.
-        data_coordinator: The data coordinator instance.
-        ytdlp_wrapper: The yt-dlp wrapper instance.
-        manual_feed_runner: Shared manual feed runner.
-        manual_submission_service: Service for manual submission metadata lookups.
-        config_store: Source of every feed's configuration.
-        cookies_path: Path to cookies.txt file for authentication.
+        operations: Admin operation services served by the admin routes.
 
     Returns:
         Configured uvicorn server ready to run the admin app.
@@ -134,12 +105,7 @@ def create_admin_server(
         file_manager=file_manager,
         feed_database=feed_database,
         download_database=download_database,
-        config_store=config_store,
-        data_coordinator=data_coordinator,
-        ytdlp_wrapper=ytdlp_wrapper,
-        manual_feed_runner=manual_feed_runner,
-        manual_submission_service=manual_submission_service,
-        cookies_path=cookies_path,
+        operations=operations,
     )
 
     config = uvicorn.Config(

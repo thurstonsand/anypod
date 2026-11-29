@@ -8,15 +8,11 @@ from fastapi import FastAPI
 from helpers.test_client import ClientProtocol, create_test_client
 import pytest
 
-from anypod.config import ConfigStore
-from anypod.data_coordinator import DataCoordinator
 from anypod.db.download_db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
 from anypod.file_manager import FileManager
-from anypod.manual_feed_runner import ManualFeedRunner
-from anypod.manual_submission_service import ManualSubmissionService
+from anypod.operations import Operations
 from anypod.server.app import create_app
-from anypod.ytdlp_wrapper import YtdlpWrapper
 
 
 @pytest.fixture
@@ -38,33 +34,9 @@ def mock_download_database() -> Mock:
 
 
 @pytest.fixture
-def mock_config_store() -> Mock:
-    """Create a mock ConfigStore for testing."""
-    return Mock(spec=ConfigStore)
-
-
-@pytest.fixture
-def mock_data_coordinator() -> Mock:
-    """Create a mock DataCoordinator for testing."""
-    return Mock(spec=DataCoordinator)
-
-
-@pytest.fixture
-def mock_ytdlp_wrapper() -> Mock:
-    """Create a mock YtdlpWrapper for testing."""
-    return Mock(spec=YtdlpWrapper)
-
-
-@pytest.fixture
-def mock_manual_feed_runner() -> Mock:
-    """Create a mock ManualFeedRunner for testing."""
-    return Mock(spec=ManualFeedRunner)
-
-
-@pytest.fixture
-def mock_manual_submission_service() -> Mock:
-    """Create a mock ManualSubmissionService for testing."""
-    return Mock(spec=ManualSubmissionService)
+def mock_operations() -> Mock:
+    """Create a mock Operations container for testing."""
+    return Mock(spec=Operations)
 
 
 @pytest.fixture
@@ -72,23 +44,14 @@ def app_with_mocks(
     mock_file_manager: Mock,
     mock_feed_database: Mock,
     mock_download_database: Mock,
-    mock_config_store: Mock,
-    mock_data_coordinator: Mock,
-    mock_ytdlp_wrapper: Mock,
-    mock_manual_feed_runner: Mock,
-    mock_manual_submission_service: Mock,
+    mock_operations: Mock,
 ) -> FastAPI:
     """Create a FastAPI app with mocked dependencies."""
     return create_app(
         file_manager=mock_file_manager,
         feed_database=mock_feed_database,
         download_database=mock_download_database,
-        config_store=mock_config_store,
-        data_coordinator=mock_data_coordinator,
-        ytdlp_wrapper=mock_ytdlp_wrapper,
-        manual_feed_runner=mock_manual_feed_runner,
-        manual_submission_service=mock_manual_submission_service,
-        cookies_path=None,
+        operations=mock_operations,
     )
 
 
@@ -105,23 +68,14 @@ def test_create_app_basic_creation(
     mock_file_manager: Mock,
     mock_feed_database: Mock,
     mock_download_database: Mock,
-    mock_config_store: Mock,
-    mock_data_coordinator: Mock,
-    mock_ytdlp_wrapper: Mock,
-    mock_manual_feed_runner: Mock,
-    mock_manual_submission_service: Mock,
+    mock_operations: Mock,
 ):
     """Test that create_app returns a properly configured FastAPI instance."""
     app = create_app(
         file_manager=mock_file_manager,
         feed_database=mock_feed_database,
         download_database=mock_download_database,
-        config_store=mock_config_store,
-        data_coordinator=mock_data_coordinator,
-        ytdlp_wrapper=mock_ytdlp_wrapper,
-        manual_feed_runner=mock_manual_feed_runner,
-        manual_submission_service=mock_manual_submission_service,
-        cookies_path=None,
+        operations=mock_operations,
     )
 
     assert app.title == "Anypod"
@@ -133,56 +87,34 @@ def test_create_app_dependencies_attached(
     mock_file_manager: Mock,
     mock_feed_database: Mock,
     mock_download_database: Mock,
-    mock_config_store: Mock,
-    mock_data_coordinator: Mock,
-    mock_ytdlp_wrapper: Mock,
-    mock_manual_feed_runner: Mock,
-    mock_manual_submission_service: Mock,
+    mock_operations: Mock,
 ):
     """Test that dependencies are properly attached to app state."""
     app = create_app(
         file_manager=mock_file_manager,
         feed_database=mock_feed_database,
         download_database=mock_download_database,
-        config_store=mock_config_store,
-        data_coordinator=mock_data_coordinator,
-        ytdlp_wrapper=mock_ytdlp_wrapper,
-        manual_feed_runner=mock_manual_feed_runner,
-        manual_submission_service=mock_manual_submission_service,
-        cookies_path=None,
+        operations=mock_operations,
     )
 
     assert app.state.file_manager is mock_file_manager
     assert app.state.feed_database is mock_feed_database
     assert app.state.download_database is mock_download_database
-    assert app.state.config_store is mock_config_store
-    assert app.state.data_coordinator is mock_data_coordinator
-    assert app.state.ytdlp_wrapper is mock_ytdlp_wrapper
-    assert app.state.manual_feed_runner is mock_manual_feed_runner
-    assert app.state.manual_submission_service is mock_manual_submission_service
+    assert app.state.operations is mock_operations
 
 
 def test_create_app_middleware_configured(
     mock_file_manager: Mock,
     mock_feed_database: Mock,
     mock_download_database: Mock,
-    mock_config_store: Mock,
-    mock_data_coordinator: Mock,
-    mock_ytdlp_wrapper: Mock,
-    mock_manual_feed_runner: Mock,
-    mock_manual_submission_service: Mock,
+    mock_operations: Mock,
 ):
     """Test that middleware is properly configured."""
     app = create_app(
         file_manager=mock_file_manager,
         feed_database=mock_feed_database,
         download_database=mock_download_database,
-        config_store=mock_config_store,
-        data_coordinator=mock_data_coordinator,
-        ytdlp_wrapper=mock_ytdlp_wrapper,
-        manual_feed_runner=mock_manual_feed_runner,
-        manual_submission_service=mock_manual_submission_service,
-        cookies_path=None,
+        operations=mock_operations,
     )
 
     # Check that custom logging middleware is configured

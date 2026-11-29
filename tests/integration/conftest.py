@@ -27,6 +27,7 @@ from anypod.image_downloader import ImageDownloader
 from anypod.manual_feed_runner import ManualFeedRunner
 from anypod.manual_submission_service import ManualSubmissionService
 from anypod.media_processor import MediaProcessor
+from anypod.operations import Operations
 from anypod.path_manager import PathManager
 from anypod.rss.rss_feed import RSSFeedGenerator
 from anypod.server.app import create_admin_app, create_app
@@ -320,16 +321,35 @@ def manual_submission_service(
 
 
 @pytest.fixture
+def operations(
+    config_store: ConfigStore,
+    feed_db: FeedDatabase,
+    download_db: DownloadDatabase,
+    file_manager: FileManager,
+    data_coordinator: DataCoordinator,
+    manual_feed_runner: ManualFeedRunner,
+    manual_submission_service: ManualSubmissionService,
+    cookies_path: Path | None,
+) -> Operations:
+    """Provide admin operation services backed by real dependencies."""
+    return Operations.create(
+        config_store=config_store,
+        feed_db=feed_db,
+        download_db=download_db,
+        file_manager=file_manager,
+        data_coordinator=data_coordinator,
+        manual_feed_runner=manual_feed_runner,
+        manual_submission_service=manual_submission_service,
+        cookies_path=cookies_path,
+    )
+
+
+@pytest.fixture
 def test_app(
     file_manager: FileManager,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    data_coordinator: DataCoordinator,
-    ytdlp_wrapper: YtdlpWrapper,
-    manual_feed_runner: ManualFeedRunner,
-    manual_submission_service: ManualSubmissionService,
-    config_store: ConfigStore,
-    cookies_path: Path | None,
+    operations: Operations,
 ) -> Iterator[ClientProtocol]:
     """Create a FastAPI test client with real dependencies.
 
@@ -340,12 +360,7 @@ def test_app(
         file_manager=file_manager,
         feed_database=feed_db,
         download_database=download_db,
-        config_store=config_store,
-        data_coordinator=data_coordinator,
-        ytdlp_wrapper=ytdlp_wrapper,
-        manual_feed_runner=manual_feed_runner,
-        manual_submission_service=manual_submission_service,
-        cookies_path=cookies_path,
+        operations=operations,
     )
     client = create_test_client(app)
     try:
@@ -359,12 +374,7 @@ def admin_test_app(
     file_manager: FileManager,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    data_coordinator: DataCoordinator,
-    ytdlp_wrapper: YtdlpWrapper,
-    manual_feed_runner: ManualFeedRunner,
-    manual_submission_service: ManualSubmissionService,
-    config_store: ConfigStore,
-    cookies_path: Path | None,
+    operations: Operations,
 ) -> Iterator[ClientProtocol]:
     """Create a FastAPI admin test client with real dependencies.
 
@@ -375,12 +385,7 @@ def admin_test_app(
         file_manager=file_manager,
         feed_database=feed_db,
         download_database=download_db,
-        config_store=config_store,
-        data_coordinator=data_coordinator,
-        ytdlp_wrapper=ytdlp_wrapper,
-        manual_feed_runner=manual_feed_runner,
-        manual_submission_service=manual_submission_service,
-        cookies_path=cookies_path,
+        operations=operations,
     )
     client = create_test_client(app)
     try:
