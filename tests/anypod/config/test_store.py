@@ -401,6 +401,8 @@ async def test_valid_hand_edit_is_taken_with_source_file(
         "on: true\n" + CONFIG,
         CONFIG.replace('since: "2025-01-01"', "since: 2025-13-01"),
         "yt_dlp_update_freq: .inf\n" + CONFIG,
+        CONFIG.replace("feeds:", "Feeds:"),
+        CONFIG.replace("defaults:", "DEFAULTS:"),
         "[]\n",
         "feeds: [\n",
     ],
