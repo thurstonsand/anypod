@@ -23,6 +23,7 @@ from .logging_config import set_context_id
 logger = logging.getLogger(__name__)
 
 type RunWork = Callable[[RunTracker], Awaitable[None]]
+type ApplyWork = Callable[[RunTracker], Awaitable[FeedConfig | None]]
 
 _RUN_ID_ALPHABET = string.ascii_lowercase + string.digits
 
@@ -71,6 +72,8 @@ class RunManager:
         _data_coordinator: Carries out the work of each kind of run.
         _config_store: Source of each feed's configuration.
         _feed_lock: Semaphore that one run (or maintenance job) holds at a time.
+        _applied: The config each feed's latest apply run reconciled, by feed
+            ID, for feeds whose latest apply succeeded in this process.
         _tasks: Background task of each unfinished run, by run ID.
         _finished: Event set when each unfinished run finishes or is
             interrupted, by run ID.
@@ -87,6 +90,7 @@ class RunManager:
         self._data_coordinator = data_coordinator
         self._config_store = config_store
         self._feed_lock = feed_lock
+        self._applied: dict[str, FeedConfig] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._finished: dict[str, asyncio.Event] = {}
 
@@ -116,8 +120,8 @@ class RunManager:
 
         Raises:
             OperationRefusedError: If the feed left the config, was disabled,
-                or failed to apply a config change while the run waited for
-                the feed lock.
+                or had a config change that has not applied, or failed to
+                apply, while the run waited for the feed lock.
             DatabaseOperationError: If reading the feed's apply runs fails.
         """
         feed_config = self._config_store.feeds.get(feed_id)
@@ -130,10 +134,18 @@ class RunManager:
                 f'Feed "{feed_id}" was disabled while this run waited, so it did '
                 "nothing. Set enabled: true for it in feeds.yaml, then try again."
             )
-        # A failed apply can leave the database on the old source while the
-        # store holds the new keep_last or since; a sync would prune by them.
-        error = await self.apply_error(feed_id)
-        if error is not None:
+        # Until a change applies, the database can still hold the old source
+        # while the store holds the new keep_last or since, and a sync would
+        # prune by them. The store takes a write before its apply run is
+        # queued, so a run queued earlier gets the lock first.
+        applied = self._applied.get(feed_id)
+        if applied is not None and applied != feed_config:
+            raise OperationRefusedError(
+                f'Feed "{feed_id}" has a config change that has not applied yet, '
+                "so this run did nothing. Its apply run is queued; try again once "
+                "it finishes."
+            )
+        if applied is None and (error := await self.apply_error(feed_id)) is not None:
             raise apply_failed_refusal(feed_id, error)
         return feed_config
 
@@ -283,15 +295,19 @@ class RunManager:
         return await self._start(feed_id, RunKind.SYNC, trigger, work)
 
     async def start_apply(
-        self, feed_id: str, trigger: RunTrigger, work: RunWork
+        self, feed_id: str, trigger: RunTrigger, work: ApplyWork
     ) -> Run:
         """Start a run that makes the configuration in force take effect for a feed.
+
+        Later runs of the feed work only while its config is the one an apply
+        run last reconciled without errors.
 
         Args:
             feed_id: The feed the configuration change concerns, which may no
                 longer be in the config.
             trigger: Who made the configuration change.
-            work: Brings the feed's state in line with its configuration.
+            work: Brings the feed's state in line with its configuration, and
+                returns the config it reconciled, or None for a feed not in it.
 
         Returns:
             The run, still queued.
@@ -299,7 +315,14 @@ class RunManager:
         Raises:
             DatabaseOperationError: If recording the run fails.
         """
-        return await self._start(feed_id, RunKind.APPLY, trigger, work)
+
+        async def apply(run: RunTracker) -> None:
+            self._applied.pop(feed_id, None)
+            applied = await work(run)
+            if applied is not None and not run.has_errors:
+                self._applied[feed_id] = applied
+
+        return await self._start(feed_id, RunKind.APPLY, trigger, apply)
 
     async def start_retry(
         self, feed_id: str, trigger: RunTrigger, download_ids: list[str] | None

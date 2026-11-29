@@ -246,6 +246,50 @@ async def test_sync_queued_behind_a_failed_apply_does_nothing(
 
 
 @pytest.mark.asyncio
+async def test_sync_queued_before_a_change_does_nothing_until_it_applies(
+    run_manager: RunManager,
+    coordinator: MagicMock,
+    feed_configs: dict[str, FeedConfig],
+) -> None:
+    """A sync that waited while a change was written runs on it only once it applies."""
+    gate = asyncio.Event()
+    seen_keep_last: list[int | None] = []
+
+    async def sync(
+        feed_id: str, feed_config: FeedConfig, run: RunTracker, since: datetime | None
+    ) -> None:
+        seen_keep_last.append(feed_config.keep_last)
+        await gate.wait()
+
+    async def apply(run: RunTracker) -> FeedConfig:
+        return feed_configs[FEED_ID]
+
+    coordinator.sync.side_effect = sync
+    await run_manager.wait(
+        (await run_manager.start_apply(FEED_ID, RunTrigger.BOOT, apply)).id, timeout=5
+    )
+    running = await run_manager.start_sync(FEED_ID, RunTrigger.API, since=None)
+    queued = await run_manager.start_sync(FEED_ID, RunTrigger.SCHEDULE, since=None)
+    await _wait_for_status(run_manager._run_db, running.id, RunStatus.RUNNING)
+    feed_configs[FEED_ID] = feed_configs[FEED_ID].model_copy(update={"keep_last": 1})
+    change = await run_manager.start_apply(FEED_ID, RunTrigger.API, apply)
+
+    gate.set()
+    await run_manager.wait(running.id, timeout=5)
+    queued_done = await run_manager.wait(queued.id, timeout=5)
+    change_done = await run_manager.wait(change.id, timeout=5)
+    after = await run_manager.wait(
+        (await run_manager.start_sync(FEED_ID, RunTrigger.API, since=None)).id,
+        timeout=5,
+    )
+
+    assert queued_done.status == RunStatus.FAILED
+    assert change_done.status == RunStatus.SUCCEEDED
+    assert after.status == RunStatus.SUCCEEDED
+    assert seen_keep_last == [5, 1]
+
+
+@pytest.mark.asyncio
 async def test_wait_returns_an_unfinished_run_when_time_is_up(
     run_manager: RunManager, coordinator: MagicMock
 ) -> None:
