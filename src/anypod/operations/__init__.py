@@ -226,7 +226,12 @@ class Operations:
             list_downloads=ListDownloads(config_store, feed_db, download_db),
             get_download=GetDownload(config_store, feed_db, download_db),
             remove_downloads=RemoveDownloads(
-                config_store, feed_db, download_db, file_manager, data_coordinator
+                config_store,
+                feed_db,
+                download_db,
+                event_db,
+                file_manager,
+                data_coordinator,
             ),
             get_run=GetRun(run_manager, event_db),
             list_runs=ListRuns(config_store, feed_db, run_db, event_db),

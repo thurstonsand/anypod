@@ -5,8 +5,6 @@ holds for up to ``wait_seconds`` for it to finish before returning it in
 whatever state it reached.
 """
 
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time
 import logging
 from pathlib import Path
@@ -14,7 +12,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from ..config import ConfigStore
-from ..db import DownloadDatabase, EventDatabase, FeedDatabase, RunDatabase, events
+from ..db import DownloadDatabase, EventDatabase, FeedDatabase, RunDatabase
 from ..db.types import QueueCause, RunKind, RunStatus, RunTrigger
 from ..exceptions import (
     InvalidArgumentsError,
@@ -22,12 +20,12 @@ from ..exceptions import (
     ManualSubmissionUnsupportedURLError,
     OperationRefusedError,
     RunNotFoundError,
-    UnknownFeedError,
     UnknownRunError,
 )
 from ..manual_submission_service import ManualSubmissionService
 from ..run_manager import RunManager
 from .feed_checks import (
+    refusals_recorded,
     require_downloads,
     require_known_feed,
     require_runnable_feed,
@@ -35,38 +33,6 @@ from .feed_checks import (
 from .run_result import RunResult, run_result, run_results
 
 logger = logging.getLogger(__name__)
-
-
-@asynccontextmanager
-async def _refusals_recorded(
-    event_db: EventDatabase, feed_id: str, operation: str, source_url: str | None
-) -> AsyncGenerator[None]:
-    """Record a refusal of a request on a known feed in that feed's history.
-
-    A request naming a feed that does not exist has no history to go in.
-
-    Args:
-        event_db: Event database.
-        feed_id: The feed the request named.
-        operation: The operation, named as the tool that asks for it.
-        source_url: The URL the request carried, if any.
-
-    Yields:
-        Nothing; the request runs inside.
-
-    Raises:
-        OperationRefusedError: The refusal, once recorded.
-        DatabaseOperationError: If recording it fails.
-    """
-    try:
-        yield
-    except UnknownFeedError:
-        raise
-    except OperationRefusedError as e:
-        await event_db.append(
-            events.request_rejected(feed_id, operation, str(e), source_url)
-        )
-        raise
 
 
 class SyncFeed:
@@ -116,7 +82,7 @@ class SyncFeed:
                 after the sync cursor or given for a manual feed.
             DatabaseOperationError: If a database operation fails.
         """
-        async with _refusals_recorded(self._event_db, feed_id, "sync_feed", None):
+        async with refusals_recorded(self._event_db, feed_id, "sync_feed", None):
             feed_config, feed = await require_runnable_feed(
                 self._config_store, self._feed_db, self._run_manager, feed_id
             )
@@ -198,7 +164,7 @@ class RetryDownloads:
                 "download_ids has 0 items; the minimum is 1. Omit it to retry "
                 "every download in ERROR."
             )
-        async with _refusals_recorded(self._event_db, feed_id, "retry_downloads", None):
+        async with refusals_recorded(self._event_db, feed_id, "retry_downloads", None):
             await require_runnable_feed(
                 self._config_store, self._feed_db, self._run_manager, feed_id
             )
@@ -268,9 +234,7 @@ class RefreshMetadata:
         """
         if not download_ids:
             raise InvalidArgumentsError("download_ids has 0 items; the minimum is 1.")
-        async with _refusals_recorded(
-            self._event_db, feed_id, "refresh_metadata", None
-        ):
+        async with refusals_recorded(self._event_db, feed_id, "refresh_metadata", None):
             await require_runnable_feed(
                 self._config_store, self._feed_db, self._run_manager, feed_id
             )
@@ -357,7 +321,7 @@ class AddDownload:
                 be read or is not downloadable yet.
             DatabaseOperationError: If a database operation fails.
         """
-        async with _refusals_recorded(self._event_db, feed_id, "add_download", url):
+        async with refusals_recorded(self._event_db, feed_id, "add_download", url):
             feed_config, _ = await require_runnable_feed(
                 self._config_store, self._feed_db, self._run_manager, feed_id
             )

@@ -10,11 +10,11 @@ from pydantic import BaseModel
 
 from ..config import ConfigStore
 from ..data_coordinator import DataCoordinator
-from ..db import DownloadDatabase, FeedDatabase
+from ..db import DownloadDatabase, EventDatabase, FeedDatabase
 from ..db.types import Download, DownloadStatus
 from ..exceptions import InvalidArgumentsError
 from ..file_manager import FileManager
-from .feed_checks import require_downloads, require_known_feed
+from .feed_checks import refusals_recorded, require_downloads, require_known_feed
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +304,7 @@ class RemoveDownloads:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
         _download_db: Download database.
+        _event_db: Event database.
         _file_manager: Deletes the downloads' files.
         _data_coordinator: Rewrites the feed's RSS.
     """
@@ -313,12 +314,14 @@ class RemoveDownloads:
         config_store: ConfigStore,
         feed_db: FeedDatabase,
         download_db: DownloadDatabase,
+        event_db: EventDatabase,
         file_manager: FileManager,
         data_coordinator: DataCoordinator,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
         self._download_db = download_db
+        self._event_db = event_db
         self._file_manager = file_manager
         self._data_coordinator = data_coordinator
 
@@ -406,10 +409,11 @@ class RemoveDownloads:
         """
         if not download_ids:
             raise InvalidArgumentsError("download_ids has 0 items; the minimum is 1.")
-        await require_known_feed(self._config_store, self._feed_db, feed_id)
-        downloads = await require_downloads(
-            self._download_db, feed_id, list(dict.fromkeys(download_ids))
-        )
+        async with refusals_recorded(self._event_db, feed_id, "remove_downloads", None):
+            await require_known_feed(self._config_store, self._feed_db, feed_id)
+            downloads = await require_downloads(
+                self._download_db, feed_id, list(dict.fromkeys(download_ids))
+            )
 
         skipped: list[Download] = []
         for download in downloads:

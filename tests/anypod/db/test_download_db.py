@@ -2664,12 +2664,19 @@ async def test_skipped_event_carries_the_reason(
     db_core: SqlalchemyCore,
     sample_download_queued: Download,
 ) -> None:
-    """Removing a download records the reason its caller gave."""
+    """Removing a download records the reason its caller gave, once.
+
+    Removing it again, as a retry of a removal that failed part way does,
+    changes nothing and records nothing.
+    """
     sample_download_queued.status = DownloadStatus.DOWNLOADED
     await seed_download(download_db, sample_download_queued)
 
     await download_db.skip_download(
         sample_download_queued.feed_id, sample_download_queued.id, "A duplicate of ep2."
+    )
+    await download_db.skip_download(
+        sample_download_queued.feed_id, sample_download_queued.id, "Removed again."
     )
 
     events, _ = await EventDatabase(db_core).list_events(

@@ -651,7 +651,8 @@ class DownloadDatabase:
     async def skip_download(self, feed_id: str, download_id: str, reason: str) -> None:
         """Skip a download by setting its status to SKIPPED.
 
-        Preserves retries and last_error values.
+        Preserves retries and last_error values. A download already SKIPPED
+        stays as it is, with no second event.
 
         Args:
             feed_id: The feed identifier.
@@ -670,17 +671,20 @@ class DownloadDatabase:
                 .where(
                     col(Download.feed_id) == feed_id,
                     col(Download.id) == download_id,
+                    col(Download.status) != DownloadStatus.SKIPPED,
                 )
                 .values(status=DownloadStatus.SKIPPED)
             )
-            if self._db.as_cursor_result(await session.execute(stmt)).rowcount == 0:
+            changed = self._db.as_cursor_result(await session.execute(stmt)).rowcount
+            skipped = await session.get(
+                Download, (feed_id, download_id), populate_existing=True
+            )
+            if skipped is None:
                 raise DownloadNotFoundError(
                     "Download not found.", feed_id=feed_id, download_id=download_id
                 )
-            skipped = await session.get_one(
-                Download, (feed_id, download_id), populate_existing=True
-            )
-            session.add(events.skipped(skipped, reason))
+            if changed:
+                session.add(events.skipped(skipped, reason))
             await session.commit()
         logger.debug("Download marked as SKIPPED.", extra=log_params)
 

@@ -19,6 +19,7 @@ from helpers.admin_seed import (
     SCHEDULED,
     make_download,
     running_note,
+    seeded_feed_configs,
 )
 from helpers.downloads import seed_download
 import httpx
@@ -735,6 +736,25 @@ async def test_remove_download_keeps_it_skipped_and_deletes_its_media(
 
 
 @pytest.mark.asyncio
+async def test_remove_download_of_an_unknown_download_is_refused_and_recorded(
+    client: httpx.AsyncClient,
+) -> None:
+    """A refused removal on a known feed changes nothing and leaves request_rejected."""
+    response = await client.delete(
+        f"/feeds/{SCHEDULED}/downloads/nope", params={"reason": "Duplicate."}
+    )
+    history = (await client.get("/events", params={"feed_id": SCHEDULED})).json()
+
+    assert response.status_code == 404
+    assert [(e["type"], e["detail"]) for e in history["events"]] == [
+        (
+            "request_rejected",
+            {"operation": "remove_downloads", "error": response.json()["error"]},
+        )
+    ]
+
+
+@pytest.mark.asyncio
 async def test_remove_download_requires_a_reason(client: httpx.AsyncClient) -> None:
     """A removal without a reason is refused."""
     response = await client.delete(f"/feeds/{SCHEDULED}/downloads/ep1")
@@ -913,3 +933,28 @@ async def test_events_until_a_date_includes_that_whole_day(
 
     assert [e["type"] for e in through_today["events"]] == ["skipped"]
     assert before_today["events"] == []
+
+
+@pytest.mark.parametrize(
+    "feed_configs",
+    [
+        seeded_feed_configs()
+        | {
+            "fresh": FeedConfig.model_validate(
+                {"url": "https://example.com/fresh", "schedule": "0 * * * *"}
+            )
+        }
+    ],
+)
+@pytest.mark.asyncio
+async def test_events_of_a_configured_feed_not_yet_set_up_are_readable(
+    client: httpx.AsyncClient,
+) -> None:
+    """A feed in the config with no database row still has its refusals readable."""
+    refused = await client.post("/feeds/fresh/sync")
+    history = (await client.get("/events", params={"feed_id": "fresh"})).json()
+
+    assert refused.status_code == 409
+    assert [(e["type"], e["detail"]["operation"]) for e in history["events"]] == [
+        ("request_rejected", "sync_feed")
+    ]
