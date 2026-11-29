@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 import re
+import sys
 
 from pydantic import BaseModel
 from yt_dlp.utils import POSTPROCESS_WHEN
@@ -101,8 +102,8 @@ class Replay:
     """What a config does with a capture's newest entries.
 
     Attributes:
-        outcomes: One per entry, in source order, the items that failed
-            extraction last.
+        outcomes: One per entry and per item that failed extraction, in
+            source order; a failed item whose place is unknown comes last.
         stopped_at: The entry ``since`` ended the listing on, which a sync
             reaches nothing after; None when the listing ran to its end.
     """
@@ -314,7 +315,7 @@ async def replay(
     )
     stopped_at = replayed.stopped_at if replayed is not None else None
 
-    outcomes: list[Outcome] = []
+    placed: list[tuple[int, Outcome]] = []
     decided: set[str] = set()
     stop_position: int | None = None
     stop_outcome: Outcome | None = None
@@ -349,7 +350,7 @@ async def replay(
         if entry.download_id == stopped_at:
             stop_position, stop_outcome = entry.position, outcome
         if entry.position <= limit:
-            outcomes.append(outcome)
+            placed.append((entry.position, outcome))
     for error in capture.errors:
         if error.position is not None and error.position > limit:
             continue
@@ -365,13 +366,19 @@ async def replay(
             rule = PreviewRule.NOT_REACHED
         else:
             rule = RejectionRule.UNAVAILABLE
-        outcomes.append(
-            Outcome(
-                download_id=error.download_id,
-                title=error.title,
-                upload_date=None,
-                rule=rule,
-                format=None,
+        placed.append(
+            (
+                error.position if error.position is not None else sys.maxsize,
+                Outcome(
+                    download_id=error.download_id,
+                    title=error.title,
+                    upload_date=None,
+                    rule=rule,
+                    format=None,
+                ),
             )
         )
-    return Replay(outcomes=outcomes, stopped_at=stop_outcome)
+    placed.sort(key=lambda item: item[0])
+    return Replay(
+        outcomes=[outcome for _, outcome in placed], stopped_at=stop_outcome
+    )

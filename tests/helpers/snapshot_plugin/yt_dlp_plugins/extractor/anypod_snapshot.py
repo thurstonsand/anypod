@@ -121,6 +121,8 @@ def _source(name: str) -> tuple[dict[str, Any], list[_Item]]:
                     attachments=[_own_fields(entry)],
                 )
             )
+    # Errors left over failed after the last item the run printed.
+    items.extend(_Item(id=error_id, error=message) for error_id, message in errors)
     return top, items
 
 
@@ -158,7 +160,9 @@ class AnypodSnapshotIE(InfoExtractor):
                 ),
                 top.get("playlist_id") or name,
                 top.get("playlist_title") or name,
-                webpage_url=top.get("playlist_webpage_url") or url,
+                # The rebuilt source lives at its snapshot URL, so a feed
+                # that discovers it keeps fetching the snapshot.
+                webpage_url=url,
                 multi_video=name.endswith("_multi"),
             )
         item = next(item for item in items if item.id == item_id)
