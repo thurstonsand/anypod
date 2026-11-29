@@ -225,11 +225,15 @@ def _text_end(node: Node, lines: list[str]) -> int:
     comments, so its end comes from the parser rather than from the text. Only
     a keep-chomped (``|+``) scalar owns the blank lines after its content.
     """
+    visited: set[int] = set()
     while (
         isinstance(node, MappingNode | SequenceNode)
         and not node.flow_style
         and node.value
+        and id(node) not in visited
     ):
+        # A recursive alias makes the node graph cyclic.
+        visited.add(id(node))
         last = cast(list[Any], node.value)[-1]
         node = last[1] if isinstance(node, MappingNode) else last
     end_mark = node.end_mark
@@ -563,6 +567,7 @@ def _set_path(text: str, path: Sequence[str], leaf: _Leaf, feed_id: str | None) 
     if resolved.blocked:
         entry = resolved.chain[-1][0]
         new = _render_path(doc, [entry.key, *path[depth:]], entry.column, leaf)
+        new[0] = new[0].removesuffix("\n") + _inline_comment(doc, entry) + "\n"
         return _join(lines[: entry.line], new, lines[entry.value_end :])
     parent = resolved.chain[-1][0] if resolved.chain else None
     if resolved.entries:
@@ -607,7 +612,11 @@ def _unset_path(
     position = next(i for i, sibling in enumerate(siblings) if sibling is entry)
     if position + 1 < len(siblings) and end < len(lines) and not lines[end].strip():
         end += 1
-    elif position > 0 and not lines[start - 1].strip():
+    elif (
+        position > 0
+        and siblings[position - 1].end < start
+        and not lines[start - 1].strip()
+    ):
         start -= 1
     return _join(lines[:start], lines[end:])
 
@@ -752,7 +761,7 @@ def feed_block(text: str, feed_id: str) -> str:
     else:
         start = _mark_column(entry.value.start_mark)
         body = [lines[entry.line][start:], *lines[entry.line + 1 : entry.end]]
-    return _join(_shift(body, -_margin(body)), [""])
+    return _join(_shift(body, -_margin(body)))
 
 
 def set_feed_keys(
@@ -902,6 +911,13 @@ def set_section_keys(
             paths[key] = [*prefix, *_split(key, None)]
     else:
         prefix: list[str] = []
+        named = [key.lower() for key in [*values, *unset]]
+        if len(set(named)) < len(named):
+            raise YamlEditError(
+                "The edit names one setting more than once, in different cases. "
+                "Name each setting once.",
+                None,
+            )
         for key in [*values, *unset]:
             if "." in key or key.lower() in ("feeds", "defaults"):
                 raise YamlEditError(f"'{key}' is not a server setting.", None)
