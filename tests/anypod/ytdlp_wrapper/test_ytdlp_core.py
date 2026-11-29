@@ -7,6 +7,7 @@ import pytest
 
 from anypod.exceptions import YtdlpApiError
 from anypod.ytdlp_wrapper.core import YtdlpArgs, YtdlpCore
+from anypod.ytdlp_wrapper.core.core import _listing_lines
 
 
 @pytest.mark.asyncio
@@ -77,3 +78,33 @@ async def test_extract_downloads_info_ignores_generic_non_network_ytdlp_errors(
     assert result.payload.entries == []
     assert result.payload.observed == []
     assert result.payload.errors == {}
+
+
+@pytest.mark.parametrize(
+    "bad_observation",
+    [
+        '{"id": 42}',
+        '{"id": "b", "upload_date": "20260230"}',
+        '{"id": "b", "upload_date": 20260101}',
+        '{"id": "b", "title": ["a"]}',
+        '{"id": "b", "playlist_id": 7}',
+        '["b"]',
+    ],
+)
+def test_listing_lines_drops_a_malformed_observation_and_keeps_the_selection(
+    bad_observation: str,
+):
+    """An observation the history cannot read is dropped; selected entries stay."""
+    tag = "anypod-test "
+    stdout = "\n".join(
+        [
+            f'{tag}{{"id": "a", "upload_date": "20260101", "playlist_id": "PL"}}',
+            f"{tag}{bad_observation}",
+            '{"id": "a", "upload_date": "20260101"}',
+        ]
+    )
+
+    selected, observed = _listing_lines(stdout, tag)
+
+    assert [info.required("id", str) for info in selected] == ["a"]
+    assert [info.required("id", str) for info in observed] == ["a"]

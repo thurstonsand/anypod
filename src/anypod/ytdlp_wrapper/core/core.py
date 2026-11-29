@@ -2,13 +2,14 @@
 
 import asyncio
 from dataclasses import dataclass
+from datetime import date
 import json
 import logging
 import re
 import secrets
 from typing import Any, cast
 
-from ...exceptions import YtdlpApiError
+from ...exceptions import YtdlpApiError, YtdlpDataError
 from .args import YtdlpArgs
 from .info import YtdlpInfo
 
@@ -110,19 +111,24 @@ def _entry_errors(stderr: str) -> dict[str, str]:
 def _observation(line: str) -> YtdlpInfo | None:
     """Return the entry an observation line describes, or None if it is not one.
 
-    An observation that does not parse, or names no ID, is left out, so a
-    problem recording what anypod observed never changes what a sync selects.
+    An observation that does not parse, names no ID, or carries a field the
+    history reads in the wrong shape is left out, so a problem recording what
+    anypod observed never changes what a sync selects.
     """
     try:
         value = json.loads(line)
-    except json.JSONDecodeError:
-        value = None
-    if isinstance(value, dict):
+        if not isinstance(value, dict):
+            raise ValueError("not an object")
         info = YtdlpInfo(cast(dict[str, Any], value))
-        if isinstance(info.get_raw("id"), str):
-            return info
-    logger.warning(f"Dropped an unreadable observation: {line[:100]}")
-    return None
+        info.required("id", str)
+        for field in ("title", "webpage_url", "playlist_id"):
+            info.get(field, str)
+        if (upload_date := info.get("upload_date", str)) is not None:
+            date.fromisoformat(upload_date)
+    except ValueError, YtdlpDataError:
+        logger.warning(f"Dropped an unreadable observation: {line[:100]}")
+        return None
+    return info
 
 
 def _listing_lines(text: str, tag: str) -> tuple[list[YtdlpInfo], list[YtdlpInfo]]:
