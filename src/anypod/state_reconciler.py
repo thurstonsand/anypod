@@ -6,6 +6,7 @@ when configuration changes are detected.
 """
 
 from datetime import UTC, datetime
+from enum import StrEnum
 import logging
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from .db.feed_db import FeedDatabase
 from .db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSource
 from .exceptions import (
     DatabaseOperationError,
+    FeedNotFoundError,
     FileOperationError,
     ImageDownloadError,
     PruneError,
@@ -33,6 +35,15 @@ from .ytdlp_wrapper import YtdlpWrapper
 logger = logging.getLogger(__name__)
 # YouTube's founding year
 MIN_SYNC_DATE = datetime(2005, 1, 1, tzinfo=UTC)
+
+
+class FeedReconcileOutcome(StrEnum):
+    """What reconciling one feed did to its database state."""
+
+    CREATED = "created"
+    UPDATED = "updated"
+    UNCHANGED = "unchanged"
+    REMOVED = "removed"
 
 
 class StateReconciler:
@@ -1108,30 +1119,83 @@ class StateReconciler:
         )
         return known_scheduled_feeds
 
-    async def reconcile_startup_state(self) -> list[str]:
-        """Reconcile configuration feeds with database state on startup.
+    async def _get_db_feed(self, feed_id: str) -> Feed | None:
+        """Return the feed's database record, or None if it has none.
 
-        Compares the current YAML configuration with database feeds and performs
-        necessary updates:
-        - New feeds: Insert into database with initial sync timestamp
-        - Removed feeds: Mark as disabled in database (only if currently enabled)
-        - Changed feeds: Update metadata and configuration
-        - Paused feeds: Feeds disabled in config are kept but not scheduled
+        Args:
+            feed_id: The feed identifier.
+
+        Returns:
+            The stored Feed, or None if the feed is not in the database.
+
+        Raises:
+            StateReconciliationError: If reading the feed from the database fails.
+        """
+        try:
+            return await self._feed_db.get_feed_by_id(feed_id)
+        except FeedNotFoundError:
+            return None
+        except (DatabaseOperationError, ValueError) as e:
+            raise StateReconciliationError(
+                "Failed to fetch feed from database.",
+                feed_id=feed_id,
+            ) from e
+
+    async def reconcile_feed(self, feed_id: str) -> FeedReconcileOutcome:
+        """Reconcile one feed's database state with its configuration in the store.
+
+        - A feed in the config but not the database is inserted.
+        - A feed in both has configuration changes applied.
+        - A feed enabled in the database but absent from the config is archived.
+
+        Args:
+            feed_id: The feed identifier.
+
+        Returns:
+            What reconciliation did to the feed.
+
+        Raises:
+            StateReconciliationError: If reconciliation fails.
+            YtdlpError: If fetching the feed's metadata from its source fails.
+        """
+        feed_config = self._config_store.feeds.get(feed_id)
+        db_feed = await self._get_db_feed(feed_id)
+
+        if feed_config is None:
+            if db_feed is None or not db_feed.is_enabled:
+                return FeedReconcileOutcome.UNCHANGED
+            await self._handle_removed_feed(feed_id)
+            return FeedReconcileOutcome.REMOVED
+
+        if db_feed is None:
+            await self._handle_new_feed(feed_id, feed_config, self._cookies_path)
+            return FeedReconcileOutcome.CREATED
+
+        if await self._handle_existing_feed(
+            feed_id, feed_config, db_feed, self._cookies_path
+        ):
+            return FeedReconcileOutcome.UPDATED
+        return FeedReconcileOutcome.UNCHANGED
+
+    async def reconcile_startup_state(self) -> list[str]:
+        """Reconcile every configured and stored feed with the database on startup.
+
+        Runs :meth:`reconcile_feed` for each feed in the config store, then for
+        each feed the database holds that the config no longer lists. A feed
+        that fails is logged and skipped so the others still reconcile.
 
         Returns:
             List of feed IDs that are ready for scheduling (enabled and valid).
 
         Raises:
-            StateReconciliationError: If reconciliation fails for critical operations.
+            StateReconciliationError: If the feeds cannot be read from the database.
         """
         config_feeds = self._config_store.feeds
-        cookies_path = self._cookies_path
         logger.debug(
             "Starting state reconciliation for startup.",
             extra={"config_feed_count": len(config_feeds)},
         )
 
-        # Get all existing feeds from database
         try:
             db_feeds = await self._feed_db.get_feeds()
         except (DatabaseOperationError, ValueError) as e:
@@ -1139,14 +1203,12 @@ class StateReconciler:
                 "Failed to fetch feeds from database.",
             ) from e
 
-        db_feed_lookup = {feed.id: feed for feed in db_feeds}
+        db_feed_ids = {feed.id for feed in db_feeds}
         ready_feeds: list[str] = []
         new_count = 0
         changed_count = 0
-        processed_feed_ids: set[str] = set()
         failed_feeds: dict[str, str] = {}  # Track feeds that failed with error summary
 
-        # Process all feeds from configuration
         total_feeds = len(config_feeds)
         for idx, (feed_id, feed_config) in enumerate(config_feeds.items(), start=1):
             logger.info(
@@ -1156,59 +1218,41 @@ class StateReconciler:
                     "progress": f"{idx}/{total_feeds}",
                 },
             )
-            processed_feed_ids.add(feed_id)
-            db_feed = db_feed_lookup.get(feed_id)
+            try:
+                outcome = await self.reconcile_feed(feed_id)
+            except (StateReconciliationError, YtdlpError) as e:
+                failed_feeds[feed_id] = str(e)
+                logger.warning(
+                    "Failed to update existing feed, continuing with others."
+                    if feed_id in db_feed_ids
+                    else "Failed to add new feed, continuing with others.",
+                    extra={"feed_id": feed_id},
+                    exc_info=e,
+                )
+                continue
 
-            if db_feed is None:
-                # New feed - add to database
-                try:
-                    await self._handle_new_feed(feed_id, feed_config, cookies_path)
-                except (StateReconciliationError, YtdlpError) as e:
-                    error_summary = str(e)
-                    failed_feeds[feed_id] = error_summary
-                    logger.warning(
-                        "Failed to add new feed, continuing with others.",
-                        extra={"feed_id": feed_id},
-                        exc_info=e,
-                    )
-                else:
-                    new_count += 1
-                    if feed_config.enabled and not feed_config.is_manual:
-                        ready_feeds.append(feed_id)
-            else:
-                # Existing feed - check for changes
-                try:
-                    if await self._handle_existing_feed(
-                        feed_id, feed_config, db_feed, cookies_path
-                    ):
-                        changed_count += 1
-                except (StateReconciliationError, YtdlpError) as e:
-                    error_summary = str(e)
-                    failed_feeds[feed_id] = error_summary
-                    logger.warning(
-                        "Failed to update existing feed, continuing with others.",
-                        extra={"feed_id": feed_id},
-                        exc_info=e,
-                    )
-                else:
-                    if feed_config.enabled and not feed_config.is_manual:
-                        ready_feeds.append(feed_id)
+            if outcome == FeedReconcileOutcome.CREATED:
+                new_count += 1
+            elif outcome == FeedReconcileOutcome.UPDATED:
+                changed_count += 1
+            if feed_config.enabled and not feed_config.is_manual:
+                ready_feeds.append(feed_id)
 
-        # Handle removed feeds - only those that are enabled in DB but not in config
         removed_count = 0
-        for feed_id, db_feed in db_feed_lookup.items():
-            if feed_id not in processed_feed_ids and db_feed.is_enabled:
-                # Feed is enabled in DB but not present in config - mark as removed
-                try:
-                    await self._handle_removed_feed(feed_id)
-                except StateReconciliationError as e:
-                    logger.warning(
-                        "Failed to disable removed feed, continuing with others.",
-                        extra={"feed_id": feed_id},
-                        exc_info=e,
-                    )
-                else:
-                    removed_count += 1
+        for db_feed in db_feeds:
+            if db_feed.id in config_feeds or not db_feed.is_enabled:
+                continue
+            try:
+                outcome = await self.reconcile_feed(db_feed.id)
+            except StateReconciliationError as e:
+                logger.warning(
+                    "Failed to disable removed feed, continuing with others.",
+                    extra={"feed_id": db_feed.id},
+                    exc_info=e,
+                )
+                continue
+            if outcome == FeedReconcileOutcome.REMOVED:
+                removed_count += 1
 
         logger.info(
             "State reconciliation completed successfully.",
