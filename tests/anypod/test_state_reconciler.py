@@ -9,6 +9,7 @@ and when configuration changes are detected.
 
 from copy import deepcopy
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from helpers.config_store import config_store_with_feeds
@@ -511,6 +512,47 @@ async def test_handle_existing_feed_url_change(
     updated_feed = mock_feed_db.upsert_feed.call_args[0][0]
     assert updated_feed.source_url == "https://new.example.com/feed"
     assert updated_feed.consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_handle_existing_feed_manual_to_scheduled_rediscovers_the_source(
+    state_reconciler: StateReconciler,
+    mock_feed_db: MagicMock,
+    mock_ytdlp_wrapper: MagicMock,
+    base_feed_config: FeedConfig,
+) -> None:
+    """A manual feed that keeps its url but gains a cron schedule gets its real source type."""
+    existing_feed = deepcopy(MOCK_FEED)
+    existing_feed.source_type = SourceType.MANUAL
+    existing_feed.source_url = base_feed_config.url
+    existing_feed.resolved_url = None
+    mock_ytdlp_wrapper.discover_feed_properties.return_value = (
+        SourceType.SINGLE_VIDEO,
+        base_feed_config.url,
+    )
+
+    def fetched(**kwargs: Any) -> Feed:
+        return MOCK_FEED.model_copy(
+            update={
+                "source_type": kwargs["source_type"],
+                "source_url": kwargs["source_url"],
+                "resolved_url": kwargs["resolved_url"],
+            }
+        )
+
+    mock_ytdlp_wrapper.fetch_playlist_metadata.side_effect = fetched
+
+    await state_reconciler._handle_existing_feed(
+        FEED_ID, base_feed_config, existing_feed
+    )
+
+    mock_ytdlp_wrapper.discover_feed_properties.assert_awaited_once()
+    assert (
+        mock_ytdlp_wrapper.fetch_playlist_metadata.call_args.kwargs["source_type"]
+        == SourceType.SINGLE_VIDEO
+    )
+    updated_feed = mock_feed_db.upsert_feed.call_args[0][0]
+    assert updated_feed.source_type == SourceType.SINGLE_VIDEO
 
 
 @pytest.mark.asyncio
