@@ -647,6 +647,24 @@ def test_replace_flow_feed_keeps_the_comment_on_its_id_line():
     )
 
 
+def test_replace_flow_feed_keeps_its_comment_above_an_indented_comment():
+    """An indented comment under a one-line feed does not hide its inline comment."""
+    text = (
+        "feeds:\n"
+        "  a: {url: u, schedule: '@daily'}  # keep this feed\n"
+        "    # old feed comment\n"
+        "  b:\n    url: v\n    schedule: '@daily'\n"
+    )
+
+    after = replace_feed_block(text, "a", "url: w\nschedule: '@daily'\n")
+
+    assert after == (
+        "feeds:\n"
+        "  a:  # keep this feed\n    url: w\n    schedule: '@daily'\n"
+        "  b:\n    url: v\n    schedule: '@daily'\n"
+    )
+
+
 def test_feed_block_terminates_on_a_recursive_alias():
     """A feed whose value refers to itself is read without looping."""
     text = "feeds:\n  a: &r\n    url: u\n    x:\n      - *r\n"
