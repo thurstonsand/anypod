@@ -7,6 +7,7 @@ transaction; ``record`` is the one-call way for any other code to write one.
 
 from collections.abc import Sequence
 from datetime import datetime
+from itertools import batched
 import logging
 from typing import Any
 
@@ -21,6 +22,10 @@ from .sqlalchemy_core import SqlalchemyCore
 from .types import Download, Event, EventType, RejectionRule, Sighting
 
 logger = logging.getLogger(__name__)
+
+# Entry IDs per lookup: a listing can hold tens of thousands, past SQLite's
+# limit on the variables of one statement.
+_LOOKUP_BATCH = 500
 
 
 class EventDatabase:
@@ -114,28 +119,32 @@ class EventDatabase:
             return
         ids = list(dict.fromkeys(s.download_id for s in sightings))
         async with self._db.session() as session:
-            already_seen = set(
-                (
-                    await session.execute(
-                        select(col(Event.download_id)).where(
-                            col(Event.feed_id) == feed_id,
-                            col(Event.type) == EventType.SEEN,
-                            col(Event.download_id).in_(ids),
+            already_seen: set[str | None] = set()
+            stored: set[str] = set()
+            last_outcome: dict[str, Event] = {}
+            for batch in batched(ids, _LOOKUP_BATCH, strict=False):
+                already_seen.update(
+                    (
+                        await session.execute(
+                            select(col(Event.download_id)).where(
+                                col(Event.feed_id) == feed_id,
+                                col(Event.type) == EventType.SEEN,
+                                col(Event.download_id).in_(batch),
+                            )
                         )
-                    )
-                ).scalars()
-            )
-            stored = set(
-                (
-                    await session.execute(
-                        select(col(Download.id)).where(
-                            col(Download.feed_id) == feed_id,
-                            col(Download.id).in_(ids),
+                    ).scalars()
+                )
+                stored.update(
+                    (
+                        await session.execute(
+                            select(col(Download.id)).where(
+                                col(Download.feed_id) == feed_id,
+                                col(Download.id).in_(batch),
+                            )
                         )
-                    )
-                ).scalars()
-            )
-            last_outcome = await self._last_outcomes(session, feed_id, ids)
+                    ).scalars()
+                )
+                last_outcome |= await self._last_outcomes(session, feed_id, batch)
             written: set[str] = set()
             for sighting in sightings:
                 if sighting.download_id in written:
@@ -166,7 +175,7 @@ class EventDatabase:
 
     @staticmethod
     async def _last_outcomes(
-        session: AsyncSession, feed_id: str, download_ids: list[str]
+        session: AsyncSession, feed_id: str, download_ids: Sequence[str]
     ) -> dict[str, Event]:
         """Return each entry's latest ``rejected`` or ``queued`` event.
 
