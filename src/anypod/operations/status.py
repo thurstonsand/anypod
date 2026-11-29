@@ -12,6 +12,7 @@ from ..db.types import DownloadStatus, RunStatus
 from ..path_manager import PathManager
 from ..run_manager import RunManager
 from ..schedule import FeedScheduler
+from ..ytdlp_grammar import PARSER_VERSION
 from ..ytdlp_wrapper import YtdlpWrapper
 from .feed_listing import FeedDownloadCounts
 from .run_result import RunResult
@@ -216,7 +217,8 @@ class Status(BaseModel):
 
     Attributes:
         version: The Anypod version.
-        yt_dlp_version: The installed yt-dlp version.
+        yt_dlp_version: The version of the yt-dlp binary, which does every listing and download.
+        yt_dlp_parser_version: The version of the yt-dlp library, which only parses yt_args.
         guide: Which tool explains how to use the others.
         config: The state of ``feeds.yaml``.
         running: The run holding the feed lock, if any.
@@ -226,6 +228,7 @@ class Status(BaseModel):
 
     version: str
     yt_dlp_version: str
+    yt_dlp_parser_version: str
     guide: str
     config: ConfigState
     running: RunResult | None
@@ -273,6 +276,7 @@ class GetStatus:
         return Status(
             version=anypod_version(),
             yt_dlp_version=await self._ytdlp_wrapper.yt_dlp_version(),
+            yt_dlp_parser_version=PARSER_VERSION,
             guide=GUIDE,
             config=ConfigState(
                 revision=store.revision,
