@@ -10,8 +10,10 @@ services:
       - "127.0.0.1:8025:8025" # Admin API (localhost-only; never expose publicly)
 
     volumes:
-      # Copy example_feeds.yaml to feeds.yaml and customize before starting
-      - ./feeds.yaml:/config/feeds.yaml:ro
+      # Copy example_feeds.yaml to config/feeds.yaml and customize before starting.
+      # Mount the directory read-write, not the file: anypod writes config changes
+      # by renaming a new file over feeds.yaml, which a single-file bind mount cannot see.
+      - ./config:/config
 
       # Persistent database, downloaded media, thumbnails, and transcripts
       - ./data:/data

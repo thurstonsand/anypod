@@ -65,11 +65,13 @@ Anypod is a thin Python wrapper around `yt-dlp` and `ffmpeg` that turns `yt-dlp`
 
 ### Using Docker Compose (recommended)
 
-Copy `example_feeds.yaml` to `feeds.yaml`, edit it with your channels, and start Anypod:
+Copy `example_feeds.yaml` to `config/feeds.yaml`, edit it with your channels, and start Anypod:
 
 ```bash
-cp example_feeds.yaml feeds.yaml
+mkdir -p config && cp example_feeds.yaml config/feeds.yaml
 ```
+
+Mount the `config` directory read-write, not `feeds.yaml` on its own. Anypod writes config changes made through the admin API by writing a new file and renaming it over `feeds.yaml`, and editors save hand edits the same way. A bind mount of the single file stays pinned to the old file, so the container would see neither. With only the file mounted, Anypod still runs, read-only: `GET /admin/status` reports `"writable": false` and config writes are refused.
 
 ```yaml
 services:
@@ -81,7 +83,7 @@ services:
       - "8024:8024" # Public RSS/media server
       - "127.0.0.1:8025:8025" # Admin API (bound to localhost only)
     volumes:
-      - ./feeds.yaml:/config/feeds.yaml:ro
+      - ./config:/config # read-write: config writes replace feeds.yaml by rename
       - ./data:/data
       # - ./cookies.txt:/cookies/cookies.txt:ro # optional; mount only if you need cookies
       - /etc/localtime:/etc/localtime:ro
@@ -138,7 +140,7 @@ docker run -d \
   --name anypod \
   -p 8024:8024 \
   -p 127.0.0.1:8025:8025 \
-  -v ./feeds.yaml:/config/feeds.yaml:ro \
+  -v ./config:/config \
   -v ./data:/data \
   -e BASE_URL=http://localhost:8024 \
   ghcr.io/thurstonsand/anypod:latest
@@ -246,6 +248,14 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 
 - `GET /admin/status` – versions, the run in progress, the queue length, and every feed's state
 - `GET /admin/feeds` – every feed (active, disabled or retired) with its last run, next scheduled sync, failure count and per-status download counts
+- `GET /admin/feeds/{feed_id}` – one feed in full: its YAML block, the effective config, the keys it inherits from `defaults`, the sync cursor, recent runs and download counts
+- `PATCH /admin/feeds/{feed_id}` – `{"set": {"keep_last": 10}, "unset": [...], "reason": "..."}` changes keys in the feed's block, keeping the rest of the block and its comments; on a new `feed_id` it creates the feed
+- `PUT /admin/feeds/{feed_id}` – `{"yaml": "..."}` or `{"config": {...}}` replaces the feed's whole block
+- `DELETE /admin/feeds/{feed_id}` – retire a feed: its block leaves `feeds.yaml` and it stops syncing, while its downloads, media and RSS stay served; adding the block back restores it. `?purge=true` also deletes its media, RSS, downloads and history for good, and works on a feed already retired
+- `GET /admin/config` – `feeds.yaml`, the `defaults` every feed inherits, every server setting with its value and source, and the last 10 revisions; `?revision=` reads an earlier version, and `Accept: application/yaml` returns only the file with its revision as the `ETag`
+- `PATCH /admin/config` – `{"section": "defaults" | "settings", "set": {...}, "unset": [...]}` changes the defaults (applied at once) or a server setting (applied at the next restart, reported in `restart_required`; one set by an environment variable is reported in `shadowed_by_env`)
+- `PUT /admin/config` – replace the whole file, sent as `application/yaml`; the one config write allowed while the file on disk is invalid
+- `GET /admin/config/revisions` – the versions of `feeds.yaml` that took effect, newest first, with when, the source (`api`, `mcp`, `file`, `boot`) and the reason
 - `POST /admin/feeds/{feed_id}/sync` – sync a feed now; `{"since": "2026-11-05"}` moves the sync cursor back to that day first
 - `POST /admin/feeds/{feed_id}/retry` – fetch downloads again: `{"download_ids": [...]}` in any status (also restores removed ones), or every `ERROR` download with no body. A downloaded episode stays in the feed while it is fetched again, and keeps its file if the fetch fails
 - `POST /admin/feeds/{feed_id}/refresh-metadata` – re-fetch metadata for `{"download_ids": [...]}` without downloading media again (`"include_transcript": true` also fetches transcripts)
@@ -257,7 +267,9 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `GET /admin/runs/{run_id}` – one run's status, phase, current download, counts and errors
 - `GET /admin/calls` – recorded MCP tool calls and admin API requests, newest first, with a per-tool summary of outcomes and the most frequent errors (supports `?interface=`, `?name=`, `?outcome=`, `?since=`, `?limit=`)
 
-Every operation on a feed (sync, retry, metadata refresh, adding a URL) is a run, executed one at a time; a run waiting for another is `queued`. The endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50) and return when the run finishes or the time is up. Errors come back as `{"error": "<what failed and what to send instead>"}`.
+Every operation on a feed (sync, retry, metadata refresh, adding a URL, applying a config change) is a run, executed one at a time; a run waiting for another is `queued`. The endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50) and return when the run finishes or the time is up. Errors come back as `{"error": "<what failed and what to send instead>"}`.
+
+Config writes go to `feeds.yaml` and take effect without a restart. Each one returns the new `revision`, the `previous_revision`, a unified `diff` of the file, and the apply run of every feed it added, removed or changed, which reconciles the feed and adds, reschedules or removes its scheduled sync. Hand edits of the file are picked up within a few seconds and applied the same way, as revision source `file`. A hand edit that is not valid leaves the last valid config running; `GET /admin/status` shows `config.status: "invalid_on_disk"` with the error, and every config write except `PUT /admin/config` is refused until the file is fixed. A feed whose change could not be applied shows `state: "apply_failed"` with the error.
 
 Quick `curl` examples:
 
@@ -271,6 +283,11 @@ curl -s -X POST 'http://127.0.0.1:8025/admin/feeds/my_channel/sync?wait=30' | jq
 # Retry failed episodes, then follow the run
 curl -s -X POST http://127.0.0.1:8025/admin/feeds/my_channel/retry | jq -r .run_id
 curl -s 'http://127.0.0.1:8025/admin/runs/run_8f3k2a0b1c?wait=30' | jq
+
+# Keep the 10 newest episodes of a feed, applied at once
+curl -s -X PATCH 'http://127.0.0.1:8025/admin/feeds/my_channel?wait=30' \
+  -H 'Content-Type: application/json' \
+  -d '{"set": {"keep_last": 10}, "reason": "Keep more episodes."}' | jq -r .diff
 
 # Add a URL to a feed
 curl -X POST http://127.0.0.1:8025/admin/feeds/manual_drop/downloads \
