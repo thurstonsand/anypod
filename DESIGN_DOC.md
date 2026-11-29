@@ -93,11 +93,12 @@ graph TD
 | Layer                        | Responsibility                                                                                                                                                                                   | Key Points                                                                                                                                                                    |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`AppSettings` (config/)**  | Parse & validate YAML into strongly‑typed models.                                                                                                                                                | Environment‑variable overrides; default value injection; early failure on schema mismatch.                                                                                    |
-| **`ConfigStore` (config/)**  | Loads settings from `feeds.yaml` and holds the current validated config.                                                                                                                         | The only entry point that loads the config; runs, the reconciler and admin operations read feed config through it when they start.               |
-| **`StateReconciler`**        | Synchronize YAML configuration with database state on startup and config changes.                                                                                                                | Reconciles one feed at a time (`reconcile_feed`); startup loops over it. Handles feed creation/removal/updates; manages retention policy changes; preserves download history. |
+| **`ConfigStore` (config/)**  | Owns `feeds.yaml`: loads it, holds the config in force, writes edits and watches for hand edits.                                                                                                 | The only code that reads or writes the file; runs, the reconciler and admin operations read feed config through it when they start. Writes splice text (`yaml_edit`) so comments and layout survive, and replace the file by rename. |
+| **`ConfigApplier`**          | Make each config change take effect, feed by feed, as `apply` runs, and record every revision in `config_revision`.                                                                              | One apply run per feed the change added, removed or changed: `reconcile_feed`, then add, reschedule or remove the feed's job; a purge deletes the feed's data after that. Runs the hand-edit watcher from boot. |
+| **`StateReconciler`**        | Synchronize YAML configuration with database state on startup and config changes.                                                                                                                | Reconciles one feed at a time (`reconcile_feed`), inside an apply run. Handles feed creation, retirement and updates; manages retention policy changes; preserves download history. |
 | **`Scheduler`**              | Start a sync run for each feed on its cron schedule.                                                                                                                                             | Async scheduler; cron expressions validated at startup; stateless job store. Jobs carry a feed ID; the run reads its config when it starts.                                   |
 | **`RunManager`**             | Execute every operation on a feed as a run, one at a time, and record it in the `run` table.                                                                                                     | Runs wait as `queued` for the shared feed lock; while running they store their phase, current download, counts and errors.                                                    |
-| **Database Classes**         | Persistent metadata store (status, retries, paths, etc.). Specialized classes for downloads, feeds, runs and calls.                                                                                     | `DownloadDatabase` + `FeedDatabase` + `RunDatabase` + `CallDatabase` + `SqlalchemyCore`; proper state transitions.                                                                             |
+| **Database Classes**         | Persistent metadata store (status, retries, paths, etc.). Specialized classes for downloads, feeds, runs, calls and config revisions.                                                            | `DownloadDatabase` + `FeedDatabase` + `RunDatabase` + `CallDatabase` + `ConfigRevisionDatabase` + `SqlalchemyCore`; proper state transitions.                                 |
 | **`FileManager`**            | All filesystem interaction: save/read/delete media, atomic RSS writes, directory hygiene, free‑space checks.                                                                                     | Centralized path management; future back‑ends (S3/GCS) become plug‑ins.                                                                                                       |
 | **`YtdlpWrapper`**           | Thin wrapper around `yt-dlp` for fetching media metadata and downloading media content.                                                                                                          | Handler-based system; abstracts `yt-dlp` specifics. Feed fetches run in steps: extract entries (yt-dlp), select (handler post-selection, no network), parse into downloads.   |
 | **`FeedGen`** (rss/)         | Generates RSS XML feed files based on current download metadata.                                                                                                                                 | Persists XML to disk atomically; uses database classes & `FileManager` for storage.                                                                                           |
@@ -191,14 +192,28 @@ Anypod reconciles static YAML configuration with dynamic runtime state through a
 
 Before reconciling, startup deletes the staging directories (`tmp/<feed>/attempts/`) that downloads interrupted by a crash left behind; no run has started yet, so none is in use.
 
-On startup, the system compares the YAML feed configuration against the database state:
+The reconciler compares one feed's YAML configuration against its database state:
 
 - **New feeds** are inserted into the database with initial sync timestamps
-- **Removed feeds** are marked as disabled rather than deleted (preserving download history)
+- **Removed feeds** are retired: marked disabled and left alone. Their downloads, media and RSS stay and keep being served, and adding the block back restores the feed. Only a purge (`DELETE /admin/feeds/{feed_id}?purge=true`) deletes a feed's media, RSS, downloads, runs and row
 - **Modified feeds** have their metadata and configuration updated in the database
 - **Retention policy changes** trigger requeuing or archival of existing downloads as appropriate
 
 This ensures the database always reflects the current configuration while preserving historical data.
+
+### Config Changes
+
+Every config change takes effect through `ConfigApplier`, whatever made it:
+
+- **Boot**: the file loaded at startup is recorded in `config_revision` with source `boot` unless it is already the latest row, and every feed in the file gets an apply run with trigger `boot`. A feed whose block was deleted while anypod was stopped is retired before the server binds, by the same `_retire_feed` an apply run uses.
+- **Admin API**: `PATCH`/`PUT`/`DELETE /admin/feeds/{feed_id}` and `PUT`/`PATCH /admin/config` edit the file through `ConfigStore`, record the revision with source `api` and the caller's `reason`, and start one apply run per feed the change added, removed or changed. The response carries the diff, the revision and those runs. An MCP adapter calls the same services with source `mcp`.
+- **Hand edits**: the watcher checks the file's modification time and size every 2 seconds. A valid edit is recorded with source `file` and applied with trigger `file`. An invalid one leaves the last valid config running and sets the config status to `invalid_on_disk`; until the file is fixed, every config write except `PUT /admin/config` is refused.
+
+An apply run reconciles its feed, then gives it a scheduled job exactly when its config syncs on one; a feed that gains a job syncs at once. Apply runs take the same per-feed lock as every other run, so a change never lands in the middle of a sync. A failed reconcile fails the run, and the feed shows `state: apply_failed` with the error until a later apply succeeds.
+
+There is no precondition on writes and no locking between writers: the later writer wins, and every revision's text is kept, so an overwrite can be read back and reversed.
+
+`ConfigStore` writes by renaming a new file over `feeds.yaml`. This needs the file's directory mounted read-write; when the file is bind-mounted on its own (detected from `/proc/self/mountinfo`) or its directory is read-only, the store reports `writable: false` and refuses writes, while the config it loaded keeps running.
 
 ### Initial Population
 
@@ -289,8 +304,8 @@ CREATE TABLE feeds (
 CREATE TABLE run (
   id                   TEXT NOT NULL PRIMARY KEY,   -- such as run_8f3k2a0b1c
   feed_id              TEXT NOT NULL,
-  kind                 TEXT NOT NULL,               -- sync, import, retry, refresh_metadata
-  trigger              TEXT NOT NULL,               -- schedule, mcp, api, boot
+  kind                 TEXT NOT NULL,               -- sync, apply, import, retry, refresh_metadata
+  trigger              TEXT NOT NULL,               -- schedule, mcp, api, file, boot
   status               TEXT NOT NULL,               -- queued, running, succeeded, failed, interrupted
   phase                TEXT,                        -- enqueue, download, prune, rss
   current_download_id  TEXT,                        -- the download being worked on
@@ -302,7 +317,7 @@ CREATE TABLE run (
   failed_count         INTEGER NOT NULL DEFAULT 0,
   archived_count       INTEGER NOT NULL DEFAULT 0,
   errors               TEXT NOT NULL DEFAULT '[]',  -- JSON list of {phase, download_id, message}
-  config_revision      TEXT,                        -- null until config revisions exist
+  config_revision      TEXT,                        -- the revision of feeds.yaml in force when it started
   sync_cursor_before   TEXT,
   sync_cursor_after    TEXT,
   queued_at            TEXT NOT NULL,
@@ -331,6 +346,21 @@ CREATE TABLE call (
 ```
 
 One row per MCP tool call and per `/admin` request; RSS and media requests and the MCP transport's own HTTP requests are not recorded. The MCP server records each tool call, including one naming a tool that does not exist and one the SDK refuses before the tool runs; an ASGI middleware records each admin request, reading its outcome from the response status and its run from the route. On protocol 2026-07-28, a call whose `Mcp-Name` header does not match the tool it names is refused by the MCP SDK before anypod sees it, so it is neither answered in anypod's words nor recorded. Rows older than `call_retention` (default `90d`, `null` to keep them) are deleted by a daily maintenance job.
+
+### ConfigRevision Table
+
+```sql
+CREATE TABLE config_revision (
+  id        INTEGER NOT NULL PRIMARY KEY,
+  revision  TEXT NOT NULL,   -- SHA-256 of the file's text
+  at        TEXT NOT NULL,
+  source    TEXT NOT NULL,   -- mcp, api, file, boot
+  reason    TEXT,            -- the caller's one sentence on why
+  text      TEXT NOT NULL    -- the whole file
+);
+```
+
+One row per version of `feeds.yaml` that took effect, newest last. The same text can return as a later row, such as when a change is reverted; reading a revision returns its latest row.
 
 ### AppState Table
 
@@ -581,8 +611,16 @@ Each endpoint is a thin route over one service in `operations/`. Endpoints that 
 
 | Path                                                       | Description                                                                                     |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `GET /admin/status`                                        | Versions, the running run, the queue length, and every feed's state                            |
+| `GET /admin/status`                                        | Versions, the config's revision and status, the running run, the queue length, every feed's state |
 | `GET /admin/feeds`                                         | Every feed's state: active, disabled or retired, with its last run and download counts         |
+| `GET /admin/feeds/{feed_id}`                               | One feed in full: its YAML block, effective config, inherited keys, sync cursor, recent runs   |
+| `PATCH /admin/feeds/{feed_id}`                             | Set and unset keys in a feed's block (creating the feed); returns the diff and the apply run   |
+| `PUT /admin/feeds/{feed_id}`                               | Replace a feed's block with `yaml` or `config`; returns the diff and the apply run              |
+| `DELETE /admin/feeds/{feed_id}`                            | Retire a feed; `purge=true` also deletes its media, RSS, downloads and runs                     |
+| `GET /admin/config`                                        | `feeds.yaml`, defaults, every server setting and the last 10 revisions; `revision`, `Accept: application/yaml` |
+| `PUT /admin/config`                                        | Replace the whole file (`application/yaml`); allowed while the file on disk is invalid         |
+| `PATCH /admin/config`                                      | Set and unset `defaults` or `settings`; returns the apply runs, `restart_required`, `shadowed_by_env` |
+| `GET /admin/config/revisions`                              | Versions of `feeds.yaml` that took effect, newest first (`limit`)                               |
 | `POST /admin/feeds/{feed_id}/sync`                         | Start a sync run; `{"since": "2026-11-05"}` moves the sync cursor back first                    |
 | `POST /admin/feeds/{feed_id}/retry`                        | Start a retry run of `download_ids` (any status), or of every `ERROR` download                  |
 | `POST /admin/feeds/{feed_id}/refresh-metadata`             | Start a run that re-fetches `download_ids`' metadata; `include_transcript` fetches transcripts  |
@@ -659,7 +697,7 @@ All CLI flags can alternatively be set via environment variables using uppercase
 | **Image**        | `ghcr.io/thurstonsand/anypod:nightly`                                                                 |
 | **Base**         | `debian:trixie-slim` with uv-managed Python 3.14                                                      |
 | **User**         | Runs as **root (UID 0)** by default; automatically switches to non-root user (PUID/PGID) if specified |
-| **Volumes**      | `/config`, `/data`, `/cookies`                                                                        |
+| **Volumes**      | `/config` (the directory, read-write, so config writes can rename over `feeds.yaml`), `/data`, `/cookies` |
 | **Port**         | 8024                                                                                                  |
 | **Health Check** | `curl -f http://localhost:8024/api/health`                                                            |
 | **CI/CD**        | GitHub Actions auto-publishes to GHCR on main branch pushes and version tags                          |

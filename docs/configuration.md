@@ -341,7 +341,11 @@ When single-server mode is enabled, Anypod logs a WARNING at startup:
 
 ## Where to Change Things
 
-- **New feeds**: Edit your feeds YAML file (default `/config/feeds.yaml`)
-- **Shared feed settings**: Put them in the top-level `defaults:` block of `feeds.yaml`
+- **New feeds**: Edit your feeds YAML file (default `/config/feeds.yaml`), or use `PATCH /admin/feeds/{feed_id}`; both take effect without a restart
+- **Shared feed settings**: Put them in the top-level `defaults:` block of `feeds.yaml`, or use `PATCH /admin/config` with `"section": "defaults"`
+- **Server settings in the file**: `PATCH /admin/config` with `"section": "settings"` writes them; they apply at the next restart, and an environment variable for the same setting wins over the file
+- **Removing a feed**: Delete its block (or `DELETE /admin/feeds/{feed_id}`) to retire it: it stops syncing and its episodes stay served. Add `?purge=true` to delete its data for good
+
+Mount the config directory read-write (`./config:/config`), not `feeds.yaml` on its own: Anypod replaces the file by renaming a new one over it, and a single-file bind mount can see neither that nor an editor's save.
 - **Server / deployment settings**: Use environment variables
 - **Per-feed overrides**: Use feed-level fields or the `metadata:` block in YAML
