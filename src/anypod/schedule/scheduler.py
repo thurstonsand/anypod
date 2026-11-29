@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 import logging
 import time
 
-from ..config import FeedConfig
+from ..config import ConfigStore
 from ..data_coordinator import DataCoordinator
 from ..data_coordinator.types import ProcessingResults
 from ..logging_config import set_context_id
@@ -41,23 +41,25 @@ class FeedScheduler:
 
     Attributes:
         _scheduler: APSchedulerCore instance.
+        _config_store: Source of each feed's configuration.
         _global_feed_semaphore: Global semaphore to limit concurrent feed processing.
     """
 
     def __init__(
         self,
         ready_feed_ids: list[str],
-        feed_configs: dict[str, FeedConfig],
+        config_store: ConfigStore,
         data_coordinator: DataCoordinator,
         feed_semaphore: asyncio.Semaphore | None = None,
         timezone: tzinfo | str = UTC,
     ):
         self._scheduler = APSchedulerCore(timezone=timezone)
+        self._config_store = config_store
         self._feed_semaphore = feed_semaphore or asyncio.Semaphore(1)
         self._data_coordinator = data_coordinator
 
         for ready_feed_id in ready_feed_ids:
-            self.schedule_feed(ready_feed_id, feed_configs[ready_feed_id])
+            self.schedule_feed(ready_feed_id)
 
         # Register event listeners
         self._scheduler.add_job_completed_listener(
@@ -77,16 +79,18 @@ class FeedScheduler:
     def schedule_feed(
         self,
         feed_id: str,
-        feed_config: FeedConfig,
         run_immediately: bool = True,
     ) -> None:
-        """Schedule (or reschedule) a single feed job.
+        """Schedule (or reschedule) a single feed job on its configured cron schedule.
+
+        The job carries only the feed ID; it reads the feed's configuration
+        from the config store each time it runs.
 
         Args:
             feed_id: Unique feed identifier.
-            feed_config: Feed configuration containing a cron schedule.
             run_immediately: If True, run once immediately after scheduling.
         """
+        feed_config = self._config_store.feeds[feed_id]
         assert feed_config.schedule is not None, "Manual feeds should not be scheduled"
         self._scheduler.schedule_job(
             job_id=FeedScheduler._feed_to_job_id(feed_id),
@@ -97,7 +101,7 @@ class FeedScheduler:
             run_immediately=run_immediately,
             data_coordinator=self._data_coordinator,
             feed_id=feed_id,
-            feed_config=feed_config,
+            config_store=self._config_store,
             feed_semaphore=self._feed_semaphore,
         )
 
@@ -216,15 +220,18 @@ class FeedScheduler:
     async def _process_feed_with_context(
         data_coordinator: DataCoordinator,
         feed_id: str,
-        feed_config: FeedConfig,
+        config_store: ConfigStore,
         feed_semaphore: asyncio.Semaphore,
     ) -> ProcessingResults:
         """Process a feed with context ID set for logging.
 
+        The feed's configuration is read from the store once the semaphore is
+        held, so a run that waited behind another feed uses the current config.
+
         Args:
             data_coordinator: The DataCoordinator instance.
             feed_id: The feed identifier.
-            feed_config: The feed configuration.
+            config_store: Source of the feed's configuration.
             feed_semaphore: The global feed processing semaphore.
 
         Returns:
@@ -252,6 +259,7 @@ class FeedScheduler:
                     "feed_id": feed_id,
                 },
             )
+            feed_config = config_store.feeds[feed_id]
             return await data_coordinator.process_feed(feed_id, feed_config)
 
     @staticmethod

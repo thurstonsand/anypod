@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from unittest.mock import Mock
 
 from fastapi import FastAPI
+from helpers.config_store import config_store_with_feeds
 from helpers.test_client import (
     ClientProtocol,
     ClientProtocol as TestClient,
@@ -91,7 +92,7 @@ def app(
     app.state.file_manager = mock_file_manager
     app.state.data_coordinator = mock_data_coordinator
     app.state.manual_feed_runner = mock_manual_feed_runner
-    app.state.feed_configs = feed_configs
+    app.state.config_store = config_store_with_feeds(feed_configs)
 
     return app
 
@@ -344,9 +345,7 @@ def test_refresh_feed_success_scheduled_feed(
     assert data["feed_id"] == FEED_ID
     assert data["message"] == "Feed processing triggered"
     mock_feed_database.get_feed_by_id.assert_awaited_once_with(FEED_ID)
-    mock_manual_feed_runner.trigger.assert_awaited_once_with(
-        FEED_ID, scheduled_feed_config
-    )
+    mock_manual_feed_runner.trigger.assert_awaited_once_with(FEED_ID)
 
 
 def test_refresh_feed_success_manual_feed(
@@ -367,9 +366,7 @@ def test_refresh_feed_success_manual_feed(
     assert data["feed_id"] == FEED_ID
     assert data["message"] == "Feed processing triggered"
     mock_feed_database.get_feed_by_id.assert_awaited_once_with(FEED_ID)
-    mock_manual_feed_runner.trigger.assert_awaited_once_with(
-        FEED_ID, manual_feed_config
-    )
+    mock_manual_feed_runner.trigger.assert_awaited_once_with(FEED_ID)
 
 
 def test_refresh_feed_not_configured(

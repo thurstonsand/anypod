@@ -16,7 +16,7 @@ from fastapi.exception_handlers import http_exception_handler
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
-from ..config import FeedConfig
+from ..config import ConfigStore
 from ..data_coordinator import DataCoordinator
 from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
@@ -103,7 +103,7 @@ def create_app(
     file_manager: FileManager,
     feed_database: FeedDatabase,
     download_database: DownloadDatabase,
-    feed_configs: dict[str, FeedConfig],
+    config_store: ConfigStore,
     data_coordinator: DataCoordinator,
     ytdlp_wrapper: YtdlpWrapper,
     manual_feed_runner: ManualFeedRunner,
@@ -121,7 +121,7 @@ def create_app(
         file_manager: The file manager instance.
         feed_database: The feed database instance.
         download_database: The download database instance.
-        feed_configs: The feed configurations.
+        config_store: Source of every feed's configuration.
         data_coordinator: The data coordinator instance.
         ytdlp_wrapper: The yt-dlp wrapper instance.
         manual_feed_runner: The manual feed runner instance.
@@ -170,7 +170,7 @@ def create_app(
     app.state.file_manager = file_manager
     app.state.feed_database = feed_database
     app.state.download_database = download_database
-    app.state.feed_configs = feed_configs
+    app.state.config_store = config_store
     app.state.data_coordinator = data_coordinator
     app.state.ytdlp_wrapper = ytdlp_wrapper
     app.state.manual_feed_runner = manual_feed_runner
@@ -194,7 +194,7 @@ def create_admin_app(
     file_manager: FileManager,
     feed_database: FeedDatabase,
     download_database: DownloadDatabase,
-    feed_configs: dict[str, FeedConfig],
+    config_store: ConfigStore,
     data_coordinator: DataCoordinator,
     ytdlp_wrapper: YtdlpWrapper,
     manual_feed_runner: ManualFeedRunner,
@@ -212,7 +212,7 @@ def create_admin_app(
         file_manager: The file manager instance.
         feed_database: The feed database instance.
         download_database: The download database instance.
-        feed_configs: The feed configurations.
+        config_store: Source of every feed's configuration.
         data_coordinator: The data coordinator instance.
         ytdlp_wrapper: The yt-dlp wrapper instance.
         manual_feed_runner: The manual feed runner instance.
@@ -238,7 +238,7 @@ def create_admin_app(
     app.state.file_manager = file_manager
     app.state.feed_database = feed_database
     app.state.download_database = download_database
-    app.state.feed_configs = feed_configs
+    app.state.config_store = config_store
     app.state.data_coordinator = data_coordinator
     app.state.ytdlp_wrapper = ytdlp_wrapper
     app.state.manual_feed_runner = manual_feed_runner

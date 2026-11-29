@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from .config import FeedConfig
+from .config import ConfigStore, FeedConfig
 from .data_coordinator import Downloader, Pruner
 from .data_coordinator.types import DownloadArtifact
 from .db import DownloadDatabase
@@ -50,6 +50,8 @@ class StateReconciler:
         _ytdlp_wrapper: YtdlpWrapper for feed discovery operations.
         _downloader: Downloader for artifact downloads during reconciliation.
         _pruner: Pruner for feed pruning on deletion.
+        _config_store: Source of each feed's configuration.
+        _cookies_path: Optional cookies file for yt-dlp authentication.
     """
 
     def __init__(
@@ -61,6 +63,8 @@ class StateReconciler:
         ytdlp_wrapper: YtdlpWrapper,
         downloader: Downloader,
         pruner: Pruner,
+        config_store: ConfigStore,
+        cookies_path: Path | None,
     ) -> None:
         self._file_manager = file_manager
         self._image_downloader = image_downloader
@@ -69,6 +73,8 @@ class StateReconciler:
         self._ytdlp_wrapper = ytdlp_wrapper
         self._downloader = downloader
         self._pruner = pruner
+        self._config_store = config_store
+        self._cookies_path = cookies_path
         logger.debug("StateReconciler initialized.")
 
     async def _fetch_feed_metadata(
@@ -1022,9 +1028,7 @@ class StateReconciler:
                 feed_id=feed_id,
             ) from e
 
-    async def reconcile_local_state(
-        self, config_feeds: dict[str, FeedConfig]
-    ) -> list[str]:
+    async def reconcile_local_state(self) -> list[str]:
         """Apply fast, SQLite-only startup reconciliation without network calls.
 
         Runs synchronously before the HTTP server binds so removed or disabled
@@ -1032,20 +1036,18 @@ class StateReconciler:
         reconciliation runs asynchronously in the background.
 
         Actions performed:
-        - Feeds enabled in DB but removed from ``config_feeds`` are archived.
-        - Feeds enabled in DB with ``enabled: false`` in ``config_feeds`` are
+        - Feeds enabled in DB but removed from the config are archived.
+        - Feeds enabled in DB with ``enabled: false`` in the config are
           marked disabled in DB without deleting their existing artwork.
-
-        Args:
-            config_feeds: Dictionary mapping feed_id to FeedConfig from YAML.
 
         Returns:
             List of already-known enabled, scheduled (non-manual) feed IDs
-            present in both SQLite and ``config_feeds``.
+            present in both SQLite and the config.
 
         Raises:
             StateReconciliationError: If reading feeds from SQLite fails.
         """
+        config_feeds = self._config_store.feeds
         logger.debug(
             "Starting local-only startup state reconciliation.",
             extra={"config_feed_count": len(config_feeds)},
@@ -1106,9 +1108,7 @@ class StateReconciler:
         )
         return known_scheduled_feeds
 
-    async def reconcile_startup_state(
-        self, config_feeds: dict[str, FeedConfig], cookies_path: Path | None = None
-    ) -> list[str]:
+    async def reconcile_startup_state(self) -> list[str]:
         """Reconcile configuration feeds with database state on startup.
 
         Compares the current YAML configuration with database feeds and performs
@@ -1118,16 +1118,14 @@ class StateReconciler:
         - Changed feeds: Update metadata and configuration
         - Paused feeds: Feeds disabled in config are kept but not scheduled
 
-        Args:
-            config_feeds: Dictionary mapping feed_id to FeedConfig from YAML.
-            cookies_path: Optional path to cookies file for yt-dlp authentication.
-
         Returns:
             List of feed IDs that are ready for scheduling (enabled and valid).
 
         Raises:
             StateReconciliationError: If reconciliation fails for critical operations.
         """
+        config_feeds = self._config_store.feeds
+        cookies_path = self._cookies_path
         logger.debug(
             "Starting state reconciliation for startup.",
             extra={"config_feed_count": len(config_feeds)},

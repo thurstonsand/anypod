@@ -124,8 +124,7 @@ async def test_manual_submission_full_flow(
 
     download_id = body["download_id"]
 
-    feed_config = feed_configs[MANUAL_FEED_ID]
-    await manual_feed_runner._run_feed(MANUAL_FEED_ID, feed_config)
+    await manual_feed_runner._run_feed(MANUAL_FEED_ID)
 
     # Wait for download to complete
     download = await _wait_for_download_status(
@@ -162,8 +161,7 @@ async def test_manual_submission_resubmit_downloaded(
     assert resp1.status_code == 200
     download_id = resp1.json()["download_id"]
 
-    feed_config = feed_configs[MANUAL_FEED_ID]
-    await manual_feed_runner._run_feed(MANUAL_FEED_ID, feed_config)
+    await manual_feed_runner._run_feed(MANUAL_FEED_ID)
 
     # Wait for download to complete
     await _wait_for_download_status(
@@ -203,8 +201,7 @@ async def test_manual_submission_requeue_error(
     assert resp1.status_code == 200
     download_id = resp1.json()["download_id"]
 
-    feed_config = feed_configs[MANUAL_FEED_ID]
-    await manual_feed_runner._run_feed(MANUAL_FEED_ID, feed_config)
+    await manual_feed_runner._run_feed(MANUAL_FEED_ID)
 
     # Wait for processing
     download = await _wait_for_download_status(
@@ -354,8 +351,7 @@ async def test_manual_submission_multiple_submissions(
 
     assert id1 != id2
 
-    feed_config = feed_configs[MANUAL_FEED_ID]
-    await manual_feed_runner._run_feed(MANUAL_FEED_ID, feed_config)
+    await manual_feed_runner._run_feed(MANUAL_FEED_ID)
 
     # Wait for both downloads to complete
     download1, download2 = await asyncio.gather(
@@ -392,8 +388,7 @@ async def test_manual_submission_delete_flow(
     download_id = submit_resp.json()["download_id"]
 
     # Run manual feed to process the queued download
-    feed_config = feed_configs[MANUAL_FEED_ID]
-    await manual_feed_runner._run_feed(MANUAL_FEED_ID, feed_config)
+    await manual_feed_runner._run_feed(MANUAL_FEED_ID)
 
     download = await _wait_for_download_status(
         download_db, MANUAL_FEED_ID, download_id, DownloadStatus.DOWNLOADED

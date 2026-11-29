@@ -8,6 +8,7 @@ feed state changes, and retention policy changes.
 
 from datetime import UTC, datetime
 
+from helpers.config_store import config_store_with_feeds
 import pytest
 
 from anypod.config import FeedConfig
@@ -38,6 +39,12 @@ COLETDJNZ_CHANNEL_VIDEOS = "https://www.youtube.com/@coletdjnz/videos"
 
 
 @pytest.fixture
+def config_feeds() -> dict[str, FeedConfig]:
+    """Provides the feed configurations served by the reconciler's config store."""
+    return {}
+
+
+@pytest.fixture
 def state_reconciler(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
@@ -48,6 +55,7 @@ def state_reconciler(
     path_manager: PathManager,
     ffprobe: FFProbe,
     ffmpeg: FFmpeg,
+    config_feeds: dict[str, FeedConfig],
 ) -> StateReconciler:
     """Provides a StateReconciler instance with real dependencies."""
     image_downloader = ImageDownloader(
@@ -61,6 +69,8 @@ def state_reconciler(
         ytdlp_wrapper,
         downloader,
         pruner,
+        config_store_with_feeds(config_feeds),
+        None,
     )
 
 
@@ -106,13 +116,14 @@ async def write_test_media_file(
 @pytest.mark.asyncio
 async def test_new_feed_addition(
     state_reconciler: StateReconciler,
+    config_feeds: dict[str, FeedConfig],
     feed_db: FeedDatabase,
     path_manager: PathManager,
 ) -> None:
     """New feed is properly added to database with all fields."""
     # Setup config
     feed_id = "new_feed"
-    config_feeds = {
+    config_feeds |= {
         feed_id: FeedConfig(
             url=BIG_BUCK_BUNNY_SHORT_URL,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
@@ -135,7 +146,7 @@ async def test_new_feed_addition(
     }
 
     # Execute reconciliation
-    ready_feeds = await state_reconciler.reconcile_startup_state(config_feeds)
+    ready_feeds = await state_reconciler.reconcile_startup_state()
 
     # Verify results
     assert ready_feeds == [feed_id]
@@ -174,11 +185,12 @@ async def test_new_feed_addition(
 @pytest.mark.asyncio
 async def test_reconciliation_is_idempotent(
     state_reconciler: StateReconciler,
+    config_feeds: dict[str, FeedConfig],
     feed_db: FeedDatabase,
 ) -> None:
     """Running state reconciliation twice with same config is a no-op."""
     # Setup config
-    config_feeds = {
+    config_feeds |= {
         "test_feed": FeedConfig(
             url=BIG_BUCK_BUNNY_SHORT_URL,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
@@ -194,11 +206,11 @@ async def test_reconciliation_is_idempotent(
     }
 
     # First reconciliation
-    ready_feeds1 = await state_reconciler.reconcile_startup_state(config_feeds)
+    ready_feeds1 = await state_reconciler.reconcile_startup_state()
     db_feed1 = await feed_db.get_feed_by_id("test_feed")
 
     # Second reconciliation with same config
-    ready_feeds2 = await state_reconciler.reconcile_startup_state(config_feeds)
+    ready_feeds2 = await state_reconciler.reconcile_startup_state()
     db_feed2 = await feed_db.get_feed_by_id("test_feed")
 
     # Results should be identical
@@ -247,7 +259,7 @@ async def test_feed_removal_archives_downloads(
     await download_db.mark_as_downloaded(feed.id, "dl1", "mp4", 12)
 
     # Execute reconciliation with empty config (feed removed)
-    ready_feeds = await state_reconciler.reconcile_startup_state({})
+    ready_feeds = await state_reconciler.reconcile_startup_state()
 
     # Verify results
     assert ready_feeds == []
@@ -279,6 +291,7 @@ async def test_feed_removal_archives_downloads(
 @pytest.mark.asyncio
 async def test_feed_enable_disable_transitions(
     state_reconciler: StateReconciler,
+    config_feeds: dict[str, FeedConfig],
     feed_db: FeedDatabase,
 ) -> None:
     """Feed enable/disable transitions work correctly."""
@@ -297,7 +310,7 @@ async def test_feed_enable_disable_transitions(
     await feed_db.upsert_feed(feed)
 
     # Enable the feed
-    config_feeds = {
+    config_feeds |= {
         "toggle_feed": FeedConfig(
             url=COLETDJNZ_CHANNEL_VIDEOS,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
@@ -308,7 +321,7 @@ async def test_feed_enable_disable_transitions(
             metadata=None,
         )
     }
-    ready_feeds = await state_reconciler.reconcile_startup_state(config_feeds)
+    ready_feeds = await state_reconciler.reconcile_startup_state()
 
     # Verify enabled and errors cleared
     assert ready_feeds == ["toggle_feed"]
@@ -319,7 +332,7 @@ async def test_feed_enable_disable_transitions(
 
     # Disable the feed again
     config_feeds["toggle_feed"].enabled = False
-    ready_feeds = await state_reconciler.reconcile_startup_state(config_feeds)
+    ready_feeds = await state_reconciler.reconcile_startup_state()
 
     # Verify disabled but errors not modified
     assert ready_feeds == []
@@ -331,6 +344,7 @@ async def test_feed_enable_disable_transitions(
 @pytest.mark.asyncio
 async def test_url_change_resets_error_state(
     state_reconciler: StateReconciler,
+    config_feeds: dict[str, FeedConfig],
     feed_db: FeedDatabase,
 ) -> None:
     """Changing feed URL resets error state."""
@@ -348,7 +362,7 @@ async def test_url_change_resets_error_state(
     await feed_db.upsert_feed(feed)
 
     # Change URL
-    config_feeds = {
+    config_feeds |= {
         "url_change": FeedConfig(
             url=BIG_BUCK_BUNNY_SHORT_URL,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
@@ -359,7 +373,7 @@ async def test_url_change_resets_error_state(
             metadata=None,
         )
     }
-    await state_reconciler.reconcile_startup_state(config_feeds)
+    await state_reconciler.reconcile_startup_state()
 
     # Verify URL changed and errors cleared
     db_feed = await feed_db.get_feed_by_id("url_change")
@@ -370,6 +384,7 @@ async def test_url_change_resets_error_state(
 @pytest.mark.asyncio
 async def test_since_expansion_restores_downloads(
     state_reconciler: StateReconciler,
+    config_feeds: dict[str, FeedConfig],
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
 ) -> None:
@@ -408,7 +423,7 @@ async def test_since_expansion_restores_downloads(
         await download_db.upsert_download(dl)
 
     # Change since to middle date - should restore only one download
-    config_feeds = {
+    config_feeds |= {
         "since_test": FeedConfig(
             url=COLETDJNZ_CHANNEL_VIDEOS,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
@@ -419,7 +434,7 @@ async def test_since_expansion_restores_downloads(
             metadata=None,
         )
     }
-    await state_reconciler.reconcile_startup_state(config_feeds)
+    await state_reconciler.reconcile_startup_state()
 
     # Verify only one download was restored (the one after new since date)
     restored = await download_db.get_downloads_by_status(
@@ -439,6 +454,7 @@ async def test_since_expansion_restores_downloads(
 @pytest.mark.asyncio
 async def test_keep_last_increase_restores_downloads(
     state_reconciler: StateReconciler,
+    config_feeds: dict[str, FeedConfig],
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
 ) -> None:
@@ -477,7 +493,7 @@ async def test_keep_last_increase_restores_downloads(
         await download_db.upsert_download(dl)
 
     # Increase keep_last from 2 to 4 (should restore 2 of the 3 archived downloads)
-    config_feeds = {
+    config_feeds |= {
         feed.id: FeedConfig(
             url=feed.source_url,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
@@ -488,7 +504,7 @@ async def test_keep_last_increase_restores_downloads(
             metadata=None,
         )
     }
-    await state_reconciler.reconcile_startup_state(config_feeds)
+    await state_reconciler.reconcile_startup_state()
 
     # Verify 2 downloads were restored (to reach keep_last=4 total)
     restored = await download_db.get_downloads_by_status(
@@ -508,6 +524,7 @@ async def test_keep_last_increase_restores_downloads(
 @pytest.mark.asyncio
 async def test_metadata_updates(
     state_reconciler: StateReconciler,
+    config_feeds: dict[str, FeedConfig],
     feed_db: FeedDatabase,
     path_manager: PathManager,
 ) -> None:
@@ -538,7 +555,7 @@ async def test_metadata_updates(
     assert old_image_path.exists()
 
     # Update metadata with new image URL
-    config_feeds = {
+    config_feeds |= {
         feed_id: FeedConfig(
             url=COLETDJNZ_CHANNEL_VIDEOS,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
@@ -560,7 +577,7 @@ async def test_metadata_updates(
             ),
         )
     }
-    await state_reconciler.reconcile_startup_state(config_feeds)
+    await state_reconciler.reconcile_startup_state()
 
     # Verify all metadata updated
     feed_config = config_feeds[feed_id]
@@ -586,6 +603,7 @@ async def test_metadata_updates(
 @pytest.mark.asyncio
 async def test_multiple_feeds_parallel_changes(
     state_reconciler: StateReconciler,
+    config_feeds: dict[str, FeedConfig],
     feed_db: FeedDatabase,
 ) -> None:
     """Multiple feeds with different changes are handled correctly."""
@@ -623,7 +641,7 @@ async def test_multiple_feeds_parallel_changes(
         await feed_db.upsert_feed(feed)
 
     # Config with various changes
-    config_feeds = {
+    config_feeds |= {
         "feed1": FeedConfig(  # No changes
             url=COLETDJNZ_CHANNEL_VIDEOS,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
@@ -655,7 +673,7 @@ async def test_multiple_feeds_parallel_changes(
     }
 
     # Execute reconciliation
-    ready_feeds = await state_reconciler.reconcile_startup_state(config_feeds)
+    ready_feeds = await state_reconciler.reconcile_startup_state()
 
     # Verify results
     assert set(ready_feeds) == {"feed1", "feed2", "feed4"}

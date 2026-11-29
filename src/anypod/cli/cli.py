@@ -7,7 +7,7 @@ based on configuration settings.
 
 import logging
 
-from ..config import AppSettings, DebugMode
+from ..config import ConfigStore, DebugMode
 from ..logging_config import setup_logging
 from ..path_manager import PathManager
 from .debug_downloader import run_debug_downloader_mode
@@ -23,7 +23,8 @@ async def main_cli():
     to the appropriate mode (default, ytdlp debug, enqueuer debug, or
     downloader debug) based on the DEBUG_MODE setting.
     """
-    settings = AppSettings()
+    config_store = ConfigStore.load()
+    settings = config_store.settings
 
     setup_logging(
         log_format_type=settings.log_format,
@@ -77,7 +78,7 @@ async def main_cli():
                         extra={"feeds_config_file_path": str(settings.config_file)},
                     )
                     await run_debug_enqueuer_mode(
-                        settings,
+                        config_store,
                         paths,
                     )
                 case DebugMode.DOWNLOADER:
@@ -92,6 +93,6 @@ async def main_cli():
 
         case None:
             logger.debug("Initializing Anypod in default mode.")
-            await default(settings)
+            await default(config_store)
 
     logger.debug("main_cli execution finished.")

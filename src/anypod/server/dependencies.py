@@ -9,7 +9,7 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
-from anypod.config import FeedConfig
+from anypod.config import ConfigStore
 from anypod.data_coordinator import DataCoordinator
 from anypod.db.download_db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
@@ -55,16 +55,16 @@ def get_download_database(request: Request) -> DownloadDatabase:
     return request.app.state.download_database
 
 
-def get_feed_configs(request: Request) -> dict[str, FeedConfig]:
-    """Return the configured feeds mapping.
+def get_config_store(request: Request) -> ConfigStore:
+    """Return the :class:`ConfigStore` holding every feed's configuration.
 
     Args:
         request: Incoming FastAPI request.
 
     Returns:
-        Mapping of feed IDs to :class:`FeedConfig`.
+        Config store stored on ``app.state``.
     """
-    return request.app.state.feed_configs
+    return request.app.state.config_store
 
 
 def get_data_coordinator(request: Request) -> DataCoordinator:
@@ -133,7 +133,7 @@ FileManagerDep = Annotated[FileManager, Depends(get_file_manager)]
 # RSS feed serving no longer depends on RSSFeedGenerator; feeds are served from disk
 FeedDatabaseDep = Annotated[FeedDatabase, Depends(get_feed_database)]
 DownloadDatabaseDep = Annotated[DownloadDatabase, Depends(get_download_database)]
-FeedConfigsDep = Annotated[dict[str, FeedConfig], Depends(get_feed_configs)]
+ConfigStoreDep = Annotated[ConfigStore, Depends(get_config_store)]
 DataCoordinatorDep = Annotated[DataCoordinator, Depends(get_data_coordinator)]
 YtdlpWrapperDep = Annotated[YtdlpWrapper, Depends(get_ytdlp_wrapper)]
 ManualFeedRunnerDep = Annotated[ManualFeedRunner, Depends(get_manual_feed_runner)]

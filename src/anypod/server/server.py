@@ -10,7 +10,7 @@ from pathlib import Path
 
 import uvicorn
 
-from ..config import AppSettings, FeedConfig
+from ..config import AppSettings, ConfigStore
 from ..data_coordinator import DataCoordinator
 from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
@@ -33,7 +33,7 @@ def create_server(
     ytdlp_wrapper: YtdlpWrapper,
     manual_feed_runner: ManualFeedRunner,
     manual_submission_service: ManualSubmissionService,
-    feed_configs: dict[str, FeedConfig],
+    config_store: ConfigStore,
     cookies_path: Path | None,
     shutdown_callback: Callable[[], Awaitable[None]] | None = None,
     include_admin: bool = False,
@@ -49,7 +49,7 @@ def create_server(
         ytdlp_wrapper: The yt-dlp wrapper instance.
         manual_feed_runner: Shared manual feed runner.
         manual_submission_service: Service for manual submission metadata lookups.
-        feed_configs: The feed configurations.
+        config_store: Source of every feed's configuration.
         cookies_path: Path to cookies.txt file for authentication.
         shutdown_callback: Optional callback to execute during shutdown.
         include_admin: When true, mount admin routes on the main app (single-server mode).
@@ -62,7 +62,7 @@ def create_server(
         file_manager=file_manager,
         feed_database=feed_database,
         download_database=download_database,
-        feed_configs=feed_configs,
+        config_store=config_store,
         data_coordinator=data_coordinator,
         ytdlp_wrapper=ytdlp_wrapper,
         manual_feed_runner=manual_feed_runner,
@@ -109,7 +109,7 @@ def create_admin_server(
     ytdlp_wrapper: YtdlpWrapper,
     manual_feed_runner: ManualFeedRunner,
     manual_submission_service: ManualSubmissionService,
-    feed_configs: dict[str, FeedConfig],
+    config_store: ConfigStore,
     cookies_path: Path | None,
 ) -> uvicorn.Server:
     """Create and configure a uvicorn HTTP server for the admin FastAPI app.
@@ -123,7 +123,7 @@ def create_admin_server(
         ytdlp_wrapper: The yt-dlp wrapper instance.
         manual_feed_runner: Shared manual feed runner.
         manual_submission_service: Service for manual submission metadata lookups.
-        feed_configs: The feed configurations.
+        config_store: Source of every feed's configuration.
         cookies_path: Path to cookies.txt file for authentication.
 
     Returns:
@@ -134,7 +134,7 @@ def create_admin_server(
         file_manager=file_manager,
         feed_database=feed_database,
         download_database=download_database,
-        feed_configs=feed_configs,
+        config_store=config_store,
         data_coordinator=data_coordinator,
         ytdlp_wrapper=ytdlp_wrapper,
         manual_feed_runner=manual_feed_runner,

@@ -6,11 +6,12 @@ from datetime import timedelta
 from pathlib import Path
 
 from helpers.alembic import run_migrations
+from helpers.config_store import config_store_with_feeds
 from helpers.test_client import ClientProtocol, create_test_client
 import pytest
 import pytest_asyncio
 
-from anypod.config import FeedConfig
+from anypod.config import ConfigStore, FeedConfig
 from anypod.data_coordinator import DataCoordinator
 from anypod.data_coordinator.downloader import Downloader
 from anypod.data_coordinator.enqueuer import Enqueuer
@@ -296,12 +297,18 @@ def data_coordinator(
 
 
 @pytest.fixture
+def config_store(feed_configs: dict[str, FeedConfig]) -> ConfigStore:
+    """Provide a ConfigStore serving the shared feed config mapping."""
+    return config_store_with_feeds(feed_configs)
+
+
+@pytest.fixture
 def manual_feed_runner(
     data_coordinator: DataCoordinator,
-    feed_configs: dict[str, FeedConfig],
+    config_store: ConfigStore,
 ) -> ManualFeedRunner:
-    """Provide ManualFeedRunner with shared feed config mapping."""
-    return ManualFeedRunner(data_coordinator, feed_configs, Semaphore(1))
+    """Provide ManualFeedRunner reading the shared config store."""
+    return ManualFeedRunner(data_coordinator, config_store, Semaphore(1))
 
 
 @pytest.fixture
@@ -321,7 +328,7 @@ def test_app(
     ytdlp_wrapper: YtdlpWrapper,
     manual_feed_runner: ManualFeedRunner,
     manual_submission_service: ManualSubmissionService,
-    feed_configs: dict[str, FeedConfig],
+    config_store: ConfigStore,
     cookies_path: Path | None,
 ) -> Iterator[ClientProtocol]:
     """Create a FastAPI test client with real dependencies.
@@ -333,7 +340,7 @@ def test_app(
         file_manager=file_manager,
         feed_database=feed_db,
         download_database=download_db,
-        feed_configs=feed_configs,
+        config_store=config_store,
         data_coordinator=data_coordinator,
         ytdlp_wrapper=ytdlp_wrapper,
         manual_feed_runner=manual_feed_runner,
@@ -356,7 +363,7 @@ def admin_test_app(
     ytdlp_wrapper: YtdlpWrapper,
     manual_feed_runner: ManualFeedRunner,
     manual_submission_service: ManualSubmissionService,
-    feed_configs: dict[str, FeedConfig],
+    config_store: ConfigStore,
     cookies_path: Path | None,
 ) -> Iterator[ClientProtocol]:
     """Create a FastAPI admin test client with real dependencies.
@@ -368,7 +375,7 @@ def admin_test_app(
         file_manager=file_manager,
         feed_database=feed_db,
         download_database=download_db,
-        feed_configs=feed_configs,
+        config_store=config_store,
         data_coordinator=data_coordinator,
         ytdlp_wrapper=ytdlp_wrapper,
         manual_feed_runner=manual_feed_runner,
