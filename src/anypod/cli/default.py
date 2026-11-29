@@ -18,7 +18,6 @@ from ..config import AppSettings, ConfigStore, MediaConversionPreset
 from ..data_coordinator import DataCoordinator, Downloader, Enqueuer, Pruner
 from ..db import AppStateDatabase, DownloadDatabase, FeedDatabase, RunDatabase
 from ..db.sqlalchemy_core import SqlalchemyCore
-from ..db.types import RunTrigger
 from ..exceptions import (
     ConfigLoadError,
     DatabaseOperationError,
@@ -173,7 +172,6 @@ async def graceful_shutdown(
 async def _reconcile_and_start_scheduler(
     state_reconciler: StateReconciler,
     scheduler: FeedScheduler,
-    run_manager: RunManager,
     config_store: ConfigStore,
     known_scheduled_feeds: list[str],
 ) -> None:
@@ -181,7 +179,8 @@ async def _reconcile_and_start_scheduler(
 
     Runs after the HTTP server has started listening so health checks and
     cached RSS/media endpoints are immediately available. Each feed that
-    reconciles is scheduled and synced once at once, as a boot run. Feeds
+    reconciles is scheduled, and its job also runs once as soon as the
+    scheduler starts, as the feed's boot sync. Feeds
     that were already initialized in SQLite remain scheduled (on their next
     cron tick) even if upstream metadata refresh transiently fails during
     startup.
@@ -189,7 +188,6 @@ async def _reconcile_and_start_scheduler(
     Args:
         state_reconciler: StateReconciler for upstream feed reconciliation.
         scheduler: FeedScheduler to register jobs on and start.
-        run_manager: Starts each ready feed's boot sync.
         config_store: Source of every feed's configuration.
         known_scheduled_feeds: Enabled, non-manual feed IDs already present in SQLite.
     """
@@ -211,8 +209,7 @@ async def _reconcile_and_start_scheduler(
     feeds = config_store.feeds
     ready_set = set(ready_feeds)
     for feed_id in ready_feeds:
-        scheduler.schedule_feed(feed_id)
-        await run_manager.start_sync(feed_id, RunTrigger.BOOT, since=None)
+        scheduler.schedule_feed(feed_id, run_immediately=True)
 
     # Preserve cron scheduling for already-known DB feeds whose startup fetch
     # failed transiently, so they self-heal on their next cron tick.
@@ -225,7 +222,7 @@ async def _reconcile_and_start_scheduler(
                     "next cron tick without immediate run.",
                     extra={"feed_id": feed_id},
                 )
-                scheduler.schedule_feed(feed_id)
+                scheduler.schedule_feed(feed_id, run_immediately=False)
 
     manual_feed_ids = [
         fid for fid, cfg in feeds.items() if cfg.enabled and cfg.is_manual
@@ -523,7 +520,6 @@ async def default(config_store: ConfigStore) -> None:
             _reconcile_and_start_scheduler(
                 state_reconciler,
                 scheduler,
-                run_manager,
                 config_store,
                 known_scheduled_feeds,
             )

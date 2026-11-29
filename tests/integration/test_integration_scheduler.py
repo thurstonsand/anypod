@@ -155,7 +155,7 @@ def create_scheduler(
         feed_semaphore=Semaphore(1),
     )
     for feed_id in feed_configs:
-        scheduler.schedule_feed(feed_id)
+        scheduler.schedule_feed(feed_id, run_immediately=False)
     return scheduler
 
 
@@ -447,7 +447,7 @@ async def test_scheduler_with_real_run_manager_and_file_download(
     )
 
     scheduler = FeedScheduler(config_store, run_manager, feed_lock)
-    scheduler.schedule_feed(feed_id)
+    scheduler.schedule_feed(feed_id, run_immediately=False)
 
     await scheduler.start()
 

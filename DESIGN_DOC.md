@@ -198,7 +198,7 @@ This ensures the database always reflects the current configuration while preser
 
 ### Initial Population
 
-After reconciliation, the system performs an initial sync of all enabled feeds to ensure RSS feeds are available before the HTTP server starts. This guarantees that subscribers have immediate access to feed content upon service startup.
+After reconciliation, while the HTTP server is already listening, the scheduler starts and each ready feed's job runs once at once as a `boot` sync, then on its cron schedule. The boot sync is the job's first invocation, so a cron tick that falls during it is skipped like any overlapping tick rather than starting a second sync.
 
 ## Database Schema
 
