@@ -1142,6 +1142,14 @@ class YtdlpWrapper:
 
         url_to_download = download.source_url
 
+        # A file left by an earlier download of this item, such as one a retry
+        # is replacing, would make yt-dlp skip the download or be found below in
+        # place of the new file when its extension differs.
+        for earlier_file in await aiofiles.os.wrap(download_data_dir.glob)(
+            f"{download.id}.*"
+        ):
+            await aiofiles.os.remove(earlier_file)
+
         download_logs = await YtdlpCore.download(download_args, url_to_download)
 
         downloaded_files = list(

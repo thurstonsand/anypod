@@ -588,22 +588,15 @@ async def test_download_transcript_only_flattens_multiline_cues(
 
 
 @patch.object(YtdlpCore, "download")
-@patch("aiofiles.os.path.isfile", return_value=True)
-@patch.object(YtdlpWrapper, "_prepare_download_dir")
-@patch("aiofiles.os.wrap")
 @pytest.mark.asyncio
-async def test_download_media_to_file_success_simplified(
-    mock_aiofiles_wrap: MagicMock,
-    mock_prep_dl_dir: AsyncMock,
-    mock_is_file: AsyncMock,
+async def test_download_media_to_file_replaces_an_earlier_file(
     mock_ytdlcore_download: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
     ffprobe_mock: MagicMock,
 ):
-    """Tests the happy path of download_media_to_file."""
+    """An earlier file for the download, even with another extension, gives way to the new one."""
     feed_id = "test_feed_happy"
     download_id = "test_id_happy"
-
     dummy_download = Download(
         feed_id=feed_id,
         id=download_id,
@@ -616,55 +609,38 @@ async def test_download_media_to_file_success_simplified(
         duration=60,
         status=DownloadStatus.QUEUED,
     )
-
-    yt_cli_args: list[str] = ["--format", "bestvideo+bestaudio/best"]
-
-    feed_temp_path = ytdlp_wrapper._paths.base_tmp_dir / feed_id
     feed_home_path = ytdlp_wrapper._paths.base_data_dir / feed_id
+    feed_home_path.mkdir(parents=True, exist_ok=True)
+    earlier_file = feed_home_path / f"{download_id}.mp4"
+    earlier_file.write_bytes(b"old media")
+    new_file = feed_home_path / f"{download_id}.mkv"
 
-    expected_final_file = feed_home_path / f"{download_id}.{dummy_download.ext}"
+    async def write_new_file(*_args: object) -> str:
+        assert not earlier_file.exists()
+        new_file.write_bytes(b"new media")
+        return "STDOUT:\nprogress line\n"
 
-    mock_ytdlcore_download.return_value = "STDOUT:\nprogress line\n"
+    mock_ytdlcore_download.side_effect = write_new_file
 
-    expected_final_file.parent.mkdir(parents=True, exist_ok=True)
-    expected_final_file.touch()
+    result = await ytdlp_wrapper.download_media_to_file(
+        dummy_download, ["--format", "bestvideo+bestaudio/best"]
+    )
 
-    mock_prep_dl_dir.return_value = (feed_temp_path, feed_home_path)
-    mock_glob = AsyncMock(return_value=[expected_final_file])
-    mock_aiofiles_wrap.return_value = mock_glob
-
-    result = await ytdlp_wrapper.download_media_to_file(dummy_download, yt_cli_args)
-
-    assert result.file_path == expected_final_file
+    assert result.file_path == new_file
     assert result.logs == "STDOUT:\nprogress line\n"
-
-    mock_prep_dl_dir.assert_called_once_with(feed_id)
-
-    # Check the download call
-    mock_ytdlcore_download.assert_called_once()
+    assert sorted(feed_home_path.iterdir()) == [new_file]
     download_args, _ = mock_ytdlcore_download.call_args
     assert isinstance(download_args[0], YtdlpArgs)
     assert download_args[1] == dummy_download.source_url
-
-    mock_aiofiles_wrap.assert_called_once()
-    mock_glob.assert_called_once_with(f"{download_id}.*")
-
-    mock_is_file.assert_called_once_with(expected_final_file)
-    ffprobe_mock.get_duration_seconds_from_file.assert_awaited_once_with(
-        expected_final_file
-    )
-
-    assert mock_is_file.call_count >= 1
+    ffprobe_mock.get_duration_seconds_from_file.assert_awaited_once_with(new_file)
 
 
 @patch.object(YtdlpCore, "download")
 @patch("aiofiles.os.path.isfile", return_value=True)
 @patch("aiofiles.os.stat")
 @patch.object(YtdlpWrapper, "_prepare_download_dir")
-@patch("aiofiles.os.wrap")
 @pytest.mark.asyncio
 async def test_download_media_to_file_propagates_error_when_no_file(
-    mock_aiofiles_wrap: MagicMock,
     mock_prep_dl_dir: AsyncMock,
     mock_stat: AsyncMock,
     mock_is_file: AsyncMock,
@@ -702,7 +678,6 @@ async def test_download_media_to_file_propagates_error_when_no_file(
 
     assert exc_info.value is download_failure
     assert exc_info.value.logs == "STDERR:\nerror line\n"
-    mock_aiofiles_wrap.assert_not_called()
     mock_is_file.assert_not_called()
     mock_stat.assert_not_called()
 
