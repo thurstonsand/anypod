@@ -111,8 +111,11 @@ def _unprinted_rejection(
     if error is not None:
         return Rejection(RejectionRule.UNAVAILABLE, {"error": error})
     uploaded = _upload_day(info)
-    if cursor is not None and uploaded is not None and uploaded < cursor:
-        if since is not None and uploaded < since:
+    # yt-dlp's `upload_date >= <cursor>` fails for an entry with no upload date.
+    if cursor is not None and (uploaded is None or uploaded < cursor):
+        if since is not None and (
+            since >= cursor if uploaded is None else uploaded < since
+        ):
             return Rejection(RejectionRule.BEFORE_SINCE, {"since": since.isoformat()})
         return Rejection(RejectionRule.BEFORE_CURSOR, {"cursor": cursor.isoformat()})
     return Rejection(RejectionRule.FILTER, {})
@@ -144,8 +147,8 @@ def _sightings(
     Returns:
         One sighting per entry, in the order yt-dlp reached them; entries
         that failed extraction, and so carry no metadata, come last. A
-        listing that reached no entry yields none, since its errors are
-        about the listing itself.
+        listing that failed itself yields none, since its errors are about
+        the listing.
     """
     printed = {info.required("id", str): info for info in listing.entries}
     sightings: dict[str, Sighting] = {}
@@ -165,10 +168,13 @@ def _sightings(
         else:
             rejection = Rejection(RejectionRule.FILTER, {})
         sightings[download_id] = _sighting(printed_info or info, rejection)
-    # An error is an entry's only within a listing that reached its entries,
-    # and only when its ID is not the listing's own.
-    playlist_ids = {info.get("playlist_id", str) for info in listing.observed}
-    for download_id, error in listing.errors.items() if sightings else ():
+    # An error is an entry's only within a listing that reached its entries
+    # or finished, and only when its ID is not the listing's own.
+    playlist_ids = {
+        info.get("playlist_id", str) for info in listing.observed
+    } | listing.listings
+    reached = bool(sightings or listing.listings)
+    for download_id, error in listing.errors.items() if reached else ():
         if download_id not in sightings and download_id not in playlist_ids:
             sightings[download_id] = Sighting(
                 download_id=download_id,
@@ -779,14 +785,9 @@ class YtdlpWrapper:
             "Acquiring downloads metadata.",
             extra=log_config,
         )
-        observed_file = await self._paths.tmp_file(feed_id)
-        try:
-            downloads_result = await YtdlpCore.extract_downloads_info(
-                info_args, resolved_url, observed_file
-            )
-        finally:
-            if await aiofiles.os.path.exists(observed_file):
-                await aiofiles.os.remove(observed_file)
+        downloads_result = await YtdlpCore.extract_downloads_info(
+            info_args, resolved_url
+        )
         if downloads_result.logs:
             logger.debug(
                 "yt-dlp downloads metadata logs.",

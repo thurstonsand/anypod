@@ -340,7 +340,7 @@ async def test_select_post_entries_one_per_post_from_real_creator_dump(
     proc.wait = AsyncMock()
     mock_create_subprocess_exec.return_value = proc
     result = await YtdlpCore.extract_downloads_info(
-        YtdlpArgs(), "https://patreon.com/LemonadeStand", tmp_path / "observed.jsonl"
+        YtdlpArgs(), "https://patreon.com/LemonadeStand"
     )
     entries = result.payload.entries
 

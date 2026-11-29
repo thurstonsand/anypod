@@ -368,8 +368,18 @@ def _rejected_summary(rejection: Rejection, upload_date: date | None) -> str:
         f"uploaded {upload_date.isoformat()}" if upload_date else "upload date unknown"
     )
     match rejection.rule:
+        case RejectionRule.BEFORE_CURSOR if upload_date is None:
+            return (
+                f"Rejected: it has no upload date, and the sync cursor "
+                f"{detail['cursor']} takes only entries uploaded on or after it."
+            )
         case RejectionRule.BEFORE_CURSOR:
             return f"Rejected: {uploaded}, before the sync cursor {detail['cursor']}."
+        case RejectionRule.BEFORE_SINCE if upload_date is None:
+            return (
+                f"Rejected: it has no upload date, and since {detail['since']} "
+                "takes only entries uploaded on or after it."
+            )
         case RejectionRule.BEFORE_SINCE:
             return f"Rejected: {uploaded}, before since {detail['since']}."
         case RejectionRule.DUPLICATE:
