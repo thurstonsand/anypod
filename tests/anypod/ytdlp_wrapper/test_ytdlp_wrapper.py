@@ -2,13 +2,19 @@
 
 """Tests for the YtdlpWrapper class and its yt-dlp integration functionality."""
 
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from email.utils import format_datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import threading
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from anypod.db import events
 from anypod.db.app_state_db import AppStateDatabase
 from anypod.db.types import (
     Download,
@@ -354,6 +360,7 @@ async def test_fetch_source_sightings_name_why_each_entry_was_not_taken(
             entries=[taken],
             observed=[newer, taken, breaker],
             errors={"privvid": "Video unavailable. This video is private"},
+            listings=set(),
         ),
         logs=None,
     )
@@ -422,12 +429,75 @@ async def test_fetch_source_sightings_name_why_each_entry_was_not_taken(
 
 
 @pytest.mark.parametrize(
-    "observed,expected_ids",
+    "since,rejection,summary",
     [
-        ([], []),
-        (["takenvid"], ["takenvid", "vod1"]),
+        (
+            None,
+            Rejection(RejectionRule.BEFORE_CURSOR, {"cursor": "2026-11-23"}),
+            "Rejected: it has no upload date, and the sync cursor 2026-11-23 takes "
+            "only entries uploaded on or after it.",
+        ),
+        (
+            datetime(2026, 11, 23, tzinfo=UTC),
+            Rejection(RejectionRule.BEFORE_SINCE, {"since": "2026-11-23"}),
+            "Rejected: it has no upload date, and since 2026-11-23 takes only "
+            "entries uploaded on or after it.",
+        ),
     ],
-    ids=["listing_reached_no_entry", "listing_reached_entries"],
+    ids=["cursor", "since"],
+)
+@patch.object(YtdlpCore, "extract_downloads_info")
+@pytest.mark.asyncio
+async def test_fetch_source_blames_the_date_filter_for_an_entry_with_no_upload_date(
+    mock_extract_downloads_info: AsyncMock,
+    ytdlp_wrapper: YtdlpWrapper,
+    since: datetime | None,
+    rejection: Rejection,
+    summary: str,
+):
+    """yt-dlp's ``upload_date >= <cursor>`` fails for a missing date, so the date rule names it.
+
+    The feed has no yt_args, so nothing else could have dropped the entry.
+    """
+    url = "https://www.youtube.com/@test/videos"
+    undated = YtdlpInfo(
+        {"id": "nodate", "title": "No Date", "playlist_id": "UCchannel"}
+    )
+    mock_extract_downloads_info.return_value = YtdlpRunResult(
+        payload=SourceListing(
+            entries=[], observed=[undated], errors={}, listings=set()
+        ),
+        logs=None,
+    )
+
+    fetched = await ytdlp_wrapper.fetch_source(
+        "test_feed",
+        SourceType.CHANNEL,
+        url,
+        url,
+        [],
+        datetime(2026, 11, 23, tzinfo=UTC),
+        since,
+        None,
+        None,
+        None,
+        None,
+        prefer_audio=False,
+    )
+
+    [sighting] = fetched.sightings
+    assert sighting.rejection == rejection
+    assert events.rejected("test_feed", sighting, rejection, None).summary == summary
+
+
+@pytest.mark.parametrize(
+    "observed,listings,expected_ids",
+    [
+        ([], set[str](), []),
+        ([], {"UCchannel"}, ["vod1"]),
+        (["takenvid"], set[str](), ["takenvid", "vod1"]),
+    ],
+    ids=["listing_failed", "every_entry_failed", "listing_reached_entries"],
 )
 @patch.object(YtdlpCore, "extract_downloads_info")
 @pytest.mark.asyncio
@@ -435,9 +505,14 @@ async def test_fetch_source_keeps_entry_errors_and_drops_the_listings_own(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
     observed: list[str],
+    listings: set[str],
     expected_ids: list[str],
 ):
-    """An error naming the listing, or from a listing that reached no entry, is no entry's."""
+    """An entry's error is kept, even when no entry succeeded; the listing's own is not.
+
+    A listing that failed itself reached no entry and finished no playlist,
+    so its errors are no entry's.
+    """
     url = "https://www.youtube.com/@test/videos"
     entries = [_youtube_entry(i, i, "20261124") for i in observed]
     mock_extract_downloads_info.return_value = YtdlpRunResult(
@@ -448,6 +523,7 @@ async def test_fetch_source_keeps_entry_errors_and_drops_the_listings_own(
                 "UCchannel": "Incomplete data received",
                 "vod1": "This video is unavailable",
             },
+            listings=listings,
         ),
         logs=None,
     )
@@ -483,6 +559,7 @@ async def test_fetch_source_single_video_is_not_held_to_the_cursor(
             entries=[],
             observed=[_youtube_entry("oldvid", "Older", "20261120")],
             errors={},
+            listings=set(),
         ),
         logs=None,
     )
@@ -536,7 +613,7 @@ async def test_fetch_source_marks_a_posts_other_attachment_as_duplicate(
     video = by_id["176337435"]
     mock_extract_downloads_info.return_value = YtdlpRunResult(
         payload=SourceListing(
-            entries=[audio, video], observed=[audio, video], errors={}
+            entries=[audio, video], observed=[audio, video], errors={}, listings=set()
         ),
         logs=None,
     )
@@ -581,6 +658,123 @@ async def test_fetch_source_marks_a_posts_other_attachment_as_duplicate(
     ]
 
 
+_RSS_ITEMS = (
+    ("fresh", "2026-11-25T13:00:00Z"),
+    ("taken", "2026-11-24T13:00:00Z"),
+    ("old", "2026-11-20T13:00:00Z"),
+    ("older", "2026-11-19T13:00:00Z"),
+)
+
+
+class _RssSource(BaseHTTPRequestHandler):
+    """Serve a podcast RSS feed of ``_RSS_ITEMS`` and a few bytes for each enclosure."""
+
+    def _send(self, body: bytes, content_type: str, last_modified: str | None) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        if last_modified:
+            self.send_header("Last-Modified", last_modified)
+        self.end_headers()
+        if self.command == "GET":
+            self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        """Serve the feed or one enclosure."""
+        base = f"http://{self.headers['Host']}"
+        dates = {
+            guid: format_datetime(datetime.fromisoformat(at), usegmt=True)
+            for guid, at in _RSS_ITEMS
+        }
+        if self.path == "/feed.rss":
+            items = "".join(
+                f"<item><title>Episode {guid}</title><guid>{guid}</guid>"
+                f"<pubDate>{dates[guid]}</pubDate>"
+                f'<enclosure url="{base}/media/{guid}.mp3" type="audio/mpeg" '
+                'length="4"/></item>'
+                for guid, _ in _RSS_ITEMS
+            )
+            body = (
+                '<?xml version="1.0"?><rss version="2.0"><channel><title>Demo</title>'
+                f"<link>{base}/</link><description>d</description>{items}"
+                "</channel></rss>"
+            ).encode()
+            self._send(body, "application/rss+xml", None)
+        else:
+            guid = self.path.removeprefix("/media/").removesuffix(".mp3")
+            self._send(b"ID3\x00", "audio/mpeg", dates[guid])
+
+    do_HEAD = do_GET
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep the test output quiet."""
+
+
+@pytest.fixture
+def rss_source() -> Iterator[str]:
+    """Serve a local podcast RSS source and return its feed URL."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RssSource)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/feed.rss"
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+@pytest.mark.parametrize(
+    "yt_args", [[], ["--trim-filenames", "9"]], ids=["plain", "trim_filenames"]
+)
+@pytest.mark.asyncio
+async def test_fetch_source_from_real_yt_dlp_is_unchanged_by_a_feeds_output_options(
+    rss_source: str,
+    paths: PathManager,
+    app_state_db_mock: MagicMock,
+    ffmpeg_mock: MagicMock,
+    ffprobe_mock: MagicMock,
+    yt_args: list[str],
+):
+    """A feed's yt_args cannot reach what anypod records, so the sync selects the same.
+
+    yt-dlp expands a file path given to it as an output template, which an
+    option such as ``--trim-filenames`` rewrites; the observations travel on
+    stdout instead. Under the cursor the listing breaks on the first entry
+    older than it, which is the only older entry seen.
+    """
+    wrapper = YtdlpWrapper(
+        paths,
+        None,
+        app_state_db=app_state_db_mock,
+        yt_channel="stable",
+        yt_update_freq=timedelta(hours=12),
+        ffmpeg=ffmpeg_mock,
+        ffprobe=ffprobe_mock,
+        handler_selector=HandlerSelector(ffprobe_mock),
+    )
+
+    fetched = await wrapper.fetch_source(
+        "demo",
+        SourceType.PLAYLIST,
+        rss_source,
+        rss_source,
+        yt_args,
+        datetime(2026, 11, 23, tzinfo=UTC),
+        None,
+        None,
+        None,
+        None,
+        None,
+        prefer_audio=False,
+    )
+
+    assert [download.id for download in fetched.downloads] == ["fresh", "taken"]
+    assert [(s.download_id, s.rejection) for s in fetched.sightings] == [
+        ("fresh", None),
+        ("taken", None),
+        ("old", Rejection(RejectionRule.BEFORE_CURSOR, {"cursor": "2026-11-23"})),
+    ]
+
+
 @patch.object(YtdlpCore, "extract_downloads_info")
 @pytest.mark.asyncio
 async def test_fetch_new_downloads_metadata_returns_downloads(
@@ -597,7 +791,10 @@ async def test_fetch_new_downloads_metadata_returns_downloads(
     mock_video_info = YtdlpInfo({"id": "test123", "title": "Test Video"})
     mock_extract_downloads_info.return_value = YtdlpRunResult(
         payload=SourceListing(
-            entries=[mock_video_info], observed=[mock_video_info], errors={}
+            entries=[mock_video_info],
+            observed=[mock_video_info],
+            errors={},
+            listings=set(),
         ),
         logs=None,
     )
@@ -1011,7 +1208,8 @@ async def test_date_filtering_behavior_by_reference_type(
     feed_id = "test_feed"
 
     mock_extract_downloads_info.return_value = YtdlpRunResult(
-        payload=SourceListing(entries=[], observed=[], errors={}), logs=None
+        payload=SourceListing(entries=[], observed=[], errors={}, listings=set()),
+        logs=None,
     )
     mock_youtube_handler.extract_download_metadata.return_value = MagicMock()
 
@@ -1069,7 +1267,8 @@ async def test_keep_last_filtering_behavior_by_reference_type(
     keep_last = 5
 
     mock_extract_downloads_info.return_value = YtdlpRunResult(
-        payload=SourceListing(entries=[], observed=[], errors={}), logs=None
+        payload=SourceListing(entries=[], observed=[], errors={}, listings=set()),
+        logs=None,
     )
     mock_youtube_handler.extract_download_metadata.return_value = MagicMock()
 
