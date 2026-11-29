@@ -15,7 +15,6 @@ from ..config import ConfigStore
 from ..db import DownloadDatabase, FeedDatabase, RunDatabase
 from ..db.types import RunKind, RunStatus, RunTrigger
 from ..exceptions import (
-    DownloadNotFoundError,
     ManualSubmissionUnavailableError,
     ManualSubmissionUnsupportedURLError,
     OperationRefusedError,
@@ -231,9 +230,9 @@ class AddDownload:
     """Add one video or post to a feed by URL and download it.
 
     The URL's metadata is fetched before the run starts, so a URL yt-dlp
-    cannot read is refused at once. A download the feed already has is not
-    added twice: a downloaded one is left as it is and any other is queued
-    again.
+    cannot read is refused at once. A download the feed already has, in any
+    status, is left exactly as it is and the import ends at once; retrying
+    it is what queues it again.
 
     Attributes:
         _config_store: Source of every feed's configuration.
@@ -310,15 +309,20 @@ class AddDownload:
                 "that has not started. Add it again once it is available."
             ) from e
 
-        try:
-            await self._download_db.get_download_by_id(feed_id, download.id)
-        except DownloadNotFoundError:
-            new = True
+        # Inserting decides `new` in one statement, so two imports of one URL
+        # cannot both see it absent.
+        new = await self._download_db.insert_download_if_absent(download)
+        if new:
+            run = await self._run_manager.start_import(feed_id, trigger)
+            finished = await self._run_manager.wait(run.id, wait_seconds)
         else:
-            new = False
-
-        run = await self._run_manager.start_import(feed_id, trigger, download)
-        finished = await self._run_manager.wait(run.id, wait_seconds)
+            logger.info(
+                "Added URL is already a download of the feed; nothing changes.",
+                extra={"feed_id": feed_id, "download_id": download.id},
+            )
+            finished = await self._run_manager.record_import_of_existing(
+                feed_id, trigger
+            )
         return AddDownloadResult(
             **RunResult.from_run(finished).model_dump(),
             download_id=download.id,
