@@ -17,6 +17,7 @@ from ..db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSou
 from ..exceptions import (
     DatabaseOperationError,
     DownloadNotFoundError,
+    DownloadStatusChangedError,
     EnqueueError,
     FeedNotFoundError,
     YtdlpApiError,
@@ -459,8 +460,16 @@ class Enqueuer:
                 extra=current_log_params,
             )
             try:
-                await self._download_db.upsert_download(updated_download)
-            except DatabaseOperationError as e:
+                await self._download_db.update_download(
+                    updated_download, existing_db_download.status
+                )
+            except DownloadStatusChangedError:
+                logger.info(
+                    "Download changed status during the sync, such as by being removed; left alone.",
+                    extra=current_log_params,
+                )
+                return False
+            except (DownloadNotFoundError, DatabaseOperationError) as e:
                 raise EnqueueError(
                     "Failed to update download.",
                     feed_id=feed_id,
@@ -872,7 +881,9 @@ class Enqueuer:
             return existing_download, [], False, False
 
         try:
-            await self._download_db.update_download(merged_download)
+            await self._download_db.update_download(
+                merged_download, existing_download.status
+            )
         except (DownloadNotFoundError, DatabaseOperationError) as e:
             raise EnqueueError(
                 "Failed to persist refreshed metadata.",
