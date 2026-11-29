@@ -221,12 +221,11 @@ def test_set_list_value_writes_block_sequence():
     assert comments_of(after) == comments_of(LIVE_LIKE)
 
 
-def test_unset_removes_key_and_its_rationale_comment():
-    """Unsetting a key removes it with the comment directly above it, nothing else."""
+def test_unset_removes_only_the_key_and_leaves_the_comment_above():
+    """Comment lines above a key belong to no entry, so an unset never deletes them."""
     after = set_feed_keys(LIVE_LIKE, "premium", {}, ["yt_args"])
 
     assert changed_lines(LIVE_LIKE, after) == [
-        "-        # Each episode is posted as video and audio; keep the video.",
         '-        yt_args: "--match-filters \\"vcodec & vcodec != \'none\'\\""',
     ]
 
@@ -499,6 +498,26 @@ def test_remove_last_feed_leaves_no_trailing_blank_line():
 
     assert after.endswith("            category: Technology\n")
     assert "# Each episode" not in after
+
+
+COMMENTED_OUT_NEIGHBOUR = (
+    "feeds:\n  a:\n    url: x\n  # parked:\n  #   url: keep-me\n  b:\n    url: y\n"
+)
+
+
+def test_remove_feed_keeps_commented_out_feed_directly_above_it():
+    """With no blank line between, a commented-out feed above is still not the feed's."""
+    after = remove_feed(COMMENTED_OUT_NEIGHBOUR, "b")
+
+    assert after == "feeds:\n  a:\n    url: x\n  # parked:\n  #   url: keep-me\n"
+
+
+def test_replace_feed_block_keeps_commented_out_feed_directly_above_it():
+    """Replacing a feed's block neither takes nor moves the comment lines above it."""
+    after = replace_feed_block(COMMENTED_OUT_NEIGHBOUR, "b", "url: z\n")
+
+    assert after == COMMENTED_OUT_NEIGHBOUR.replace("url: y", "url: z")
+    assert feed_block(COMMENTED_OUT_NEIGHBOUR, "b") == "url: y\n"
 
 
 def test_remove_only_feed_leaves_feeds_key_and_comments():
@@ -806,7 +825,7 @@ def test_generated_set_changes_only_the_named_key(
 def test_generated_unset_removes_only_the_named_key(
     fixture: str, feed_id: str, key: str
 ):
-    """Every unset removes one key, and only its lines and the comment above it."""
+    """Every unset removes one key and only its lines, keeping every comment."""
     text = FIXTURES[fixture]
     before = feeds_of(text)
 
@@ -820,9 +839,4 @@ def test_generated_unset_removes_only_the_named_key(
     assert all(line[0] == "-" for line in changed_lines(text, after_text))
     assert hunk_count(text, after_text) == 1
     assert not [c for c in comments_of(after_text) if c not in comments_of(text)]
-    lost = [c for c in comments_of(text) if c not in comments_of(after_text)]
-    assert lost == (
-        ["        # Each episode is posted as video and audio; keep the video."]
-        if (fixture, feed_id, key) == ("live_like", "premium", "yt_args")
-        else []
-    )
+    assert comments_of(after_text) == comments_of(text)
