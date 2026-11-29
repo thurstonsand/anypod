@@ -22,6 +22,7 @@ Runs the full Anypod service (scheduler + HTTP server).
 - **`--keep`**: Preserves existing database and downloaded files
 - Prefer the default behavior of creating a fresh db each time; only use `--keep` if you need to preserve state between runs
 - Uses `local_feeds.yaml` config, `tmpdata/` directory, `cookies.txt` file, `US/Eastern` timezone
+- Create `local_feeds.yaml` and `cookies.txt` in the repo root first; neither is checked in, and startup fails when `cookies.txt` is missing
 - This is a long-running process that will not end automatically
 
 ### Debug Modes
@@ -52,6 +53,28 @@ uv run basedpyright    # Type checking
 
 All tools are configured in `pyproject.toml`.
 
+GitHub Actions workflows are linted separately, with `jactionlint` through `hk`:
+
+```bash
+mise run lint:actions   # Check
+mise run fix:actions    # Apply safe fixes
+```
+
+## Generated Files
+
+Two files are generated from the code, and a test fails when either is stale:
+
+```bash
+# README's admin API and MCP tool lists (tests/anypod/server/test_readme.py)
+uv run python scripts/generate_readme_reference.py
+uv run python scripts/generate_readme_reference.py --check   # Exit 1 when stale
+
+# MCP tools/list snapshot (tests/anypod/server/mcp/snapshots/tools_list.json)
+ANYPOD_UPDATE_SNAPSHOTS=1 uv run pytest tests/anypod/server/mcp/test_server.py -k snapshot
+```
+
+Regenerate both after changing a route's docstring or parameters, or a tool in `src/anypod/server/mcp/surface.py`.
+
 ## Database Migrations
 
 ```bash
@@ -76,6 +99,10 @@ uv run pytest --integration --cov=src --cov-report=html --cov-report=term-missin
 
 Coverage reports are generated in `coverage_html_report/`.
 
+### yt-dlp Snapshots
+
+Tests replay sanitized `yt-dlp --dump-json` captures from `tests/anypod/ytdlp_wrapper/snapshots/`. The repository is public, so a new capture goes through `scripts/sanitize_ytdlp_snapshot.py`, which strips media URLs, signed queries, headers and other account-identifying data; its docstring has the capture and sanitize commands.
+
 ## Docker
 
 ### Build Locally
@@ -98,6 +125,7 @@ docker run -d \
   -v ./config:/config \
   -v ./data:/data \
   -v ./cookies:/cookies \
+  -e COOKIES_PATH=/cookies/cookies.txt \
   ghcr.io/thurstonsand/anypod:nightly
 ```
 

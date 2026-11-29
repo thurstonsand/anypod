@@ -37,12 +37,12 @@ Stores feed metadata and configuration.
 | `description`                | TEXT     | YES      | NULL                | Feed description                                                                                 |
 | `language`                   | TEXT     | YES      | NULL                | Language code (e.g., `en`)                                                                       |
 | `author`                     | TEXT     | YES      | NULL                | Feed author                                                                                      |
-| `author_email`               | TEXT     | YES      | NULL                | Author email                                                                                     |
+| `author_email`               | TEXT     | NO       | `""`                | Author email; empty string when unset                                                            |
 | `remote_image_url`           | TEXT     | YES      | NULL                | Original image URL                                                                               |
 | `image_ext`                  | TEXT     | YES      | NULL                | Hosted image extension                                                                           |
 | `category`                   | TEXT     | NO       | `TV & Film`         | [Apple Podcasts categories](https://podcasters.apple.com/support/1691-apple-podcasts-categories) |
-| `podcast_type`               | ENUM     | NO       | `episodic`          | `episodic` or `serial`                                                                           |
-| `explicit`                   | ENUM     | NO       | `no`                | `yes`, `no`, or `clean`                                                                          |
+| `podcast_type`               | ENUM     | NO       | `EPISODIC`          | `EPISODIC` or `SERIAL`                                                                           |
+| `explicit`                   | BOOLEAN  | NO       | `0`                 | Whether the feed is explicit                                                                     |
 
 **Indexes:**
 
@@ -82,7 +82,7 @@ Stores download information, status, and media metadata.
 | `downloaded_at`        | DATETIME | YES      | NULL                | Download completion time (UTC)                 |
 | `transcript_ext`       | TEXT     | YES      | NULL                | Transcript file extension (e.g., "vtt", "srt") |
 | `transcript_lang`      | TEXT     | YES      | NULL                | Transcript language code (e.g., "en")          |
-| `transcript_source`    | ENUM     | YES      | NULL                | Transcript origin: `CREATOR` or `AUTO`         |
+| `transcript_source`    | ENUM     | YES      | NULL                | Transcript origin: `CREATOR`, `AUTO`, or `NOT_AVAILABLE` |
 
 **Indexes:**
 
@@ -94,9 +94,9 @@ Stores download information, status, and media metadata.
 
 ---
 
-### `app_state`
+### `appstate`
 
-Global application state persistence.
+Global application state persistence (the `AppState` model).
 
 | Column               | Type     | Nullable | Default  | Description                             |
 | -------------------- | -------- | -------- | -------- | --------------------------------------- |
@@ -107,7 +107,7 @@ This is a single-row table used to rate-limit yt-dlp update invocations.
 
 ### `event`
 
-The recorded history: one row for each thing that happened to a feed, appended by the code that decided it and never changed. Rows older than `history_retention` are deleted with the finished runs they belong to. A purge deletes all of a feed's rows and leaves its `feed_purged` event.
+The recorded history: one row for each thing that happened to a feed, appended by the code that decided it and never changed. Once a day, events whose `at` is older than `history_retention` are deleted, whatever their run, along with the runs that finished before it. A purge deletes all of a feed's rows and leaves its `feed_purged` event.
 
 | Column        | Type     | Nullable | Description                                                            |
 | ------------- | -------- | -------- | ---------------------------------------------------------------------- |
@@ -124,6 +124,26 @@ The recorded history: one row for each thing that happened to a feed, appended b
 
 Indexes: `(feed_id, at)`, `(download_id, at)`, `(run_id, at)` and `(at)`. A SQLite index ends with the rowid, which is `id`, so the newest page for each filter, ordered by `at` and then `id`, is read in index order; the total that `truncated` reports is counted separately, and only when the page is full.
 
+### `run`
+
+One row per run: every operation on a feed (sync, apply, import, retry, refresh_metadata, capture), with its trigger, status, phase, the download it is working on, its `seen`/`queued`/`downloaded`/`failed`/`archived` counts, its `errors` (JSON), the config revision it read, the sync cursor before and after, and when it was queued, started and finished. Finished runs older than `history_retention` are deleted once a day.
+
+Indexes: `idx_run_feed_queued_at` `(feed_id, queued_at)` and `idx_run_status` `(status)`.
+
+### `call`
+
+One row per MCP tool call or `/admin` request: when (`at`), `interface` (`mcp` or `api`), `name`, `client`, `arguments` (JSON), `outcome`, `error`, `duration_ms`, and the `run_id` it started. Rows older than `call_retention` are deleted once a day.
+
+Indexes: `idx_call_at` `(at)` and `idx_call_name_at` `(name, at)`.
+
+### `config_revision`
+
+Every version of `feeds.yaml` that took effect: its `revision` hash, when (`at`), `source` (`boot`, `api`, `mcp`, `file`), the caller's `reason`, and the full `text`.
+
+Indexes: `(revision)` and `(at)`.
+
+See `DESIGN_DOC.md` for the column-by-column definitions of `run`, `call` and `config_revision`.
+
 ---
 
 ## Enums
@@ -136,13 +156,15 @@ UPCOMING   → QUEUED   → DOWNLOADED → ARCHIVED
                      ↘ SKIPPED
 ```
 
+The pruner archives any status but `SKIPPED`. Removing a download (also a `DOWNLOADED` one) sets `SKIPPED`. A retry run requeues every `ERROR` download, or the downloads it names whatever their status (a `DOWNLOADED` one stays `DOWNLOADED` while it is fetched again in place), and an apply run that widens `since` or `keep_last` restores `ARCHIVED` downloads to `QUEUED`. See `DESIGN_DOC.md` for every transition.
+
 | Status       | Description                                    |
 | ------------ | ---------------------------------------------- |
 | `UPCOMING`   | Metadata fetched, not yet queued for download  |
 | `QUEUED`     | Scheduled for download                         |
 | `DOWNLOADED` | Successfully downloaded, included in RSS       |
 | `ERROR`      | Download failed (can be retried)               |
-| `SKIPPED`    | Permanently skipped (e.g., validation failure) |
+| `SKIPPED`    | Removed; a retry run can queue it again        |
 | `ARCHIVED`   | Pruned by retention policy, excluded from RSS  |
 
 ### `SourceType`
@@ -159,16 +181,8 @@ UPCOMING   → QUEUED   → DOWNLOADED → ARCHIVED
 
 | Value      | Description                          |
 | ---------- | ------------------------------------ |
-| `episodic` | Episodes are independent             |
-| `serial`   | Episodes should be consumed in order |
-
-### `PodcastExplicit`
-
-| Value   | Description                         |
-| ------- | ----------------------------------- |
-| `yes`   | Contains explicit content           |
-| `no`    | No explicit content                 |
-| `clean` | Cleaned version of explicit content |
+| `EPISODIC` | Episodes are independent             |
+| `SERIAL`   | Episodes should be consumed in order |
 
 ### `TranscriptSource`
 
@@ -176,6 +190,7 @@ UPCOMING   → QUEUED   → DOWNLOADED → ARCHIVED
 | --------- | --------------------------------------- |
 | `CREATOR` | Creator-provided subtitles/transcripts  |
 | `AUTO`    | Auto-generated captions (e.g., YouTube) |
+| `NOT_AVAILABLE` | No transcript is available for this download |
 
 ---
 
@@ -211,10 +226,13 @@ The drift check also runs via pre-commit on any model or migration change.
 
 ```bash
 ./scripts/new_migration.sh "description"                 # Create and verify a migration
+export DATABASE_URL="sqlite+aiosqlite:///${DATA_DIR:?}/db/anypod.db"   # Target the real database
 uv run alembic upgrade head                              # Apply migrations
 uv run alembic downgrade -1                              # Rollback one migration
 ./scripts/check_migrations.sh                            # Check for schema drift
 ```
+
+Anypod applies pending migrations itself at startup. Run Alembic by hand with `DATABASE_URL` exported, as above: without it, Alembic uses `alembic.ini`'s `./anypod.db` in the current directory.
 
 ---
 

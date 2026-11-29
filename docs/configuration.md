@@ -16,11 +16,11 @@ defaults: # optional global defaults inherited by every feed
 feeds:
   <feed_id>:
     url: <source_url>
-    schedule: <cron_expression> # or "@hourly" / "@daily" / "@weekly" / "@monthly" / "manual"
+    schedule: <cron_expression> # or "@hourly" / "@daily" / "@weekly" / "@monthly" / "@yearly" / "manual"
     enabled: true # optional (default: true)
     media_conversion: light # optional: off | light | optimized | custom
     embed_thumbnail: true # optional (defaults to true for light/optimized, false for off/custom)
-    prefer_audio: false # optional (Patreon: pick audio attachment when post has both video & audio)
+    prefer_audio: false # optional (download audio instead of video)
     yt_args: <yt-dlp_arguments> # optional
     since: <YYYY-MM-DD or YYYYMMDD> # optional
     keep_last: <number> # optional
@@ -89,7 +89,7 @@ feeds:
       author_email: "john@example.com"
       image_url: "https://example.com/podcast-art.jpg"
       podcast_type: "episodic" # or "serial"
-      explicit: "no" # "yes", "no", or "clean"
+      explicit: false # true or false
       category:
         - "Technology"
         - "Business > Entrepreneurship"
@@ -104,22 +104,22 @@ feeds:
 
 ### Field Reference
 
-| Field                        | Required | Default                                                | Description                                                                              |
-| ---------------------------- | -------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `url`                        | Yes\*    | —                                                      | Source URL (YouTube, Patreon, X/Twitter, or any yt-dlp-supported site)                   |
-| `schedule`                   | Yes      | —                                                      | 5-field cron expression, `@hourly`/`@daily`/`@weekly`/`@monthly`, or `"manual"`          |
-| `enabled`                    | No       | `true`                                                 | Set `false` to pause syncing without deleting feed data                                  |
-| `media_conversion`           | No       | `light`                                                | Post-download conversion preset: `off`, `light`, `optimized`, or `custom`                |
-| `embed_thumbnail`            | No       | `true` (`light`/`optimized`), `false` (`off`/`custom`) | Embed episode artwork directly into the media file (for Pocket Casts / Apple Podcasts)   |
-| `prefer_audio`               | No       | `false`                                                | On multi-attachment Patreon posts, download the audio attachment instead of video        |
-| `yt_args`                    | No       | `""`                                                   | Extra `yt-dlp` arguments (see caveats below)                                             |
-| `since`                      | No       | unset                                                  | Only include items published on/after this date (`YYYY-MM-DD`, `YYYYMMDD`, or YAML date) |
-| `keep_last`                  | No       | unset                                                  | Retain only the N most recent items                                                      |
-| `download_delay`             | No       | unset                                                  | Delay downloads after publication (e.g., `24h`, `3d`, `1w`) for metadata to settle       |
-| `max_errors`                 | No       | `3`                                                    | Consecutive failure attempts before transitioning a download to `ERROR`                  |
-| `transcript_lang`            | No       | unset                                                  | ISO 639-1 language code for subtitles/transcripts (e.g., `en`)                           |
-| `transcript_source_priority` | No       | `['creator', 'auto']` (when `transcript_lang` set)     | Ordered list of transcript sources to try (`creator`, `auto`)                            |
-| `metadata`                   | No       | unset                                                  | Override feed metadata (see below)                                                       |
+| Field                        | Required | Default                          | Description                                                                        |
+| ---------------------------- | -------- | -------------------------------- | ---------------------------------------------------------------------------------- |
+| `url`                        | Yes\*    | —                                | Source URL (YouTube, Patreon, X/Twitter, or any yt-dlp-supported site)             |
+| `schedule`                   | Yes      | —                                | 5-field cron expression (an optional 6th field is seconds), `@midnight`/`@hourly`/`@daily`/`@weekly`/`@monthly`/`@yearly`/`@annually`, or `"manual"` |
+| `enabled`                    | No       | `true`                           | Set `false` to pause syncing without deleting feed data                            |
+| `media_conversion`           | No       | `light`                          | Post-download conversion preset: `off`, `light`, `optimized`, or `custom`          |
+| `embed_thumbnail`            | No       | `true` (`light`/`optimized`), `false` (`off`/`custom`) | Embed episode artwork directly into the media file (for Pocket Casts / Apple Podcasts) |
+| `prefer_audio`               | No       | `false`                          | Download audio instead of video: the audio attachment on a Patreon post that has both, and a format that prefers audio-only streams on any source when `yt_args` has no `-f` |
+| `yt_args`                    | No       | `""`                             | Extra `yt-dlp` arguments (see caveats below)                                       |
+| `since`                      | No       | unset                            | Only include items published on/after this date (`YYYY-MM-DD`, `YYYYMMDD`, or YAML date) |
+| `keep_last`                  | No       | unset                            | Retain only the N most recent items                                                |
+| `download_delay`             | No       | unset                            | Delay downloads after publication (e.g., `24h`, `3d`, `1w`) for metadata to settle |
+| `max_errors`                 | No       | `3`                              | Consecutive failure attempts before transitioning a download to `ERROR`            |
+| `transcript_lang`            | No       | unset                            | ISO 639-1 language code for subtitles/transcripts (e.g., `en`)                     |
+| `transcript_source_priority` | No       | `['creator', 'auto']` (when `transcript_lang` set) | Ordered list of transcript sources to try (`creator`, `auto`)                      |
+| `metadata`                   | No       | unset                            | Override feed metadata (see below)                                                 |
 
 \* `url` is optional for manual feeds (`schedule: "manual"`).
 
@@ -127,16 +127,17 @@ feeds:
 
 Anypod includes a built-in `ffmpeg`-powered media processor so episodes play reliably across Apple Podcasts, Pocket Casts, Overcast, and web browsers without needing external `--exec` scripts.
 
-| Preset      | Default `yt-dlp` format (when `-f` not in `yt_args`)                                                 | Video handling                                                                                                                                | Audio handling                                  | Container / tags                                           |
-| ----------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------- |
-| `off`       | `yt-dlp` default                                                                                     | Untouched                                                                                                                                     | Untouched                                       | Untouched                                                  |
-| `light`     | `bestvideo*[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/...` (prefers H.264/AAC up to 1080p) | Stream-copies `h264`, `hevc`, `av1`; transcodes other codecs (e.g. VP9) to fast H.264                                                         | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
-| `optimized` | `bestvideo*[height<=1080][vcodec*=av01]+bestaudio/...` (prefers AV1/HEVC/VP9 up to 1080p)            | Stream-copies `hevc`/`av1` (adding `-tag:v:0 hvc1` for HEVC); re-encodes other codecs to HEVC (`libx265`, CRF 28, `-tag:v:0 hvc1`, `yuv420p`) | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
-| `custom`    | `yt-dlp` default                                                                                     | Delegated to custom script                                                                                                                    | Delegated to custom script                      | Determined by script output                                |
+| Preset      | Default `yt-dlp` format (when `-f` not in `yt_args`) | Video handling | Audio handling | Container / tags |
+| ----------- | ---------------------------------------------------- | -------------- | -------------- | ---------------- |
+| `off`       | `yt-dlp` default                                     | Untouched      | Untouched      | Untouched        |
+| `light`     | `bestvideo*[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/...` (prefers H.264/AAC up to 1080p) | Stream-copies `h264`, `hevc`, `av1`; transcodes other codecs (e.g. VP9) to fast H.264 | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
+| `optimized` | `bestvideo*[height<=1080][vcodec*=av01]+bestaudio/...` (prefers AV1/HEVC/VP9 up to 1080p) | Stream-copies `hevc`/`av1` (adding `-tag:v:0 hvc1` for HEVC); re-encodes other codecs to HEVC (`libx265`, CRF 28, `-tag:v:0 hvc1`, `yuv420p`) | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
+| `custom`    | `yt-dlp` default                                     | Delegated to custom script | Delegated to custom script | Determined by script output |
 
 Notes:
 
 - If you pass your own `-f` / `--format` flag in `yt_args`, Anypod respects it and does not inject a preset format.
+- With `prefer_audio: true` and no `-f` in `yt_args`, every preset uses `bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best` instead of the format above.
 - Audio-only downloads (e.g. `-f bestaudio`, `prefer_audio: true`, or Patreon audio-only posts) stay audio-only in `light` and `optimized` modes (remuxed/transcoded to `.m4a` with `+faststart`, preserving embedded artwork).
 - `embed_thumbnail` defaults to `true` for `light` and `optimized` and `false` for `off` and `custom`. When enabled, Anypod embeds the episode thumbnail as an attached picture stream (`attached_pic`) and preserves it through conversion (including after a `custom` hook finishes).
 - Conversions run atomically in `tmp/` before swapping into `media/` so podcast clients never see half-written files.
@@ -177,18 +178,18 @@ rm -f "$INPUT"
 
 ### Metadata Overrides
 
-| Field          | Description                                                            |
-| -------------- | ---------------------------------------------------------------------- |
-| `title`        | Feed title                                                             |
-| `subtitle`     | Feed subtitle                                                          |
-| `description`  | Feed description                                                       |
-| `language`     | Language code (e.g., `en`, `es`, `fr`)                                 |
-| `author`       | Podcast author name                                                    |
-| `author_email` | Podcast owner email (when unset, `<itunes:owner>` is omitted from RSS) |
-| `image_url`    | Original artwork URL (min 1400x1400px, downloaded and hosted locally)  |
-| `podcast_type` | `"episodic"` or `"serial"`                                             |
-| `explicit`     | `"yes"`, `"no"`, or `"clean"`                                          |
-| `category`     | Apple Podcasts categories (max 2)                                      |
+| Field          | Description                                                                        |
+| -------------- | ---------------------------------------------------------------------------------- |
+| `title`        | Feed title                                                                         |
+| `subtitle`     | Feed subtitle                                                                      |
+| `description`  | Feed description                                                                   |
+| `language`     | Language code (e.g., `en`, `es`, `fr`)                                             |
+| `author`       | Podcast author name                                                                |
+| `author_email` | Podcast owner email (when unset, `<itunes:owner>` is omitted from RSS)             |
+| `image_url`    | Original artwork URL (min 1400x1400px, downloaded and hosted locally)              |
+| `podcast_type` | `"episodic"` or `"serial"`                                                         |
+| `explicit`     | `true` or `false`; `"yes"`, `"no"` and `"clean"` are also accepted, and `"clean"` means `false` |
+| `category`     | Apple Podcasts categories (max 2)                                                  |
 
 ### Category Formats
 
@@ -222,13 +223,13 @@ The response is the run, with `download_id` and `new`. If the feed already had t
 
 ### yt-dlp Arguments Caveats
 
-The following `yt-dlp` options are managed by Anypod and should not be overridden in `yt_args`:
+The following `yt-dlp` options are managed by Anypod and should not be overridden in `yt_args`. Anypod refuses a `yt_args` that contains one it reserves, under any alias or abbreviation yt-dlp accepts: `--break-match-filters`, `--playlist-items`, `--lazy-playlist`, `--flat-playlist`, `--dump-json`, `--dump-single-json`, `--print`, `--skip-download`, `--paths`, `--output` and `--update`. The others below are not checked.
 
 - **Metadata**: `--dump-json`, `--dump-single-json`, `--print`, `--flat-playlist`, `--skip-download`, `--quiet`, `--no-warnings`
-- **Filtering/iteration**: `--break-match-filters`, `--lazy-playlist`, playlist limits derived from `keep_last` and `since`
-- **Paths/output**: `--paths`, `--output "<download_id>.%(ext)s"`
+- **Filtering/iteration**: `--break-match-filters` (set from the sync cursor, which starts at `since`), `--playlist-items` (set from `keep_last`), `--lazy-playlist`
+- **Paths/output**: `--paths`, `--output` (media is written as `<download_id>.%(ext)s`; thumbnails and subtitles have their own templates)
 - **Thumbnails**: conversion to `jpg` is enforced
-- **Updates**: `-U`/`--update-to` is handled via a standalone scheduled maintenance job controlled by `YT_CHANNEL` and `YT_DLP_UPDATE_FREQ`
+- **Updates**: `-U`/`--update`/`--update-to` is handled via a standalone scheduled maintenance job controlled by `YT_CHANNEL` and `YT_DLP_UPDATE_FREQ`
 
 When YouTube runs with `COOKIES_PATH` set, Anypod automatically passes `--extractor-args youtubetab:skip=authcheck` unless you supply your own `youtubetab:` extractor arg in `yt_args`.
 
@@ -267,11 +268,11 @@ Configure global application settings via environment variables. All can also be
 
 ### yt-dlp Settings
 
-| Variable             | Default  | Description                                                                         |
-| -------------------- | -------- | ----------------------------------------------------------------------------------- |
-| `YT_CHANNEL`         | `stable` | `yt-dlp` self-update channel: `stable`, `nightly`, `master`, version, or `disabled` |
-| `YT_DLP_UPDATE_FREQ` | `12h`    | Minimum interval between `yt-dlp` updates (`12h`, `1d`, `PT12H`, or `0` to disable) |
-| `POT_PROVIDER_URL`   | unset    | POT provider URL for YouTube PO tokens                                              |
+| Variable             | Default  | Description                                                                             |
+| -------------------- | -------- | --------------------------------------------------------------------------------------- |
+| `YT_CHANNEL`         | `stable` | `yt-dlp` self-update channel: `stable`, `nightly`, `master`, version, or `disabled`     |
+| `YT_DLP_UPDATE_FREQ` | `12h`    | Minimum interval between `yt-dlp` updates (`12h`, `1d`, `PT12H`, or `0` to disable)     |
+| `POT_PROVIDER_URL`   | unset    | POT provider URL for YouTube PO tokens                                                  |
 
 ### Call Recording Settings
 
@@ -298,9 +299,9 @@ Configure global application settings via environment variables. All can also be
 By default, Anypod runs two HTTP servers:
 
 - **Public server** (port 8024): Serves RSS feeds, media files, images, and transcripts
-- **Admin server** (port 8025): Exposes admin endpoints for feed management
+- **Admin server** (port 8025): Exposes admin endpoints for feed management and the MCP endpoint at `/admin/mcp`
 
-When `SINGLE_SERVER_MODE=true`, Anypod mounts the admin router on the main server under `/admin/` instead of running a separate admin server. This simplifies deployment when admin access is protected at the infrastructure level.
+When `SINGLE_SERVER_MODE=true`, Anypod mounts the admin router and the MCP endpoint (`/admin/mcp`) on the main server under `/admin/` instead of running a separate admin server. This simplifies deployment when admin access is protected at the infrastructure level.
 
 ### When to Use Single-Server Mode
 
@@ -327,16 +328,16 @@ environment:
 
 When single-server mode is enabled, Anypod logs a WARNING at startup:
 
-> Single-server mode enabled: admin APIs are exposed on the public server port. Ensure admin routes are protected at the infrastructure level.
+> Single-server mode enabled: admin APIs are exposed on the public server port. Ensure admin routes are protected at the infrastructure level (e.g., Cloudflare Access).
 
-**Do not enable single-server mode unless you have confirmed that `/admin/` routes are protected.** Admin endpoints allow triggering downloads, resetting feed state, and deleting content.
+**Do not enable single-server mode unless you have confirmed that `/admin/` routes are protected.** Admin endpoints and MCP tools trigger downloads, rewrite `feeds.yaml`, add and remove feeds, and purge their data.
 
 ### Behavior Differences
 
 | Aspect              | Dual-Server Mode (default)   | Single-Server Mode                 |
 | ------------------- | ---------------------------- | ---------------------------------- |
 | Ports               | 8024 (public) + 8025 (admin) | 8024 only                          |
-| Admin routes        | Separate app on admin port   | Mounted at `/admin/` on main app   |
+| Admin routes, MCP   | Separate app on admin port   | Mounted at `/admin/` on main app   |
 | `ADMIN_SERVER_PORT` | Used                         | Ignored                            |
 | Proxy headers       | Public server only           | All routes honor `TRUSTED_PROXIES` |
 
