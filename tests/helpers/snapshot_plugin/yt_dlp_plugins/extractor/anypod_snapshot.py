@@ -12,12 +12,16 @@ The source of snapshot ``<name>`` is ``https://<host>/anypod-snapshot/<name>``
 and an item of it is ``…/item/<id>``; the host picks anypod's source handler.
 yt-dlp loads this file as a plugin when its directory's parent is on
 ``PYTHONPATH``, and reads the snapshots from ``ANYPOD_SNAPSHOT_DIR``.
+
+When ``ANYPOD_SNAPSHOT_KILL`` names a file holding an item's ID, the yt-dlp
+process extracting that item kills itself, once: it deletes the file first.
 """
 
 from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import signal
 from typing import TYPE_CHECKING, Any, cast
 
 from yt_dlp import YoutubeDL
@@ -152,6 +156,10 @@ class AnypodSnapshotIE(InfoExtractor):
                 multi_video=name.endswith("_multi"),
             )
         item = next(item for item in items if item.id == item_id)
+        kill = Path(os.environ.get("ANYPOD_SNAPSHOT_KILL", "/nonexistent"))
+        if kill.is_file() and kill.read_text() == item_id:
+            kill.unlink()
+            os.kill(os.getpid(), signal.SIGKILL)
         if item.error is not None:
             raise ExtractorError(item.error, expected=True, video_id=item_id)
         if item.video is not None:
