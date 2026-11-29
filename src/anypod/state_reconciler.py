@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import ConfigStore, FeedConfig
-from .data_coordinator import Downloader, Pruner
+from .data_coordinator import Downloader
 from .data_coordinator.types import DownloadArtifact
 from .db import DownloadDatabase
 from .db.feed_db import FeedDatabase
@@ -22,7 +22,6 @@ from .exceptions import (
     FeedNotFoundError,
     FileOperationError,
     ImageDownloadError,
-    PruneError,
     StateReconciliationError,
     YtdlpApiError,
     YtdlpError,
@@ -43,7 +42,7 @@ class FeedReconcileOutcome(StrEnum):
     CREATED = "created"
     UPDATED = "updated"
     UNCHANGED = "unchanged"
-    REMOVED = "removed"
+    RETIRED = "retired"
 
 
 class StateReconciler:
@@ -60,7 +59,6 @@ class StateReconciler:
         _download_db: Database manager for download record operations.
         _ytdlp_wrapper: YtdlpWrapper for feed discovery operations.
         _downloader: Downloader for artifact downloads during reconciliation.
-        _pruner: Pruner for feed pruning on deletion.
         _config_store: Source of each feed's configuration.
         _cookies_path: Optional cookies file for yt-dlp authentication.
     """
@@ -73,7 +71,6 @@ class StateReconciler:
         download_db: DownloadDatabase,
         ytdlp_wrapper: YtdlpWrapper,
         downloader: Downloader,
-        pruner: Pruner,
         config_store: ConfigStore,
         cookies_path: Path | None,
     ) -> None:
@@ -83,7 +80,6 @@ class StateReconciler:
         self._download_db = download_db
         self._ytdlp_wrapper = ytdlp_wrapper
         self._downloader = downloader
-        self._pruner = pruner
         self._config_store = config_store
         self._cookies_path = cookies_path
         logger.debug("StateReconciler initialized.")
@@ -1022,22 +1018,26 @@ class StateReconciler:
         logger.debug("No feed configuration changes detected.", extra=log_params)
         return False
 
-    async def _handle_removed_feed(self, feed_id: str) -> None:
-        """Handle a removed feed by marking it as disabled in the database.
+    async def _retire_feed(self, feed_id: str) -> None:
+        """Retire a feed the config no longer lists: stop syncing it, keep its data.
+
+        Its downloads, media, artwork and RSS stay as they are and keep being
+        served; listing the feed in the config again restores it.
 
         Args:
             feed_id: The feed identifier.
 
         Raises:
-            StateReconciliationError: If archive action fails.
+            StateReconciliationError: If the feed cannot be disabled.
         """
         try:
-            await self._pruner.archive_feed(feed_id)
-        except PruneError as e:
+            await self._feed_db.set_feed_enabled(feed_id, False)
+        except DatabaseOperationError as e:
             raise StateReconciliationError(
-                "Failed to archive feed.",
+                "Failed to retire feed.",
                 feed_id=feed_id,
             ) from e
+        logger.info("Feed retired.", extra={"feed_id": feed_id})
 
     async def reconcile_local_state(self) -> list[str]:
         """Apply fast, SQLite-only startup reconciliation without network calls.
@@ -1047,7 +1047,7 @@ class StateReconciler:
         reconciliation runs asynchronously in the background.
 
         Actions performed:
-        - Feeds enabled in DB but removed from the config are archived.
+        - Feeds enabled in DB but removed from the config are retired.
         - Feeds enabled in DB with ``enabled: false`` in the config are
           marked disabled in DB without deleting their existing artwork.
 
@@ -1071,7 +1071,7 @@ class StateReconciler:
                 "Failed to fetch feeds from database during local reconciliation.",
             ) from e
 
-        removed_count = 0
+        retired_count = 0
         disabled_count = 0
         known_scheduled_feeds: list[str] = []
 
@@ -1080,15 +1080,15 @@ class StateReconciler:
             if feed_config is None:
                 if db_feed.is_enabled:
                     try:
-                        await self._handle_removed_feed(db_feed.id)
+                        await self._retire_feed(db_feed.id)
                     except StateReconciliationError as e:
                         logger.warning(
-                            "Failed to archive removed feed during local reconciliation.",
+                            "Failed to retire removed feed during local reconciliation.",
                             extra={"feed_id": db_feed.id},
                             exc_info=e,
                         )
                     else:
-                        removed_count += 1
+                        retired_count += 1
                 continue
 
             if not feed_config.enabled:
@@ -1112,7 +1112,7 @@ class StateReconciler:
         logger.info(
             "Local startup state reconciliation completed.",
             extra={
-                "removed_feeds": removed_count,
+                "retired_feeds": retired_count,
                 "disabled_feeds": disabled_count,
                 "known_scheduled_feeds": len(known_scheduled_feeds),
             },
@@ -1146,7 +1146,7 @@ class StateReconciler:
 
         - A feed in the config but not the database is inserted.
         - A feed in both has configuration changes applied.
-        - A feed enabled in the database but absent from the config is archived.
+        - A feed enabled in the database but absent from the config is retired.
 
         Args:
             feed_id: The feed identifier.
@@ -1164,8 +1164,8 @@ class StateReconciler:
         if feed_config is None:
             if db_feed is None or not db_feed.is_enabled:
                 return FeedReconcileOutcome.UNCHANGED
-            await self._handle_removed_feed(feed_id)
-            return FeedReconcileOutcome.REMOVED
+            await self._retire_feed(feed_id)
+            return FeedReconcileOutcome.RETIRED
 
         if db_feed is None:
             await self._handle_new_feed(feed_id, feed_config, self._cookies_path)
@@ -1238,7 +1238,7 @@ class StateReconciler:
             if feed_config.enabled and not feed_config.is_manual:
                 ready_feeds.append(feed_id)
 
-        removed_count = 0
+        retired_count = 0
         for db_feed in db_feeds:
             if db_feed.id in config_feeds or not db_feed.is_enabled:
                 continue
@@ -1246,19 +1246,19 @@ class StateReconciler:
                 outcome = await self.reconcile_feed(db_feed.id)
             except StateReconciliationError as e:
                 logger.warning(
-                    "Failed to disable removed feed, continuing with others.",
+                    "Failed to retire removed feed, continuing with others.",
                     extra={"feed_id": db_feed.id},
                     exc_info=e,
                 )
                 continue
-            if outcome == FeedReconcileOutcome.REMOVED:
-                removed_count += 1
+            if outcome == FeedReconcileOutcome.RETIRED:
+                retired_count += 1
 
         logger.info(
             "State reconciliation completed successfully.",
             extra={
                 "new_feeds": new_count,
-                "removed_feeds": removed_count,
+                "retired_feeds": retired_count,
                 "changed_feeds": changed_count,
                 "ready_feeds": len(ready_feeds),
                 "failed_feeds": len(failed_feeds),

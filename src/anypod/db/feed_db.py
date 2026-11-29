@@ -269,10 +269,9 @@ class FeedDatabase:
         log_params = {"feed_id": feed_id, "enabled": enabled}
         logger.debug("Attempting to set feed enabled status.", extra=log_params)
         async with self._db.session() as session:
-            values: dict[str, Any] = {"is_enabled": enabled}
-            if not enabled:
-                values["image_ext"] = None
-            stmt = update(Feed).where(col(Feed.id) == feed_id).values(**values)
+            stmt = (
+                update(Feed).where(col(Feed.id) == feed_id).values(is_enabled=enabled)
+            )
             try:
                 self._db.assert_exactly_one_row_affected(
                     await session.execute(stmt), feed_id=feed_id

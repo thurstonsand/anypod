@@ -425,18 +425,17 @@ async def test_set_feed_enabled(feed_db: FeedDatabase, sample_feed: Feed):
     # Disable the feed
     await feed_db.set_feed_enabled(sample_feed.id, False)
 
-    # Verify change - should be disabled and image_ext should be None
+    # Verify change - disabled, and its artwork is still served
     updated_feed = await feed_db.get_feed_by_id(sample_feed.id)
     assert updated_feed.is_enabled is False
-    assert updated_feed.image_ext is None  # Should be cleared when disabled
+    assert updated_feed.image_ext == "jpg"
 
     # Re-enable the feed
     await feed_db.set_feed_enabled(sample_feed.id, True)
 
-    # Verify change - should be enabled but image_ext remains None
     updated_feed2 = await feed_db.get_feed_by_id(sample_feed.id)
     assert updated_feed2.is_enabled is True
-    assert updated_feed2.image_ext is None  # Stays None after re-enabling
+    assert updated_feed2.image_ext == "jpg"
 
 
 @pytest.mark.asyncio
