@@ -633,6 +633,7 @@ async def test_add_download_refuses_a_url_yt_dlp_cannot_read(
             }
         ],
         "truncated": 0,
+        "recorded_since": history["events"][0]["at"],
     }
 
 
@@ -907,6 +908,34 @@ async def test_events_filter_by_download_run_type_and_query_newest_first(
     assert [e["type"] for e in by_type["events"]] == ["run_started"]
     assert by_type["truncated"] == 1
     assert [e["download_id"] for e in by_title["events"]] == ["ep2"]
+
+
+@pytest.mark.asyncio
+async def test_events_and_calls_say_when_their_record_starts_whatever_the_filters(
+    client: httpx.AsyncClient,
+) -> None:
+    """recorded_since is the oldest event or call held, and null before there is one."""
+    no_calls_yet = (await client.get("/calls")).json()
+    before = (await client.get("/events")).json()
+    await client.delete(
+        f"/feeds/{SCHEDULED}/downloads/ep2", params={"reason": "A duplicate of ep1."}
+    )
+    await client.post(f"/feeds/{SCHEDULED}/sync", params={"wait": 5})
+
+    everything = (await client.get("/events")).json()
+    of_nothing = (await client.get("/events", params={"type": "feed_purged"})).json()
+    calls = (await client.get("/calls", params={"name": "GET /status"})).json()
+    all_calls = (await client.get("/calls")).json()
+
+    assert (before["recorded_since"], no_calls_yet["recorded_since"]) == (None, None)
+    oldest_event = everything["events"][-1]
+    assert oldest_event["type"] == "skipped"
+    assert of_nothing["events"] == []
+    assert of_nothing["recorded_since"] == oldest_event["at"]
+    assert everything["recorded_since"] == oldest_event["at"]
+    assert calls["calls"] == []
+    assert calls["recorded_since"] == all_calls["calls"][-1]["at"]
+    assert all_calls["calls"][-1]["name"] == "GET /calls"
 
 
 @pytest.mark.asyncio

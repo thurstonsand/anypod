@@ -476,6 +476,12 @@
           },
           "truncated": {
             "type": "integer"
+          },
+          "recorded_since": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -1741,6 +1747,12 @@
             }
           },
           "truncated": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recorded_since": {
             "type": [
               "string",
               "null"

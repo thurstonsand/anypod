@@ -63,10 +63,13 @@ class History(BaseModel):
     Attributes:
         events: The matching events, newest first.
         truncated: How many older events matched and were cut.
+        recorded_since: When the oldest event held happened, whatever the
+            filters; None when none is held. Nothing before it is recorded.
     """
 
     events: list[EventResult]
     truncated: int
+    recorded_since: datetime | None
 
 
 class GetHistory:
@@ -131,4 +134,5 @@ class GetHistory:
         return History(
             events=[EventResult.from_event(event) for event in events],
             truncated=total - len(events),
+            recorded_since=await self._event_db.oldest_at(),
         )
