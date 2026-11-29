@@ -22,7 +22,7 @@ import uuid
 
 import aiofiles
 import aiofiles.os
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ..db.types import SourceType
 from ..exceptions import YtdlpDataError
@@ -64,6 +64,7 @@ class CapturedEntry(BaseModel):
         download_id: The entry's ID, as a download of it would have.
         title: The entry's title.
         upload_date: The day yt-dlp says it was uploaded, as ``YYYYMMDD``.
+        duration: Its length in seconds, when the source gives one.
         position: The 1-based position of its item in the source's listing.
         nested_index: For an entry of a nested playlist, such as one
             attachment of a multi-attachment post, its 1-based position in
@@ -73,6 +74,7 @@ class CapturedEntry(BaseModel):
     download_id: str
     title: str | None
     upload_date: str | None
+    duration: float | None
     position: int
     nested_index: int | None
 
@@ -219,6 +221,7 @@ def _placed(
                 download_id=info.required("id", str),
                 title=info.get("title", str),
                 upload_date=info.get("upload_date", str),
+                duration=info.get("duration", (int, float)),
                 position=1,
                 nested_index=None,
             )
@@ -261,6 +264,7 @@ def _placed(
                 download_id=download_id,
                 title=info.get("title", str),
                 upload_date=info.get("upload_date", str),
+                duration=info.get("duration", (int, float)),
                 position=position,
                 nested_index=nested_index,
             )
@@ -363,7 +367,8 @@ class CaptureStore:
             source_url: The feed's ``url``.
 
         Returns:
-            The capture.
+            The capture, or None when there is none or its record is in the
+            form of an older anypod, which a new capture replaces.
         """
         try:
             async with aiofiles.open(
@@ -372,7 +377,10 @@ class CaptureStore:
                 text = await file.read()
         except FileNotFoundError:
             return None
-        return Capture.model_validate_json(text)
+        try:
+            return Capture.model_validate_json(text)
+        except ValidationError:
+            return None
 
     async def work_dir(self) -> Path:
         """Create a directory for a capture in progress.

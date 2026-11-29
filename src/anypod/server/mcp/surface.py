@@ -30,6 +30,7 @@ from ...preview import RULES, Decision
 from .tool import (
     BOOLEAN,
     INTEGER,
+    NULLABLE_NUMBER,
     NULLABLE_STRING,
     READ_ONLY,
     READ_ONLY_ONLINE,
@@ -470,6 +471,7 @@ PREVIEW_FEED = Tool(
                 download_id=STRING,
                 title=NULLABLE_STRING,
                 upload_date=NULLABLE_STRING,
+                duration=NULLABLE_NUMBER,
                 decision=enum_of(Decision, nullable=False),
                 rule=enum_of(RULES, nullable=True),
                 format=object_of(

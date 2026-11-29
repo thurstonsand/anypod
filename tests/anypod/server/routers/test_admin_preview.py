@@ -9,6 +9,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -286,6 +287,7 @@ async def test_a_filter_edit_shows_what_it_selects_and_what_it_would_drop(
         ("fa4l_jhT_zE", "rejected", "filter", "DOWNLOADED"),
         ("i5mxp19n7m8", "selected", None, None),
     ]
+    assert [e["duration"] for e in preview["entries"]] == [5484, 13221]
     assert preview["entries"][1]["format"]["vcodec"] not in (None, "none")
     assert preview["changes"] == {
         "would_add": ["i5mxp19n7m8"],
@@ -332,6 +334,22 @@ async def test_a_capture_is_picked_up_reused_and_taken_again_when_asked(
     assert [e["download_id"] for e in shallower["entries"]] == ["fa4l_jhT_zE"]
     assert [run["status"] for run in await _captures(server)] == ["succeeded"] * 3
     assert await server.stored() == before
+
+
+@pytest.mark.asyncio
+async def test_a_capture_an_older_anypod_stored_is_taken_again(server: Server) -> None:
+    """A capture record in an older form is replaced, not refused."""
+    taken = await _preview(server, "yt")
+    (record,) = server.data_dir.rglob("capture.json")
+    older = json.loads(record.read_text())
+    for entry in older["entries"]:
+        del entry["duration"]
+    record.write_text(json.dumps(older))
+
+    again = await _preview(server, "yt")
+
+    assert again["capture"]["captured_at"] > taken["capture"]["captured_at"]
+    assert [e["duration"] for e in again["entries"]] == [5484, 13221]
 
 
 @pytest.mark.asyncio
@@ -480,6 +498,7 @@ async def test_an_item_the_source_refuses_is_listed_where_the_source_lists_it(
     )
 
     assert preview["capture"]["entries"] == len(preview["entries"])
+    assert {e["duration"] for e in preview["entries"]} == {None}
     assert [(e["download_id"], e["rule"]) for e in preview["entries"]] == [
         ("176337435-1", "duplicate"),
         ("176337435", None),
