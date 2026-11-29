@@ -42,8 +42,7 @@ class SourceReplay:
     Attributes:
         sightings: Every entry the listing reached, with why a sync would not
             take it when it would not, in the order of the stored entries.
-        taken: The entries a sync would take, by ID, as yt-dlp printed them
-            with the format a download of each fetches.
+        taken: The entries a sync would take, as yt-dlp printed them, by ID.
         stopped_at: The ID of the entry at which ``since`` ended the
             listing, which a sync reaches nothing after; None when the
             listing ran to its end.
