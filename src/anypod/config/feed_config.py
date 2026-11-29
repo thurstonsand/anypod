@@ -5,10 +5,7 @@ metadata definitions, category validation, and feed-specific settings
 that control how content is fetched and processed.
 """
 
-from contextlib import redirect_stdout
 from datetime import UTC, date, datetime, timedelta, tzinfo
-import io
-from optparse import Option, OptParseError
 import os
 import shlex
 from typing import Any, cast
@@ -17,9 +14,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import pycountry
 from pydantic import BaseModel, Field, field_validator, model_validator
 import pytimeparse2  # pyright: ignore[reportMissingTypeStubs]
-from yt_dlp.options import create_parser
 
 from ..db.types.transcript_source import TranscriptSource
+from ..ytdlp_grammar import UnreadableYtArgsError, parse_yt_args
 from .types import CronExpression, FeedMetadataOverrides, MediaConversionPreset
 
 # yt-dlp options anypod passes itself, and the config field that controls each
@@ -48,31 +45,18 @@ def _reserved_option(args: list[str]) -> str | None:
     negation (such as ``--no-update``) are.
 
     Raises:
-        optparse.OptParseError: If yt-dlp cannot parse ``args``, or an option
+        UnreadableYtArgsError: If yt-dlp cannot parse ``args``, or an option
             in them makes it print and exit, as ``--version`` does.
     """
-    parser = create_parser()
-    # optparse runs an option such as --version as it parses: it prints, then
-    # calls sys.exit, which would stop anypod while it validates a config.
-    try:
-        with redirect_stdout(io.StringIO()):
-            values = parser.parse_known_args(args)[0]
-    except SystemExit as e:
-        raise OptParseError(
-            "error: an option in it makes yt-dlp print and exit, such as --version"
-        ) from e
-    for name in _RESERVED_YT_ARGS:
-        option = cast(Option, parser.get_option(name))
-        if getattr(values, cast(str, option.dest)):
-            return name
-    return None
+    values = parse_yt_args(args).values
+    return next((name for name in _RESERVED_YT_ARGS if values[name]), None)
 
 
 def _parses(args: list[str]) -> bool:
     """Return whether yt-dlp can parse ``args``."""
     try:
         _reserved_option(args)
-    except OptParseError:
+    except UnreadableYtArgsError:
         return False
     return True
 
@@ -286,9 +270,8 @@ class FeedConfig(BaseModel):
         """
         try:
             name = _reserved_option(args)
-        except OptParseError as e:
-            reason = str(e).strip().splitlines()[-1].split("error: ", 1)[-1]
-            raise ValueError(f"yt-dlp cannot read yt_args: {reason}") from e
+        except UnreadableYtArgsError as e:
+            raise ValueError(f"yt-dlp cannot read yt_args: {e.reason}") from e
         if name is None:
             return args
         # Name the argument as written: the shortest prefix of args that sets
