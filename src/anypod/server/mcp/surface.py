@@ -67,7 +67,7 @@ _RUN = {
     "status": enum_of(RunStatus, nullable=False),
     "phase": enum_of(RunPhase, nullable=True),
     "note": NULLABLE_STRING,
-    "events": {"type": ["array", "null"], "items": _EVENT},
+    "events": {"type": ["array", "null"]},
 }
 
 
