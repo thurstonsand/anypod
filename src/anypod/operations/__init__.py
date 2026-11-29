@@ -68,6 +68,7 @@ from .feeds import (
     RemoveFeed,
     SetFeed,
 )
+from .guide import GuideTopic, ReadGuide
 from .run_result import CurrentDownload, RunCounts, RunResult, SyncCursor
 from .runs import (
     AddDownload,
@@ -117,6 +118,7 @@ class Operations:
         list_runs: Lists runs.
         record_call: Records a call an adapter received.
         list_calls: Lists recorded calls.
+        read_guide: Reads the operating guide for the tools.
     """
 
     get_status: GetStatus
@@ -139,6 +141,7 @@ class Operations:
     list_runs: ListRuns
     record_call: RecordCall
     list_calls: ListCalls
+    read_guide: ReadGuide
 
     @classmethod
     def create(
@@ -218,6 +221,7 @@ class Operations:
             list_runs=ListRuns(config_store, feed_db, run_db),
             record_call=RecordCall(call_db),
             list_calls=ListCalls(call_db),
+            read_guide=ReadGuide(),
         )
 
 
@@ -250,6 +254,7 @@ __all__ = [
     "GetFeed",
     "GetRun",
     "GetStatus",
+    "GuideTopic",
     "LastRun",
     "ListCalls",
     "ListConfigRevisions",
@@ -258,6 +263,7 @@ __all__ = [
     "ListRuns",
     "Operations",
     "PurgeCounts",
+    "ReadGuide",
     "RecordCall",
     "RefreshMetadata",
     "RemoveDownloads",

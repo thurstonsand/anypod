@@ -6,6 +6,30 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "The operating guide for these tools: how to combine them to add or change a feed, write yt-dlp filters, and find out why an episode is missing, duplicated, late or failing.",
+      "inputSchema": {
+        "properties": {
+          "topic": {
+            "enum": [
+              "filters",
+              "patreon",
+              "sources",
+              "config"
+            ],
+            "type": "string",
+            "description": "Omit for the main guide."
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "read_guide"
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Reports the state of the server and of every feed: feed IDs, sync state, failures, and what is running now. Start here when you do not know a feed's ID or what is wrong.",
       "inputSchema": {
         "properties": {},
