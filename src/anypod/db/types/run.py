@@ -28,6 +28,7 @@ class RunKind(StrEnum):
     IMPORT = "import"
     RETRY = "retry"
     REFRESH_METADATA = "refresh_metadata"
+    CAPTURE = "capture"
 
 
 class RunTrigger(StrEnum):

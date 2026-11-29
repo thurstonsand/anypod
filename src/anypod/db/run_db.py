@@ -22,6 +22,9 @@ from .types import Event, Run, RunKind, RunStatus
 logger = logging.getLogger(__name__)
 
 _UNFINISHED = (RunStatus.QUEUED, RunStatus.RUNNING)
+# A capture only reads a source for a preview, which is a dry run, so it
+# writes no history; its row alone records it.
+_RECORDED = frozenset(RunKind) - {RunKind.CAPTURE}
 
 
 class RunDatabase:
@@ -77,7 +80,7 @@ class RunDatabase:
                     feed_id=existing.feed_id,
                 )
             run = await session.get_one(Run, run_id, populate_existing=True)
-            if event is not None:
+            if event is not None and run.kind in _RECORDED:
                 session.add(event(run))
             await session.commit()
             return run
@@ -255,7 +258,8 @@ class RunDatabase:
             )
             for run_id in unfinished:
                 run = await session.get_one(Run, run_id, populate_existing=True)
-                session.add(events.run_finished(run))
+                if run.kind in _RECORDED:
+                    session.add(events.run_finished(run))
             await session.commit()
             return len(unfinished)
 

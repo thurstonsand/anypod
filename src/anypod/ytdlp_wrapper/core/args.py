@@ -49,12 +49,14 @@ class YtdlpArgs:
 
         # Download control
         self._skip_download = False
+        self._simulate = False
 
         # Playlist control
         self._flat_playlist = False
         self._lazy_playlist = False
         self._playlist_items: str | None = None
         self._break_match_filters: str | None = None
+        self._no_match_filters = False
 
         # Date filtering
         self._dateafter: datetime | None = None
@@ -76,6 +78,10 @@ class YtdlpArgs:
 
         # Authentication
         self._cookies: Path | None = None
+
+        # Info JSON input
+        self._load_info_json: Path | None = None
+        self._no_clean_info_json = False
 
         # Update control
         self._update_to: str | None = None
@@ -142,6 +148,11 @@ class YtdlpArgs:
     def skip_download(self) -> YtdlpArgs:
         """Extract metadata only, don't download media."""
         self._skip_download = True
+        return self
+
+    def simulate(self) -> YtdlpArgs:
+        """Write and download nothing, even where the user's arguments say ``--no-simulate``."""
+        self._simulate = True
         return self
 
     def flat_playlist(self) -> YtdlpArgs:
@@ -262,6 +273,27 @@ class YtdlpArgs:
         self._cookies = path
         return self
 
+    def load_info_json(self, path: Path) -> YtdlpArgs:
+        """Process the info JSON at ``path`` instead of extracting a URL.
+
+        Args:
+            path: An info JSON file, such as one ``--dump-single-json`` wrote.
+
+        Returns:
+            The builder instance for chaining.
+        """
+        self._load_info_json = path
+        return self
+
+    def no_clean_info_json(self) -> YtdlpArgs:
+        """Keep the fields yt-dlp would strip from a loaded info JSON, such as ``entries``.
+
+        Returns:
+            The builder instance for chaining.
+        """
+        self._no_clean_info_json = True
+        return self
+
     def dump_single_json(self) -> YtdlpArgs:
         """Output metadata as JSON without downloading."""
         self._dump_single_json = True
@@ -294,6 +326,11 @@ class YtdlpArgs:
             filter_expr: Filter expression (e.g., "upload_date > 20230101").
         """
         self._break_match_filters = filter_expr
+        return self
+
+    def no_match_filters(self) -> YtdlpArgs:
+        """Drop every ``--match-filters`` and ``--break-match-filters``, the user's included."""
+        self._no_match_filters = True
         return self
 
     def referer(self, url: str) -> YtdlpArgs:
@@ -451,6 +488,8 @@ class YtdlpArgs:
         # Download control
         if self._skip_download:
             cmd.append("--skip-download")
+        if self._simulate:
+            cmd.append("--simulate")
 
         # Playlist control
         if self._flat_playlist:
@@ -459,6 +498,8 @@ class YtdlpArgs:
             cmd.append("--lazy-playlist")
         if self._playlist_items is not None:
             cmd.extend(["--playlist-items", self._playlist_items])
+        if self._no_match_filters:
+            cmd.extend(["--no-match-filters", "--no-break-match-filters"])
         if self._break_match_filters is not None:
             cmd.extend(["--break-match-filters", self._break_match_filters])
 
@@ -495,6 +536,12 @@ class YtdlpArgs:
         # Authentication
         if self._cookies is not None:
             cmd.extend(["--cookies", str(self._cookies)])
+
+        # Info JSON input
+        if self._no_clean_info_json:
+            cmd.append("--no-clean-info-json")
+        if self._load_info_json is not None:
+            cmd.extend(["--load-info-json", str(self._load_info_json)])
 
         # Extractor args
         for ex_arg in self._extractor_args:

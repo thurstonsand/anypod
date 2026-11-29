@@ -340,6 +340,7 @@ async def test_fetch_source_sightings_name_why_each_entry_was_not_taken(
             entries=[taken],
             observed=[newer, taken, breaker],
             errors={"privvid": "Video unavailable. This video is private"},
+            cancelled=True,
         ),
         logs=None,
     )
@@ -456,7 +457,9 @@ async def test_fetch_source_blames_the_date_filter_for_an_entry_with_no_upload_d
         {"id": "nodate", "title": "No Date", "playlist_id": "UCchannel"}
     )
     mock_extract_downloads_info.return_value = YtdlpRunResult(
-        payload=SourceListing(entries=[], observed=[undated], errors={}),
+        payload=SourceListing(
+            entries=[], observed=[undated], errors={}, cancelled=False
+        ),
         logs=None,
     )
 
@@ -517,7 +520,9 @@ async def test_fetch_source_keeps_entry_errors_and_drops_the_listings_own(
         for i in observed
     ]
     mock_extract_downloads_info.return_value = YtdlpRunResult(
-        payload=SourceListing(entries=[], observed=entries, errors=errors),
+        payload=SourceListing(
+            entries=[], observed=entries, errors=errors, cancelled=False
+        ),
         logs=None,
     )
 
@@ -552,6 +557,7 @@ async def test_fetch_source_single_video_is_not_held_to_the_cursor(
             entries=[],
             observed=[_youtube_entry("oldvid", "Older", "20261120")],
             errors={},
+            cancelled=False,
         ),
         logs=None,
     )
@@ -596,6 +602,7 @@ async def test_fetch_source_single_video_error_is_the_videos_own(
             entries=[],
             observed=[],
             errors={"abc12345678": "This video is private"},
+            cancelled=False,
         ),
         logs=None,
     )
@@ -650,7 +657,7 @@ async def test_fetch_source_marks_a_posts_other_attachment_as_duplicate(
     video = by_id["176337435"]
     mock_extract_downloads_info.return_value = YtdlpRunResult(
         payload=SourceListing(
-            entries=[audio, video], observed=[audio, video], errors={}
+            entries=[audio, video], observed=[audio, video], errors={}, cancelled=False
         ),
         logs=None,
     )
@@ -894,6 +901,7 @@ async def test_fetch_new_downloads_metadata_returns_downloads(
             entries=[mock_video_info],
             observed=[mock_video_info],
             errors={},
+            cancelled=False,
         ),
         logs=None,
     )
@@ -1307,7 +1315,7 @@ async def test_date_filtering_behavior_by_reference_type(
     feed_id = "test_feed"
 
     mock_extract_downloads_info.return_value = YtdlpRunResult(
-        payload=SourceListing(entries=[], observed=[], errors={}),
+        payload=SourceListing(entries=[], observed=[], errors={}, cancelled=False),
         logs=None,
     )
     mock_youtube_handler.extract_download_metadata.return_value = MagicMock()
@@ -1366,7 +1374,7 @@ async def test_keep_last_filtering_behavior_by_reference_type(
     keep_last = 5
 
     mock_extract_downloads_info.return_value = YtdlpRunResult(
-        payload=SourceListing(entries=[], observed=[], errors={}),
+        payload=SourceListing(entries=[], observed=[], errors={}, cancelled=False),
         logs=None,
     )
     mock_youtube_handler.extract_download_metadata.return_value = MagicMock()

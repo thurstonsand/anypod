@@ -1,10 +1,12 @@
 """Core yt-dlp wrapper functionality and typed data access."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date
 import json
 import logging
+from pathlib import Path
 import re
 import secrets
 from typing import Any, cast
@@ -47,6 +49,11 @@ def _looks_like_dns_resolution_error(stderr: str) -> bool:
     return any(marker in stderr for marker in _DNS_RESOLUTION_ERROR_MARKERS)
 
 
+# A line yt-dlp prints for one entry can run to megabytes, such as a YouTube
+# video's automatic captions; the stream reader refuses longer lines.
+_MAX_LINE_BYTES = 256 * 1024 * 1024
+
+
 @dataclass(frozen=True, slots=True)
 class YtdlpRunResult[T]:
     """Container for yt-dlp subprocess payloads and raw log output."""
@@ -69,11 +76,14 @@ class SourceListing:
             extraction, is not in it.
         errors: The message of each ``ERROR: [extractor] <id>:`` line yt-dlp
             printed, by that ID: an entry's, or the listing's own.
+        cancelled: Whether yt-dlp ended the listing early, as a
+            ``--break-match-filters`` does at the first entry it rejects.
     """
 
     entries: list[YtdlpInfo]
     observed: list[YtdlpInfo]
     errors: dict[str, str]
+    cancelled: bool
 
 
 # What anypod observes travels on stdout beside the selected entries, as lines
@@ -292,6 +302,49 @@ class YtdlpCore:
         Raises:
             YtdlpApiError: If extraction fails or an unexpected error occurs.
         """
+        return await YtdlpCore._list_downloads(args, [url], url)
+
+    @staticmethod
+    async def replay_downloads_info(
+        args: YtdlpArgs, info_json: Path, url: str
+    ) -> YtdlpRunResult[SourceListing]:
+        """List the entries of a stored info JSON as :meth:`extract_downloads_info` lists a source.
+
+        The entries are complete, so yt-dlp makes no request, and it
+        simulates whatever ``args`` say, so it writes no file.
+
+        Args:
+            args: The arguments a listing of the source would have.
+            info_json: The stored listing, with every entry extracted in full.
+            url: The URL the listing was taken from, for errors.
+
+        Returns:
+            What the listing reported, and raw yt-dlp logs.
+
+        Raises:
+            YtdlpApiError: If yt-dlp is missing.
+        """
+        return await YtdlpCore._list_downloads(
+            args.simulate().load_info_json(info_json), [], url
+        )
+
+    @staticmethod
+    async def _list_downloads(
+        args: YtdlpArgs, inputs: list[str], url: str
+    ) -> YtdlpRunResult[SourceListing]:
+        """Run a listing and report what yt-dlp printed and observed.
+
+        Args:
+            args: The listing's arguments.
+            inputs: The URLs yt-dlp lists, beside any info JSON ``args`` loads.
+            url: The URL being listed, for errors.
+
+        Returns:
+            What the listing reported, and raw yt-dlp logs.
+
+        Raises:
+            YtdlpApiError: If yt-dlp is missing or fails on DNS resolution.
+        """
         tag = f"anypod-{secrets.token_hex(8)} "
         cli_cmd_prefix = (
             args.quiet()
@@ -301,7 +354,7 @@ class YtdlpCore:
             .print_template("pre_process", tag + _OBSERVED_FIELDS)
             .to_list()
         )
-        cmd = [*cli_cmd_prefix, url]
+        cmd = [*cli_cmd_prefix, *inputs]
 
         logger.debug(
             "Running yt-dlp for filtered downloads extraction", extra={"cmd": cmd}
@@ -377,9 +430,78 @@ class YtdlpCore:
                 entries=entries,
                 observed=observed,
                 errors=_entry_errors(stderr_text),
+                cancelled=proc.returncode == 101,
             ),
             logs=combined_logs,
         )
+
+    @staticmethod
+    async def process_info_json(
+        args: YtdlpArgs, on_entry: Callable[[dict[str, Any]], Awaitable[None]]
+    ) -> dict[str, str]:
+        """Process a loaded info JSON and hand each entry yt-dlp prints to ``on_entry``.
+
+        ``args`` names the file with ``--load-info-json``. Entries are handed
+        over as yt-dlp prints them, one JSON object per line, so a listing of
+        hundreds of entries is never held whole.
+
+        Args:
+            args: Arguments for yt-dlp, including the info JSON to load.
+            on_entry: Called with each printed entry, in order.
+
+        Returns:
+            The error yt-dlp printed for each entry it could not process,
+            by the entry's ID.
+
+        Raises:
+            YtdlpApiError: If yt-dlp is missing or crashes.
+        """
+        cmd = args.quiet().no_warnings().dump_json().skip_download().to_list()
+        logger.debug("Running yt-dlp over an info JSON", extra={"cmd": cmd})
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=_MAX_LINE_BYTES,
+            )
+        except FileNotFoundError as e:
+            raise YtdlpApiError(
+                message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
+            ) from e
+        assert proc.stdout is not None and proc.stderr is not None
+
+        async def read_entries(stdout: asyncio.StreamReader) -> None:
+            while line := await stdout.readline():
+                if not line.strip():
+                    continue
+                # A feed's own --print in yt_args can write other lines.
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    logger.warning(f"Failed to parse JSON line: {line[:100]!r}")
+                    continue
+                await on_entry(entry)
+
+        try:
+            _, stderr = await asyncio.gather(
+                read_entries(proc.stdout), proc.stderr.read()
+            )
+        except BaseException:
+            proc.kill()
+            raise
+        finally:
+            await proc.wait()
+
+        stderr_text = stderr.decode("utf-8", errors="replace")
+        # An entry yt-dlp cannot process is an ERROR line and exit code 1; a
+        # crash of yt-dlp itself prints a traceback.
+        if "Traceback (most recent call last):" in stderr_text:
+            raise YtdlpApiError(
+                message=f"yt-dlp crashed with exit code {proc.returncode}: {stderr_text}",
+                logs=_format_run_output("", stderr_text),
+            )
+        return _entry_errors(stderr_text)
 
     @staticmethod
     async def download(args: YtdlpArgs, url: str) -> str:
