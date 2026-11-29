@@ -5,7 +5,6 @@ the status of the Anypod service.
 """
 
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version as pkg_version
 import logging
 from typing import Literal
 
@@ -13,19 +12,12 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel
 
 from ...exceptions import DatabaseOperationError
+from ...operations.status import anypod_version
 from ..dependencies import FeedDatabaseDep
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api")
-
-
-def _get_service_version() -> str:
-    """Resolve the installed Anypod package version with a safe fallback."""
-    try:
-        return pkg_version("anypod")
-    except PackageNotFoundError:
-        return "0.1.0"
 
 
 class HealthResponse(BaseModel):
@@ -73,5 +65,5 @@ async def health_check(
         status=status,
         timestamp=datetime.now(UTC),
         service="anypod",
-        version=_get_service_version(),
+        version=anypod_version(),
     )

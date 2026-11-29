@@ -10,9 +10,8 @@ graceful error handling, and proper lifecycle management.
 import asyncio
 from asyncio import Semaphore
 from datetime import UTC, datetime, timedelta
-import time
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 from helpers.config_store import config_store_with_feeds
 from pydantic import ValidationError
@@ -21,7 +20,8 @@ from pytest_mock import MockerFixture
 
 from anypod.config import FeedConfig
 from anypod.config.types import FeedMetadataOverrides
-from anypod.data_coordinator.types import PhaseResult, ProcessingResults
+from anypod.db.types import Run, RunKind, RunStatus, RunTrigger
+from anypod.run_manager import RunManager
 from anypod.schedule import apscheduler_core, scheduler
 from anypod.schedule.scheduler import FeedScheduler
 
@@ -29,20 +29,19 @@ from anypod.schedule.scheduler import FeedScheduler
 
 
 @pytest.fixture
-def mock_data_coordinator() -> MagicMock:
-    """Provides a mock DataCoordinator."""
-    mock = MagicMock()
-    mock.process_feed = AsyncMock(
-        return_value=ProcessingResults(
-            feed_id="test_feed",
-            start_time=datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC),
-            enqueue_result=PhaseResult(success=True, count=1),
-            download_result=PhaseResult(success=True, count=1),
-            prune_result=PhaseResult(success=True, count=0),
-            rss_generation_result=PhaseResult(success=True, count=1),
-        )
+def mock_run_manager() -> MagicMock:
+    """Provides a mock RunManager."""
+    return MagicMock(spec=RunManager)
+
+
+def _scheduler(
+    run_manager: MagicMock, feed_configs: dict[str, FeedConfig]
+) -> FeedScheduler:
+    return FeedScheduler(
+        config_store=config_store_with_feeds(feed_configs),
+        run_manager=run_manager,
+        feed_semaphore=Semaphore(1),
     )
-    return mock
 
 
 @pytest.fixture
@@ -77,21 +76,14 @@ def sample_feed_configs(sample_feed_config: FeedConfig) -> dict[str, FeedConfig]
 
 
 def test_init_with_valid_feeds_succeeds(
-    mock_data_coordinator: MagicMock,
+    mock_run_manager: MagicMock,
     sample_feed_configs: dict[str, FeedConfig],
 ):
     """Test that __init__ succeeds with valid feed configurations."""
-    ready_feed_ids = ["test_feed", "another_feed"]
+    scheduler = _scheduler(mock_run_manager, sample_feed_configs)
 
-    scheduler = FeedScheduler(
-        ready_feed_ids=ready_feed_ids,
-        config_store=config_store_with_feeds(sample_feed_configs),
-        data_coordinator=mock_data_coordinator,
-    )
-
-    # Verify scheduler was created successfully
-    assert scheduler is not None
     assert scheduler.running is False  # Should not be running initially
+    assert scheduler.get_scheduled_feed_ids() == []
 
 
 @pytest.mark.parametrize(
@@ -104,11 +96,11 @@ def test_init_with_valid_feeds_succeeds(
         "0 0 1 1 *",  # Yearly on Jan 1st
     ],
 )
-def test_init_with_valid_cron_succeeds(
-    mock_data_coordinator: MagicMock,
+def test_schedule_feed_with_valid_cron_succeeds(
+    mock_run_manager: MagicMock,
     valid_cron: str,
 ):
-    """Test that __init__ succeeds with valid cron expressions."""
+    """Test that schedule_feed succeeds with valid cron expressions."""
     valid_config = {
         "valid_feed": FeedConfig(
             url="http://example.com/feed",
@@ -118,14 +110,9 @@ def test_init_with_valid_cron_succeeds(
         )
     }
 
-    # Should not raise any exception
-    scheduler = FeedScheduler(
-        ready_feed_ids=["valid_feed"],
-        config_store=config_store_with_feeds(valid_config),
-        data_coordinator=mock_data_coordinator,
-    )
+    scheduler = _scheduler(mock_run_manager, valid_config)
+    scheduler.schedule_feed("valid_feed")
 
-    assert scheduler is not None
     assert scheduler.get_scheduled_feed_ids() == ["valid_feed"]
 
 
@@ -158,26 +145,12 @@ def test_init_with_invalid_cron_raises_error(
     assert invalid_cron in str(exc_info.value)
 
 
-def test_init_with_empty_ready_feeds(
-    mock_data_coordinator: MagicMock,
-):
-    """Test that __init__ works with empty ready feeds list."""
-    scheduler = FeedScheduler(
-        ready_feed_ids=[],
-        config_store=config_store_with_feeds({}),
-        data_coordinator=mock_data_coordinator,
-    )
-
-    assert scheduler is not None
-    assert scheduler.get_scheduled_feed_ids() == []
-
-
 # --- Tests for schedule_maintenance_job ---
 
 
 @pytest.mark.asyncio
 async def test_schedule_maintenance_job_dispatches_without_warning(
-    mock_data_coordinator: MagicMock,
+    mock_run_manager: MagicMock,
     mocker: MockerFixture,
 ):
     """Test that completing a maintenance job invokes the registered listener without warnings."""
@@ -200,11 +173,7 @@ async def test_schedule_maintenance_job_dispatches_without_warning(
     async def maintenance_cb() -> bool:
         return True
 
-    feed_scheduler = FeedScheduler(
-        ready_feed_ids=[],
-        config_store=config_store_with_feeds({}),
-        data_coordinator=mock_data_coordinator,
-    )
+    feed_scheduler = _scheduler(mock_run_manager, {})
     feed_scheduler.schedule_maintenance_job(
         job_id="yt_dlp_update",
         interval=timedelta(hours=12),
@@ -225,20 +194,40 @@ async def test_schedule_maintenance_job_dispatches_without_warning(
 
 
 def test_get_scheduled_feed_ids_returns_correct_feeds(
-    mock_data_coordinator: MagicMock,
+    mock_run_manager: MagicMock,
     sample_feed_configs: dict[str, FeedConfig],
 ):
     """Test that get_scheduled_feed_ids returns correct feed IDs."""
-    ready_feed_ids = ["test_feed", "another_feed"]
-
-    scheduler = FeedScheduler(
-        ready_feed_ids=ready_feed_ids,
-        config_store=config_store_with_feeds(sample_feed_configs),
-        data_coordinator=mock_data_coordinator,
-    )
+    scheduler = _scheduler(mock_run_manager, sample_feed_configs)
+    scheduler.schedule_feed("test_feed")
+    scheduler.schedule_feed("another_feed")
 
     scheduled_feeds = scheduler.get_scheduled_feed_ids()
-    assert set(scheduled_feeds) == set(ready_feed_ids)
+    assert set(scheduled_feeds) == {"test_feed", "another_feed"}
+
+
+# --- Tests for next_run_at ---
+
+
+@pytest.mark.asyncio
+async def test_next_run_at_follows_the_cron_schedule(
+    mock_run_manager: MagicMock,
+    sample_feed_configs: dict[str, FeedConfig],
+):
+    """A scheduled feed's next run is its next 03:00; an unscheduled feed has none."""
+    scheduler = _scheduler(mock_run_manager, sample_feed_configs)
+    scheduler.schedule_feed("test_feed")
+    await scheduler.start()
+    try:
+        next_run = scheduler.next_run_at("test_feed")
+        unscheduled = scheduler.next_run_at("another_feed")
+    finally:
+        await scheduler.stop(wait_for_jobs=False)
+
+    assert next_run is not None
+    assert (next_run.hour, next_run.minute) == (3, 0)
+    assert next_run > datetime.now(UTC)
+    assert unscheduled is None
 
 
 # --- Tests for static helper methods ---
@@ -272,36 +261,33 @@ def test_job_to_feed_id(job_id: str, expected_feed_id: str | None):
     assert FeedScheduler._job_to_feed_id(job_id) == expected_feed_id
 
 
-# --- Tests for _process_feed_with_context ---
+# --- Tests for _sync_feed ---
 
 
 @pytest.mark.asyncio
-@patch.object(scheduler, "set_context_id")
-@patch.object(time, "time", return_value=1234567890)
-async def test_process_feed_with_context_sets_context_and_calls_coordinator(
-    _mock_time: MagicMock,
-    mock_set_context_id: MagicMock,
-    mock_data_coordinator: MagicMock,
-    sample_feed_config: FeedConfig,
+async def test_sync_feed_starts_a_scheduled_sync_and_returns_it_finished(
+    mock_run_manager: MagicMock,
 ):
-    """Test that _process_feed_with_context sets context ID and calls data coordinator."""
-    result = await FeedScheduler._process_feed_with_context(
-        mock_data_coordinator,
-        "test_feed",
-        config_store_with_feeds({"test_feed": sample_feed_config}),
-        Semaphore(1),
+    """A feed job starts a schedule-triggered sync and returns the finished run."""
+    queued = Run(
+        id="run_1",
+        feed_id="test_feed",
+        kind=RunKind.SYNC,
+        trigger=RunTrigger.SCHEDULE,
+        status=RunStatus.QUEUED,
+        queued_at=datetime(2026, 11, 29, tzinfo=UTC),
     )
+    finished = queued.model_copy(update={"status": RunStatus.SUCCEEDED})
+    mock_run_manager.start_sync = AsyncMock(return_value=queued)
+    mock_run_manager.wait = AsyncMock(return_value=finished)
 
-    # Verify context ID was set
-    mock_set_context_id.assert_called_once_with("test_feed-1234567890")
+    result = await FeedScheduler._sync_feed(mock_run_manager, "test_feed")
 
-    # Verify data coordinator was called
-    mock_data_coordinator.process_feed.assert_called_once_with(
-        "test_feed", sample_feed_config
+    assert result.status == RunStatus.SUCCEEDED
+    mock_run_manager.start_sync.assert_awaited_once_with(
+        "test_feed", RunTrigger.SCHEDULE, since=None
     )
-
-    # Verify result is returned
-    assert result == mock_data_coordinator.process_feed.return_value
+    mock_run_manager.wait.assert_awaited_once_with("run_1", timeout=None)
 
 
 def test_cron_trigger_posix_sunday_and_timezone():

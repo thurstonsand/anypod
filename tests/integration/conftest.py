@@ -4,7 +4,9 @@ from asyncio import Semaphore
 from collections.abc import AsyncGenerator, Iterator
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
+from fastapi.testclient import TestClient
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.test_client import ClientProtocol, create_test_client
@@ -16,7 +18,7 @@ from anypod.data_coordinator import DataCoordinator
 from anypod.data_coordinator.downloader import Downloader
 from anypod.data_coordinator.enqueuer import Enqueuer
 from anypod.data_coordinator.pruner import Pruner
-from anypod.db import AppStateDatabase
+from anypod.db import AppStateDatabase, RunDatabase
 from anypod.db.download_db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
@@ -24,12 +26,13 @@ from anypod.ffmpeg import FFmpeg
 from anypod.ffprobe import FFProbe
 from anypod.file_manager import FileManager
 from anypod.image_downloader import ImageDownloader
-from anypod.manual_feed_runner import ManualFeedRunner
 from anypod.manual_submission_service import ManualSubmissionService
 from anypod.media_processor import MediaProcessor
 from anypod.operations import Operations
 from anypod.path_manager import PathManager
 from anypod.rss.rss_feed import RSSFeedGenerator
+from anypod.run_manager import RunManager
+from anypod.schedule import FeedScheduler
 from anypod.server.app import create_admin_app, create_app
 from anypod.ytdlp_wrapper.handlers import HandlerSelector
 from anypod.ytdlp_wrapper.ytdlp_wrapper import YtdlpWrapper
@@ -118,6 +121,16 @@ def download_db(db_core: SqlalchemyCore) -> DownloadDatabase:
         DownloadDatabase instance that gets properly closed after test.
     """
     return DownloadDatabase(db_core)
+
+
+@pytest.fixture
+def run_db(db_core: SqlalchemyCore) -> RunDatabase:
+    """Provide a RunDatabase instance with temporary database.
+
+    Returns:
+        RunDatabase instance backed by the test database.
+    """
+    return RunDatabase(db_core)
 
 
 @pytest.fixture
@@ -304,12 +317,35 @@ def config_store(feed_configs: dict[str, FeedConfig]) -> ConfigStore:
 
 
 @pytest.fixture
-def manual_feed_runner(
+def feed_lock() -> Semaphore:
+    """Provide the feed lock shared by the RunManager and the scheduler."""
+    return Semaphore(1)
+
+
+@pytest_asyncio.fixture
+async def run_manager(
+    run_db: RunDatabase,
     data_coordinator: DataCoordinator,
     config_store: ConfigStore,
-) -> ManualFeedRunner:
-    """Provide ManualFeedRunner reading the shared config store."""
-    return ManualFeedRunner(data_coordinator, config_store, Semaphore(1))
+    feed_lock: Semaphore,
+) -> AsyncGenerator[RunManager]:
+    """Provide a RunManager reading the shared config store.
+
+    Interrupts any run still unfinished when the test ends.
+    """
+    run_manager = RunManager(run_db, data_coordinator, config_store, feed_lock)
+    yield run_manager
+    await run_manager.shutdown()
+
+
+@pytest.fixture
+def feed_scheduler(
+    config_store: ConfigStore,
+    run_manager: RunManager,
+    feed_lock: Semaphore,
+) -> FeedScheduler:
+    """Provide a FeedScheduler that is not started, sharing the run manager's lock."""
+    return FeedScheduler(config_store, run_manager, feed_lock)
 
 
 @pytest.fixture
@@ -325,10 +361,14 @@ def operations(
     config_store: ConfigStore,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
+    run_db: RunDatabase,
     file_manager: FileManager,
+    path_manager: PathManager,
     data_coordinator: DataCoordinator,
-    manual_feed_runner: ManualFeedRunner,
+    run_manager: RunManager,
+    feed_scheduler: FeedScheduler,
     manual_submission_service: ManualSubmissionService,
+    ytdlp_wrapper: YtdlpWrapper,
     cookies_path: Path | None,
 ) -> Operations:
     """Provide admin operation services backed by real dependencies."""
@@ -336,10 +376,14 @@ def operations(
         config_store=config_store,
         feed_db=feed_db,
         download_db=download_db,
+        run_db=run_db,
         file_manager=file_manager,
+        path_manager=path_manager,
         data_coordinator=data_coordinator,
-        manual_feed_runner=manual_feed_runner,
+        run_manager=run_manager,
+        scheduler=feed_scheduler,
         manual_submission_service=manual_submission_service,
+        ytdlp_wrapper=ytdlp_wrapper,
         cookies_path=cookies_path,
     )
 
@@ -378,6 +422,10 @@ def admin_test_app(
 ) -> Iterator[ClientProtocol]:
     """Create a FastAPI admin test client with real dependencies.
 
+    The client is entered, so one event loop serves every request of a test
+    and a run keeps going after the request that started it returns. Closing
+    the client interrupts any run still unfinished.
+
     Returns:
         TestClient configured with real FileManager and RSSFeedGenerator for admin APIs.
     """
@@ -387,8 +435,5 @@ def admin_test_app(
         download_database=download_db,
         operations=operations,
     )
-    client = create_test_client(app)
-    try:
-        yield client
-    finally:
-        client.close()
+    with TestClient(app) as client:
+        yield cast(ClientProtocol, client)

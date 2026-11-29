@@ -127,12 +127,14 @@ async def enqueue_test_items(
     source_url = feed_config.url
     await create_test_feed(feed_db, feed_id, source_url, source_type, resolved_url)
 
-    newly_queued_count, _ = await enqueuer.enqueue_new_downloads(
-        feed_id=feed_id,
-        feed_config=feed_config,
-        fetch_since_date=fetch_since_date,
-        cookies_path=cookies_path,
-    )
+    newly_queued_count = (
+        await enqueuer.enqueue_new_downloads(
+            feed_id=feed_id,
+            feed_config=feed_config,
+            fetch_since_date=fetch_since_date,
+            cookies_path=cookies_path,
+        )
+    ).queued
     return newly_queued_count
 
 

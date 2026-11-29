@@ -130,16 +130,16 @@ async def run_debug_enqueuer_mode(
             # this is not normally how this field is used, but for debug mode, let's reuse this field
             fetch_since_date = feed_config.since or datetime.min.replace(tzinfo=UTC)
 
-            newly_queued_count, _ = await enqueuer.enqueue_new_downloads(
+            result = await enqueuer.enqueue_new_downloads(
                 feed_id=feed_id,
                 feed_config=feed_config,
                 fetch_since_date=fetch_since_date,
                 cookies_path=settings.cookies_path,
             )
-            total_newly_queued_count += newly_queued_count
+            total_newly_queued_count += result.queued
             processed_feeds_count += 1
             logger.info(
-                f"Finished processing feed: {feed_id}. Newly queued: {newly_queued_count}",
+                f"Finished processing feed: {feed_id}. Newly queued: {result.queued}",
                 extra=log_params,
             )
         except EnqueueError as e:
