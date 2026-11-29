@@ -2330,9 +2330,8 @@ async def test_reconcile_local_state_retires_removed_and_disables_paused_without
         "manual_feed": manual_config,
     }
 
-    known_scheduled = await state_reconciler.reconcile_local_state()
+    await state_reconciler.reconcile_local_state()
 
-    assert known_scheduled == [FEED_ID]
     mock_feed_db.set_feed_enabled.assert_awaited_once_with(REMOVED_FEED_ID, False)
     mock_feed_db.upsert_feed.assert_awaited_once()
     disabled_arg = mock_feed_db.upsert_feed.call_args.args[0]

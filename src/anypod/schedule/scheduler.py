@@ -42,7 +42,10 @@ class FeedScheduler:
         _config_store: Source of each feed's configuration.
         _run_manager: Starts and executes sync runs.
         _feed_semaphore: The feed lock shared with the RunManager.
-        _boot_pending: Feeds whose job's next invocation is their boot sync.
+        _crons: The cron schedule each scheduled feed's job follows.
+        _first_runs: For each feed whose job's next invocation runs at once,
+            what asked for that sync, such as ``boot`` or the config change
+            that added the feed.
     """
 
     def __init__(
@@ -56,7 +59,8 @@ class FeedScheduler:
         self._config_store = config_store
         self._feed_semaphore = feed_semaphore
         self._run_manager = run_manager
-        self._boot_pending: set[str] = set()
+        self._crons: dict[str, str] = {}
+        self._first_runs: dict[str, RunTrigger] = {}
 
         # Register event listeners
         self._scheduler.add_job_completed_listener(Run, self._job_completed_callback)
@@ -68,31 +72,61 @@ class FeedScheduler:
 
         logger.debug("FeedScheduler initialized.")
 
-    def schedule_feed(self, feed_id: str, run_immediately: bool) -> None:
-        """Schedule (or reschedule) a single feed job on its configured cron schedule.
+    def schedule_feed(self, feed_id: str, first_run: RunTrigger | None) -> None:
+        """Put a feed's job on its configured cron schedule.
 
         The job carries only the feed ID; the sync run it starts reads the
-        feed's configuration when it begins. Running it immediately makes the
-        job's first invocation the feed's boot sync, so a cron tick that falls
-        during it is skipped like any overlapping tick.
+        feed's configuration when it begins. A feed already scheduled on the
+        same cron keeps its job as it is unless ``first_run`` is given, so a
+        config change that leaves the schedule alone does not move the next
+        sync. A first run makes the job's next invocation run as soon as the
+        scheduler is running, so a cron tick that falls during it is skipped
+        like any overlapping tick.
 
         Args:
             feed_id: Unique feed identifier.
-            run_immediately: Also run the job once as soon as the scheduler starts.
+            first_run: Also sync the feed at once, as asked for by this
+                trigger; None waits for the next cron tick.
         """
         feed_config = self._config_store.feeds[feed_id]
         assert feed_config.schedule is not None, "Manual feeds should not be scheduled"
-        if run_immediately:
-            self._boot_pending.add(feed_id)
+        cron = feed_config.schedule.cron_str
+        if first_run is None and self._crons.get(feed_id) == cron:
+            return
+        if first_run is not None:
+            self._first_runs[feed_id] = first_run
         self._scheduler.schedule_job(
             job_id=FeedScheduler._feed_to_job_id(feed_id),
             cron_expression=feed_config.schedule,
             # TODO: evaluate if we want jitter
             jitter=0,
             callback=self._sync_feed,
-            run_immediately=run_immediately,
+            run_immediately=feed_id in self._first_runs,
             feed_id=feed_id,
         )
+        self._crons[feed_id] = cron
+
+    def unschedule_feed(self, feed_id: str) -> None:
+        """Remove a feed's job, if it has one, so the feed stops syncing on a schedule.
+
+        Args:
+            feed_id: Unique feed identifier.
+        """
+        if self._crons.pop(feed_id, None) is None:
+            return
+        self._first_runs.pop(feed_id, None)
+        self._scheduler.remove_job(FeedScheduler._feed_to_job_id(feed_id))
+
+    def is_scheduled(self, feed_id: str) -> bool:
+        """Return whether the feed has a scheduled job.
+
+        Args:
+            feed_id: Unique feed identifier.
+
+        Returns:
+            True if the feed syncs on a schedule.
+        """
+        return feed_id in self._crons
 
     def schedule_maintenance_job(
         self,
@@ -124,8 +158,12 @@ class FeedScheduler:
         )
 
     async def start(self) -> None:
-        """Start the scheduler."""
-        # Start the scheduler
+        """Start the scheduler, running each pending first sync at once."""
+        # A first run was stamped when its feed was scheduled, which at boot is
+        # when that feed's apply ran; a slow boot would age it past the misfire
+        # grace time, and APScheduler would skip it.
+        for feed_id in self._first_runs:
+            self._scheduler.advance_job(FeedScheduler._feed_to_job_id(feed_id))
         self._scheduler.start()
         logger.debug(
             "Feed scheduler started successfully.",
@@ -220,11 +258,7 @@ class FeedScheduler:
         Returns:
             The finished run.
         """
-        if feed_id in self._boot_pending:
-            self._boot_pending.discard(feed_id)
-            trigger = RunTrigger.BOOT
-        else:
-            trigger = RunTrigger.SCHEDULE
+        trigger = self._first_runs.pop(feed_id, RunTrigger.SCHEDULE)
         run = await self._run_manager.start_sync(feed_id, trigger, since=None)
         return await self._run_manager.wait(run.id, timeout=None)
 

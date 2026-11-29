@@ -137,7 +137,7 @@ class Operations:
             config_store, feed_db, download_db, run_db, scheduler, path_manager
         )
         return cls(
-            get_status=GetStatus(list_feeds, run_db, ytdlp_wrapper),
+            get_status=GetStatus(config_store, list_feeds, run_db, ytdlp_wrapper),
             list_feeds=list_feeds,
             sync_feed=SyncFeed(config_store, feed_db, run_manager),
             retry_downloads=RetryDownloads(

@@ -8,7 +8,7 @@ expects to leave.
 from datetime import UTC, datetime
 import logging
 
-from sqlalchemy import and_, func, update
+from sqlalchemy import and_, delete, func, update
 from sqlmodel import col, select
 
 from ..exceptions import DatabaseOperationError, RunNotFoundError
@@ -98,11 +98,12 @@ class RunDatabase:
         )
 
     @handle_db_errors("start run")
-    async def start_run(self, run_id: str) -> Run:
+    async def start_run(self, run_id: str, config_revision: str) -> Run:
         """Move a QUEUED run to RUNNING and record when it started.
 
         Args:
             run_id: The run identifier.
+            config_revision: The revision of ``feeds.yaml`` the run works with.
 
         Returns:
             The run, now RUNNING.
@@ -114,7 +115,11 @@ class RunDatabase:
         return await self._transition(
             run_id,
             (RunStatus.QUEUED,),
-            {"status": RunStatus.RUNNING, "started_at": datetime.now(UTC)},
+            {
+                "status": RunStatus.RUNNING,
+                "started_at": datetime.now(UTC),
+                "config_revision": config_revision,
+            },
         )
 
     @handle_db_errors("save run progress")
@@ -313,8 +318,11 @@ class RunDatabase:
             return result.scalar_one()
 
     @handle_db_errors("get last finished runs")
-    async def get_last_finished_runs(self) -> dict[str, Run]:
+    async def get_last_finished_runs(self, kind: RunKind | None) -> dict[str, Run]:
         """Return each feed's most recently finished run.
+
+        Args:
+            kind: Only runs of this kind; None for every kind.
 
         Returns:
             Mapping of feed ID to its latest finished run, for feeds that have one.
@@ -322,15 +330,13 @@ class RunDatabase:
         Raises:
             DatabaseOperationError: If the query fails.
         """
-        latest = (
-            select(
-                col(Run.feed_id),
-                func.max(col(Run.finished_at)).label("finished_at"),
-            )
-            .where(col(Run.finished_at).is_not(None))
-            .group_by(col(Run.feed_id))
-            .subquery()
-        )
+        latest = select(
+            col(Run.feed_id),
+            func.max(col(Run.finished_at)).label("finished_at"),
+        ).where(col(Run.finished_at).is_not(None))
+        if kind is not None:
+            latest = latest.where(col(Run.kind) == kind)
+        latest = latest.group_by(col(Run.feed_id)).subquery()
         stmt = select(Run).join(
             latest,
             and_(
@@ -338,6 +344,33 @@ class RunDatabase:
                 col(Run.finished_at) == latest.c.finished_at,
             ),
         )
+        if kind is not None:
+            stmt = stmt.where(col(Run.kind) == kind)
         async with self._db.session() as session:
             result = await session.execute(stmt)
             return {run.feed_id: run for run in result.scalars().all()}
+
+    @handle_db_errors("delete feed runs")
+    async def delete_feed_runs(self, feed_id: str) -> int:
+        """Delete a feed's finished runs.
+
+        Runs still queued or running keep their rows, which their tasks finish:
+        the run doing the deleting, and any queued behind it.
+
+        Args:
+            feed_id: The feed whose runs to delete.
+
+        Returns:
+            Number of runs deleted.
+
+        Raises:
+            DatabaseOperationError: If the delete fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                delete(Run).where(
+                    col(Run.feed_id) == feed_id, col(Run.status).not_in(_UNFINISHED)
+                )
+            )
+            await session.commit()
+            return self._db.as_cursor_result(result).rowcount
