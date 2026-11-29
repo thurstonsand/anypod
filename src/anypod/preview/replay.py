@@ -166,7 +166,14 @@ _CHECKS = _FILTERS | {
     "--max-views",
     "--age-limit",
 }
-_LEAN_FIELD = re.compile(rf"\b(?:{'|'.join(LEAN_DROPPED)})\b")
+# yt-dlp sets these on each entry from how it listed the playlist: the
+# capture's full listing counts its items, while a sync lists only keep_last
+# of them, or lazily when since is set, which leaves them unset.
+_LISTING_FIELDS = ("n_entries", "playlist_count", "__last_playlist_index")
+# Fields a filter can name whose stored value is not what a sync tests.
+_UNREPLAYABLE_FIELD = re.compile(
+    rf"\b(?:{'|'.join((*LEAN_DROPPED, *_LISTING_FIELDS))})\b"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,7 +233,7 @@ def replay_arguments(
             not_replayable.append(option)
             continue
         if name in _IGNORED or (
-            name in _FILTERS and any(_LEAN_FIELD.search(v) for v in option[1:])
+            name in _FILTERS and any(_UNREPLAYABLE_FIELD.search(v) for v in option[1:])
         ):
             not_replayable.append(option)
         args.extend(option)
