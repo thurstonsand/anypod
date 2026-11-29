@@ -258,6 +258,16 @@ class DynamicYamlConfigSettingsSource(YamlConfigSettingsSource):
                 "quote the key.",
                 config_file=str(path),
             )
+        miscased = [
+            key
+            for key in cast(dict[str, Any], data)
+            if key.lower() in ("feeds", "defaults") and key != key.lower()
+        ]
+        if miscased:
+            raise ConfigLoadError(
+                f"Write the top-level key '{miscased[0]}' as '{miscased[0].lower()}'.",
+                config_file=str(path),
+            )
         self.yaml_data = cast(dict[str, Any], data)
 
         _PENDING_CONFIG_TEXT.set(text)
