@@ -36,6 +36,7 @@ from ..ffprobe import FFProbe
 from ..media_processor import default_format_for_preset
 from ..path_manager import PathManager
 from .core import SourceListing, YtdlpArgs, YtdlpCore, YtdlpInfo
+from .feed_rules import keep_last_items, since_filter
 from .handlers import HandlerSelector, PatreonHandler, YoutubeHandler
 from .handlers.base_handler import SourceHandlerBase
 from .types import DownloadedMedia, EntrySelection, SourceFetch
@@ -402,18 +403,6 @@ class YtdlpWrapper:
 
         return source_type, resolved_url
 
-    def _match_filter_since_date(self, since_date: datetime) -> str:
-        """Create break-match-filters expression for date filtering.
-
-        Args:
-            since_date: The datetime to filter from.
-
-        Returns:
-            Filter expression in the format "upload_date >= YYYYMMDD".
-        """
-        date_str = since_date.strftime("%Y%m%d")
-        return f"upload_date >= {date_str}"
-
     async def fetch_playlist_metadata(
         self,
         feed_id: str,
@@ -710,12 +699,11 @@ class YtdlpWrapper:
 
         if source_type != SourceType.SINGLE_VIDEO:
             if keep_last:
-                info_args.playlist_items(f":{keep_last}")
+                info_args.playlist_items(keep_last_items(keep_last))
             if fetch_since_date:
                 # Use lazy_playlist with break_match_filters for early termination
                 info_args.lazy_playlist()
-                date_filter_expr = self._match_filter_since_date(fetch_since_date)
-                info_args.break_match_filters(date_filter_expr)
+                info_args.break_match_filters(since_filter(fetch_since_date))
 
         if cookies_path:
             info_args = info_args.cookies(cookies_path)

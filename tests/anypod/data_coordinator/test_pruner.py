@@ -148,22 +148,22 @@ def sample_skipped_item() -> Download:
     )
 
 
-# --- Tests for Pruner._identify_prune_candidates ---
+# --- Tests for Pruner.identify_prune_candidates ---
 
 
 @pytest.mark.asyncio
-async def test_identify_prune_candidates_keep_last_only(
+async def testidentify_prune_candidates_keep_last_only(
     pruner: Pruner,
     mock_download_db: MagicMock,
     sample_downloaded_item: Download,
 ):
-    """Tests _identify_prune_candidates with only keep_last rule."""
+    """Tests identify_prune_candidates with only keep_last rule."""
     downloads_to_prune = [sample_downloaded_item]
     mock_download_db.get_downloads_to_prune_by_keep_last.return_value = (
         downloads_to_prune
     )
 
-    result = await pruner._identify_prune_candidates(
+    result = await pruner.identify_prune_candidates(
         "test_feed", keep_last=5, prune_before_date=None
     )
 
@@ -179,17 +179,17 @@ async def test_identify_prune_candidates_keep_last_only(
 
 
 @pytest.mark.asyncio
-async def test_identify_prune_candidates_date_only(
+async def testidentify_prune_candidates_date_only(
     pruner: Pruner,
     mock_download_db: MagicMock,
     sample_downloaded_item: Download,
 ):
-    """Tests _identify_prune_candidates with only prune_before_date rule."""
+    """Tests identify_prune_candidates with only prune_before_date rule."""
     downloads_to_prune = [sample_downloaded_item]
     cutoff_date = datetime.datetime(2023, 6, 1, tzinfo=datetime.UTC)
     mock_download_db.get_downloads_to_prune_by_since.return_value = downloads_to_prune
 
-    result = await pruner._identify_prune_candidates(
+    result = await pruner.identify_prune_candidates(
         "test_feed", keep_last=None, prune_before_date=cutoff_date
     )
 
@@ -205,13 +205,13 @@ async def test_identify_prune_candidates_date_only(
 
 
 @pytest.mark.asyncio
-async def test_identify_prune_candidates_both_rules_union(
+async def testidentify_prune_candidates_both_rules_union(
     pruner: Pruner,
     mock_download_db: MagicMock,
     sample_downloaded_item: Download,
     sample_queued_item: Download,
 ):
-    """Tests _identify_prune_candidates combines results from both rules."""
+    """Tests identify_prune_candidates combines results from both rules."""
     keep_last_results = [sample_downloaded_item]
     date_results = [sample_downloaded_item, sample_queued_item]  # overlap + additional
     cutoff_date = datetime.datetime(2023, 6, 1, tzinfo=datetime.UTC)
@@ -221,7 +221,7 @@ async def test_identify_prune_candidates_both_rules_union(
     )
     mock_download_db.get_downloads_to_prune_by_since.return_value = date_results
 
-    result = await pruner._identify_prune_candidates(
+    result = await pruner.identify_prune_candidates(
         "test_feed", keep_last=3, prune_before_date=cutoff_date
     )
 
@@ -242,12 +242,12 @@ async def test_identify_prune_candidates_both_rules_union(
 
 
 @pytest.mark.asyncio
-async def test_identify_prune_candidates_no_rules_returns_empty(
+async def testidentify_prune_candidates_no_rules_returns_empty(
     pruner: Pruner,
     mock_download_db: MagicMock,
 ):
-    """Tests _identify_prune_candidates returns no candidates when no rules provided."""
-    result = await pruner._identify_prune_candidates(
+    """Tests identify_prune_candidates returns no candidates when no rules provided."""
+    result = await pruner.identify_prune_candidates(
         "test_feed", keep_last=None, prune_before_date=None
     )
 
@@ -257,16 +257,16 @@ async def test_identify_prune_candidates_no_rules_returns_empty(
 
 
 @pytest.mark.asyncio
-async def test_identify_prune_candidates_keep_last_db_error_raises_prune_error(
+async def testidentify_prune_candidates_keep_last_db_error_raises_prune_error(
     pruner: Pruner,
     mock_download_db: MagicMock,
 ):
-    """Tests _identify_prune_candidates raises PruneError on DB error for keep_last."""
+    """Tests identify_prune_candidates raises PruneError on DB error for keep_last."""
     db_error = DatabaseOperationError("DB fetch failed")
     mock_download_db.get_downloads_to_prune_by_keep_last.side_effect = db_error
 
     with pytest.raises(PruneError) as exc_info:
-        await pruner._identify_prune_candidates(
+        await pruner.identify_prune_candidates(
             "test_feed", keep_last=5, prune_before_date=None
         )
 
