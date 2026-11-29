@@ -176,6 +176,17 @@ def test_set_dotted_key_creates_metadata_block():
     ]
 
 
+def test_set_inside_a_null_keeps_its_inline_comment():
+    """Turning metadata: null into a mapping keeps the comment on its line."""
+    text = "feeds:\n  a:\n    url: u\n    metadata: null  # filled in later\n"
+
+    after = set_feed_keys(text, "a", {"metadata.title": "T"}, [])
+
+    assert after == (
+        "feeds:\n  a:\n    url: u\n    metadata:  # filled in later\n      title: T\n"
+    )
+
+
 def test_set_null_writes_explicit_null():
     """A None value writes null rather than removing the key."""
     after = set_feed_keys(LIVE_LIKE, "premium", {"transcript_lang": None}, [])
@@ -384,6 +395,13 @@ def test_replacing_a_feed_with_its_own_block_is_byte_identical(
     assert replace_feed_block(text, feed_id, feed_block(text, feed_id)) == text
 
 
+def test_replacing_last_feed_in_file_without_final_newline_is_byte_identical():
+    """A file that does not end in a newline stays that way on a no-op write."""
+    text = "feeds:\n  a:\n    url: u\n    schedule: '@daily'"
+
+    assert replace_feed_block(text, "a", feed_block(text, "a")) == text
+
+
 def test_replace_block_reindents_caller_text_to_the_file():
     """A block sent at any indentation lands at the feed's indentation, comments kept."""
     block = (
@@ -573,6 +591,31 @@ def test_document_end_marker_stays_outside_the_last_feed():
     )
 
 
+def test_remove_feed_after_keep_chomped_scalar_keeps_the_scalar_whole():
+    """The blank line a |+ scalar keeps is not the separator before the next feed."""
+    text = (
+        "feeds:\n"
+        "  a:\n    schedule: manual\n    metadata:\n      title: A\n"
+        "      description: |+\n        about\n\n"
+        "  b:\n    url: v\n    schedule: '@daily'\n"
+    )
+
+    after = remove_feed(text, "b")
+
+    assert after == (
+        "feeds:\n"
+        "  a:\n    schedule: manual\n    metadata:\n      title: A\n"
+        "      description: |+\n        about\n\n"
+    )
+
+
+def test_feed_block_terminates_on_a_recursive_alias():
+    """A feed whose value refers to itself is read without looping."""
+    text = "feeds:\n  a: &r\n    url: u\n    x:\n      - *r\n"
+
+    assert feed_block(text, "a") == "&r\n    url: u\n    x:\n      - *r\n"
+
+
 def test_remove_unknown_feed_raises():
     """Removing a feed the file does not have is refused."""
     with pytest.raises(YamlEditError):
@@ -625,6 +668,14 @@ def test_set_setting_matches_existing_key_whatever_its_case():
 
     assert changed_lines(text, after) == ["+server_port: 9000"]
     assert after.index("server_port") < after.index("defaults:")
+
+
+def test_setting_named_twice_in_different_cases_raises():
+    """log_level and LOG_LEVEL in one edit name the same setting."""
+    with pytest.raises(YamlEditError):
+        set_section_keys(
+            LIVE_LIKE, Section.SETTINGS, {"log_level": "DEBUG", "LOG_LEVEL": "INFO"}, []
+        )
 
 
 @pytest.mark.parametrize("key", ["feeds", "DEFAULTS", "a.b"])
