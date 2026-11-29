@@ -341,7 +341,7 @@ class PreviewFeed:
                 invalid configuration.
             YamlEditError: If the edit cannot be spliced.
             OperationRefusedError: If the candidate is a manual feed, which
-                has no source, or its capture failed.
+                no sync lists, or its capture failed.
             DatabaseOperationError: If a database query fails.
             InvalidArgumentsError: Also if yt-dlp refuses to run the
                 candidate's arguments over the capture.
@@ -357,11 +357,13 @@ class PreviewFeed:
             text = edit.splice(feed_id)(store_text)
             candidate = self._config_store.validate(text).feeds[feed_id]
             diff = unified_diff(store_text, text)
-        if candidate.url is None:
+        if candidate.is_manual:
             raise OperationRefusedError(
-                f'Feed "{feed_id}" is manual: it has no url, so there is no source '
-                "to preview. Set url to preview a source."
+                f'Feed "{feed_id}" is manual: no sync lists its source, so there '
+                "is nothing to preview. Set a schedule to preview its source."
             )
+        # Validation requires a url of every scheduled feed.
+        assert candidate.url is not None
         try:
             db_feed = await self._feed_db.get_feed_by_id(feed_id)
         except FeedNotFoundError:
