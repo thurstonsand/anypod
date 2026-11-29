@@ -10,6 +10,8 @@ from .exceptions import FileOperationError
 
 logger = logging.getLogger(__name__)
 
+_STAGING_ROOT = "attempts"
+
 
 class PathManager:
     """Centralized management of file system paths and URLs for all feeds.
@@ -223,7 +225,9 @@ class PathManager:
             FileOperationError: If the directory cannot be created.
         """
         path = (
-            await self.feed_tmp_dir(feed_id) / f"{download_id}.{uuid.uuid4().hex[:8]}"
+            await self.feed_tmp_dir(feed_id)
+            / _STAGING_ROOT
+            / f"{download_id}.{uuid.uuid4().hex[:8]}"
         )
         try:
             await aiofiles.os.makedirs(path)
@@ -232,6 +236,22 @@ class PathManager:
                 "Failed to create staging directory.", file_name=str(path)
             ) from e
         return path
+
+    async def staging_roots(self) -> list[Path]:
+        """Return each feed's directory of staging directories, where one exists.
+
+        Returns:
+            One directory per feed, including feeds no longer configured.
+        """
+        if not await aiofiles.os.path.isdir(self.base_tmp_dir):
+            return []
+        return [
+            root
+            for name in await aiofiles.os.listdir(self.base_tmp_dir)
+            if await aiofiles.os.path.isdir(
+                root := self.base_tmp_dir / name / _STAGING_ROOT
+            )
+        ]
 
     async def feed_transcripts_dir(self, feed_id: str) -> Path:
         """Return the directory for a feed's transcript files.

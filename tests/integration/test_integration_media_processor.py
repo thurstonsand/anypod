@@ -57,7 +57,6 @@ def processor(path_manager: PathManager, tmp_path: Path) -> MediaProcessor:
     return MediaProcessor(
         ffmpeg=FFmpeg(),
         ffprobe=FFProbe(),
-        paths=path_manager,
         custom_script_path=tmp_path / "post_process.sh",
     )
 
@@ -263,7 +262,6 @@ async def test_custom_hook_embeds_thumbnail_when_enabled(
     custom_proc = MediaProcessor(
         ffmpeg=FFmpeg(),
         ffprobe=FFProbe(),
-        paths=path_manager,
         custom_script_path=hook,
     )
     feed_dir = await path_manager.feed_data_dir("custom_thumb")

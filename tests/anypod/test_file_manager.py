@@ -43,6 +43,27 @@ def save_file(
 
 
 @pytest.mark.asyncio
+async def test_delete_abandoned_staging_dirs_keeps_other_tmp_files(
+    file_manager: FileManager, temp_base_download_path: Path
+):
+    """Every feed's leftover download attempts go; other files in tmp stay."""
+    first = await file_manager.new_staging_dir("show", "ep1")
+    (first / "ep1.mp4.part").write_bytes(b"partial")
+    await file_manager.new_staging_dir("gone_feed", "ep2")
+    other = temp_base_download_path / "tmp" / "show" / "feed.xml.tmp"
+    other.write_text("<rss/>")
+
+    deleted = await file_manager.delete_abandoned_staging_dirs()
+    second_pass = await file_manager.delete_abandoned_staging_dirs()
+
+    assert (deleted, second_pass) == (2, 0)
+    assert sorted(
+        str(p.relative_to(temp_base_download_path / "tmp"))
+        for p in (temp_base_download_path / "tmp").rglob("*")
+    ) == ["gone_feed", "show", "show/feed.xml.tmp"]
+
+
+@pytest.mark.asyncio
 async def test_delete_download_file_success(file_manager: FileManager):
     """Tests successful deletion of an existing file."""
     feed_id = "delete_feed"

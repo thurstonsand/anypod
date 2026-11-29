@@ -19,7 +19,6 @@ from ..db.types import Download, Feed, SourceType, TranscriptSource
 from ..exceptions import (
     FFmpegError,
     FFProbeError,
-    FileOperationError,
     YtdlpApiError,
     YtdlpDownloadFilteredOutError,
 )
@@ -273,23 +272,6 @@ class YtdlpWrapper:
         )
 
         return source_type, resolved_url
-
-    async def _prepare_download_dir(self, feed_id: str) -> tuple[Path, Path]:
-        try:
-            feed_temp_path = await self._paths.feed_tmp_dir(feed_id)
-            feed_data_path = await self._paths.feed_data_dir(feed_id)
-        except ValueError as e:
-            raise YtdlpApiError(
-                message="Invalid feed identifier for yt-dlp paths.",
-                feed_id=feed_id,
-            ) from e
-        except FileOperationError as e:
-            raise YtdlpApiError(
-                message="Failed to create directories for yt-dlp paths.",
-                feed_id=feed_id,
-            ) from e
-
-        return feed_temp_path, feed_data_path
 
     def _match_filter_since_date(self, since_date: datetime) -> str:
         """Create break-match-filters expression for date filtering.
@@ -1077,7 +1059,8 @@ class YtdlpWrapper:
         Args:
             download: The Download object containing metadata.
             user_yt_cli_args: User-provided yt-dlp CLI arguments for this feed.
-            target_dir: An empty directory of this download's own for the media file.
+            target_dir: An empty directory of this download's own; the media
+                file lands in it and yt-dlp's partial files under it.
             cookies_path: Path to cookies.txt file for authentication, or None if not needed.
             media_conversion: Conversion preset used to select a smart default format when no -f is given.
             prefer_audio: Whether to prefer audio-only streams when choosing a default format.
@@ -1088,8 +1071,6 @@ class YtdlpWrapper:
         Raises:
             YtdlpApiError: If the download fails or the downloaded file is not found.
         """
-        download_temp_dir, _ = await self._prepare_download_dir(download.feed_id)
-
         log_params: dict[str, Any] = {
             "feed_id": download.feed_id,
             "download_id": download.id,
@@ -1114,7 +1095,7 @@ class YtdlpWrapper:
             .paths_pl_thumbnail(thumbnails_dir)
             .output_pl_thumbnail(f"{download.id}.%(ext)s")
             .output(f"{download.id}.%(ext)s")
-            .paths_temp(download_temp_dir)
+            .paths_temp(target_dir / "partial")
             .paths_home(target_dir)
         )
 

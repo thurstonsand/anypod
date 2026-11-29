@@ -248,7 +248,6 @@ def downloader(
     media_processor = MediaProcessor(
         ffmpeg=ffmpeg,
         ffprobe=ffprobe,
-        paths=path_manager,
         custom_script_path=tmp_path / "post_process.sh",
     )
     return Downloader(

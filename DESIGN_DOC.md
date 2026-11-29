@@ -187,6 +187,8 @@ Anypod reconciles static YAML configuration with dynamic runtime state through a
 
 ### State Reconciliation Process
 
+Before reconciling, startup deletes the staging directories (`tmp/<feed>/attempts/`) that downloads interrupted by a crash left behind; no run has started yet, so none is in use.
+
 On startup, the system compares the YAML feed configuration against the database state:
 
 - **New feeds** are inserted into the database with initial sync timestamps
