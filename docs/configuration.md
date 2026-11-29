@@ -272,6 +272,12 @@ Configure global application settings via environment variables. All can also be
 | `YT_DLP_UPDATE_FREQ` | `12h`    | Minimum interval between `yt-dlp` updates (`12h`, `1d`, `PT12H`, or `0` to disable)     |
 | `POT_PROVIDER_URL`   | unset    | POT provider URL for YouTube PO tokens                                                  |
 
+### Call Recording Settings
+
+| Variable         | Default | Description                                                                                       |
+| ---------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `CALL_RETENTION` | `90d`   | How long recorded MCP tool calls and admin API requests are kept (`90d`, `36h`), or `null` for ever |
+
 ### Debug Settings
 
 | Variable     | Default | Description                                   |
