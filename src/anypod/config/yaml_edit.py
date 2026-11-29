@@ -442,27 +442,54 @@ def _inline_comment(doc: _Doc, entry: _Entry) -> str:
     return rest if rest.strip().startswith("#") else ""
 
 
+def _splice_scalar(doc: _Doc, entry: _Entry, value: Any) -> list[str]:
+    """Return the lines of ``entry`` with its scalar value's own text replaced.
+
+    The key, the spacing around the value, the comment after it and the line
+    break stay as written. A string that replaces a quoted string keeps its
+    quote style, and the new value is always one line. A block scalar's
+    header is replaced, keeping the comment after its indicator, and its
+    content lines are removed.
+    """
+    old = cast(ScalarNode, entry.value)
+    lines = doc.lines
+    style = old.style if isinstance(value, str) and old.style in ('"', "'") else None
+    scalar = _scalar(value, style)
+    if "\n" in scalar:
+        scalar = _scalar(value, '"')
+    start, end = old.start_mark, old.end_mark
+    head, at = lines[entry.line : _mark_line(start)], _mark_column(start)
+    line = lines[_mark_line(start)]
+    if old.style in ("|", ">"):
+        indicator = line[at:].split()[0]
+        tail = line[at + len(indicator) :]
+        tail = tail if tail.strip() else tail.lstrip(" \t")
+        content_end = _text_end(old, lines)
+        # A |+ scalar's trailing blank lines become layout once it is gone.
+        while (
+            content_end > _mark_line(start) + 1 and not lines[content_end - 1].strip()
+        ):
+            content_end -= 1
+        return [*head, line[:at] + scalar + tail, *lines[content_end : entry.end]]
+    if entry.is_empty:
+        scalar = " " + scalar
+    return [*head, line[:at] + scalar + lines[_mark_line(end)][_mark_column(end) :]]
+
+
 def _value_leaf(value: Any) -> _Leaf:
     """Return a leaf that writes ``key: value``.
 
-    A string that replaces a quoted string keeps its quote style, and a value
-    that fits on one line keeps the comment that followed the old value.
+    An existing scalar has only its own text replaced. A new key, or a value
+    that is not a scalar before or after, is written as a whole entry.
     """
 
     def leaf(doc: _Doc, key: str, column: int, existing: _Entry | None) -> list[str]:
-        if existing is None:
-            comment = ""
-        else:
-            comment = _inline_comment(doc, existing)
-            old = existing.value
-            if (
-                isinstance(value, str)
-                and isinstance(old, ScalarNode)
-                and old.style in ('"', "'")
-            ):
-                scalar = _scalar(value, cast(str, old.style))
-                if "\n" not in scalar:
-                    return [f"{' ' * column}{_scalar(key, None)}: {scalar}{comment}\n"]
+        if (
+            existing is not None
+            and isinstance(existing.value, ScalarNode)
+            and not isinstance(value, dict | list)
+        ):
+            return _splice_scalar(doc, existing, value)
         dumped = yaml.safe_dump(
             {key: value},
             default_flow_style=False,
@@ -471,10 +498,7 @@ def _value_leaf(value: Any) -> _Leaf:
             width=_NO_WRAP,
             indent=doc.step,
         )
-        rendered = [" " * column + line for line in dumped.splitlines(keepends=True)]
-        if len(rendered) == 1:
-            rendered[0] = rendered[0].removesuffix("\n") + comment + "\n"
-        return rendered
+        return [" " * column + line for line in dumped.splitlines(keepends=True)]
 
     return leaf
 
