@@ -186,13 +186,13 @@ async def test_manual_submission_resubmit_downloaded(
 
 
 @pytest.mark.asyncio
-async def test_manual_submission_requeue_error(
+async def test_manual_submission_of_an_errored_url_changes_nothing_until_retried(
     manual_admin_app: TestClient,
     manual_feed_setup: Feed,
     download_db: DownloadDatabase,
     feed_configs: dict[str, FeedConfig],
 ) -> None:
-    """Resubmitting an errored download requeues it and downloads it again."""
+    """Resubmitting an errored download's URL leaves it as it is; retrying it downloads it."""
     test_url = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 
     # First submission
@@ -208,19 +208,15 @@ async def test_manual_submission_requeue_error(
     download = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
 
     # Manually mark as ERROR for testing
-    errored_download = download.model_copy(
-        update={
-            "status": DownloadStatus.ERROR,
-            "last_error": "Simulated error",
-        }
+    await seed_download(
+        download_db,
+        download.model_copy(
+            update={"status": DownloadStatus.ERROR, "last_error": "Simulated error"}
+        ),
     )
-    await seed_download(download_db, errored_download)
+    errored = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
 
-    # Verify it's in ERROR state
-    download = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
-    assert download.status == DownloadStatus.ERROR
-
-    # Resubmit to requeue
+    # Resubmitting the URL changes nothing
     resp2 = manual_admin_app.post(
         f"/admin/feeds/{MANUAL_FEED_ID}/downloads",
         params={"wait": RUN_WAIT_SECONDS},
@@ -232,10 +228,23 @@ async def test_manual_submission_requeue_error(
     assert body["new"] is False
     run2 = _finished_run(manual_admin_app, body)
     assert run2["status"] == RunStatus.SUCCEEDED.value
-    assert run2["counts"]["queued"] == 1
-    assert run2["counts"]["downloaded"] == 1
+    assert run2["counts"]["queued"] == 0
+    assert run2["counts"]["downloaded"] == 0
+    assert await download_db.get_download_by_id(MANUAL_FEED_ID, download_id) == errored
 
-    # Verify it was downloaded again
+    # Retrying it queues it and downloads it again
+    resp3 = manual_admin_app.post(
+        f"/admin/feeds/{MANUAL_FEED_ID}/retry",
+        params={"wait": RUN_WAIT_SECONDS},
+        json={"download_ids": [download_id]},
+    )
+    assert resp3.status_code == 200
+    run3 = _finished_run(manual_admin_app, resp3.json())
+    assert run3["kind"] == RunKind.RETRY.value
+    assert run3["status"] == RunStatus.SUCCEEDED.value
+    assert run3["counts"]["queued"] == 1
+    assert run3["counts"]["downloaded"] == 1
+
     download = await download_db.get_download_by_id(MANUAL_FEED_ID, download_id)
     assert download.status == DownloadStatus.DOWNLOADED
     assert download.last_error is None
