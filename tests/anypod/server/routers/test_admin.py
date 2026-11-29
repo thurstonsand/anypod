@@ -5,6 +5,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from importlib.metadata import version
 import re
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -172,6 +173,7 @@ async def test_status_reports_server_and_every_feed(client: httpx.AsyncClient) -
 
     assert response.status_code == 200
     body = response.json()
+    assert body["version"] == version("anypod")
     assert body["yt_dlp_version"] == "2026.11.01"
     assert body["guide"] == (
         "read_guide explains how to change feeds, write filters and diagnose "
