@@ -13,13 +13,21 @@ from pathlib import Path
 
 from ..config import ConfigStore
 from ..data_coordinator import DataCoordinator
-from ..db import DownloadDatabase, FeedDatabase, RunDatabase
+from ..db import CallDatabase, DownloadDatabase, FeedDatabase, RunDatabase
 from ..file_manager import FileManager
 from ..manual_submission_service import ManualSubmissionService
 from ..path_manager import PathManager
 from ..run_manager import RunManager
 from ..schedule import FeedScheduler
 from ..ytdlp_wrapper import YtdlpWrapper
+from .calls import (
+    CallList,
+    CallResult,
+    CallSummary,
+    ErrorCount,
+    ListCalls,
+    RecordCall,
+)
 from .downloads import (
     DOWNLOAD_COLUMNS,
     DownloadList,
@@ -70,6 +78,8 @@ class Operations:
         remove_downloads: Removes downloads from their feed and RSS.
         get_run: Reads one run, holding for a run still going.
         list_runs: Lists runs.
+        record_call: Records a call an adapter received.
+        list_calls: Lists recorded calls.
     """
 
     get_status: GetStatus
@@ -83,6 +93,8 @@ class Operations:
     remove_downloads: RemoveDownloads
     get_run: GetRun
     list_runs: ListRuns
+    record_call: RecordCall
+    list_calls: ListCalls
 
     @classmethod
     def create(
@@ -91,6 +103,7 @@ class Operations:
         feed_db: FeedDatabase,
         download_db: DownloadDatabase,
         run_db: RunDatabase,
+        call_db: CallDatabase,
         file_manager: FileManager,
         path_manager: PathManager,
         data_coordinator: DataCoordinator,
@@ -107,6 +120,7 @@ class Operations:
             feed_db: Feed database.
             download_db: Download database.
             run_db: Run database.
+            call_db: Call database.
             file_manager: File manager for media, images, and transcripts.
             path_manager: Builds feed URLs.
             data_coordinator: Rewrites RSS outside a run.
@@ -147,6 +161,8 @@ class Operations:
             ),
             get_run=GetRun(run_manager),
             list_runs=ListRuns(config_store, feed_db, run_db),
+            record_call=RecordCall(call_db),
+            list_calls=ListCalls(call_db),
         )
 
 
@@ -154,10 +170,14 @@ __all__ = [
     "DOWNLOAD_COLUMNS",
     "AddDownload",
     "AddDownloadResult",
+    "CallList",
+    "CallResult",
+    "CallSummary",
     "CurrentDownload",
     "DownloadList",
     "DownloadRow",
     "DownloadSummary",
+    "ErrorCount",
     "FeedDownloadCounts",
     "FeedList",
     "FeedState",
@@ -167,10 +187,12 @@ __all__ = [
     "GetRun",
     "GetStatus",
     "LastRun",
+    "ListCalls",
     "ListDownloads",
     "ListFeeds",
     "ListRuns",
     "Operations",
+    "RecordCall",
     "RefreshMetadata",
     "RemoveDownloads",
     "RemovedDownload",

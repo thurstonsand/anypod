@@ -19,6 +19,7 @@ from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
 from ..file_manager import FileManager
 from ..operations import Operations
+from .call_recording import AdminCallRecorder
 from .errors import register_admin_error_handlers
 from .routers import admin, health, static
 
@@ -61,6 +62,18 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         )
 
         return response
+
+
+def _include_admin(app: FastAPI, operations: Operations) -> None:
+    """Serve the admin API on an app, recording every request.
+
+    Args:
+        app: The app to serve it on.
+        operations: The services the admin API calls.
+    """
+    register_admin_error_handlers(app)
+    app.include_router(admin.router, tags=["admin"])
+    app.add_middleware(AdminCallRecorder, record_call=operations.record_call)
 
 
 async def log_http_exception(request: Request, exc: Exception) -> Response:
@@ -162,10 +175,9 @@ def create_app(
     app.include_router(static.router, tags=["static"])
     app.include_router(health.router, tags=["health"])  # /api/health on public server
 
-    # Include admin router in single-server mode
+    # Include the admin API in single-server mode
     if include_admin:
-        register_admin_error_handlers(app)
-        app.include_router(admin.router, tags=["admin"])
+        _include_admin(app, operations)
 
     logger.debug("FastAPI application created successfully")
 
@@ -204,7 +216,6 @@ def create_admin_app(
 
     # Register exception handlers
     app.add_exception_handler(HTTPException, log_http_exception)
-    register_admin_error_handlers(app)
 
     # Attach dependencies to app state
     app.state.file_manager = file_manager
@@ -212,8 +223,8 @@ def create_admin_app(
     app.state.download_database = download_database
     app.state.operations = operations
 
-    # Include admin and health routers
-    app.include_router(admin.router, tags=["admin"])
+    # Include the admin API and health routers
+    _include_admin(app, operations)
     app.include_router(health.router, tags=["health"])
 
     logger.debug("FastAPI admin application created successfully")
