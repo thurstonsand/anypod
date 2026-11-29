@@ -42,6 +42,15 @@ class PathManager:
         return self._base_data_dir / "tmp"
 
     @property
+    def preview_captures_dir(self) -> Path:
+        """Return the directory holding the source captures previews replay.
+
+        Its name starts with a dot, which no feed ID can, so it never meets a
+        feed's own directory under tmp.
+        """
+        return self.base_tmp_dir / ".preview"
+
+    @property
     def base_images_dir(self) -> Path:
         """Return the directory used for image files."""
         return self._base_data_dir / "images"

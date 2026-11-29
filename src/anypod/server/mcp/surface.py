@@ -18,13 +18,21 @@ from ...db.types import (
     RunStatus,
     RunTrigger,
 )
-from ...operations import FeedEdit, FeedState, GuideTopic
+from ...operations import (
+    FeedEdit,
+    FeedState,
+    GuideTopic,
+    PreviewShow,
+    PreviewStatus,
+)
 from ...operations.arguments import IsoDate, IsoDateOrDateTime, IsoDateOrDateTimeEnd
+from ...preview import RULES, Decision
 from .tool import (
     BOOLEAN,
     INTEGER,
     NULLABLE_STRING,
     READ_ONLY,
+    READ_ONLY_ONLINE,
     STRING,
     WRITES_ADDITIVE_ONLINE,
     WRITES_DESTRUCTIVE,
@@ -145,30 +153,52 @@ class GetRunArguments(Arguments):
 
 _REASON = "One sentence on why."
 
+# The Edit object's fields, which set_feed and preview_feed both take.
+_EDIT_SET = (
+    'Keys to set, such as `{"keep_last": 10, "metadata.title": "The '
+    'Vergecast"}`. The rest of the block, comments included, stays as '
+    "written. `null` overrides a default with nothing."
+)
+_EDIT_UNSET = "Keys to remove, so their defaults apply."
+_EDIT_YAML = (
+    "The feed's whole block as YAML, without the feed ID line. Replaces "
+    "the block and its comments. Not combinable with `set` or `unset`."
+)
+
+
+class PreviewFeedArguments(Arguments):
+    """Arguments of preview_feed."""
+
+    feed_id: str
+    set: dict[str, Any] | None = Field(default=None, description=_EDIT_SET)
+    unset: list[str] | None = Field(default=None, description=_EDIT_UNSET)
+    yaml: str | None = Field(default=None, description=_EDIT_YAML)
+    limit: int = Field(
+        default=50,
+        ge=1,
+        le=500,
+        description="How many of the source's newest entries to test.",
+    )
+    recapture: bool = Field(
+        default=False,
+        description="`true` fetches the source again instead of using the cache.",
+    )
+    show: PreviewShow = Field(
+        default=PreviewShow.ALL,
+        description=(
+            "`changes`: only entries whose outcome differs from the current config."
+        ),
+    )
+
 
 class SetFeedArguments(Arguments):
     """Arguments of set_feed."""
 
     feed_id: str
     reason: str = Field(description=_REASON)
-    set: dict[str, Any] | None = Field(
-        default=None,
-        description=(
-            'Keys to set, such as `{"keep_last": 10, "metadata.title": "The '
-            'Vergecast"}`. The rest of the block, comments included, stays as '
-            "written. `null` overrides a default with nothing."
-        ),
-    )
-    unset: list[str] | None = Field(
-        default=None, description="Keys to remove, so their defaults apply."
-    )
-    yaml: str | None = Field(
-        default=None,
-        description=(
-            "The feed's whole block as YAML, without the feed ID line. Replaces "
-            "the block and its comments. Not combinable with `set` or `unset`."
-        ),
-    )
+    set: dict[str, Any] | None = Field(default=None, description=_EDIT_SET)
+    unset: list[str] | None = Field(default=None, description=_EDIT_UNSET)
+    yaml: str | None = Field(default=None, description=_EDIT_YAML)
 
 
 class SetConfigArguments(Arguments):
@@ -401,6 +431,51 @@ GET_RUN = Tool(
     ),
 )
 
+PREVIEW_FEED = Tool(
+    name="preview_feed",
+    description=(
+        "Tests what a feed would select from its source. With no edit it tests the "
+        "feed's current config; with an edit it tests that change. Works for new "
+        "feeds as well. Use before set_feed changes url, yt_args, since or "
+        "keep_last, and to check whether the source lists an episode at all. "
+        "Caches the source for 6 hours."
+    ),
+    annotations=READ_ONLY_ONLINE,
+    arguments=PreviewFeedArguments,
+    output_schema=object_of(
+        nullable=False,
+        status=enum_of(PreviewStatus, nullable=False),
+        run=object_of(nullable=False, **_RUN),
+        entries=array_of(
+            object_of(
+                nullable=False,
+                download_id=STRING,
+                title=NULLABLE_STRING,
+                decision=enum_of(Decision, nullable=False),
+                rule=enum_of(RULES, nullable=True),
+            )
+        ),
+        changes=object_of(
+            nullable=False,
+            would_add=array_of(STRING),
+            no_longer_selected=array_of(STRING),
+        ),
+        config_effects=array_of(STRING),
+        not_replayable=array_of(STRING),
+    ),
+    call=lambda operations, arguments: operations.preview_feed(
+        arguments.feed_id,
+        None
+        if arguments.set is None and arguments.unset is None and arguments.yaml is None
+        else FeedEdit(set=arguments.set, unset=arguments.unset, yaml=arguments.yaml),
+        arguments.limit,
+        arguments.recapture,
+        arguments.show,
+        RunTrigger.MCP,
+        HOLD_SECONDS,
+    ),
+)
+
 SET_FEED = Tool(
     name="set_feed",
     description=(
@@ -588,6 +663,7 @@ TOOLS: tuple[Tool[Any], ...] = (
     GET_HISTORY,
     GET_CONFIG,
     GET_RUN,
+    PREVIEW_FEED,
     SET_FEED,
     SET_CONFIG,
     REMOVE_FEED,

@@ -611,6 +611,202 @@
     },
     {
       "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Tests what a feed would select from its source. With no edit it tests the feed's current config; with an edit it tests that change. Works for new feeds as well. Use before set_feed changes url, yt_args, since or keep_last, and to check whether the source lists an episode at all. Caches the source for 6 hours.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "set": {
+            "additionalProperties": true,
+            "description": "Keys to set, such as `{\"keep_last\": 10, \"metadata.title\": \"The Vergecast\"}`. The rest of the block, comments included, stays as written. `null` overrides a default with nothing.",
+            "type": "object"
+          },
+          "unset": {
+            "description": "Keys to remove, so their defaults apply.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "yaml": {
+            "description": "The feed's whole block as YAML, without the feed ID line. Replaces the block and its comments. Not combinable with `set` or `unset`.",
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "description": "How many of the source's newest entries to test.",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "recapture": {
+            "default": false,
+            "description": "`true` fetches the source again instead of using the cache.",
+            "type": "boolean"
+          },
+          "show": {
+            "enum": [
+              "all",
+              "selected",
+              "rejected",
+              "changes"
+            ],
+            "type": "string",
+            "default": "all",
+            "description": "`changes`: only entries whose outcome differs from the current config."
+          }
+        },
+        "required": [
+          "feed_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "preview_feed",
+      "outputSchema": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "capturing"
+            ]
+          },
+          "run": {
+            "type": "object",
+            "properties": {
+              "run_id": {
+                "type": "string"
+              },
+              "feed_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "sync",
+                  "apply",
+                  "import",
+                  "retry",
+                  "refresh_metadata",
+                  "capture"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "running",
+                  "succeeded",
+                  "failed",
+                  "interrupted"
+                ]
+              },
+              "phase": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "enqueue",
+                  "download",
+                  "prune",
+                  "rss",
+                  null
+                ]
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "events": {
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            }
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "download_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "decision": {
+                  "type": "string",
+                  "enum": [
+                    "selected",
+                    "rejected"
+                  ]
+                },
+                "rule": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "filter",
+                    "before_since",
+                    "duplicate",
+                    "unavailable",
+                    "beyond_keep_last",
+                    "not_reached",
+                    null
+                  ]
+                }
+              }
+            }
+          },
+          "changes": {
+            "type": "object",
+            "properties": {
+              "would_add": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "no_longer_selected": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "config_effects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "not_replayable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
         "destructiveHint": true,
         "idempotentHint": true,
         "openWorldHint": true,

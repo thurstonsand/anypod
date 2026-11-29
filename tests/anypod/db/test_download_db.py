@@ -2559,6 +2559,7 @@ _NO_STATUS_CHANGE = {
     "get_downloads_to_prune_by_keep_last",
     "get_downloads_to_prune_by_since",
     "get_download_by_id",
+    "get_downloads_by_ids",
     "get_downloads_by_status",
     "count_downloads_by_status",
     "list_downloads",

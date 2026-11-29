@@ -252,6 +252,7 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `PATCH /admin/feeds/{feed_id}` – `{"set": {"keep_last": 10}, "unset": [...], "reason": "..."}` changes keys in the feed's block, keeping the rest of the block and its comments; on a new `feed_id` it creates the feed
 - `PUT /admin/feeds/{feed_id}` – `{"yaml": "..."}` or `{"config": {...}}` replaces the feed's whole block
 - `DELETE /admin/feeds/{feed_id}` – retire a feed: its block leaves `feeds.yaml` and it stops syncing, while its downloads, media and RSS stay served; adding the block back restores it. `?purge=true` also deletes its media, RSS, downloads and history for good, and works on a feed already retired
+- `POST /admin/feeds/{feed_id}/preview` – test what the feed's config, or an edit to it (`set`, `unset` or `yaml`, as `PATCH` and `PUT` take them), would select from its source, on a feed that exists or one that does not yet; writes nothing. Returns each entry as `selected` or `rejected` with the rule, where `since` ends the listing a sync would make (`stopped`), the downloads it `would_add` or no longer selects, what a write would also do (`config_effects`), and the diff of `feeds.yaml`. `limit` (default 50, up to 500) sets how many of the source's newest entries are tested, `recapture: true` fetches the source again, and `show` is `all`, `selected`, `rejected` or `changes`
 - `GET /admin/config` – `feeds.yaml`, the `defaults` every feed inherits, every server setting with its value and source, and the last 10 revisions; `?revision=` reads an earlier version, and `Accept: application/yaml` returns only the file with its revision as the `ETag`
 - `PATCH /admin/config` – `{"section": "defaults" | "settings", "set": {...}, "unset": [...]}` changes the defaults (applied at once) or a server setting (applied at the next restart, reported in `restart_required`; one set by an environment variable is reported in `shadowed_by_env`)
 - `PUT /admin/config` – replace the whole file, sent as `application/yaml`; the one config write allowed while the file on disk is invalid
@@ -268,7 +269,7 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `GET /admin/calls` – recorded MCP tool calls and admin API requests, newest first, with a per-tool summary of outcomes and the most frequent errors (supports `?interface=`, `?name=`, `?outcome=`, `?since=`, `?limit=`)
 - `GET /admin/events` – the recorded history of what anypod saw and did, newest first (supports `?feed_id=`, `?download_id=`, `?run_id=`, `?type=` (repeatable), `?q=`, `?since=`, `?until=`, `?limit=`); answers why an episode is missing, duplicated, late or failing
 
-Every operation on a feed (sync, retry, metadata refresh, adding a URL, applying a config change) is a run, executed one at a time; a run waiting for another is `queued`. The endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50) and return when the run finishes or the time is up. A finished run carries `events`, the newest 50 things it did. Errors come back as `{"error": "<what failed and what to send instead>"}`.
+Every operation on a feed (sync, retry, metadata refresh, adding a URL, applying a config change) is a run, executed one at a time; a run waiting for another is `queued`. Capturing a source for a preview is a run too, of kind `capture`, which runs beside the others because it only reads the source and records no history. A preview keeps the capture under `tmp/.preview/` for 6 hours and tests every later config against it offline in about a second; while the capture is still going it returns `{"status": "capturing", "run": …}`, and sending the same request again picks it up. The endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50) and return when the run finishes or the time is up. A finished run carries `events`, the newest 50 things it did. Errors come back as `{"error": "<what failed and what to send instead>"}`.
 
 Config writes go to `feeds.yaml` and take effect without a restart. Each one returns the new `revision`, the `previous_revision`, a unified `diff` of the file, and the apply run of every feed it added, removed or changed, which reconciles the feed and adds, reschedules or removes its scheduled sync. Hand edits of the file are picked up within a few seconds and applied the same way, as revision source `file`. A hand edit that is not valid leaves the last valid config running; `GET /admin/status` shows `config.status: "invalid_on_disk"` with the error, and every config write except `PUT /admin/config` is refused until the file is fixed. A feed whose change could not be applied shows `state: "apply_failed"` with the error.
 
@@ -292,6 +293,10 @@ curl -s -X PATCH 'http://127.0.0.1:8025/admin/feeds/my_channel?wait=30' \
 
 # Why is an episode missing? Read what anypod saw and decided about it
 curl -s 'http://127.0.0.1:8025/admin/events?feed_id=my_channel&q=episode%20title' | jq
+# Test a filter before writing it: what it selects, and which downloads it would drop
+curl -s -X POST 'http://127.0.0.1:8025/admin/feeds/my_channel/preview?wait=30' \
+  -H 'Content-Type: application/json' \
+  -d '{"set": {"yt_args": "--match-filters \"duration > 600\""}, "show": "changes"}' | jq
 
 # Add a URL to a feed
 curl -X POST http://127.0.0.1:8025/admin/feeds/manual_drop/downloads \
