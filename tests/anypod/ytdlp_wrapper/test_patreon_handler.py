@@ -1,5 +1,7 @@
 """Unit tests for PatreonHandler and related Patreon-specific functionality."""
 
+import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +17,7 @@ from anypod.ytdlp_wrapper.handlers import (
 )
 
 FEED_ID = "patreon_feed"
+PATREON_SNAPSHOT = Path(__file__).parent / "snapshots" / "patreon_lemonade_stand.jsonl"
 
 
 # --- Fixtures ---
@@ -294,60 +297,89 @@ async def test_determine_fetch_strategy_single(
 # --- Attachment filtering & prefer_audio tests ---
 
 
-def test_prepare_downloads_info_args_allows_audio_and_excludes_images(
+def test_prepare_downloads_info_args_passes_user_match_filters_unchanged(
     patreon_handler: PatreonHandler,
-    base_args: YtdlpArgs,
 ) -> None:
-    """Downloads info match filter excludes images without dropping audio-only posts."""
-    cmd = patreon_handler.prepare_downloads_info_args(base_args).to_list()
-    filter_idx = cmd.index("--match-filter")
-    expr = cmd[filter_idx + 1]
-    assert "ext != 'jpg'" in expr
-    assert "vcodec" not in expr
+    """A feed's --match-filters reach yt-dlp alone, so yt-dlp cannot OR them wider."""
+    user_args = ["--match-filters", "vcodec & vcodec != 'none'"]
+
+    cmd = patreon_handler.prepare_downloads_info_args(YtdlpArgs(user_args)).to_list()
+
+    filters = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--match-filters"]
+    assert filters == ["vcodec & vcodec != 'none'"]
 
 
-def test_select_post_entries_handles_video_audio_and_prefer_audio() -> None:
-    """Multi-attachment Patreon posts pick video/audio according to prefer_audio and fall back."""
-    video_post1 = YtdlpInfo(
-        {"id": "post1", "ext": "mp4", "vcodec": "h264", "playlist_index": 1}
-    )
-    audio_post1 = YtdlpInfo(
+@pytest.mark.asyncio
+@patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
+async def test_select_post_entries_one_per_post_from_real_creator_dump(
+    mock_create_subprocess_exec: AsyncMock,
+) -> None:
+    """A real creator dump, including posts we cannot access, yields one entry per post.
+
+    Video posts carry an m4a attachment that yt-dlp ids ``<post id>-1``; it must
+    collapse into its post instead of becoming a second episode. A poster-frame
+    image is appended to check images are never chosen.
+    """
+    proc = MagicMock()
+    proc.returncode = 1
+    poster_frame = json.dumps(
         {
-            "id": "post1",
-            "ext": "mp3",
+            "id": "176337435-2",
+            "ext": "jpg",
             "vcodec": "none",
-            "acodec": "mp3",
-            "playlist_index": 2,
+            "webpage_url": "https://www.patreon.com/LemonadeStand/posts/we-cant-have-ep-176337435",
+        }
+    ).encode()
+    proc.communicate = AsyncMock(
+        return_value=(
+            PATREON_SNAPSHOT.read_bytes() + poster_frame,
+            PATREON_SNAPSHOT.with_suffix(".stderr").read_bytes(),
+        )
+    )
+    proc.wait = AsyncMock()
+    mock_create_subprocess_exec.return_value = proc
+    result = await YtdlpCore.extract_downloads_info(
+        YtdlpArgs(), "https://patreon.com/LemonadeStand"
+    )
+
+    default = PatreonHandler.select_post_entries(result.payload)
+    audio = PatreonHandler.select_post_entries(result.payload, prefer_audio=True)
+
+    assert len(result.payload) == 188
+    assert len(default) == 172
+    assert not [i for i in default if "-" in i.required("id", str)]
+    ep84_video = next(
+        i for i in default if i.required("id", str).startswith("176337435")
+    )
+    assert ep84_video.required("id", str) == "176337435"
+    assert ep84_video.required("ext", str) == "mp4"
+    assert ep84_video.required("playlist_index", int) == 2
+    ep84_audio = next(i for i in audio if i.required("id", str).startswith("176337435"))
+    assert ep84_audio.required("id", str) == "176337435-1"
+    assert ep84_audio.required("ext", str) == "m4a"
+
+
+def test_select_post_entries_groups_embed_with_native_attachment() -> None:
+    """An embedded video keeps the embed site's URL but still shares a post with its audio."""
+    post_url = "https://www.patreon.com/creator/posts/episode-12345"
+    embed = YtdlpInfo(
+        {
+            "id": "987654",
+            "ext": "mp4",
+            "vcodec": "avc1",
+            "webpage_url": "https://vimeo.com/987654",
+            "playlist_webpage_url": post_url,
         }
     )
-    image_post1 = YtdlpInfo(
-        {"id": "post1", "ext": "jpg", "vcodec": "mjpeg", "playlist_index": 3}
-    )
-    audio_only_post2 = YtdlpInfo(
+    attachment = YtdlpInfo(
         {
-            "id": "post2",
-            "ext": "mp3",
-            "vcodec": "none",
-            "acodec": "mp3",
-            "playlist_index": 1,
+            "id": "12345-1",
+            "ext": "m4a",
+            "webpage_url": post_url,
+            "playlist_webpage_url": post_url,
         }
     )
-    image_only_post3 = YtdlpInfo({"id": "post3", "ext": "png", "vcodec": "none"})
 
-    entries = [
-        video_post1,
-        audio_post1,
-        image_post1,
-        audio_only_post2,
-        image_only_post3,
-    ]
+    selected = PatreonHandler.select_post_entries([attachment, embed])
 
-    default_selected = PatreonHandler.select_post_entries(entries, prefer_audio=False)
-    assert [e.get("id", str) for e in default_selected] == ["post1", "post2"]
-    assert default_selected[0].get("ext", str) == "mp4"
-    assert default_selected[1].get("ext", str) == "mp3"
-
-    audio_preferred = PatreonHandler.select_post_entries(entries, prefer_audio=True)
-    assert [e.get("id", str) for e in audio_preferred] == ["post1", "post2"]
-    assert audio_preferred[0].get("ext", str) == "mp3"
-    assert audio_preferred[1].get("ext", str) == "mp3"
+    assert [i.required("id", str) for i in selected] == ["987654"]

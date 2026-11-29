@@ -84,7 +84,6 @@ class YtdlpArgs:
 
         # Networking / filtering
         self._referer: str | None = None
-        self._match_filter: str | None = None
 
         # Subtitle/transcript options
         self._write_subs: bool = False
@@ -298,18 +297,6 @@ class YtdlpArgs:
         self._referer = url
         return self
 
-    def match_filter(self, filter_expr: str) -> YtdlpArgs:
-        """Include only entries matching the filter expression.
-
-        Args:
-            filter_expr: A yt-dlp match filter expression (e.g., "vcodec").
-
-        Returns:
-            The builder instance for chaining.
-        """
-        self._match_filter = filter_expr
-        return self
-
     def update_to(self, channel: str) -> YtdlpArgs:
         """Update to a specific channel or version.
 
@@ -503,8 +490,6 @@ class YtdlpArgs:
         # Networking / filtering
         if self._referer is not None:
             cmd.extend(["--referer", self._referer])
-        if self._match_filter is not None:
-            cmd.extend(["--match-filter", self._match_filter])
 
         # Subtitle/transcript options
         if self._write_subs:

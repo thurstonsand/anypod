@@ -551,12 +551,12 @@ class PatreonHandler:
         self,
         args: YtdlpArgs,
     ) -> YtdlpArgs:
-        """Apply Patreon referer and exclude image attachments for downloads metadata."""
-        # Exclude image poster-frame attachments while keeping both video and
-        # audio attachments so audio-only posts and prefer_audio work cleanly.
-        return args.referer(_PATREON_REFERER).match_filter(
-            "ext != 'jpg' & ext != 'jpeg' & ext != 'png' & ext != 'webp' & ext != 'gif'"
-        )
+        """Apply the Patreon referer for downloads metadata.
+
+        Image attachments are discarded by ``select_post_entries`` rather than a
+        match filter, so a feed's own ``--match-filters`` reach yt-dlp unchanged.
+        """
+        return args.referer(_PATREON_REFERER)
 
     @staticmethod
     def select_post_entries(
@@ -566,8 +566,12 @@ class PatreonHandler:
     ) -> list[YtdlpInfo]:
         """Deduplicate multi-attachment Patreon entries per post.
 
-        When a Patreon post exposes both video and audio attachments (sharing
-        the same post ``id`` with different ``playlist_index`` values), selects:
+        yt-dlp gives a post's own video the post id, numbers its media
+        attachments ``<post id>-<n>``, and gives embeds the embedded site's id,
+        so ids cannot group a post. Entries from a multi-item post share that
+        post as their ``playlist_webpage_url``; a single-item post's
+        ``playlist_webpage_url`` is the creator page, so it is keyed by its own
+        ``webpage_url``. Per post, selects:
         - audio when ``prefer_audio=True`` (falling back to video if audio-less)
         - video when ``prefer_audio=False`` (falling back to audio for audio-only posts)
         Image attachments are always discarded.
@@ -580,18 +584,14 @@ class PatreonHandler:
             Deduplicated list of selected YtdlpInfo entries preserving post order.
         """
         grouped: dict[str, list[YtdlpInfo]] = {}
-        order: list[str] = []
-        passthrough: list[tuple[int, YtdlpInfo]] = []
-
-        for idx, info in enumerate(ytdlp_infos):
-            entry_id = info.get("id", str)
-            if not entry_id:
-                passthrough.append((idx, info))
-                continue
-            if entry_id not in grouped:
-                grouped[entry_id] = []
-                order.append(entry_id)
-            grouped[entry_id].append(info)
+        for info in ytdlp_infos:
+            playlist_url = info.get("playlist_webpage_url", str)
+            post_url = (
+                playlist_url
+                if playlist_url and "/posts/" in playlist_url
+                else info.required("webpage_url", str)
+            )
+            grouped.setdefault(post_url, []).append(info)
 
         selected: list[YtdlpInfo] = []
         preferred_order = (
@@ -608,8 +608,7 @@ class PatreonHandler:
             )
         )
 
-        for entry_id in order:
-            candidates = grouped[entry_id]
+        for candidates in grouped.values():
             categorized: dict[_PatreonAttachmentKind, list[YtdlpInfo]] = {
                 _PatreonAttachmentKind.VIDEO: [],
                 _PatreonAttachmentKind.AUDIO: [],
@@ -628,9 +627,6 @@ class PatreonHandler:
                     break
             if chosen is not None:
                 selected.append(chosen)
-
-        for _, info in passthrough:
-            selected.append(info)
 
         return selected
 

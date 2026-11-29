@@ -351,6 +351,7 @@ Patreon creator pages and individual posts are supported:
 
 - **Cookies required**: Paywalled content requires `cookies.txt`
 - **Video + audio support**: Posts with both video and audio attachments pick video by default, or audio when `prefer_audio: true` is configured on the feed. Audio-only posts automatically fall back to their audio attachment instead of being dropped.
+- **Separate audio posts**: Some creators publish each episode twice, as a video post and an audio-only post. Drop the audio-only posts with `yt_args: --match-filters "vcodec & vcodec != 'none'"`.
 
 ### Other yt-dlp Sources
 
