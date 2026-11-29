@@ -197,16 +197,18 @@ def downloaded(download: Download, seconds_taken: int, run_id: str | None) -> Ev
     )
 
 
-# How many of an attempt's last output lines its failed event keeps.
+# How much of an attempt's output its failed event keeps: the last lines, and
+# at most this many characters of them, so one huge line cannot fill a row.
 _FAILURE_OUTPUT_LINES = 20
+_FAILURE_OUTPUT_CHARS = 4000
 
 
 def _tail(output: str | None) -> str | None:
-    """Return the last non-empty lines of an attempt's output."""
+    """Return the end of an attempt's output: its last non-empty lines, cut to size."""
     if not output:
         return None
     lines = [line for line in output.splitlines() if line.strip()]
-    return "\n".join(lines[-_FAILURE_OUTPUT_LINES:]) or None
+    return "\n".join(lines[-_FAILURE_OUTPUT_LINES:])[-_FAILURE_OUTPUT_CHARS:] or None
 
 
 def failed(

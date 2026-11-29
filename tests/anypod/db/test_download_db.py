@@ -2659,6 +2659,39 @@ async def test_failed_event_carries_the_attempt_and_its_output(
 
 
 @pytest.mark.asyncio
+async def test_failed_event_keeps_the_tail_of_an_output_with_a_huge_line(
+    download_db: DownloadDatabase,
+    db_core: SqlalchemyCore,
+    sample_download_queued: Download,
+) -> None:
+    """One huge line cannot make a huge row: the output keeps its last 4,000 characters."""
+    await seed_download(download_db, sample_download_queued)
+    output = "x" * 1_000_000 + "\nERROR: HTTP 403"
+
+    await download_db.bump_retries(
+        sample_download_queued.feed_id,
+        sample_download_queued.id,
+        "HTTP 403",
+        3,
+        sample_download_queued.status,
+        output,
+        "run_1",
+    )
+
+    [event], _ = await EventDatabase(db_core).list_events(
+        feed_id=sample_download_queued.feed_id,
+        download_id=sample_download_queued.id,
+        run_id=None,
+        query=None,
+        types=[EventType.FAILED],
+        since=None,
+        until=None,
+        limit=10,
+    )
+    assert event.detail["output"] == "x" * 3984 + "\nERROR: HTTP 403"
+
+
+@pytest.mark.asyncio
 async def test_skipped_event_carries_the_reason(
     download_db: DownloadDatabase,
     db_core: SqlalchemyCore,
