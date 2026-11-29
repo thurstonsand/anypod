@@ -99,6 +99,7 @@ dependencies = [
     { name = "sqlmodel" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "youtube-transcript-api" },
+    { name = "yt-dlp" },
 ]
 
 [package.dev-dependencies]
@@ -139,6 +140,7 @@ requires-dist = [
     { name = "sqlmodel", specifier = ">=0.0.39" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.52.3" },
     { name = "youtube-transcript-api", specifier = ">=1.2.3" },
+    { name = "yt-dlp", specifier = ">=2026.11.23" },
 ]
 
 [package.metadata.requires-dev]
