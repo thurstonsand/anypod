@@ -14,19 +14,23 @@ Use this skill whenever someone needs to create a GitHub issuefor a bug or featu
 ## How to Use the Skill
 
 ### 1. Pick the template
+
 - Bug report → pass `bug`
 - Feature request → pass `feature`
 - Inspect the current fields anytime:
+
   ```bash
   ./.claude/skills/github-issue-filer/scripts/create_issue.py bug --describe
   ```
 
 ### Command options
+
 - `--summary`: Replaces `<summary>` in the template title (e.g., `[bug] <summary>`).
 - `--data-file`: Provide a path to the JSON payload instead of piping it via STDIN.
 - `--describe`: Prints the field list (identifier, description, optional flag, type, options) so you can see which inputs are available.
 
 ### 2. Gather inputs
+
 - Capture a concise summary to replace `<summary>` in the template title (e.g., “downloads stall on restart”).
 - Required fields:
   - Bug: `happened` (what went wrong)
@@ -36,9 +40,11 @@ Use this skill whenever someone needs to create a GitHub issuefor a bug or featu
 - Need a reminder of available fields? Run `create_issue.py bug|feature --describe` for the relevant template.
 
 ### 3. Build the JSON payload
+
 Create a JSON object whose keys match the template IDs.
 
 Example bug payload:
+
 ```json
 {
   "happened": "testing out this template",
@@ -52,6 +58,7 @@ Example bug payload:
 }
 ```
 Example feature payload:
+
 ```json
 {
   "problem": "listeners can’t filter Patreon tiers",
@@ -63,7 +70,9 @@ Example feature payload:
 If the conversation already contains these facts, extract them yourself instead of re-asking.
 
 ### 4. Run `create_issue.py`
+
 Execute the helper with the template name, summary, and JSON payload via STDIN:
+
 ```bash
 ./.claude/skills/github-issue-filer/scripts/create_issue.py \
   bug \
@@ -72,6 +81,7 @@ Execute the helper with the template name, summary, and JSON payload via STDIN:
 JSON
 ```
 Feature example:
+
 ```bash
 ./.claude/skills/github-issue-filer/scripts/create_issue.py \
   feature \
@@ -81,4 +91,5 @@ JSON
 ```
 
 ### 5. Share the result
+
 Return the printed URL (and, if helpful, the confirmation output).

@@ -14,12 +14,12 @@ Extend Anypod's yt-dlp wrapper so feeds can ingest X (Twitter) video posts the s
 
 ### Observed X metadata patterns
 
-| Sample | Duration(s) | Duration String | Like Count | View Count | Filesize Approx | Ext | Top-level vcodec | Top-level acodec | Channel ID | Uploader ID | Domain |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| x1 | 11.666 | 11 | 25632 |  | 3173152 | mp4 |  |  | 1485068728412913666 | interesting_aIl | x.com |
-| x2 | 219.752 | 3:39 | 917 |  | 59772544 | mp4 |  |  | 291797158 | ThePrimeagen | x.com |
-| x3 | 889.725 | 14:49 | 813 |  | 2794626225 | mp4 |  |  | 12819682 | mitchellh | x.com |
-| x4 | 4419.915 | 1:13:39 | 3040 |  | 1202216880 | mp4 |  |  | 1881451105454002176 | RapidResponse47 | x.com |
+| Sample | Duration(s) | Duration String | Like Count | View Count | Filesize Approx | Ext | Top-level vcodec | Top-level acodec | Channel ID          | Uploader ID     | Domain |
+| ------ | ----------- | --------------- | ---------- | ---------- | --------------- | --- | ---------------- | ---------------- | ------------------- | --------------- | ------ |
+| x1     | 11.666      | 11              | 25632      |            | 3173152         | mp4 |                  |                  | 1485068728412913666 | interesting_aIl | x.com  |
+| x2     | 219.752     | 3:39            | 917        |            | 59772544        | mp4 |                  |                  | 291797158           | ThePrimeagen    | x.com  |
+| x3     | 889.725     | 14:49           | 813        |            | 2794626225      | mp4 |                  |                  | 12819682            | mitchellh       | x.com  |
+| x4     | 4419.915    | 1:13:39         | 3040       |            | 1202216880      | mp4 |                  |                  | 1881451105454002176 | RapidResponse47 | x.com  |
 
 Additional notes from the JSON dumps:
 
@@ -108,15 +108,18 @@ During implementation testing, I investigated whether X/Twitter URLs could provi
 ### Playlist Testing Results
 
 **No playlist support discovered** - After extensive testing with various X/Twitter URL patterns:
+
 - Profile URLs (`https://x.com/username`) are not supported by yt-dlp's Twitter extractor
 - User timeline URLs fall back to generic extractor with errors
 - Only individual status URLs (`x.com/.../status/...` or `twitter.com/.../status/...`) work reliably
 
 **Confirmed working patterns:**
+
 - `https://x.com/username/status/123456789` ✅
 - `https://twitter.com/username/status/123456789` ✅
 
 **Tested patterns that do NOT work:**
+
 - `https://x.com/username` ❌ (profile page)
 - `https://x.com/username/with_replies` ❌
 - `https://x.com/username/media` ❌
@@ -127,8 +130,8 @@ During implementation testing, I investigated whether X/Twitter URLs could provi
 Based on this investigation, the implementation correctly assumes **single video only** for X/Twitter URLs. The `determine_fetch_strategy` method in `TwitterHandler` only returns `SourceType.SINGLE_VIDEO` for the `twitter` extractor, and any other extractor types fall back to `SourceType.UNKNOWN`.
 
 This aligns with yt-dlp's behavior where the Twitter extractor is designed specifically for individual status posts, not user timelines or collections. If playlist-like behavior is needed in the future, it would require either:
+
 1. Changes to yt-dlp's Twitter extractor to support user timelines
 2. Custom logic to handle multiple status URLs (outside the scope of this handler)
 
 The current implementation provides reliable support for the use case that works consistently: individual X/Twitter video status posts.
-

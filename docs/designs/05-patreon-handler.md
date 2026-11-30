@@ -5,6 +5,7 @@
 Add first-class support for Patreon sources alongside YouTube. Users can subscribe to Patreon creator pages or individual posts and have them converted into RSS podcast feeds. This integrates with the existing handler-based yt-dlp wrapper, reusing the database, coordinator, and RSS systems without schema changes.
 
 Goals:
+
 - Support Patreon creator pages (playlist-like) and single posts.
 - Respect Patreon-specific requirements: cookies and referer header.
 - Default to video-focused feeds by filtering out audio-only posts (configurable later).
@@ -20,6 +21,7 @@ Goals:
 ## Context / Findings
 
 Patreon behaves similarly to YouTube for yt-dlp extraction:
+
 - Creator pages: `extractor` = `patreon:campaign`, `_type = playlist` with many entries (URLs to posts).
 - Posts: `extractor` = `patreon`, `_type = video` (or flat `_type = url`).
 - Common fields align with YouTube (title, description, timestamp, uploader, etc.). Differences observed:
@@ -29,6 +31,7 @@ Patreon behaves similarly to YouTube for yt-dlp extraction:
     - In this case, we can add these posts to the list in case the user may get access in the future, but it should otherwise not block execution
 
 Operational caveats:
+
 - Cookies are typically required for paywalled content.
 - Setting the referer header helps avoid 403s.
 - `--match-filter vcodec` reliably filters out audio-only posts.
@@ -78,6 +81,7 @@ Rationale: Creator pages behave like playlists of posts; mapping to PLAYLIST avo
 - Implement `match_filter(expr: str)` → append `--match-filter <expr>`.
 
 Usage policy for Patreon:
+
 - Always apply `args.referer('https://www.patreon.com')` for discovery, playlist enumeration, thumbnails, and downloads.
 - Apply `args.match_filter('vcodec')` for enumeration and single-post operations by default to skip audio-only posts.
 
@@ -185,6 +189,7 @@ Usage policy for Patreon:
 ## Review Gate (PRD)
 
 Stop here for review/approval. After approval:
+
 - [ ] Implement scoped changes and add unit tests per plan.
 - [ ] Run `uv run pytest` and `uv run pre-commit run --all-files` to validate.
 - [ ] Provide a brief summary with file references on handoff.

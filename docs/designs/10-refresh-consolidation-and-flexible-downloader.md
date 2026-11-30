@@ -32,9 +32,9 @@ Two distinct use cases require two endpoints:
 
 | Level    | Endpoint                    | Purpose                                                                  |
 | -------- | --------------------------- | ------------------------------------------------------------------------ |
-| Feed     | `POST .../requeue`          | Requeue all ERROR→QUEUED, trigger pipeline *(renamed from reset-errors)* |
-| Download | `POST .../requeue`          | Requeue one ERROR→QUEUED, trigger pipeline *(new)*                       |
-| Download | `POST .../refresh-metadata` | Sync metadata refresh, no status change *(existing, simplified)*         |
+| Feed     | `POST .../requeue`          | Requeue all ERROR→QUEUED, trigger pipeline _(renamed from reset-errors)_ |
+| Download | `POST .../requeue`          | Requeue one ERROR→QUEUED, trigger pipeline _(new)_                       |
+| Download | `POST .../refresh-metadata` | Sync metadata refresh, no status change _(existing, simplified)_         |
 
 **requeue implementation:**
 
@@ -50,6 +50,7 @@ async def requeue_download(...) -> RequeueResponse:
 ```
 
 **Rationale:**
+
 - Clear separation: metadata refresh vs retry failed download
 - Naming aligned: `requeue` at both feed and download level
 - Both requeue endpoints trigger pipeline via `manual_feed_runner.trigger()`
@@ -57,6 +58,7 @@ async def requeue_download(...) -> RequeueResponse:
 ### Decision 2: Unidirectional Flow with Component-Owned DB Writes
 
 Each component owns DB writes for its domain:
+
 - **Enqueuer**: metadata fields (title, description, duration, remote_thumbnail_url, transcript metadata, etc.)
 - **Downloader**: artifact fields (ext, filesize, thumbnail_ext, transcript_ext, status)
 
@@ -71,6 +73,7 @@ Each component owns DB writes for its domain:
 ```
 
 **Rationale:**
+
 - Single `refresh_metadata` method in Enqueuer (consolidates fetch + persist)
 - Unidirectional data flow (no enqueuer→downloader→enqueuer bounce)
 - Each component owns its DB writes
@@ -79,14 +82,17 @@ Each component owns DB writes for its domain:
 ### Decision 2a: Transcript Refresh Behavior
 
 **Default behavior (`refresh_transcript: false`):**
+
 - Refresh metadata fields only
 - Auto-download transcript IF transcript metadata changed (new track available, language changed, etc.)
 
 **Opt-in behavior (`refresh_transcript: true`):**
+
 - Force re-download transcript even if metadata unchanged
 - Use case: creator fixed typos in existing transcript
 
 **Rationale:**
+
 - Default is cheap (no unnecessary transcript downloads)
 - Auto-refresh when metadata indicates new/changed transcript (analogous to thumbnail URL change)
 - Explicit flag for "I know the content changed, re-fetch it"
@@ -108,6 +114,7 @@ class DownloadArtifact(Flag):
 ```
 
 **Rationale:**
+
 - Type-safe artifact selection
 - Combinable via bitwise operations
 - Self-documenting code
@@ -138,6 +145,7 @@ async def download_artifacts(
 ```
 
 **Rationale:**
+
 - One method instead of two (`_process_single_download` + `download_artifacts`)
 - `download_queued` calls `download_artifacts(dl, config, DownloadArtifact.ALL)`
 - External callers use same method with specific flags
@@ -156,6 +164,7 @@ async def download_artifacts(
 **Scenario:** `remote_thumbnail_url` unchanged but local file missing or `thumbnail_ext` is None.
 
 **Solutions:**
+
 - **On metadata refresh:** If URL unchanged but `thumbnail_ext` is None and `remote_thumbnail_url` exists, attempt thumbnail download
 - **Future:** Optional admin endpoint `POST /admin/feeds/{feed_id}/downloads/{download_id}/refresh-thumbnail`
 
@@ -170,6 +179,7 @@ async def download_artifacts(
 **Scenario:** Multiple refresh requests for the same download arrive simultaneously.
 
 **Solution:**
+
 - `requeue_downloads` is idempotent—calling on already-QUEUED is a no-op
 - Metadata refresh + persist is safe—last write wins with no corruption
 - Add appropriate logging for concurrent access visibility
@@ -179,6 +189,7 @@ async def download_artifacts(
 **Scenario:** Admin wants to retry a failed download.
 
 **Solution:** Use `requeue` endpoint (not `refresh-metadata`):
+
 1. `requeue` validates download is in ERROR status
 2. Resets ERROR → QUEUED via `requeue_downloads`
 3. Triggers `manual_feed_runner.trigger()` to run full pipeline
@@ -192,6 +203,7 @@ async def download_artifacts(
 **Scenario:** Media exists, transcript download attempted but fails.
 
 **Solution:**
+
 - Log warning but don't change download status
 - Return failure indicator to caller
 - Leave transcript fields as-is (don't corrupt with partial data)
@@ -203,6 +215,7 @@ async def download_artifacts(
 **Description:** Create a separate task queue/table for selective download operations (e.g., "download thumbnail for X", "download transcript for Y").
 
 **Why Rejected:**
+
 - Adds significant complexity (new table, new scheduler, new worker)
 - Current problem can be solved with simpler refactoring
 - Overkill for the scale of this application (self-hosted, small-scale)
@@ -212,6 +225,7 @@ async def download_artifacts(
 **Description:** Add fields like `thumbnail_status`, `transcript_status` to track individual artifact states.
 
 **Why Rejected:**
+
 - Complicates the already sufficient `Download` model
 - Current boolean fields (`thumbnail_ext`, `transcript_ext`) adequately indicate presence
 - Would require migration and additional state machine complexity
@@ -221,6 +235,7 @@ async def download_artifacts(
 **Description:** Introduce `QUEUED_THUMBNAIL`, `QUEUED_TRANSCRIPT` status values.
 
 **Why Rejected:**
+
 - Explodes the state machine
 - Current approach (selective download methods) achieves the same goal more simply
 - Status represents the download as a whole, not individual artifacts

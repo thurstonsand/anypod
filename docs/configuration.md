@@ -104,22 +104,22 @@ feeds:
 
 ### Field Reference
 
-| Field                        | Required | Default                          | Description                                                                        |
-| ---------------------------- | -------- | -------------------------------- | ---------------------------------------------------------------------------------- |
-| `url`                        | Yes\*    | —                                | Source URL (YouTube, Patreon, X/Twitter, or any yt-dlp-supported site)             |
-| `schedule`                   | Yes      | —                                | 5-field cron expression, `@hourly`/`@daily`/`@weekly`/`@monthly`, or `"manual"`    |
-| `enabled`                    | No       | `true`                           | Set `false` to pause syncing without deleting feed data                            |
-| `media_conversion`           | No       | `light`                          | Post-download conversion preset: `off`, `light`, `optimized`, or `custom`          |
-| `embed_thumbnail`            | No       | `true` (`light`/`optimized`), `false` (`off`/`custom`) | Embed episode artwork directly into the media file (for Pocket Casts / Apple Podcasts) |
-| `prefer_audio`               | No       | `false`                          | On multi-attachment Patreon posts, download the audio attachment instead of video  |
-| `yt_args`                    | No       | `""`                             | Extra `yt-dlp` arguments (see caveats below)                                       |
-| `since`                      | No       | unset                            | Only include items published on/after this date (`YYYY-MM-DD`, `YYYYMMDD`, or YAML date) |
-| `keep_last`                  | No       | unset                            | Retain only the N most recent items                                                |
-| `download_delay`             | No       | unset                            | Delay downloads after publication (e.g., `24h`, `3d`, `1w`) for metadata to settle |
-| `max_errors`                 | No       | `3`                              | Consecutive failure attempts before transitioning a download to `ERROR`            |
-| `transcript_lang`            | No       | unset                            | ISO 639-1 language code for subtitles/transcripts (e.g., `en`)                     |
-| `transcript_source_priority` | No       | `['creator', 'auto']` (when `transcript_lang` set) | Ordered list of transcript sources to try (`creator`, `auto`)                      |
-| `metadata`                   | No       | unset                            | Override feed metadata (see below)                                                 |
+| Field                        | Required | Default                                                | Description                                                                              |
+| ---------------------------- | -------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `url`                        | Yes\*    | —                                                      | Source URL (YouTube, Patreon, X/Twitter, or any yt-dlp-supported site)                   |
+| `schedule`                   | Yes      | —                                                      | 5-field cron expression, `@hourly`/`@daily`/`@weekly`/`@monthly`, or `"manual"`          |
+| `enabled`                    | No       | `true`                                                 | Set `false` to pause syncing without deleting feed data                                  |
+| `media_conversion`           | No       | `light`                                                | Post-download conversion preset: `off`, `light`, `optimized`, or `custom`                |
+| `embed_thumbnail`            | No       | `true` (`light`/`optimized`), `false` (`off`/`custom`) | Embed episode artwork directly into the media file (for Pocket Casts / Apple Podcasts)   |
+| `prefer_audio`               | No       | `false`                                                | On multi-attachment Patreon posts, download the audio attachment instead of video        |
+| `yt_args`                    | No       | `""`                                                   | Extra `yt-dlp` arguments (see caveats below)                                             |
+| `since`                      | No       | unset                                                  | Only include items published on/after this date (`YYYY-MM-DD`, `YYYYMMDD`, or YAML date) |
+| `keep_last`                  | No       | unset                                                  | Retain only the N most recent items                                                      |
+| `download_delay`             | No       | unset                                                  | Delay downloads after publication (e.g., `24h`, `3d`, `1w`) for metadata to settle       |
+| `max_errors`                 | No       | `3`                                                    | Consecutive failure attempts before transitioning a download to `ERROR`                  |
+| `transcript_lang`            | No       | unset                                                  | ISO 639-1 language code for subtitles/transcripts (e.g., `en`)                           |
+| `transcript_source_priority` | No       | `['creator', 'auto']` (when `transcript_lang` set)     | Ordered list of transcript sources to try (`creator`, `auto`)                            |
+| `metadata`                   | No       | unset                                                  | Override feed metadata (see below)                                                       |
 
 \* `url` is optional for manual feeds (`schedule: "manual"`).
 
@@ -127,12 +127,12 @@ feeds:
 
 Anypod includes a built-in `ffmpeg`-powered media processor so episodes play reliably across Apple Podcasts, Pocket Casts, Overcast, and web browsers without needing external `--exec` scripts.
 
-| Preset      | Default `yt-dlp` format (when `-f` not in `yt_args`) | Video handling | Audio handling | Container / tags |
-| ----------- | ---------------------------------------------------- | -------------- | -------------- | ---------------- |
-| `off`       | `yt-dlp` default                                     | Untouched      | Untouched      | Untouched        |
-| `light`     | `bestvideo*[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/...` (prefers H.264/AAC up to 1080p) | Stream-copies `h264`, `hevc`, `av1`; transcodes other codecs (e.g. VP9) to fast H.264 | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
-| `optimized` | `bestvideo*[height<=1080][vcodec*=av01]+bestaudio/...` (prefers AV1/HEVC/VP9 up to 1080p) | Stream-copies `hevc`/`av1` (adding `-tag:v:0 hvc1` for HEVC); re-encodes other codecs to HEVC (`libx265`, CRF 28, `-tag:v:0 hvc1`, `yuv420p`) | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
-| `custom`    | `yt-dlp` default                                     | Delegated to custom script | Delegated to custom script | Determined by script output |
+| Preset      | Default `yt-dlp` format (when `-f` not in `yt_args`)                                                 | Video handling                                                                                                                                | Audio handling                                  | Container / tags                                           |
+| ----------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------- |
+| `off`       | `yt-dlp` default                                                                                     | Untouched                                                                                                                                     | Untouched                                       | Untouched                                                  |
+| `light`     | `bestvideo*[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/...` (prefers H.264/AAC up to 1080p) | Stream-copies `h264`, `hevc`, `av1`; transcodes other codecs (e.g. VP9) to fast H.264                                                         | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
+| `optimized` | `bestvideo*[height<=1080][vcodec*=av01]+bestaudio/...` (prefers AV1/HEVC/VP9 up to 1080p)            | Stream-copies `hevc`/`av1` (adding `-tag:v:0 hvc1` for HEVC); re-encodes other codecs to HEVC (`libx265`, CRF 28, `-tag:v:0 hvc1`, `yuv420p`) | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
+| `custom`    | `yt-dlp` default                                                                                     | Delegated to custom script                                                                                                                    | Delegated to custom script                      | Determined by script output                                |
 
 Notes:
 
@@ -177,18 +177,18 @@ rm -f "$INPUT"
 
 ### Metadata Overrides
 
-| Field          | Description                                                                        |
-| -------------- | ---------------------------------------------------------------------------------- |
-| `title`        | Feed title                                                                         |
-| `subtitle`     | Feed subtitle                                                                      |
-| `description`  | Feed description                                                                   |
-| `language`     | Language code (e.g., `en`, `es`, `fr`)                                             |
-| `author`       | Podcast author name                                                                |
-| `author_email` | Podcast owner email (when unset, `<itunes:owner>` is omitted from RSS)             |
-| `image_url`    | Original artwork URL (min 1400x1400px, downloaded and hosted locally)              |
-| `podcast_type` | `"episodic"` or `"serial"`                                                         |
-| `explicit`     | `"yes"`, `"no"`, or `"clean"`                                                      |
-| `category`     | Apple Podcasts categories (max 2)                                                  |
+| Field          | Description                                                            |
+| -------------- | ---------------------------------------------------------------------- |
+| `title`        | Feed title                                                             |
+| `subtitle`     | Feed subtitle                                                          |
+| `description`  | Feed description                                                       |
+| `language`     | Language code (e.g., `en`, `es`, `fr`)                                 |
+| `author`       | Podcast author name                                                    |
+| `author_email` | Podcast owner email (when unset, `<itunes:owner>` is omitted from RSS) |
+| `image_url`    | Original artwork URL (min 1400x1400px, downloaded and hosted locally)  |
+| `podcast_type` | `"episodic"` or `"serial"`                                             |
+| `explicit`     | `"yes"`, `"no"`, or `"clean"`                                          |
+| `category`     | Apple Podcasts categories (max 2)                                      |
 
 ### Category Formats
 
@@ -266,11 +266,11 @@ Configure global application settings via environment variables. All can also be
 
 ### yt-dlp Settings
 
-| Variable             | Default  | Description                                                                             |
-| -------------------- | -------- | --------------------------------------------------------------------------------------- |
-| `YT_CHANNEL`         | `stable` | `yt-dlp` self-update channel: `stable`, `nightly`, `master`, version, or `disabled`     |
-| `YT_DLP_UPDATE_FREQ` | `12h`    | Minimum interval between `yt-dlp` updates (`12h`, `1d`, `PT12H`, or `0` to disable)     |
-| `POT_PROVIDER_URL`   | unset    | POT provider URL for YouTube PO tokens                                                  |
+| Variable             | Default  | Description                                                                         |
+| -------------------- | -------- | ----------------------------------------------------------------------------------- |
+| `YT_CHANNEL`         | `stable` | `yt-dlp` self-update channel: `stable`, `nightly`, `master`, version, or `disabled` |
+| `YT_DLP_UPDATE_FREQ` | `12h`    | Minimum interval between `yt-dlp` updates (`12h`, `1d`, `PT12H`, or `0` to disable) |
+| `POT_PROVIDER_URL`   | unset    | POT provider URL for YouTube PO tokens                                              |
 
 ### Debug Settings
 

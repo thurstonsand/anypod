@@ -24,6 +24,7 @@ yt-dlp provides comprehensive subtitle extraction:
 ```
 
 **Key behaviors:**
+
 - Creator subtitles take precedence over auto-generated when both exist
 - Auto-generated subtitles are YouTube-specific
 - VTT format preserves speaker labels via `<v>` tags
@@ -49,22 +50,22 @@ The `<podcast:transcript>` tag is part of the Podcasting 2.0 namespace:
 
 **Attributes:**
 
-| Attribute  | Required | Description |
-|------------|----------|-------------|
-| `url`      | Yes      | Full URL to transcript file |
+| Attribute  | Required | Description                                                                                  |
+| ---------- | -------- | -------------------------------------------------------------------------------------------- |
+| `url`      | Yes      | Full URL to transcript file                                                                  |
 | `type`     | Yes      | MIME type: `text/vtt`, `application/x-subrip`, `application/json`, `text/plain`, `text/html` |
-| `language` | No       | ISO language code (defaults to feed's `<language>`) |
-| `rel`      | No       | `"captions"` indicates timed captions; omit for plain transcript |
+| `language` | No       | ISO language code (defaults to feed's `<language>`)                                          |
+| `rel`      | No       | `"captions"` indicates timed captions; omit for plain transcript                             |
 
 ### Podcast Player Support
 
-| Player | VTT | SRT | JSON | Notes |
-|--------|-----|-----|------|-------|
-| Apple Podcasts | ✅ Preferred | ✅ Fallback | ❌ | VTT supports speaker names via `<v>` tags |
-| Pocket Casts | ✅ | ✅ | ✅ | All Podcasting 2.0 formats |
-| Podcast Addict | ❌ | ✅ Live captions | ❌ | HTML/text for transcript button |
-| Podverse | ✅ | ✅ | ✅ | Full Podcasting 2.0 support |
-| AntennaPod | ✅ | ✅ | ✅ | Full Podcasting 2.0 support |
+| Player         | VTT          | SRT              | JSON | Notes                                     |
+| -------------- | ------------ | ---------------- | ---- | ----------------------------------------- |
+| Apple Podcasts | ✅ Preferred | ✅ Fallback      | ❌   | VTT supports speaker names via `<v>` tags |
+| Pocket Casts   | ✅           | ✅               | ✅   | All Podcasting 2.0 formats                |
+| Podcast Addict | ❌           | ✅ Live captions | ❌   | HTML/text for transcript button           |
+| Podverse       | ✅           | ✅               | ✅   | Full Podcasting 2.0 support               |
+| AntennaPod     | ✅           | ✅               | ✅   | Full Podcasting 2.0 support               |
 
 **Recommendation:** Provide VTT as primary format (best Apple support, preserves timing and speakers).
 
@@ -102,6 +103,7 @@ class Download(SQLModel, table=True):
 ```
 
 **Field descriptions:**
+
 - `transcript_ext`: File extension indicating format and presence of transcript
 - `transcript_lang`: Language code of the transcript (may differ from feed language)
 - `transcript_source`: Origin of transcript for quality indication in UI
@@ -136,6 +138,7 @@ Store transcripts in a dedicated directory alongside media:
 ```
 
 **Rationale:**
+
 - Dedicated subdirectory keeps media directory clean
 - Easy to identify transcript files for cleanup
 - Consistent with existing image storage pattern (`images/{feed_id}/downloads/`)
@@ -788,30 +791,35 @@ if __name__ == "__main__":
 ## Implementation Phases
 
 ### Phase 1: Core Infrastructure ✅
+
 - [x] Create Alembic migration for `transcript_ext`, `transcript_lang`, `transcript_source` fields
 - [x] Extend `PathManager` with `transcript_path()` and `transcript_url()` methods
 - [x] Extend `FileManager` with transcript file operations
 - [x] Add `/transcripts/{feed_id}/{download_id}.{ext}` route to static router
 
 ### Phase 2: yt-dlp Integration ✅
+
 - [x] Extend `YtdlpArgs` with subtitle CLI options
 - [x] Update handler metadata extraction to capture subtitle availability
 - [x] Update `download_media_to_file` to download subtitles alongside media
 - [x] Update database operations to store transcript metadata
 
 ### Phase 3: RSS Integration ✅
+
 - [x] Register podcast namespace in feedgen
 - [x] Implement `PodcastEntryExtension.transcript()` method
 - [x] Update `with_downloads()` to emit `<podcast:transcript>` tags
 - [x] Test RSS validation with podcast validators
 
 ### Phase 4: Cleanup & Migration ✅
+
 - [x] Extend Pruner to handle transcript cleanup
 - [x] Create `scripts/migrate_transcripts.py` migration script
 - [x] Add database update method for transcript fields
 - [x] Test end-to-end with real feeds
 
 ### Phase 5: Configuration (Future)
+
 - [ ] Support multiple languages per feed
 - [ ] AI transcription fallback (Whisper integration)
 

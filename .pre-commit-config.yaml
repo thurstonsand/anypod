@@ -24,6 +24,13 @@ repos:
         language: system
         types: [python]
 
+      - id: biome
+        name: biome check (Markdown)
+        entry: biome check --write --no-errors-on-unmatched
+        language: node
+        additional_dependencies: ["@biomejs/biome@2.6.9"]
+        types: [markdown]
+
       - id: alembic-migration-check
         name: check for schema drift
         entry: ./scripts/check_migrations.sh

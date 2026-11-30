@@ -444,19 +444,16 @@ sequenceDiagram
 The `Scheduler` triggers the `DataCoordinator` to process a feed, which is done with four distinct phases using specialized services:
 
 1.  **Enqueuing Phase**: The `Enqueuer` performs a two-stage process:
-
     - Re-polls existing UPCOMING downloads to check if they're now available as VOD
     - Fetches latest metadata from the feed source and inserts new downloads
     - Updates feed metadata in the database
 
 2.  **Download Phase**: The `Downloader` processes queued downloads:
-
     - Downloads media files to temporary locations via `YtdlpWrapper`
     - Moves completed files to permanent storage via `FileManager`
     - Updates database with DOWNLOADED status and final metadata
 
 3.  **Pruning Phase**: The `Pruner` applies retention policies:
-
     - Identifies downloads that exceed `keep_last` or fall outside `since` date
     - Removes media files from storage and marks downloads as ARCHIVED
 
@@ -474,14 +471,12 @@ Each phase includes comprehensive error handling and retry logic. Failed operati
 The `YtdlpWrapper` is designed to provide a consistent interface for fetching metadata regardless of the exact type of YouTube URL provided in the feed configuration. It intelligently handles:
 
 1.  **Channel URLs** (e.g., `https://www.youtube.com/@ChannelName`):
-
     - Anypod first performs a lightweight "discovery" request to identify the URL as a channel page.
     - It then attempts to locate the channel's primary "Videos" tab (e.g., `https://www.youtube.com/@ChannelName/videos`).
     - This resolved "Videos" tab URL is then used for the main metadata fetch. All user-provided `yt_args` are applied to this resolved URL.
     - _Future enhancement_: Allow configuration to target other tabs like "Live" or "Shorts".
 
 2.  **Playlist URLs** (e.g., `https://www.youtube.com/playlist?list=PL...`, or a specific channel tab URL like `https://www.youtube.com/@ChannelName/videos`):
-
     - These are treated as direct playlists. Metadata is fetched for the downloads within this playlist, respecting user-provided `yt_args`.
 
 3.  **Single Video URLs** (e.g., `https://www.youtube.com/watch?v=VideoID`):

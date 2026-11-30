@@ -40,6 +40,7 @@ Mirror media/images layout with a dedicated `feeds/` directory under the data ro
 ```
 
 Notes:
+
 - Keep `feed_url(feed_id)` returning `BASE_URL/feeds/{feed_id}.xml` (already present).
 - Add file-path resolution and directory creation for `feeds/` like media/images.
 
@@ -158,6 +159,7 @@ Update tests that rely on the old serving path. Generation tests can remain unch
   - `FileManager.get_feed_xml_path` existence/error mapping
 
 Integration tests:
+
 - No changes required unless they assert on `serve_feed` internals. End-to-end should remain green as routes and output are stable.
 
 ## Implementation Steps

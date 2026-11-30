@@ -29,20 +29,24 @@ The current Patreon implementation has three interconnected issues:
 ### Post Structure Types
 
 #### 1. Video-only posts
+
 - Single entry with video formats
 - Example: ID `140595551`
 - Works correctly with current implementation
 
 #### 2. Audio-only posts
+
 - Single entry with audio format (m4a)
 - Gets filtered out by `--match-filter "vcodec"` during metadata fetch ✓
 - Would fail with `-f worst[ext=mp4]` during download (no mp4 available)
 
 #### 3. Text-only posts
+
 - No media attachments
 - Gets filtered out by `--match-filter "vcodec"` during metadata fetch ✓
 
 #### 4. Video+Audio posts (PROBLEMATIC)
+
 - **Structure:** yt-dlp returns `"_type": "playlist"` with 2 entries:
   - Entry 1: Audio file (`.m4a`) - ID format `{post_id}-1` (e.g., `137318294-1`)
   - Entry 2: Video file (`.mp4`) - ID format `{post_id}` (e.g., `137318294`)
@@ -58,17 +62,21 @@ The current Patreon implementation has three interconnected issues:
 ### Issue 1: Metadata vs Download Behavior Discrepancy
 
 **Metadata extraction** (in `fetch_new_downloads_metadata`):
+
 ```bash
 yt-dlp --dump-json --skip-download --match-filter "vcodec" <url>
 ```
+
 - Returns: 26 entries (only video entries, audio-only companions filtered out)
 - The `PatreonHandler.filter_download_entries()` further deduplicates by `playlist_id`
 - **Result:** Should create 26 Download objects
 
 **Actual download** (in `download_media_to_file`):
+
 ```bash
 yt-dlp -f "worst[ext=mp4]" <post_url>
 ```
+
 - For multi-attachment posts, tries to download ALL playlist items
 - Audio entries fail because they don't have mp4 format available
 - **Result:** Download failures for 20 posts
@@ -118,6 +126,7 @@ When downloading a specific post URL that yt-dlp treats as a playlist, the code 
 ## Test Results
 
 ### Test 1: Metadata extraction with match-filter
+
 ```bash
 uvx yt-dlp --cookies cookies.txt --dump-json --skip-download --match-filter "vcodec" \
   "https://patreon.com/LemonadeStand" 2>&1 | grep -E "^{" | wc -l
@@ -125,6 +134,7 @@ uvx yt-dlp --cookies cookies.txt --dump-json --skip-download --match-filter "vco
 **Result:** 26 entries ✓
 
 ### Test 2: Single video+audio post metadata
+
 ```bash
 uvx yt-dlp --cookies cookies.txt --dump-json --skip-download --match-filter "vcodec" \
   "https://www.patreon.com/posts/ep-20-premium-137318294"
@@ -133,11 +143,13 @@ uvx yt-dlp --cookies cookies.txt --dump-json --skip-download --match-filter "vco
 **Note:** Audio entry (`137318294-1`) correctly filtered out
 
 ### Test 3: Single video+audio post download with strict format
+
 ```bash
 uvx yt-dlp --cookies cookies.txt -f "worst[ext=mp4]" --skip-download \
   "https://www.patreon.com/posts/ep-20-premium-137318294"
 ```
 **Result:**
+
 ```
 [download] Downloading item 1 of 2
 ERROR: [patreon] 137318294-1: Requested format is not available.
@@ -147,6 +159,7 @@ ERROR: [patreon] 137318294-1: Requested format is not available.
 **Analysis:** Attempts both playlist items, fails on audio ✗
 
 ### Test 4: Full feed download with strict format
+
 ```bash
 uvx yt-dlp --cookies cookies.txt -f "worst[ext=mp4]" --skip-download \
   "https://patreon.com/LemonadeStand" 2>&1 | grep -E "ERROR.*Requested format" | wc -l
@@ -154,11 +167,13 @@ uvx yt-dlp --cookies cookies.txt -f "worst[ext=mp4]" --skip-download \
 **Result:** 20 format errors (matches the ~20 video+audio posts)
 
 ### Test 5: Flexible format selector
+
 ```bash
 uvx yt-dlp --cookies cookies.txt -f "worst[ext=mp4]/worst[ext=m4a]/worst" --skip-download \
   "https://www.patreon.com/posts/ep-20-premium-137318294"
 ```
 **Result:**
+
 ```
 [download] Downloading item 1 of 2
 [info] 137318294-1: Downloading 1 format(s): 0
@@ -180,6 +195,7 @@ uvx yt-dlp --cookies cookies.txt -f "worst[ext=mp4]/worst[ext=m4a]/worst" --skip
 ### Test Results for Alternative Approaches
 
 #### Test: `--no-playlist` doesn't filter multi-attachment posts
+
 ```bash
 uvx yt-dlp --cookies cookies.txt --dump-json --skip-download --no-playlist \
   "https://www.patreon.com/posts/ep-20-premium-137318294" 2>&1 | grep -E "^{" | wc -l
@@ -187,11 +203,13 @@ uvx yt-dlp --cookies cookies.txt --dump-json --skip-download --no-playlist \
 **Result:** 2 entries (still returns both audio and video) ✗
 
 #### Test: `--playlist-items <index>` selects specific playlist item
+
 ```bash
 uvx yt-dlp --cookies cookies.txt --skip-download -f "worst[ext=mp4]" --playlist-items 2 \
   "https://www.patreon.com/posts/ep-20-premium-137318294"
 ```
 **Result:**
+
 ```
 [download] Downloading item 1 of 1
 [info] 137318294: Downloading 1 format(s): 561
@@ -199,11 +217,13 @@ uvx yt-dlp --cookies cookies.txt --skip-download -f "worst[ext=mp4]" --playlist-
 **Analysis:** Successfully downloads ONLY the video item ✓
 
 #### Test: Metadata contains playlist_index
+
 ```bash
 uvx yt-dlp --cookies cookies.txt --dump-json --skip-download --match-filter "vcodec" \
   "https://www.patreon.com/posts/ep-20-premium-137318294"
 ```
 **Result:**
+
 ```json
 {
   "id": "137318294",
@@ -221,6 +241,7 @@ uvx yt-dlp --cookies cookies.txt --dump-json --skip-download --match-filter "vco
 **Store `playlist_index` in Download model and use `--playlist-items` during download**
 
 This approach:
+
 1. Captures `playlist_index` during metadata extraction
 2. Persists it in the database
 3. Uses `--playlist-items <index>` during download to select the correct playlist item
@@ -254,11 +275,13 @@ class Download(SQLModel, table=True):
 #### 2. Create Alembic migration
 
 **Command:**
+
 ```bash
 uv run alembic revision -m "Add playlist_index to download table"
 ```
 
 **Migration file:**
+
 ```python
 """Add playlist_index to download table
 
@@ -283,6 +306,7 @@ def downgrade() -> None:
 **File:** `src/anypod/ytdlp_wrapper/handlers/patreon_handler.py`
 
 Add property to `PatreonEntry`:
+
 ```python
 @property
 def playlist_index(self) -> int | None:
@@ -292,6 +316,7 @@ def playlist_index(self) -> int | None:
 ```
 
 Update `extract_download_metadata()`:
+
 ```python
 async def extract_download_metadata(
     self,
@@ -326,6 +351,7 @@ async def extract_download_metadata(
 **File:** `src/anypod/ytdlp_wrapper/handlers/patreon_handler.py`
 
 Add new method signature to handler protocol:
+
 ```python
 def prepare_media_download_args(
     self,
@@ -461,27 +487,33 @@ class SourceHandlerBase(Protocol):
 After implementing the solution:
 
 1. **Clear test database:**
+
    ```bash
    rm tmpdata/db/anypod.db
    ```
 
 2. **Run with `--keep` flag:**
+
    ```bash
    timeout 30 ./scripts/run_dev.sh --keep
    ```
 
 3. **Verify database state:**
+
    ```sql
    SELECT COUNT(*), status FROM download WHERE feed_id='patreon' GROUP BY status;
    ```
+
    **Expected:** ~26 QUEUED (or fewer due to access restrictions)
 
 4. **Monitor download phase:** Check that downloads succeed without "Requested format is not available" errors
 
 5. **Verify file count:**
+
    ```bash
    ls tmpdata/media/patreon/ | wc -l
    ```
+
    **Expected:** Should match number of DOWNLOADED entries (1 file per post)
 
 ---
@@ -489,6 +521,7 @@ After implementing the solution:
 ## Appendix: Example Post Metadata
 
 ### Video+Audio Post (137318294)
+
 ```json
 {
   "id": "137318294",

@@ -164,23 +164,18 @@ The `transcript_source` parameter determines which method to call.
 ### Files to Modify
 
 1. **`src/anypod/exceptions.py`**
-
    - Add `YouTubeTranscriptError` exception class
 
 2. **`src/anypod/ytdlp_wrapper/handlers/base_handler.py`**
-
    - Add `download_transcript()` method to `SourceHandlerBase` protocol
 
 3. **`src/anypod/ytdlp_wrapper/handlers/youtube_handler.py`**
-
    - Implement `download_transcript()` using `youtube_transcript` module
 
 4. **`src/anypod/ytdlp_wrapper/handlers/patreon_handler.py`**
-
    - Implement `download_transcript()` using yt-dlp
 
 5. **`src/anypod/ytdlp_wrapper/handlers/twitter_handler.py`**
-
    - Implement `download_transcript()` using yt-dlp
 
 6. **`src/anypod/ytdlp_wrapper/ytdlp_wrapper.py`**

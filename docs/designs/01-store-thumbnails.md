@@ -7,12 +7,14 @@ This document outlines the implementation plan for adding thumbnail image hostin
 ## Current State Analysis
 
 ### Media Storage Structure
+
 - **Media files**: Stored in `/data/media/{feed_id}/{download_id}.{ext}`
 - **Path resolution**: `PathManager` handles URL construction and file path resolution
 - **File operations**: `FileManager` handles file operations (read, delete, etc.)
 - **HTTP serving**: Static routes serve media from `/media/{feed_id}/{filename}.{ext}`
 
 ### Current Thumbnail Handling
+
 - **Storage**: Thumbnails are currently just URLs stored in the database (`download.thumbnail` field)
 - **RSS inclusion**: `feedgen_core.py` includes thumbnail URLs in podcast feeds
 - **Metadata extraction**: yt-dlp already extracts thumbnail metadata via `YtdlpThumbnails`
@@ -31,6 +33,7 @@ Create a parallel structure to media files for thumbnails:
 ```
 
 **Notes:**
+
 - Only JPG format will be supported for maximum podcast player compatibility
 - Feed-level thumbnails stored as `{feed_id}.jpg` to avoid conflicts with downloads named "feed"
 - Individual video thumbnails stored in `downloads/` subdirectory
@@ -112,6 +115,7 @@ def downgrade() -> None:
 ```
 
 **Migration Strategy:**
+
 1. **Zero-downtime**: New columns are nullable, existing data remains unaffected
 2. **Backward compatibility**: Code will handle NULL values gracefully
 3. **Forward compatibility**: New thumbnail downloads will populate the fields
@@ -213,6 +217,7 @@ class YtdlpArgs:
 ```
 
 **Usage Example:**
+
 ```python
 # Download thumbnails to specific directory with custom naming
 args = (YtdlpArgs()
@@ -281,6 +286,7 @@ class FileManager:
 The existing pruner already handles media file cleanup. We need to extend it to also handle image cleanup:
 
 **Pruner Integration:**
+
 ```python
 # In src/anypod/data_coordinator/pruner.py
 class Pruner:
@@ -469,11 +475,13 @@ def with_downloads(self, downloads: list[Download]) -> "FeedgenCore":
 ```
 
 **Feed Image Strategy:**
+
 - **Primary**: Always try to use hosted feed image at `/images/{feed_id}.jpg` first
 - **Fallback**: Use original `feed.remote_image_url` if hosted version is unavailable or invalid
 - **Error Handling**: Graceful fallback ensures RSS generation never fails due to missing images
 
 **Download Thumbnail Strategy:**
+
 - **Primary**: Use hosted thumbnail URL via PathManager if `thumbnail_ext` exists
 - **Fallback**: Use original `download.remote_thumbnail_url` if hosted version unavailable
 - **PathManager Integration**: Use `image_url()` method for consistent URL construction
@@ -487,11 +495,13 @@ Update the download workflow to handle thumbnails:
 3. **Database**: Store thumbnail metadata (original URL and extension)
 
 Key integration points:
+
 - Update `ytdlp_wrapper.py` to handle thumbnail extraction
 - Modify `downloader.py` to download thumbnails with proper output templates
 - Update database operations to store thumbnail metadata
 
 **Thumbnail Download Integration:**
+
 ```python
 # In downloader.py - example usage for download thumbnails
 feed_images_dir = await paths.feed_images_dir(feed_id)
@@ -542,8 +552,6 @@ class Pruner:
 #### When Feeds are Archived/Removed
 
 Feed image cleanup should be handled by the pruner, not the state reconciler. The existing `_handle_removed_feed` method only needs to call the pruner's `archive_feed` method, which will handle all cleanup including feed images.
-
-
 
 #### When Feeds are Added (New or Re-added)
 
@@ -664,10 +672,12 @@ async def _download_fresh_thumbnail(self, download: Download) -> None:
 For existing installations with thumbnail URLs but no hosted thumbnails:
 
 #### Database Migration
+
 1. **Run alembic migration** to add new fields and rename existing ones
 2. **Zero-downtime deployment** - migration is safe for existing data
 
 #### Thumbnail Migration Script
+
 ```python
 # scripts/migrate_thumbnails.py
 async def migrate_existing_thumbnails():
@@ -701,6 +711,7 @@ async def migrate_feed_images():
 ```
 
 #### Implementation Steps
+
 1. **Deploy code changes** with new database fields and logic
 2. **Run alembic migration** to update database schema
 3. **Run migration script** to download existing thumbnails
@@ -710,6 +721,7 @@ async def migrate_feed_images():
 ## Implementation Phases
 
 ### Phase 1: Core Infrastructure
+
 - Create and run alembic migration for database schema changes (`thumbnail` → `remote_thumbnail_url`, `image_url` → `remote_image_url`, add `thumbnail_ext`)
 - Extend PathManager with unified `image_url()` and `image_path()` methods using `download_id: str | None`
 - Extend FileManager with generic image operations using `feed_id: str` and `download_id: str | None`
@@ -717,6 +729,7 @@ async def migrate_feed_images():
 - Extend existing Pruner methods to handle image cleanup alongside media file cleanup
 
 ### Phase 2: Download Integration
+
 - Extend YtdlpArgs with separated `write_thumbnails()` and `convert_thumbnails("jpg")` methods
 - Add `paths_thumbnail()` and `output_thumbnail()` methods for proper yt-dlp integration
 - Update downloader to handle thumbnails alongside media files using proper output templates
@@ -724,12 +737,14 @@ async def migrate_feed_images():
 - Extend ytdlp_wrapper `fetch_playlist_metadata` to automatically download feed images during metadata collection
 
 ### Phase 3: RSS Integration
+
 - Update RSS generator to use hosted URLs for download thumbnails (prefer hosted, fallback to original)
 - Update RSS generator to prefer hosted feed images over original URLs using unified PathManager methods
 - Create migration script for existing downloads and feeds
 - Test end-to-end functionality with real feeds
 
 ### Phase 4: State Reconciliation
+
 - Add thumbnail URL change detection to existing feed update logic
 - Ensure pruner handles complete feed cleanup including feed images
 

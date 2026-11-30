@@ -209,19 +209,19 @@ For full configuration details including `defaults:`, manual feeds, metadata ove
 
 All settings can be provided via environment variables or CLI flags (kebab-case). Common ones:
 
-| Name                      | Default                   | Description                                                            |
-| ------------------------- | ------------------------- | ---------------------------------------------------------------------- |
-| `BASE_URL`                | `http://localhost:8024`   | Public base URL for feed/media links (supports subpath prefixes)       |
-| `SERVER_PORT`             | `8024`                    | Bind port for public server                                            |
-| `ADMIN_SERVER_PORT`       | `8025`                    | Bind port for admin server (keep private)                              |
-| `SINGLE_SERVER_MODE`      | `false`                   | Mount admin routes on main server (requires external path gating)      |
-| `TRUSTED_PROXIES`         | unset                     | Trusted proxy IPs/CIDRs (comma-separated, `*`, or JSON array)          |
-| `COOKIES_PATH`            | unset                     | Path to `cookies.txt` file for authenticated sources                   |
-| `POT_PROVIDER_URL`        | unset                     | `bgutil` POT provider URL for YouTube PO Tokens                        |
-| `MEDIA_CONVERSION_SCRIPT` | `<config>/post_process.sh`| Custom executable hook path for `media_conversion: custom`             |
-| `LOG_FORMAT`              | `human`                   | Log output format (`human` or `json`)                                  |
-| `TZ`                      | system local / `UTC`      | Timezone for cron schedules and `since` dates                          |
-| `PUID` / `PGID`           | `1000`                    | Container user/group                                                   |
+| Name                      | Default                    | Description                                                       |
+| ------------------------- | -------------------------- | ----------------------------------------------------------------- |
+| `BASE_URL`                | `http://localhost:8024`    | Public base URL for feed/media links (supports subpath prefixes)  |
+| `SERVER_PORT`             | `8024`                     | Bind port for public server                                       |
+| `ADMIN_SERVER_PORT`       | `8025`                     | Bind port for admin server (keep private)                         |
+| `SINGLE_SERVER_MODE`      | `false`                    | Mount admin routes on main server (requires external path gating) |
+| `TRUSTED_PROXIES`         | unset                      | Trusted proxy IPs/CIDRs (comma-separated, `*`, or JSON array)     |
+| `COOKIES_PATH`            | unset                      | Path to `cookies.txt` file for authenticated sources              |
+| `POT_PROVIDER_URL`        | unset                      | `bgutil` POT provider URL for YouTube PO Tokens                   |
+| `MEDIA_CONVERSION_SCRIPT` | `<config>/post_process.sh` | Custom executable hook path for `media_conversion: custom`        |
+| `LOG_FORMAT`              | `human`                    | Log output format (`human` or `json`)                             |
+| `TZ`                      | system local / `UTC`       | Timezone for cron schedules and `since` dates                     |
+| `PUID` / `PGID`           | `1000`                     | Container user/group                                              |
 
 For the complete list of environment variables, see [docs/configuration.md](docs/configuration.md#environment-variables).
 

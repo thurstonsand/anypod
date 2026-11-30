@@ -21,26 +21,31 @@ Anypod uses Alembic to manage database schema changes over time. The migration s
 ## Common Commands
 
 ### Create a new migration
+
 ```bash
 alembic revision --autogenerate -m "Description of changes"
 ```
 
 ### Apply migrations (upgrade to latest)
+
 ```bash
 alembic upgrade head
 ```
 
 ### View current migration status
+
 ```bash
 alembic current
 ```
 
 ### View migration history
+
 ```bash
 alembic history --verbose
 ```
 
 ### Downgrade to previous migration
+
 ```bash
 alembic downgrade -1
 ```

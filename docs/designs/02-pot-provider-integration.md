@@ -3,6 +3,7 @@
 This document captures the plan to integrate the BgUtils Proof-of-Origin Token (POT) provider with Anypod.
 
 Goals:
+
 - Enable yt-dlp to use the `bgutil` POT provider when configured.
 - Default to fully disabling POT fetching when not configured.
 - Keep runtime (binary) and test (pip) environments functional and discoverable.
@@ -15,6 +16,7 @@ Goals:
 - We use the yt-dlp binary in production containers, and pip-installed yt-dlp in integration tests.
 
 Key references (HIGHLY RECOMMENDED to read these into context before starting):
+
 - yt-dlp fetch_pot: @docs/references/yt-dlp/yt-dlp-README.md#L1821
 - yt-dlp plugins docs: @docs/references/yt-dlp/yt-dlp-README.md#L1919-1975
 - bg-pot-provider docs: @docs/references/yt-dlp/POT-provider/bgutils-ytdlp-pot-provider-README.md
@@ -29,25 +31,30 @@ Key references (HIGHLY RECOMMENDED to read these into context before starting):
 Rationale: This provides an explicit off-switch and a single knob to enable the provider without per-feed changes.
 
 Files:
+
 - src/anypod/config/config.py
 - README.md
 - example_feeds.yaml
 
 ## Code Changes
 
-1) (COMPLETE) `AppSettings` (src/anypod/config/config.py)
+1. (COMPLETE) `AppSettings` (src/anypod/config/config.py)
+
 - Add field: `pot_provider_url: str | None = Field(default=None, validation_alias="POT_PROVIDER_URL", description="URL for bgutil POT provider HTTP server (e.g., http://bgutil-provider:4416)")`.
 
-2) (COMPLETE) `YtdlpWrapper` injection
+2. (COMPLETE) `YtdlpWrapper` injection
+
 - Update constructor to accept `pot_provider_url: str | None` and store it.
 - In all methods where `YtdlpArgs` is composed (`fetch_playlist_metadata`, `download_feed_thumbnail`, `fetch_new_downloads_metadata`, `download_media_to_file`), inject extractor args according to the configuration:
   - If `pot_provider_url` is None/empty: append `--extractor-args` for `youtube:fetch_pot=never`.
   - Else: append `--extractor-args` for `youtubepot-bgutilhttp:base_url=<url>`.
 
-3) (COMPLETE) Call sites
+3. (COMPLETE) Call sites
+
 - Pass `settings.pot_provider_url` into the `YtdlpWrapper` when constructed in CLI modes (default, debug_ytdlp, debug_enqueuer, debug_downloader).
 
 Files:
+
 - src/anypod/ytdlp_wrapper/ytdlp_wrapper.py
 - src/anypod/cli/default.py
 - src/anypod/cli/debug_ytdlp.py
@@ -63,10 +70,12 @@ Files:
 - Continue installing yt-dlp binary (existing). Optionally, we can later pass explicit versions via build-args.
 
 Notes:
+
 - yt-dlp discovers zipped plugin packages containing a root `yt_dlp_plugins/` directory — no unzip required.
 - This does not enable the provider by itself; usage still depends on `pot_provider_url` and extractor args injection.
 
 Files:
+
 - Dockerfile
 
 ## (COMPLETE) docker-compose
@@ -87,14 +96,16 @@ services:
     container_name: bgutil-provider
     restart: unless-stopped
     ports:
-      - "4416:4416"  # optional for host access
+      - "4416:4416" # optional for host access
 ```
 
 Operational guidance:
+
 - If using a local proxy, you may need `--net=host` on the provider container as per upstream docs.
 - If tokens stop working, users can add to feed `yt_args`: `--extractor-args "youtubepot-bgutilhttp:disable_innertube=1"`.
 
 Files:
+
 - docker-compose.yaml
 
 ## Integration Tests (pip runtime)
@@ -103,12 +114,14 @@ Files:
 - Tests can opt-in by setting `POT_PROVIDER_URL` in test env to use the provider; otherwise POT is disabled by default via `fetch_pot=never` injection.
 
 Files:
+
 - pyproject.toml
 - .github/workflows/update-ytdlp-commit.yml (keeps pip yt-dlp fresh)
 
 ## Optional: Nightly Version Refresh
 
 We may add a scheduled GitHub workflow to keep the runtime image fresh:
+
 - Daily job fetches latest yt-dlp + bgutil plugin release tags via GitHub API.
 - Compares to currently published image labels.
 - If newer, rebuild and push (no-cache) with build-args to bake accurate labels and versions.
@@ -116,6 +129,7 @@ We may add a scheduled GitHub workflow to keep the runtime image fresh:
 This is orthogonal to function; the existing `update-ytdlp-commit.yml` continues to keep pip tests up-to-date.
 
 Files:
+
 - .github/workflows/docker-publish.yml (optional: pass build-args/labels)
 - .github/workflows/runtime-refresh.yml (new; scheduled job to rebuild when versions change)
 

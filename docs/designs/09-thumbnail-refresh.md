@@ -23,6 +23,7 @@ Follow the existing `download_feed_thumbnail()` pattern (ytdlp_wrapper.py:325-38
 **Location**: After `download_feed_thumbnail()` (around line 387)
 
 **Method signature**:
+
 ```python
 async def download_media_thumbnail(
     self,
@@ -34,6 +35,7 @@ async def download_media_thumbnail(
 ```
 
 **Implementation**:
+
 - Prepare directories: `download_images_dir()` and `download_temp_dir()`
 - Build ytdlp args following `download_feed_thumbnail()` pattern:
   - `.skip_download()` - Skip media
@@ -56,6 +58,7 @@ async def download_media_thumbnail(
 **Location**: After `_handle_download_failure()` (around line 202)
 
 **Method signature**:
+
 ```python
 async def download_thumbnail_for_existing_download(
     self,
@@ -67,6 +70,7 @@ async def download_thumbnail_for_existing_download(
 ```
 
 **Implementation**:
+
 1. Call `await self.ytdlp_wrapper.download_media_thumbnail(download, yt_args, cookies_path)`
 2. If successful (no exception), update DB:
    - Call `await self.download_db.set_thumbnail_extension(download.feed_id, download.id, "jpg")`
@@ -236,26 +240,31 @@ async def refresh_download_metadata(
 ### Unit Tests to Add
 
 **File**: `tests/anypod/data_coordinator/test_downloader.py`
+
 - `test_download_thumbnail_for_existing_download_success`
 - `test_download_thumbnail_for_existing_download_ytdlp_failure`
 - `test_download_thumbnail_for_existing_download_db_failure`
 - `test_download_thumbnail_for_existing_download_file_not_found`
 
 **File**: `tests/anypod/ytdlp_wrapper/test_ytdlp_wrapper.py`
+
 - `test_download_media_thumbnail_success`
 - `test_download_media_thumbnail_failure`
 
 **File**: `tests/anypod/data_coordinator/test_coordinator.py` (create if needed)
+
 - `test_refresh_download_metadata_with_thumbnail_refresh`
 - `test_refresh_download_metadata_thumbnail_url_unchanged`
 - `test_refresh_download_metadata_thumbnail_download_fails`
 - `test_refresh_download_metadata_thumbnail_infrastructure_error`
 
 **File**: `tests/anypod/server/routers/test_admin.py`
+
 - `test_refresh_metadata_response_includes_thumbnail_refreshed`
 - `test_refresh_metadata_endpoint_with_thumbnail_refresh`
 
 **File**: `tests/anypod/data_coordinator/test_enqueuer.py`
+
 - Update existing `test_refresh_download_metadata_*` tests to pass `existing_download` parameter
 
 ## Critical Files
