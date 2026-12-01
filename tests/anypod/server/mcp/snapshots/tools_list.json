@@ -1,5 +1,6 @@
 {
-  "instructions": "Use anypod tools to manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, and find out why an episode is missing, duplicated, late or failing.\n- Call read_guide before proceeding.\n- Start with get_status: it lists every feed_id and what is running or failing.\n- Tools that do work return a run. A run still going when the call returns keeps going; follow it with get_run instead of calling the tool again.",
+  "description": "Manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, and find out why an episode is missing, duplicated, late or failing.",
+  "instructions": "Manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, and find out why an episode is missing, duplicated, late or failing.\n- Call read_guide before proceeding.\n- Start with get_status: it lists every feed_id and what is running or failing.\n- Tools that do work return a run. A run still going when the call returns keeps going; follow it with get_run instead of calling the tool again.",
   "tools": [
     {
       "annotations": {

@@ -101,10 +101,10 @@ async def _calls(http: httpx2.AsyncClient, **params: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_tools_list_and_instructions_match_the_committed_snapshot(
+async def test_server_text_and_tools_list_match_the_committed_snapshot(
     http: httpx2.AsyncClient,
 ) -> None:
-    """Any change to a tool name, description, schema or the instructions is a diff."""
+    """Any change to the server's description or instructions, or to a tool, is a diff."""
     initialize = await _rpc(
         http,
         "initialize",
@@ -116,6 +116,7 @@ async def test_tools_list_and_instructions_match_the_committed_snapshot(
     )
     tools = await _rpc(http, "tools/list", {})
     listed = {
+        "description": initialize.json()["result"]["serverInfo"]["description"],
         "instructions": initialize.json()["result"]["instructions"],
         "tools": tools.json()["result"]["tools"],
     }

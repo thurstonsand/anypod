@@ -47,7 +47,7 @@ from ...operations import Operations
 from ...operations.status import anypod_version
 from ...validation_sentences import describe_invalid_arguments
 from ..errors import UNEXPECTED_FAILURE
-from .surface import INSTRUCTIONS, TOOLS
+from .surface import DESCRIPTION, INSTRUCTIONS, TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +114,7 @@ class McpServer:
         server: Server[Any] = Server(
             "anypod",
             version=anypod_version(),
+            description=DESCRIPTION,
             instructions=INSTRUCTIONS,
             get_tool_input_schema=schemas.get,
             on_list_tools=self._list_tools,
