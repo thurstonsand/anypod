@@ -1,4 +1,4 @@
-"""Everything an MCP client sees: the server instructions and every tool.
+"""What an MCP client sees: the server description, its instructions and every tool.
 
 The text here is the agent surface's, character for character. A tool is
 added by declaring it below and listing it in ``TOOLS``.
@@ -46,11 +46,20 @@ from .tool import (
     object_of,
 )
 
-INSTRUCTIONS = """\
-Use anypod tools to manage a self-hosted anypod server, which turns YouTube \
-channels and playlists, Patreon creators and X posts into podcast RSS feeds: \
-add, change, test and remove feeds, sync them, add or remove single episodes, \
-and find out why an episode is missing, duplicated, late or failing.
+DESCRIPTION = (
+    "Manage a self-hosted anypod server, which turns YouTube channels and "
+    "playlists, Patreon creators and X posts into podcast RSS feeds: add, change, "
+    "test and remove feeds, sync them, add or remove single episodes, and find out "
+    "why an episode is missing, duplicated, late or failing."
+)
+"""What the server is for, in one sentence.
+
+A client that lists servers shows this alone, and one that loads the
+instructions may never show it, so the instructions open with it.
+"""
+
+INSTRUCTIONS = f"""\
+{DESCRIPTION}
 - Call read_guide before proceeding.
 - Start with get_status: it lists every feed_id and what is running or failing.
 - Tools that do work return a run. A run still going when the call returns \
