@@ -53,7 +53,33 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Downgrade schema."""
+    """Downgrade schema.
+
+    Raises:
+        RuntimeError: If two clips were asked for differently but cut alike,
+            such as one with captions left out and one asking for the style
+            the default gave; the older index holds one of them. Nothing is
+            changed.
+    """
+    groups = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT group_concat(id, ', ') FROM clip GROUP BY feed_id, "
+                'download_id, start, "end", audio_only, title, captions '
+                "HAVING count(*) > 1"
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if groups:
+        raise RuntimeError(
+            "Cannot downgrade below 9d3f6a0b8e21: these clips were asked for "
+            "differently but cut alike, and before it a clip is identified by "
+            f"its cut, so only one of each group can stay: {'; '.join(groups)}. "
+            "Remove the others with remove_clip and downgrade again."
+        )
     op.drop_index("idx_clip_arguments", table_name="clip")
     with op.batch_alter_table("clip") as batch:
         batch.drop_column("asked_captions")
