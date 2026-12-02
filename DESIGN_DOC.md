@@ -474,6 +474,8 @@ CREATE TABLE voice (
 
 A speaker is one person, known to the server rather than to a feed: the same person on two podcasts is one speaker. A voice is one label of one transcribed episode that belongs to a speaker. Every label with a voice print gets a voice when its episode is transcribed; a label without one gets a voice only when an edit names it. A speaker no voice belongs to is deleted, by the transcription that replaced its last voice, the edit that moved it or the purge of its feed.
 
+Voices outlive their episodes. Archiving, pruning or removing an episode, or replacing its media, keeps its voices, and its fixes stay as rows too: a speaker's prints are the server's memory of that voice, so a guest whose only episode is gone is still recognised, and keeps their name, when they come back. A redo replaces the episode's voices and fixes with the new transcript's. Only a feed purge removes a feed's voices, remembered spellings and fixes, with every speaker it leaves without a voice.
+
 ### Spelling Tables
 
 ```sql
