@@ -34,7 +34,7 @@ from anypod.db.types import (
     ClipStatus,
     DownloadStatus,
 )
-from anypod.exceptions import FFmpegError
+from anypod.exceptions import FFmpegError, FFProbeError
 from anypod.ffmpeg import (
     BurnedCaptions,
     ClipPicture,
@@ -958,26 +958,19 @@ async def test_clip_page_reads_the_transcript_when_opened_and_escapes_the_title(
 
 
 @pytest.mark.asyncio
-async def test_clip_page_plays_a_video_clip_in_the_shape_of_its_own_picture(
+async def test_clip_page_opens_without_reading_the_clips_file(
     client: httpx.AsyncClient,
     public: httpx.AsyncClient,
     ffprobe: MagicMock,
 ) -> None:
-    """The player takes the shape read from the clip's file: wide for a wide clip, square for a square one."""
+    """A video clip's page does not read the clip's file, so one ffprobe cannot read still opens."""
     clip = await _cut(client)
-    wide = (await public.get(f"/clips/{clip['clip_id']}")).text
-    ffprobe.probe_media_streams.return_value = MediaStreamInfo(
-        video_codec="h264",
-        video_codec_tag="avc1",
-        display_size=(720, 720),
-        audio_codec="aac",
-        has_attached_pic=False,
-    )
+    ffprobe.probe_media_streams.side_effect = FFProbeError("unreadable")
 
-    square = (await public.get(f"/clips/{clip['clip_id']}")).text
+    response = await public.get(f"/clips/{clip['clip_id']}")
 
-    assert 'style="--ratio: 1.7778"' in wide
-    assert 'style="--ratio: 1.0000"' in square
+    assert response.status_code == 200
+    assert '<video id="media"' in response.text
 
 
 @pytest.mark.asyncio
