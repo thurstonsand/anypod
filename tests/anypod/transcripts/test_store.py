@@ -3,7 +3,7 @@
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
@@ -14,7 +14,7 @@ import pytest_asyncio
 
 from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType
+from anypod.db.types import Download, DownloadStatus, Feed, SourceType, Spelling
 from anypod.exceptions import TranscriptReadError
 from anypod.path_manager import PathManager
 from anypod.transcripts import (
@@ -162,6 +162,51 @@ async def test_the_index_reads_an_episode_again_once_anypod_transcribes_it(
     assert [(p.speaker, p.text) for m in after.episodes for p in m.passages] == [
         ("Speaker 1", "The dairy quota.")
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
+    tmp_path: Path,
+    download_db: DownloadDatabase,
+    paths: PathManager,
+    layer_db: LayerDatabase,
+) -> None:
+    """An edit between a sync's fingerprints and its load cannot leave search on the wrong text.
+
+    The sync fingerprints the transcript as heard, an edit then fixes it,
+    and the sync loads the fixed text; a later edit puts it back as heard.
+    """
+    store = TranscriptStore(paths, layer_db)
+    index = TranscriptIndex(tmp_path / "index.db", store, download_db)
+    ep = await _transcribe(download_db, paths, await _captioned(download_db, paths))
+    transcribed_at = ep.transcribed_at
+    assert transcribed_at is not None
+    fingerprints = store.fingerprints
+
+    async def edit_after_fingerprints(
+        downloads: list[Download],
+    ) -> dict[tuple[str, str], str]:
+        found = await fingerprints(downloads)
+        await layer_db.commit_edit(
+            FEED,
+            "ep",
+            transcribed_at,
+            fixes=[[Spelling("dairy", "cheese")]],
+            remembered=[],
+            changes=[],
+        )
+        return found
+
+    with patch.object(store, "fingerprints", edit_after_fingerprints):
+        await index.sync()
+    await layer_db.commit_edit(
+        FEED, "ep", transcribed_at, fixes=[], remembered=[], changes=[]
+    )
+    cheese = await index.search(parse_query("cheese"), None, None, None, None, 10)
+    dairy = await index.search(parse_query("dairy"), None, None, None, None, 10)
+
+    assert cheese.total == 0
+    assert [p.text for m in dairy.episodes for p in m.passages] == ["The dairy quota."]
 
 
 @pytest.mark.asyncio

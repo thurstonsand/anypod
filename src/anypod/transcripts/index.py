@@ -402,7 +402,9 @@ class TranscriptIndex:
                 del fingerprints[key]
                 continue
             try:
-                transcript = await self._store.load(downloads[key])
+                transcript, loaded = await self._store.load_with_fingerprint(
+                    downloads[key]
+                )
             except FileNotFoundError:
                 del fingerprints[key]
                 continue
@@ -416,7 +418,7 @@ class TranscriptIndex:
                 self._unreadable[key] = fingerprint
                 del fingerprints[key]
                 continue
-            await asyncio.to_thread(self._add, key, fingerprint, transcript)
+            await asyncio.to_thread(self._add, key, loaded, transcript)
             added += 1
         self._downloads = {key: downloads[key] for key in fingerprints}
         if stale or added:
