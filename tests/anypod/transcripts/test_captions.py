@@ -65,12 +65,12 @@ def test_cues_are_cut_at_sentence_ends_and_speaker_marks_in_whole_seconds() -> N
     sentences = parse_captions(text)
 
     assert sentences == (
-        Sentence(0, 1, None, "So we went there."),
-        Sentence(1, 4, None, "And then we left early"),
-        Sentence(4, 6, None, ">> Why did you leave"),
-        Sentence(6, 7, None, "- Because it rained."),
-        Sentence(7, 8, None, "Sure."),
-        Sentence(8, 11, None, ">> No way."),
+        Sentence(0, 1, None, "So we went there.", None),
+        Sentence(1, 4, None, "And then we left early", None),
+        Sentence(4, 6, None, ">> Why did you leave", None),
+        Sentence(6, 7, None, "- Because it rained.", None),
+        Sentence(7, 8, None, "Sure.", None),
+        Sentence(8, 11, None, ">> No way.", None),
     )
 
 
@@ -96,8 +96,9 @@ def test_rolling_captions_drop_their_repeats_and_use_each_words_time(
             None,
             "All of this type of behavior, literally all of it could stop if all "
             "the heads of that community were to say, \"This isn't okay.",
+            None,
         ),
-        Sentence(10, 11, None, "We don't do this [ __ ] anymore.\""),
+        Sentence(10, 11, None, "We don't do this [ __ ] anymore.\"", None),
     )
 
 
