@@ -12,13 +12,14 @@ from unittest.mock import AsyncMock
 
 from helpers.alembic import run_migrations
 from helpers.downloads import seed_download
-from helpers.voices import recognised_as
+from helpers.voices import recognised_as, stored_prints, voiceprint
 import pytest
 import pytest_asyncio
 from sqlalchemy import update
 from sqlmodel import col
 
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
+from anypod.db.layer_db import EpisodeVoice
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     ArchiveRule,
@@ -35,6 +36,7 @@ from anypod.exceptions import (
     DownloadNotFoundError,
     DownloadStatusChangedError,
 )
+from anypod.transcripts.voices import encode
 
 # --- Fixtures ---
 
@@ -1568,22 +1570,27 @@ _MEDIA_CHANGES = pytest.mark.parametrize(
 @pytest.mark.asyncio
 @_MEDIA_CHANGES
 async def test_replacing_or_removing_media_forgets_anypods_transcript(
+    db_core: SqlalchemyCore,
     download_db: DownloadDatabase,
     sample_download_queued: Download,
     change: Callable[[DownloadDatabase, Download], Awaitable[None]],
 ) -> None:
-    """A transcript of the old media no longer counts, and the episode leaves the queue."""
+    """A transcript of the old media no longer counts, and the episode leaves the queue.
+
+    Its voices stay: they are the server's memory of those speakers.
+    """
     download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
     await download_db.queue_untranscribed(download.feed_id)
     taken = await download_db.next_transcription()
     assert taken is not None
+    voice = EpisodeVoice("v1", encode(voiceprint(1.0)), None, None)
     await download_db.finish_transcription(
         taken,
         audio_seconds=60,
         seconds=10,
         words=100,
         speakers=1,
-        recognise=recognised_as([]),
+        recognise=recognised_as([voice]),
         publish=AsyncMock(),
     )
     await download_db.queue_transcriptions(download.feed_id, [download.id])
@@ -1592,6 +1599,7 @@ async def test_replacing_or_removing_media_forgets_anypods_transcript(
 
     stored = await download_db.get_download_by_id(download.feed_id, download.id)
     assert (stored.transcribed_at, stored.transcription_queued_at) == (None, None)
+    assert [data for _, data in await stored_prints(db_core)] == [voice.voiceprint]
 
 
 @pytest.mark.asyncio
