@@ -1,9 +1,10 @@
 """The decisions of anypod's transcription, apart from the models that run it.
 
-The settings here reproduce the pipeline measured in the speech-recognition
+The settings here follow the pipeline measured in the speech-recognition
 bake-off: Parakeet decodes the audio in 60-second chunks that overlap by 10
-seconds; the diarizer hears it in one-hour windows whose voices are then
-linked across windows by voice print; a blank of 2.5 seconds or more where the
+seconds; the diarizer hears it in one-hour windows and splits each person
+into many voices, which are then joined by voice print, more strictly between
+voices that each speak often; a blank of 2.5 seconds or more where the
 diarizer hears speech is decoded a second time; and every voice that says at
 least 5 % of the words gets a voice print. Everything that needs a model is in
 ``engine``; what is here takes plain data and is tested on its own.
@@ -33,8 +34,20 @@ WINDOW_SECONDS = 3600.0
 """How much audio the diarizer hears at once; its memory grows with the square of it."""
 CLUSTER_THRESHOLD = 0.3
 """The diarizer's own clustering threshold inside a window."""
-MERGE_SIMILARITY = 0.4
-"""How alike two windows' voices must be, on average, to be one voice."""
+MERGE_SIMILARITY = 0.55
+"""How alike two main voices must be, on average, to be one voice.
+
+On 28 measured episodes, two different people were at most 0.53 alike, and
+above 0.4 on five episodes, four of them recorded in one room, whose sound
+their prints share; one person's voices were 0.54 to 0.86 alike. Joining two
+people cannot be undone downstream, while one person left as two voices can
+still be given one name, so the bar sits high.
+"""
+ATTACH_SIMILARITY = 0.4
+"""How alike a minor group must be to another, on average, to join it."""
+MAIN_SHARE = 0.05
+"""The share of the speech a group needs to be a main voice: two main voices
+join only at ``MERGE_SIMILARITY``."""
 
 GAP_SECONDS = 2.5
 """A blank between words at least this long gets a second look."""
@@ -197,15 +210,21 @@ def fill_gaps(
     return sorted([*words, *added], key=lambda word: word.start)
 
 
-def merge_voices(prints: dict[str, NDArray[np.float64]]) -> dict[str, str]:
-    """Link voices heard in different windows that are the same voice.
+def merge_voices(
+    prints: dict[str, NDArray[np.float64]], seconds: dict[str, float]
+) -> dict[str, str]:
+    """Join the diarizer's voices that are the same voice.
 
     Average-link clustering on cosine similarity: the two groups whose
-    voices are most alike on average join, until no two groups are alike by
-    at least ``MERGE_SIMILARITY``.
+    voices are most alike on average join, while they are alike by at least
+    ``MERGE_SIMILARITY``, or by at least ``ATTACH_SIMILARITY`` when one of
+    them is not yet a main voice. Every window's voices are joined together,
+    those of one window too, since the diarizer splits one person into many
+    within a window.
 
     Args:
-        prints: Each window's voice's voice print, by its label.
+        prints: Each voice's voice print, by its label.
+        seconds: How long each voice speaks, by its label.
 
     Returns:
         For each label, the label of the group it joined: the first label of
@@ -216,26 +235,33 @@ def merge_voices(prints: dict[str, NDArray[np.float64]]) -> dict[str, str]:
         return {}
     vectors = np.asarray([prints[label] for label in labels], dtype=np.float64)
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
-    distance = 1.0 - vectors @ vectors.T
-    np.fill_diagonal(distance, np.inf)
+    similarity = vectors @ vectors.T
+    np.fill_diagonal(similarity, -np.inf)
     sizes = np.ones(len(labels))
+    speech = np.asarray([seconds[label] for label in labels], dtype=np.float64)
+    main = MAIN_SHARE * speech.sum()
     groups: list[list[int]] = [[i] for i in range(len(labels))]
     alive = np.ones(len(labels), dtype=bool)
-    limit = 1.0 - MERGE_SIMILARITY
     while alive.sum() > 1:
-        masked = np.where(alive[:, None] & alive[None, :], distance, np.inf)
-        flat = int(np.argmin(masked))
-        i, j = divmod(flat, len(labels))
-        if masked[i, j] > limit:
+        both = alive[:, None] & alive[None, :]
+        minor = ~((speech[:, None] >= main) & (speech[None, :] >= main))
+        allowed = both & (
+            (similarity >= MERGE_SIMILARITY)
+            | (minor & (similarity >= ATTACH_SIMILARITY))
+        )
+        candidates = np.where(allowed, similarity, -np.inf)
+        i, j = divmod(int(np.argmax(candidates)), len(labels))
+        if not allowed[i, j]:
             break
         i, j = min(i, j), max(i, j)
-        merged = (sizes[i] * distance[i] + sizes[j] * distance[j]) / (
+        merged = (sizes[i] * similarity[i] + sizes[j] * similarity[j]) / (
             sizes[i] + sizes[j]
         )
-        distance[i, :] = merged
-        distance[:, i] = merged
-        distance[i, i] = np.inf
+        similarity[i, :] = merged
+        similarity[:, i] = merged
+        similarity[i, i] = -np.inf
         sizes[i] += sizes[j]
+        speech[i] += speech[j]
         groups[i].extend(groups[j])
         alive[j] = False
     return {
