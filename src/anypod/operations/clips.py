@@ -61,10 +61,12 @@ class _Place(NamedTuple):
         word: The index of the word it starts or ends on; None for the time
             asked, when no word is near it.
         at: Where it is, in seconds.
-        tenths_off: How many tenths the time asked lies outside the tenths
-            the place is reported at, from its word's edge to the cut.
-        unnamed: 1 when the time asked is not the one its word's sentence is
-            reported to start or end at, else 0.
+        tenths_off: When the time asked is a sentence's reported start or
+            end, how many tenths it lies outside the tenths the place is
+            reported at, from its word's edge to the cut; else 0.
+        unnamed: When the time asked is a sentence's reported start or end,
+            1 when it is not the one this place's sentence is reported at;
+            else 0.
         seconds_off: How far it lies from the time asked, in seconds.
     """
 
@@ -164,17 +166,19 @@ def _on_words(
     and one whose end is within it of ``end`` offers its, unless the place
     falls inside another word.
 
-    Times are asked to a tenth, as the tools report them, and where words
-    are short one tenth can name two places: a sentence's reported start can
-    lie nearer the place after its first word than the place before it. So
-    the cut takes the pair of a start and an end, its start's word no later
-    than its end's, that comes first by, in turn: the tenths the times asked
-    lie outside the tenths each place is reported at; how many of them are
-    not the start or end its sentence is reported at; and the seconds
-    between. A sentence's reported start and end then cut all of it, and
-    asking again at the times a cut reports cuts it the same, but where two
-    places a tenth names lie equally near. A side with no word near it stays
-    as asked.
+    The cut takes the pair of a start and an end, its start's word no later
+    than its end's, that lies nearest the times asked. Times are asked to a
+    tenth, as the tools report them, and where words are short one tenth can
+    name two places: a sentence's reported start can lie nearer the place
+    after its first word than the place before it. So a side asked at a time
+    some sentence is reported to start or end at, to the tenth, ranks its
+    places first by how many tenths that time lies outside the tenths each
+    is reported at, then preferring that sentence's own start or end, and
+    only then by distance. A sentence's reported start and end then cut all
+    of it. Asking again at the times a cut reports cuts it the same, except
+    where a reported time is also a sentence's: there the cut takes that
+    sentence's first or last word, which can lie outside the cut that was
+    reported. A side with no word near it stays as asked.
 
     Args:
         transcript: The episode's transcript, timing every word.
@@ -202,9 +206,16 @@ def _on_words(
         return round(quantize(at, tenths=True) * 10)
 
     def place(
-        i: int, at: float, asked: float, edge: float, sentence: float | None
+        i: int,
+        at: float,
+        asked: float,
+        edge: float,
+        sentence: float | None,
+        reported: set[int],
     ) -> _Place:
         named = tenths(asked)
+        if named not in reported:
+            return _Place(i, at, 0, 0, abs(at - asked))
         low, high = sorted((tenths(at), tenths(edge)))
         return _Place(
             word=i,
@@ -214,8 +225,11 @@ def _on_words(
             seconds_off=abs(at - asked),
         )
 
+    reported_starts = {tenths(at) for at in opening.values()}
+    reported_ends = {tenths(at) for at in closing.values()}
+
     starts = [
-        place(i, at, start, word.start, opening.get(i))
+        place(i, at, start, word.start, opening.get(i), reported_starts)
         for i, word in enumerate(words)
         if abs(word.start - start) <= SNAP_SECONDS
         and not inside(
@@ -226,7 +240,7 @@ def _on_words(
         )
     ]
     ends = [
-        place(i, at, end, word.end, closing.get(i))
+        place(i, at, end, word.end, closing.get(i), reported_ends)
         for i, word in enumerate(words)
         if abs(word.end - end) <= SNAP_SECONDS
         and not inside(
