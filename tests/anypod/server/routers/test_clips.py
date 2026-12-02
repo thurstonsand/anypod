@@ -121,6 +121,28 @@ async def talk(core: SqlalchemyCore, path_manager: PathManager) -> None:
     )
 
 
+async def _transcribed(
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    download_id: str,
+    words: list[tuple[float, float, str]],
+) -> None:
+    """Store a one-minute episode anypod transcribed with these words and no speakers."""
+    episode = make_download(
+        download_id,
+        DownloadStatus.DOWNLOADED,
+        download_id,
+        datetime(2026, 11, 3, tzinfo=UTC),
+    ).model_copy(update={"duration": 60})
+    await store_raw_transcript(
+        DownloadDatabase(core),
+        path_manager,
+        episode,
+        [RawWord(start=start, end=end, text=text) for start, end, text in words],
+        [],
+    )
+
+
 @pytest_asyncio.fixture
 async def interview(core: SqlalchemyCore, path_manager: PathManager) -> None:
     """A one-minute episode anypod transcribed: two speakers, a silence, then a short word close before another."""
@@ -385,6 +407,64 @@ async def test_a_cut_on_anypods_transcript_starts_and_ends_on_whole_words(
     assert (silence["start"], silence["end"]) == ("0:15.5", "0:18")
     assert (short["start"], short["end"]) == ("0:21", "0:22.5")
     assert (short_reported["start"], short_reported["end"]) == ("0:21", "0:22.5")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("hello_ends", "there_starts"),
+    [(10.35, 10.37), (10.36, 10.36)],
+    ids=["apart", "touching"],
+)
+async def test_a_cut_never_starts_after_its_last_word(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    ffmpeg: MagicMock,
+    hello_ends: float,
+    there_starts: float,
+) -> None:
+    """The start and end are chosen together, so a short cut between two words holds a whole word.
+
+    Asked from inside "Hello" to inside "there.", the nearest start is
+    "there."'s and the nearest end is "Hello"'s; taken apart, they cross, or
+    meet and leave the cut as asked, through both words. Together, the
+    nearest pair is all of "there.".
+    """
+    await _transcribed(
+        core,
+        path_manager,
+        "pair",
+        [(10.0, hello_ends, "Hello"), (there_starts, 10.8, "there.")],
+    )
+
+    clip = await _cut(client, download_id="pair", start="0:10.3", end="0:10.5")
+
+    start, duration = ffmpeg.cut_clip.await_args_list[0].args[2:4]
+    assert (start, start + duration) == (hello_ends, pytest.approx(10.9))
+    assert clip["end"] == "0:10.9"
+
+
+@pytest.mark.asyncio
+async def test_a_word_too_far_away_does_not_hide_a_near_one(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+) -> None:
+    """Only words within a second compete: "after." starts 1.05 s from the start, "Before" 0.97 s.
+
+    "after."'s place to cut, a tenth before it, is nearer the asked start than
+    "Before"'s, but "after." itself is too far to snap to.
+    """
+    await _transcribed(
+        core,
+        path_manager,
+        "far",
+        [(4.03, 4.5, "Before"), (6.05, 6.9, "after.")],
+    )
+
+    clip = await _cut(client, download_id="far", start="0:05", end="0:07")
+
+    assert (clip["start"], clip["end"]) == ("0:03.9", "0:07")
 
 
 @pytest.mark.asyncio
