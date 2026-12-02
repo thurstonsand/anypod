@@ -2983,6 +2983,8 @@ _NO_STATUS_CHANGE = {
     "count_queued_transcriptions",
     "finish_transcription",
     "fail_transcription",
+    "waiting_for_editor",
+    "fail_edit",
 }
 
 

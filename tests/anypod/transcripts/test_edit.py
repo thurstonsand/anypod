@@ -16,12 +16,13 @@ import pytest_asyncio
 from sqlalchemy import delete
 from sqlmodel import col, select
 
-from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
+from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase, events
 from anypod.db.layer_db import EpisodeVoice
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     Download,
     DownloadStatus,
+    Event,
     Feed,
     RememberedSpelling,
     SourceType,
@@ -199,6 +200,11 @@ async def _transcribed(
     return await download_db.get_download_by_id(feed_id, download_id)
 
 
+def _edited(download: Download) -> Event:
+    """The event a committed edit records."""
+    return events.transcript_edited(download, "openai:test", 1, False, 0, 0, 0, 0, None)
+
+
 async def _speaker_of(core: SqlalchemyCore, download: Download, label: str) -> int:
     speakers = await LayerDatabase(core).episode_speakers(download.feed_id, download.id)
     return speakers.printed[label][0]
@@ -233,7 +239,7 @@ async def test_an_edit_leaves_no_trace_until_it_is_committed(
     edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=False)])
     edit.name_speaker("Speaker 1", "Nilay Patel")
     uncommitted = (await _text(store, ep), await store.fingerprints([ep]))
-    await edit.commit()
+    await edit.commit(_edited(ep))
 
     assert "Pisco" in " ".join(s.text for s in edit.view().transcript.sentences)
     assert uncommitted == (original, before)
@@ -256,7 +262,7 @@ async def test_a_committed_edit_reaches_search_in_every_episode_it_changed(
     edit = await edits.open(ep)
     edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=True)])
 
-    await edit.commit()
+    await edit.commit(_edited(ep))
     assert index._worker is not None
     await index._worker
     after = await index.search(parse_query("Pisco"), None, None, None, None, 10)
@@ -305,7 +311,7 @@ async def test_a_later_batch_reads_the_text_the_earlier_one_left(
 
     edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=False)])
     (second,) = edit.fix_spelling([SpellingFix("Pisco is", "Pisco's", remember=False)])
-    await edit.commit()
+    await edit.commit(_edited(ep))
 
     assert second.places == 4
     assert "Pisco's here" in await _text(store, ep)
@@ -332,7 +338,7 @@ async def test_a_remembered_spelling_reaches_every_episode_of_its_podcast_alone(
             SpellingFix("Peace go", "Pisco", remember=False),
         ]
     )
-    await edit.commit()
+    await edit.commit(_edited(ep))
     after = await store.fingerprints([older, ep, elsewhere])
     remembered_text = await _text(store, older)
     async with core.session() as session:
@@ -367,7 +373,7 @@ async def test_a_remembered_fix_reads_what_the_edits_earlier_fixes_wrote(
     edit.fix_spelling([SpellingFix("Hassan", "Hasan", remember=False)])
     (result,) = edit.fix_spelling([SpellingFix("Hasan", "Hasan Piker", remember=True)])
     seen = " ".join(s.text for s in edit.view().transcript.sentences)
-    await edit.commit()
+    await edit.commit(_edited(ep))
     text = await _text(store, ep)
 
     assert result.places == 7
@@ -392,7 +398,7 @@ async def test_naming_a_voice_names_its_speaker_in_every_episode_with_that_voice
 
     edit = await edits.open(first)
     result = edit.name_speaker("Speaker 1", "Nilay Patel")
-    await edit.commit()
+    await edit.commit(_edited(first))
     after = await store.fingerprints([first, unrelated, guesting])
 
     assert result == NameResult(
@@ -417,7 +423,7 @@ async def test_a_name_already_taken_joins_the_label_to_that_speaker(
     ep = await _transcribed(core, paths, TALK, "ep", (None, None))
     edit = await edits.open(ep)
     edit.name_speaker("Speaker 1", "Destiny")
-    await edit.commit()
+    await edit.commit(_edited(ep))
     split = await _transcribed(core, paths, TALK, "split", (None, None))
     split_v2 = await _speaker_of(core, split, "v2")
     later = await _transcribed(core, paths, OTHER, "later", (split_v2, None))
@@ -425,7 +431,7 @@ async def test_a_name_already_taken_joins_the_label_to_that_speaker(
     edit = await edits.open(split)
     joined_first = edit.name_speaker("speaker 2", "destiny")
     joined_second = edit.name_speaker("Speaker 1", "Destiny")
-    await edit.commit()
+    await edit.commit(_edited(split))
 
     assert joined_first == NameResult(
         NameOutcome.NAMED, "speaker 2", "Destiny", True, ()
@@ -445,7 +451,7 @@ async def test_name_speaker_refuses_a_recognised_voice_a_label_as_a_name_and_an_
     ep = await _transcribed(core, paths, TALK, "ep", (None, None))
     edit = await edits.open(ep)
     edit.name_speaker("Speaker 2", "Destiny")
-    await edit.commit()
+    await edit.commit(_edited(ep))
     edit = await edits.open(ep)
 
     recognised = edit.name_speaker("Speaker 2", "Pisco")
@@ -481,7 +487,7 @@ async def test_a_label_without_a_print_is_named_in_its_episode_alone(
 
     edit = await edits.open(ep)
     edit.name_speaker("Speaker 3", "Dan")
-    await edit.commit()
+    await edit.commit(_edited(ep))
     again = await edits.open(ep)
     again_view = again.view()
 
@@ -507,11 +513,11 @@ async def test_a_new_edit_replaces_the_episodes_own_fixes(
             SpellingFix("Hassan", "Hasan", remember=True),
         ]
     )
-    await edit.commit()
+    await edit.commit(_edited(ep))
 
     again = await edits.open(ep)
     seen = " ".join(s.text for s in again.view().transcript.sentences)
-    await again.commit()
+    await again.commit(_edited(ep))
 
     assert "Peace go" in seen and "Hasan " in seen
     assert "Peace go" in await _text(store, ep)
@@ -550,7 +556,7 @@ async def test_an_edit_opened_before_its_episode_is_transcribed_again_is_refused
     )
 
     with pytest.raises(TranscriptChangedError):
-        await edit.commit()
+        await edit.commit(_edited(ep))
 
     text = await _text(store, ep)
     assert "Peace go" in text and "Hassan" in text
@@ -573,7 +579,7 @@ async def test_the_view_shows_labels_their_names_and_the_names_the_podcast_used(
             SpellingFix("Peace go", "Hasan Piker", remember=True),
         ]
     )
-    await edit.commit()
+    await edit.commit(_edited(first))
     host = await _speaker_of(core, first, "v1")
     await _transcribed(core, paths, TALK, "second", (host, None))
     ep = await _transcribed(core, paths, TALK, "ep", (host, None))

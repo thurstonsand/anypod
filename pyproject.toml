@@ -21,6 +21,7 @@ dependencies = [
     "numpy>=2.3",
     "pycountry>=24.6.1",
     "pydantic>=2.11.3",
+    "pydantic-ai-slim[anthropic,google,openai]==2.77.0",
     "pydantic-settings>=2.15.0",
     "python-json-logger>=4.0.0",
     "pytimeparse2>=1.7.1",

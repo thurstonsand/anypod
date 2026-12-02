@@ -34,7 +34,7 @@ import yaml
 
 from ..exceptions import ConfigLoadError
 from .feed_config import FeedConfig
-from .types import FeedMetadataOverrides
+from .types import EditorModelSetting, FeedMetadataOverrides
 from .yaml_edit import has_cycle
 
 logger = logging.getLogger(__name__)
@@ -321,6 +321,8 @@ class AppSettings(BaseSettings):
         clip_retention: How long a clip is kept after it was last opened;
             None keeps clips forever.
         transcription_threads: CPU threads transcription may use.
+        editor_model: The model that edits each new transcript; None for no
+            editor. Unlike the other settings, a change takes effect at once.
         feeds: Configuration for all podcast feeds.
     """
 
@@ -476,6 +478,18 @@ class AppSettings(BaseSettings):
         ge=1,
         validation_alias="TRANSCRIPTION_THREADS",
         description="CPU threads transcription may use.",
+    )
+
+    editor_model: EditorModelSetting = Field(
+        default=None,
+        validation_alias="EDITOR_MODEL",
+        description=(
+            "The model that edits each new transcript: it fixes name spellings "
+            "and names the speakers. Written as `provider:model`, such as "
+            "`openai:gpt-6.2-sol`; the provider is `openai`, `anthropic` or "
+            "`google`. Unset means no editor, so speakers stay numbered and names "
+            "stay as heard."
+        ),
     )
 
     feeds: dict[str, FeedConfig] = Field(

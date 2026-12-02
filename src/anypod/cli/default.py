@@ -31,6 +31,7 @@ from ..db import (
     RunDatabase,
 )
 from ..db.sqlalchemy_core import SqlalchemyCore
+from ..editor.queue import EditorQueue
 from ..exceptions import ConfigLoadError, DatabaseOperationError
 from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
@@ -47,6 +48,7 @@ from ..server import create_admin_server, create_server
 from ..state_reconciler import StateReconciler
 from ..transcription.queue import TranscriptionQueue
 from ..transcripts import TranscriptIndex, TranscriptStore
+from ..transcripts.edit import TranscriptEdits
 from ..ytdlp_wrapper import YtdlpWrapper
 from ..ytdlp_wrapper.handlers import HandlerSelector
 
@@ -54,6 +56,7 @@ logger = logging.getLogger(__name__)
 
 CONFIG_WATCH_INTERVAL = timedelta(seconds=2)
 TRANSCRIPTION_POLL_INTERVAL = timedelta(seconds=15)
+EDITOR_POLL_INTERVAL = timedelta(seconds=15)
 MODEL_DOWNLOAD_RETRY = timedelta(minutes=15)
 
 
@@ -153,6 +156,7 @@ async def graceful_shutdown(
     transcript_index: TranscriptIndex | None,
     clip_library: ClipLibrary | None,
     transcription_task: asyncio.Task[None] | None,
+    editor_task: asyncio.Task[None] | None,
 ) -> None:
     """Perform graceful shutdown of all components in correct order.
 
@@ -167,6 +171,8 @@ async def graceful_shutdown(
         clip_library: Renders clips; a render it stops resumes at the next start.
         transcription_task: The transcription queue; the episode in progress
             stays queued and is transcribed again at the next start.
+        editor_task: The editor queue; the edit in progress writes nothing
+            and is made again at the next start.
     """
     logger.info("Shutdown signal received.")
 
@@ -176,6 +182,7 @@ async def graceful_shutdown(
     if clip_library:
         await clip_library.shutdown()
     await _cancel(transcription_task, "Transcription queue")
+    await _cancel(editor_task, "Editor queue")
 
     # Step 1: Stop scheduler (finish current jobs, no new ones)
     if scheduler:
@@ -252,6 +259,7 @@ async def _init(
     ClipPages,
     TranscriptStore,
     TranscriptionQueue,
+    EditorQueue,
 ]:
     settings = config_store.settings
     _validate_runtime_paths(settings)
@@ -426,6 +434,13 @@ async def _init(
         poll_interval=TRANSCRIPTION_POLL_INTERVAL,
         model_retry=MODEL_DOWNLOAD_RETRY,
     )
+    editor_queue = EditorQueue(
+        download_db=download_db,
+        feed_db=feed_db,
+        edits=TranscriptEdits(layer_db, transcript_index, path_manager),
+        config_store=config_store,
+        poll_interval=EDITOR_POLL_INTERVAL,
+    )
     operations = Operations.create(
         config_store=config_store,
         feed_db=feed_db,
@@ -515,6 +530,7 @@ async def _init(
         clip_pages,
         transcript_store,
         transcription_queue,
+        editor_queue,
     )
 
 
@@ -542,6 +558,7 @@ async def default(config_store: ConfigStore) -> None:
     transcript_index: TranscriptIndex | None = None
     clip_library: ClipLibrary | None = None
     transcription_task: asyncio.Task[None] | None = None
+    editor_task: asyncio.Task[None] | None = None
     try:
         (
             db_core,
@@ -557,6 +574,7 @@ async def default(config_store: ConfigStore) -> None:
             clip_pages,
             transcript_store,
             transcription_queue,
+            editor_queue,
         ) = await _init(config_store)
 
         # Create HTTP server with shutdown callback
@@ -577,6 +595,7 @@ async def default(config_store: ConfigStore) -> None:
                 transcript_index,
                 clip_library,
                 transcription_task,
+                editor_task,
             ),
             include_admin=settings.single_server_mode,
         )
@@ -658,6 +677,9 @@ async def default(config_store: ConfigStore) -> None:
         # Transcribe queued episodes in the background, beside syncs.
         transcription_task = asyncio.create_task(transcription_queue.run())
 
+        # Edit transcribed episodes in the background, while an editor is set.
+        editor_task = asyncio.create_task(editor_queue.run())
+
         # Will gracefully shutdown on SIGINT/SIGTERM
         await asyncio.gather(*(s.serve() for s in servers))
     except Exception as e:
@@ -671,4 +693,5 @@ async def default(config_store: ConfigStore) -> None:
             transcript_index,
             clip_library,
             transcription_task,
+            editor_task,
         )

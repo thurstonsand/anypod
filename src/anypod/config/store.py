@@ -94,6 +94,11 @@ def config_revision(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+LIVE_SETTINGS = frozenset({"editor_model"})
+"""Server settings the running server reads from the store as it works, so a
+change takes effect at once rather than at the next restart."""
+
+
 def _server_setting_names() -> list[str]:
     """Return the names of every setting other than the feeds."""
     return [name for name in AppSettings.model_fields if name != "feeds"]
@@ -295,7 +300,8 @@ class ConfigStore:
     Every accepted change, written through the store or saved by hand, swaps in
     the new settings. Feeds and defaults take effect from then on; the process
     keeps running with the server settings it booted with until it restarts,
-    and ``restart_pending`` names the ones that differ.
+    and ``restart_pending`` names the ones that differ, apart from the
+    ``LIVE_SETTINGS``, which take effect at once.
 
     Attributes:
         _settings: The configuration in force, with the text it came from.
@@ -393,7 +399,8 @@ class ConfigStore:
         return tuple(
             name
             for name in _server_setting_names()
-            if getattr(self._settings, name) != getattr(self._boot_settings, name)
+            if name not in LIVE_SETTINGS
+            and getattr(self._settings, name) != getattr(self._boot_settings, name)
         )
 
     def feed(self, feed_id: str) -> FeedEntry:
@@ -485,7 +492,7 @@ class ConfigStore:
                     source=source,
                     default=defaults[name],
                     description=AppSettings.model_fields[name].description or "",
-                    restart_required=True,
+                    restart_required=name not in LIVE_SETTINGS,
                     shadowed_by_env=from_env and name in in_yaml,
                 )
             )

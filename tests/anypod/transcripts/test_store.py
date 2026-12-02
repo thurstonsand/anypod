@@ -13,8 +13,9 @@ import pytest
 import pytest_asyncio
 
 from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
+from anypod.db.events import transcript_edited
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType, Spelling
+from anypod.db.types import Download, DownloadStatus, Event, Feed, SourceType, Spelling
 from anypod.exceptions import TranscriptReadError
 from anypod.path_manager import PathManager
 from anypod.transcripts import (
@@ -64,6 +65,11 @@ def layer_db(core: SqlalchemyCore) -> LayerDatabase:
 def paths(tmp_path: Path) -> PathManager:
     """Paths under the test directory."""
     return PathManager(tmp_path / "data", "http://anypod.test")
+
+
+def _edited(download: Download) -> Event:
+    """The event a committed edit records."""
+    return transcript_edited(download, "openai:test", 1, False, 1, 0, 0, 0, None)
 
 
 async def _captioned(download_db: DownloadDatabase, paths: PathManager) -> Download:
@@ -195,13 +201,20 @@ async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
             fixes=[[Spelling("dairy", "cheese")]],
             remembered=[],
             changes=[],
+            event=_edited(ep),
         )
         return found
 
     with patch.object(store, "fingerprints", edit_after_fingerprints):
         await index.sync()
     await layer_db.commit_edit(
-        FEED, "ep", transcribed_at, fixes=[], remembered=[], changes=[]
+        FEED,
+        "ep",
+        transcribed_at,
+        fixes=[],
+        remembered=[],
+        changes=[],
+        event=_edited(ep),
     )
     await index.sync()
     cheese = await index.search(parse_query("cheese"), None, None, None, None, 10)

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import logging
 from typing import Any
 
-from sqlalchemy import case, delete, func, update
+from sqlalchemy import case, delete, func, or_, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -207,10 +207,11 @@ class DownloadDatabase:
         data = download.model_dump_for_insert()
         data.pop("feed_id", None)
         data.pop("id", None)
-        # Transcription runs beside syncs, so a row read before it finished
-        # must not write its transcription state back.
+        # Transcription and the editor run beside syncs, so a row read before
+        # they finished must not write their state back.
         data.pop("transcription_queued_at", None)
         data.pop("transcribed_at", None)
+        data.pop("edited_at", None)
         return await self._guarded_update(
             session, download.feed_id, download.id, from_status, data
         )
@@ -1268,6 +1269,74 @@ class DownloadDatabase:
             if not await self._end_transcription(session, download, {}):
                 return False
             session.add(events.transcript_failed(download, error))
+            await session.commit()
+        return True
+
+    # --- The editor ---
+    #
+    # An episode waits for the editor while anypod's transcript of it is newer
+    # than its last edit and is not about to be replaced by a redo. Newest
+    # published goes first.
+
+    @handle_db_errors("read the episodes waiting for the editor")
+    async def waiting_for_editor(self, limit: int) -> list[Download]:
+        """Return episodes whose transcript the editor has not edited, newest published first.
+
+        Args:
+            limit: The most to return.
+
+        Returns:
+            The episodes.
+
+        Raises:
+            DatabaseOperationError: If the database query fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(Download)
+                .where(
+                    col(Download.transcribed_at).is_not(None),
+                    col(Download.transcription_queued_at).is_(None),
+                    or_(
+                        col(Download.edited_at).is_(None),
+                        col(Download.edited_at) < col(Download.transcribed_at),
+                    ),
+                )
+                .order_by(col(Download.published).desc(), col(Download.id))
+                .limit(limit)
+            )
+            return list(result.scalars().all())
+
+    @handle_download_db_errors(
+        "record a failed edit",
+        feed_id_from="download.feed_id",
+        download_id_from="download.id",
+    )
+    async def fail_edit(self, download: Download, model: str, error: str) -> bool:
+        """Record that the editor could not edit an episode's transcript.
+
+        Args:
+            download: The episode, as read when its edit started.
+            model: The model the editor ran on.
+            error: Why, as a clause ending in a full stop.
+
+        Returns:
+            Whether the failure was recorded; it is not when the episode was
+            transcribed again or lost its transcript meanwhile.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            current = await session.scalar(
+                select(col(Download.transcribed_at)).where(
+                    col(Download.feed_id) == download.feed_id,
+                    col(Download.id) == download.id,
+                )
+            )
+            if current is None or current != download.transcribed_at:
+                return False
+            session.add(events.transcript_edit_failed(download, model, error))
             await session.commit()
         return True
 

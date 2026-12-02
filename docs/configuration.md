@@ -186,6 +186,15 @@ With `transcribe: true`, Anypod transcribes each episode itself, on the server's
 - Once an episode is transcribed, its RSS entry links Anypod's transcript, `/transcripts/{feed_id}/{download_id}/anypod.vtt`, with each cue's speaker, in place of the source's captions; `search_transcripts` and `read_transcript` read it too. The source's captions stay on disk.
 - A failed transcription is not retried by itself. `refresh_metadata` with `include_transcript` transcribes the episode again.
 
+#### The editor
+
+With the server setting `editor_model` set, a language model edits each transcript once, after it is transcribed: it fixes misspelled names of people, organisations, products and places, and names the speakers voice matching did not recognise. It reads the whole episode with the feed's and the episode's titles and descriptions, the names the podcast has used before and the podcast's remembered spellings already applied. A spelling it marks as wrong wherever the podcast says it is remembered for the podcast, and corrected in every episode of the feed, old and new. Each edit writes a `transcript_edited` event with what it changed, the requests it made and the model's own sentence about any speakers it left unnamed.
+
+- `editor_model` is `provider:model`: `openai:gpt-6.2-sol`, `anthropic:claude-sonnet-5-5` or `google:gemini-4-hydrogen`, for example. The provider's key comes from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`. Unset means no editor: speakers stay numbered and names stay as heard.
+- Unlike other server settings, it takes effect at once. Setting it through the admin API or MCP asks the provider for the model first and refuses a model the provider does not have, a provider the server has no key for, and a provider that cannot be reached. A hand edit of `feeds.yaml` is checked only for its form.
+- Setting it edits every transcribed episode not yet edited, newest first, one at a time, in the background. Changing it does not edit episodes again; a new transcript of an episode, from `refresh_metadata` with `include_transcript`, is edited again.
+- A run that fails, such as for a retired model or an expired key, writes `transcript_edit_failed`, leaves the transcript as transcribed, and is tried again at the next start of the server or when `editor_model` changes. A run still calling its tools after 25 requests to the model is stopped and keeps what it did.
+
 ### Metadata Overrides
 
 | Field          | Description                                                                        |
@@ -259,6 +268,10 @@ Configure global application settings via environment variables. All can also be
 | `HISTORY_RETENTION`       | `365d`                         | How long to keep finished runs and the history of events; `null` keeps them forever |
 | `CLIP_RETENTION`          | unset                          | Delete a clip this long after its page or file was last opened, such as `90d`; unset keeps clips forever |
 | `TRANSCRIPTION_THREADS`   | `4`                            | CPU threads transcription may use                              |
+| `EDITOR_MODEL`            | unset                          | The model that edits each new transcript, as `provider:model`; see [The editor](#the-editor) |
+| `OPENAI_API_KEY`          | unset                          | Key for an `openai:` editor model                              |
+| `ANTHROPIC_API_KEY`       | unset                          | Key for an `anthropic:` editor model                           |
+| `GEMINI_API_KEY`          | unset                          | Key for a `google:` editor model                               |
 
 ### Server Settings
 

@@ -1,0 +1,737 @@
+# pyright: reportPrivateUsage=false
+
+"""Tests for the editor queue: one run of the editor per transcribed episode, its tools, and its record.
+
+The model is Pydantic AI's ``FunctionModel``, put in place with
+``EDITOR.override``; everything else, from the database to the rendered
+transcript, is real.
+"""
+
+import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from helpers.admin_seed import make_download
+from helpers.alembic import run_migrations
+from helpers.config_store import config_store_with_feeds
+from helpers.downloads import seed_download
+from helpers.voices import recognised_as, voiceprint
+from pydantic_ai import models
+from pydantic_ai.exceptions import ModelNotFoundError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ModelResponsePart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+import pytest
+import pytest_asyncio
+
+from anypod.config import ConfigStore
+from anypod.config.types import EditorModel, EditorProvider
+from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDatabase
+from anypod.db.layer_db import EpisodeVoice
+from anypod.db.sqlalchemy_core import SqlalchemyCore
+from anypod.db.types import Download, DownloadStatus, Event, EventType, Feed, SourceType
+from anypod.editor.agent import EDITOR, REQUEST_LIMIT
+from anypod.editor.prompt import SYSTEM_PROMPT
+from anypod.editor.queue import EditorQueue
+from anypod.path_manager import PathManager
+from anypod.transcripts import TranscriptStore
+from anypod.transcripts.edit import TranscriptEdits
+from anypod.transcripts.index import TranscriptIndex
+from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
+from anypod.transcripts.voices import encode
+
+FEED = "decoder"
+SOL = EditorModel(EditorProvider.OPENAI, "gpt-test")
+
+# v1 says 15 words, v2 8 and v3 2: 60 %, 32 % and 8 %.
+_CONVERSATION = [
+    ("v1", "Welcome back to Decoder. I am Nilay. My guest is Peace go."),
+    ("v2", "Thanks Nilay. Glad to be here with Hassan."),
+    ("v1", "Hassan says hello."),
+    ("v3", "Ad break."),
+]
+
+_FIRST_MESSAGE = """\
+Podcast: Decoder
+Podcast description: Big ideas from tech.
+Episode: Ep (2026-11-01)
+Episode description:
+With Pisco.
+
+Names this podcast has used before: none
+
+Speaker labels:
+- Speaker 1: 60 % of the words, not recognised
+- Speaker 2: 32 % of the words, not recognised
+- Speaker 3: 8 % of the words, not recognised
+
+Transcript. "Speaker ?" marks words the diarizer gave to nobody.
+[0:00:00] Speaker 1: Welcome back to Decoder. I am Nilay. My guest is Peace go.
+[0:00:06] Speaker 2: Thanks Nilay. Glad to be here with Hassan.
+[0:00:10] Speaker 1: Hassan says hello.
+[0:00:11] Speaker 3: Ad break."""
+
+
+_FIX_SPELLING_DESCRIPTION = (
+    "Replaces misspellings everywhere they appear in this episode, as whole words, "
+    "ignoring case. Returns how many places each one changed, with the first in "
+    "context."
+)
+_FIX_SPELLING_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "fixes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "wrong": {
+                        "type": "string",
+                        "description": "The misspelling, copied exactly from the "
+                        "transcript, with enough words that it cannot match correct "
+                        "text.",
+                    },
+                    "right": {"type": "string"},
+                    "remember": {
+                        "type": "boolean",
+                        "description": "`true` when these words are wrong wherever "
+                        "this podcast says them, such as a host's mangled name. They "
+                        "are then replaced in all of its episodes. `false` when they "
+                        "could be right in another episode.",
+                    },
+                },
+                "required": ["wrong", "right", "remember"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["fixes"],
+    "additionalProperties": False,
+}
+_NAME_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "label": {"type": "string", "description": "Such as `Speaker 2`."},
+        "name": {"type": "string"},
+        "quote": {
+            "type": "string",
+            "description": "The words the name rests on, copied exactly from one "
+            "place in the transcript or the descriptions.",
+        },
+    },
+    "required": ["label", "name", "quote"],
+    "additionalProperties": False,
+}
+
+
+def _raw() -> RawTranscript:
+    words: list[RawWord] = []
+    turns: list[RawTurn] = []
+    for label, text in _CONVERSATION:
+        start = len(words) * 0.5
+        for token in text.split():
+            at = len(words) * 0.5
+            words.append(RawWord(start=at, end=at + 0.4, text=token))
+        turns.append(RawTurn(start=start, end=len(words) * 0.5 - 0.05, label=label))
+    return RawTranscript(
+        version=1,
+        duration=60.0,
+        models={"transcriber": "test"},
+        words=words,
+        turns=turns,
+        voices=[
+            RawVoice(label="v1", words=15, voiceprint=voiceprint(1.0, 0.0)),
+            RawVoice(label="v2", words=8, voiceprint=voiceprint(0.0, 1.0)),
+        ],
+    )
+
+
+@pytest.fixture(autouse=True)
+def no_real_models(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Refuse any request to a real provider, and give the server keys that reach none."""
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    yield
+
+
+@pytest_asyncio.fixture
+async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
+    """A migrated database with one podcast."""
+    run_migrations(tmp_path / "anypod.db")
+    core = SqlalchemyCore(db_dir=tmp_path)
+    await FeedDatabase(core).upsert_feed(
+        Feed(
+            id=FEED,
+            is_enabled=True,
+            source_type=SourceType.PLAYLIST,
+            source_url="https://example.com/decoder",
+            last_successful_sync=datetime(2026, 10, 1, tzinfo=UTC),
+            title="Decoder",
+            description="Big ideas from tech.",
+        )
+    )
+    yield core
+    await core.close()
+
+
+@pytest.fixture
+def paths(tmp_path: Path) -> PathManager:
+    """Paths under the test directory."""
+    return PathManager(tmp_path / "data", "http://anypod.test")
+
+
+@pytest.fixture
+def store(core: SqlalchemyCore, paths: PathManager) -> TranscriptStore:
+    """Renders episodes with their layers."""
+    return TranscriptStore(paths, LayerDatabase(core))
+
+
+@pytest_asyncio.fixture
+async def edits(
+    tmp_path: Path, core: SqlalchemyCore, paths: PathManager, store: TranscriptStore
+) -> AsyncGenerator[TranscriptEdits]:
+    """Opens edits, with a search index that is stopped after the test."""
+    index = TranscriptIndex(tmp_path / "index.db", store, DownloadDatabase(core))
+    yield TranscriptEdits(LayerDatabase(core), index, paths)
+    await index.shutdown()
+
+
+@pytest.fixture
+def config_store() -> ConfigStore:
+    """A configuration whose editor is ``SOL``."""
+    store = config_store_with_feeds({})
+    store.settings.editor_model = SOL
+    return store
+
+
+def _queue(
+    core: SqlalchemyCore, edits: TranscriptEdits, config_store: ConfigStore
+) -> EditorQueue:
+    return EditorQueue(
+        DownloadDatabase(core),
+        FeedDatabase(core),
+        edits,
+        config_store,
+        poll_interval=timedelta(milliseconds=20),
+    )
+
+
+async def _transcribe(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    download_id: str = "ep",
+    speakers: tuple[int | None, int | None] = (None, None),
+) -> Download:
+    """Store an episode as anypod transcribed it, again if it was before.
+
+    Its v1 and v2 take the given known speakers, or new unnamed ones.
+    """
+    download_db = DownloadDatabase(core)
+    if not await download_db.get_downloads_by_ids(FEED, [download_id]):
+        await seed_download(
+            download_db,
+            make_download(
+                download_id,
+                DownloadStatus.DOWNLOADED,
+                "Ep",
+                datetime(2026, 11, 1, tzinfo=UTC),
+                FEED,
+            ).model_copy(update={"description": "With Pisco."}),
+        )
+    raw = _raw()
+    path = paths.raw_transcript_path(FEED, download_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(raw.model_dump_json())
+    await download_db.queue_transcriptions(FEED, [download_id])
+    taken = await download_db.next_transcription()
+    assert taken is not None
+    await download_db.finish_transcription(
+        taken,
+        audio_seconds=60,
+        seconds=5,
+        words=25,
+        speakers=3,
+        recognise=recognised_as(
+            [
+                EpisodeVoice(v.label, encode(v.voiceprint), speaker, None)
+                for v, speaker in zip(raw.voices, speakers, strict=True)
+            ]
+        ),
+        publish=AsyncMock(),
+    )
+    return await download_db.get_download_by_id(FEED, download_id)
+
+
+type Turn = (
+    Sequence[ModelResponsePart] | Callable[[], Awaitable[Sequence[ModelResponsePart]]]
+)
+
+
+class Script:
+    """A model that answers each request with the next turn, recording what it was sent.
+
+    Attributes:
+        turns: What to answer, in order; the last one answers every request after it.
+        requests: The messages of each request.
+        info: The tool definitions and instructions of each request.
+    """
+
+    def __init__(self, *turns: Turn) -> None:
+        self.turns = turns
+        self.requests: list[list[ModelMessage]] = []
+        self.info: list[AgentInfo] = []
+
+    async def __call__(
+        self, messages: list[ModelMessage], info: AgentInfo
+    ) -> ModelResponse:
+        """Answer one request with the next turn."""
+        self.requests.append(list(messages))
+        self.info.append(info)
+        turn = self.turns[min(len(self.requests), len(self.turns)) - 1]
+        parts = await turn() if callable(turn) else turn
+        return ModelResponse(parts=list(parts))
+
+    @property
+    def model(self) -> FunctionModel:
+        """The script as a Pydantic AI model."""
+        return FunctionModel(self)
+
+    def replies(self) -> list[str]:
+        """Every tool's reply the model was sent, in order."""
+        last = self.requests[-1] if self.requests else []
+        return [
+            str(part.content)
+            for message in last
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+
+
+def _fix(*fixes: tuple[str, str, bool]) -> ToolCallPart:
+    return ToolCallPart(
+        "fix_spelling",
+        {
+            "fixes": [
+                {"wrong": wrong, "right": right, "remember": remember}
+                for wrong, right, remember in fixes
+            ]
+        },
+    )
+
+
+def _name(label: str, name: str, quote: str) -> ToolCallPart:
+    return ToolCallPart("name_speaker", {"label": label, "name": name, "quote": quote})
+
+
+async def _events(core: SqlalchemyCore, event_type: EventType) -> list[Event]:
+    events, _ = await EventDatabase(core).list_events(
+        feed_id=FEED,
+        download_id=None,
+        run_id=None,
+        query=None,
+        types=[event_type],
+        since=None,
+        until=None,
+        limit=10,
+    )
+    return events
+
+
+async def _drain(queue: EditorQueue) -> None:
+    """Edit every episode that waits, as the running queue would."""
+    while await queue._step():
+        pass
+
+
+async def _text(store: TranscriptStore, download: Download) -> str:
+    return " ".join(s.text for s in (await store.load(download)).sentences)
+
+
+async def _speakers(store: TranscriptStore, download: Download) -> list[str | None]:
+    out: list[str | None] = []
+    for s in (await store.load(download)).sentences:
+        if not out or out[-1] != s.speaker:
+            out.append(s.speaker)
+    return out
+
+
+@pytest.mark.asyncio
+async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """The model gets the contract's prompt, tools and replies; readers get its edit."""
+    ep = await _transcribe(core, paths)
+    script = Script(
+        [
+            _fix(
+                ("Peace go", "Pisco", False),
+                ("Hassan", "Hasan", True),
+                ("Buddijic", "Budijic", False),
+            ),
+            _name("Speaker 1", "Nilay Patel", "I am Nilay"),
+            _name("Speaker 2", "Pisco", "Pisco is my guest"),
+        ],
+        [
+            _name("Speaker 2", "Pisco", "My guest is Pisco"),
+            _name("Speaker 3", "Speaker 6", "Ad break"),
+            _name("Speaker 3", "Nilay Patel", "ad break"),
+        ],
+        [TextPart("None are left unnamed.")],
+    )
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    first = script.requests[0][0]
+    assert isinstance(first, ModelRequest)
+    assert [p.content for p in first.parts if isinstance(p, UserPromptPart)] == [
+        _FIRST_MESSAGE
+    ]
+    assert script.info[0].instructions == SYSTEM_PROMPT
+    assert [
+        (t.name, t.description, t.parameters_json_schema)
+        for t in script.info[0].function_tools
+    ] == [
+        ("fix_spelling", _FIX_SPELLING_DESCRIPTION, _FIX_SPELLING_PARAMETERS),
+        ("name_speaker", "Names one speaker label in this episode.", _NAME_PARAMETERS),
+    ]
+    assert script.replies() == [
+        '"Peace go" -> "Pisco": 1 place, in "...Nilay. My guest is Pisco. Thanks '
+        'Nilay. Glad to..."\n'
+        '"Hassan" -> "Hasan": 2 places, the first in "...to be here with Hasan. '
+        'Hasan says hello. Ad..."\n'
+        '"Buddijic": not in the transcript, nothing changed.',
+        "Speaker 1 is Nilay Patel.",
+        "Not named: those words are not in the transcript or the descriptions as "
+        "one passage. Copy the quote from one place.",
+        "Speaker 2 is Pisco.",
+        'Not named: "Speaker 6" is a label, not a name.',
+        "Speaker 3 is Nilay Patel, the same person as Speaker 1.",
+    ]
+    edited = await _events(core, EventType.TRANSCRIPT_EDITED)
+    assert [(e.summary, e.detail) for e in edited] == [
+        (
+            "Fixed 2 spellings, 1 of them remembered for this podcast, and named 3 "
+            "speakers. None are left unnamed.",
+            {
+                "model": "openai:gpt-test",
+                "requests": 3,
+                "stopped": False,
+                "spellings_fixed": 2,
+                "spellings_remembered": 1,
+                "speakers_named": 3,
+                "speakers_unnamed": 0,
+                "note": "None are left unnamed.",
+            },
+        )
+    ]
+    assert await _text(store, ep) == (
+        "Welcome back to Decoder. I am Nilay. My guest is Pisco. Thanks Nilay. "
+        "Glad to be here with Hasan. Hasan says hello. Ad break."
+    )
+    assert await _speakers(store, ep) == [
+        "Nilay Patel",
+        "Pisco",
+        "Nilay Patel",
+    ]
+    assert await DownloadDatabase(core).waiting_for_editor(limit=10) == []
+
+
+@pytest.mark.asyncio
+async def test_the_next_episode_opens_with_the_names_and_spellings_the_last_one_taught(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+) -> None:
+    """Remembered spellings arrive applied, a known voice arrives recognised, and keeps its name."""
+    await _transcribe(core, paths)
+    teach = Script(
+        [
+            _fix(("Hassan", "Hasan", True)),
+            _name("Speaker 1", "Nilay Patel", "I am Nilay"),
+            _name("Speaker 2", "Pisco", "My guest is Peace go"),
+        ],
+        [TextPart("Speaker 3 is an advert.")],
+    )
+    with EDITOR.override(model=teach.model):
+        await _drain(_queue(core, edits, config_store))
+    ep = await DownloadDatabase(core).get_download_by_id(FEED, "ep")
+    nilay = (await LayerDatabase(core).episode_speakers(FEED, ep.id)).printed["v1"][0]
+    await _transcribe(core, paths, "ep2", speakers=(nilay, None))
+    learn = Script(
+        [_name("Speaker 1", "Nilay", "I am Nilay")], [TextPart("Speaker 2 is new.")]
+    )
+
+    with EDITOR.override(model=learn.model):
+        await _drain(_queue(core, edits, config_store))
+
+    first = learn.requests[0][0]
+    assert isinstance(first, ModelRequest)
+    prompt = next(p.content for p in first.parts if isinstance(p, UserPromptPart))
+    assert isinstance(prompt, str)
+    assert prompt.split("\n")[6:12] == [
+        "Names this podcast has used before: Nilay Patel, Hasan, Pisco",
+        "",
+        "Speaker labels:",
+        "- Speaker 1: 60 % of the words, recognised by voice as Nilay Patel",
+        "- Speaker 2: 32 % of the words, not recognised",
+        "- Speaker 3: 8 % of the words, not recognised",
+    ]
+    assert "[0:00:06] Speaker 2: Thanks Nilay. Glad to be here with Hasan." in prompt
+    assert learn.replies() == [
+        "Not named: Speaker 1 is recognised by voice as Nilay Patel."
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_episode_is_edited_once_per_transcription(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+) -> None:
+    """Another model does not edit it again; a new transcript of it does."""
+    await _transcribe(core, paths)
+    script = Script([TextPart("Done.")])
+    queue = _queue(core, edits, config_store)
+
+    with EDITOR.override(model=script.model):
+        await _drain(queue)
+        config_store.settings.editor_model = EditorModel(
+            EditorProvider.ANTHROPIC, "claude-test"
+        )
+        await _drain(queue)
+        edited_once = len(script.requests)
+        await _transcribe(core, paths)
+        await _drain(queue)
+
+    assert edited_once == 1
+    assert [
+        e.detail["model"] for e in await _events(core, EventType.TRANSCRIPT_EDITED)
+    ] == ["anthropic:claude-test", "openai:gpt-test"]
+
+
+@pytest.mark.asyncio
+async def test_an_episode_queued_to_be_transcribed_again_waits_for_its_new_transcript(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+) -> None:
+    """The transcript a redo is about to replace is not edited."""
+    await _transcribe(core, paths)
+    await DownloadDatabase(core).queue_transcriptions(FEED, ["ep"])
+    script = Script([TextPart("Done.")])
+    queue = _queue(core, edits, config_store)
+
+    with EDITOR.override(model=script.model):
+        await _drain(queue)
+        before_redo = len(script.requests)
+        await _transcribe(core, paths)
+        await _drain(queue)
+
+    assert before_redo == 0
+    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_run_stopped_at_the_request_limit_keeps_what_it_did(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """A model that never stops calling tools is stopped at 25 requests; its fixes stand."""
+    ep = await _transcribe(core, paths)
+    script = Script([_fix(("Peace go", "Pisco", False))])
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    assert len(script.requests) == REQUEST_LIMIT == 25
+    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
+    assert edited.summary == (
+        "Fixed 1 spelling and named no speakers. "
+        "The editor was stopped after 25 requests."
+    )
+    assert (edited.detail["requests"], edited.detail["stopped"]) == (25, True)
+    assert edited.detail["note"] is None
+    assert "My guest is Pisco." in await _text(store, ep)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_is_recorded_and_tried_again_at_the_next_start(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+) -> None:
+    """A failure is an event; the same process leaves the episode until it restarts or the model changes."""
+    await _transcribe(core, paths)
+
+    async def missing() -> Sequence[ModelResponsePart]:
+        raise ModelNotFoundError(model_name="gpt-test", message="not found")
+
+    failing = Script(missing)
+    queue = _queue(core, edits, config_store)
+    with EDITOR.override(model=failing.model):
+        await _drain(queue)
+        await _drain(queue)
+
+    [failed] = await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)
+    assert failed.summary == (
+        "The editor could not run: openai has no model named gpt-test. "
+        "The transcript is published as transcribed."
+    )
+    assert failed.detail == {
+        "model": "openai:gpt-test",
+        "error": "openai has no model named gpt-test.",
+    }
+    assert len(failing.requests) == 1
+
+    working = Script([TextPart("None are left unnamed.")])
+    with EDITOR.override(model=working.model):
+        await _drain(_queue(core, edits, config_store))
+    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
+
+
+@pytest.mark.asyncio
+async def test_changing_the_model_tries_a_failed_episode_again(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+) -> None:
+    """Setting another editor_model is a fresh start for the episodes that failed."""
+    await _transcribe(core, paths)
+    queue = _queue(core, edits, config_store)
+
+    async def missing() -> Sequence[ModelResponsePart]:
+        raise ModelNotFoundError(model_name="gpt-test", message="not found")
+
+    with EDITOR.override(model=Script(missing).model):
+        await _drain(queue)
+    config_store.settings.editor_model = EditorModel(
+        EditorProvider.ANTHROPIC, "claude-test"
+    )
+    with EDITOR.override(model=Script([TextPart("Done.")]).model):
+        await _drain(queue)
+
+    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
+    assert edited.detail["model"] == "anthropic:claude-test"
+
+
+@pytest.mark.asyncio
+async def test_without_an_editor_nothing_is_edited_and_without_a_key_the_edit_fails(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+) -> None:
+    """Unset editor_model edits nothing; a provider the server has no key for is a failure."""
+    await _transcribe(core, paths)
+    script = Script([TextPart("Done.")])
+    queue = _queue(core, edits, config_store)
+    config_store.settings.editor_model = None
+
+    with EDITOR.override(model=script.model):
+        assert await queue._step() is False
+        config_store.settings.editor_model = EditorModel(
+            EditorProvider.GOOGLE, "gemini-test"
+        )
+        await _drain(queue)
+
+    assert script.requests == []
+    [failed] = await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)
+    assert failed.summary == (
+        "The editor could not run: this server has no key for google. "
+        "The transcript is published as transcribed."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_redo_during_a_run_ends_in_one_edit_of_the_new_transcript(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """The run on the old transcript is dropped without an event; the new one is edited."""
+    await _transcribe(core, paths)
+
+    async def redo_then_fix() -> Sequence[ModelResponsePart]:
+        await _transcribe(core, paths)
+        return [_fix(("Peace go", "Old Pisco", False))]
+
+    script = Script(
+        redo_then_fix,
+        [TextPart("Done with the old one.")],
+        [_fix(("Peace go", "Pisco", False))],
+        [TextPart("Done with the new one.")],
+    )
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    edited = await _events(core, EventType.TRANSCRIPT_EDITED)
+    assert [e.detail["note"] for e in edited] == ["Done with the new one."]
+    assert await _events(core, EventType.TRANSCRIPT_EDIT_FAILED) == []
+    ep = await DownloadDatabase(core).get_download_by_id(FEED, "ep")
+    assert "My guest is Pisco." in await _text(store, ep)
+
+
+@pytest.mark.asyncio
+async def test_a_run_cancelled_midway_writes_nothing_and_the_next_start_edits_the_episode(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """Stopping the server during a run leaves the episode as transcribed and waiting."""
+    ep = await _transcribe(core, paths)
+    asked = asyncio.Event()
+
+    async def hang() -> Sequence[ModelResponsePart]:
+        asked.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    with EDITOR.override(
+        model=Script([_fix(("Peace go", "Pisco", False))], hang).model
+    ):
+        task = asyncio.create_task(_queue(core, edits, config_store).run())
+        await asyncio.wait_for(asked.wait(), timeout=10)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert "Peace go." in await _text(store, ep)
+    assert [d.id for d in await DownloadDatabase(core).waiting_for_editor(10)] == ["ep"]
+    assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
+
+    with EDITOR.override(
+        model=Script([_fix(("Peace go", "Pisco", False))], [TextPart("Done.")]).model
+    ):
+        await _drain(_queue(core, edits, config_store))
+    assert "Pisco." in await _text(store, ep)
+    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1

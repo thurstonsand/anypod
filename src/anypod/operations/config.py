@@ -30,6 +30,7 @@ from ..config.types import FeedMetadataOverrides
 from ..config_applier import ConfigApplier
 from ..db import ConfigRevisionDatabase, EventDatabase
 from ..db.types import Run, RunTrigger
+from ..editor.models import check_model
 from ..exceptions import (
     ConfigRevisionNotFoundError,
     InvalidArgumentsError,
@@ -385,6 +386,22 @@ class _ConfigWriter:
         self._config_applier = config_applier
         self._run_manager = run_manager
 
+    async def _check_editor_model(self, text: str) -> None:
+        """Refuse a new ``editor_model`` its provider does not have, before writing.
+
+        Args:
+            text: The text of ``feeds.yaml`` the write would put in force.
+
+        Raises:
+            ConfigValidationError: If the text is not a valid configuration.
+            InvalidArgumentsError: If the server has no key for the model's
+                provider, or the provider has no such model.
+            OperationRefusedError: If the provider could not be asked.
+        """
+        model = self._config_store.validate(text).editor_model
+        if model is not None and model != self._config_store.settings.editor_model:
+            await check_model(model)
+
     async def _result(
         self, change: ConfigChange, reason: str | None, wait_seconds: float
     ) -> ConfigWriteResult:
@@ -433,7 +450,9 @@ class SetConfig(_ConfigWriter):
         """Set and unset keys in one section of ``feeds.yaml``.
 
         Defaults take effect at once, through an apply run for each feed they
-        reach; a server setting takes effect at the next restart.
+        reach; a server setting takes effect at the next restart, except
+        ``editor_model``, which takes effect at once and is checked with its
+        provider first.
 
         Args:
             section: The section to edit.
@@ -448,9 +467,11 @@ class SetConfig(_ConfigWriter):
 
         Raises:
             InvalidArgumentsError: If the edit is empty, names a key that is
-                not in the section, or the result is not a valid configuration.
-            OperationRefusedError: If the file cannot be written now, or the
-                edit cannot be spliced.
+                not in the section, the result is not a valid configuration,
+                or it sets an ``editor_model`` the server cannot use.
+            OperationRefusedError: If the file cannot be written now, the
+                edit cannot be spliced, or the provider of a new
+                ``editor_model`` could not be asked about it.
             FileOperationError: If writing the file fails.
             DatabaseOperationError: If recording the change or a run fails.
         """
@@ -470,6 +491,8 @@ class SetConfig(_ConfigWriter):
         def splice(text: str) -> str:
             return yaml_edit.set_section_keys(text, section, values, unset)
 
+        if section is Section.SETTINGS:
+            await self._check_editor_model(splice(self._config_store.text))
         change = self._config_store.edit(splice, source)
         return await self._result(change, reason, wait_seconds)
 
@@ -492,10 +515,13 @@ class ReplaceConfig(_ConfigWriter):
             What the write did.
 
         Raises:
-            InvalidArgumentsError: If ``text`` is not a valid configuration.
-            OperationRefusedError: If the file cannot be written.
+            InvalidArgumentsError: If ``text`` is not a valid configuration,
+                or sets an ``editor_model`` the server cannot use.
+            OperationRefusedError: If the file cannot be written, or the
+                provider of a new ``editor_model`` could not be asked about it.
             FileOperationError: If writing the file fails.
             DatabaseOperationError: If recording the change or a run fails.
         """
+        await self._check_editor_model(text)
         change = self._config_store.replace(text, source)
         return await self._result(change, reason, wait_seconds)

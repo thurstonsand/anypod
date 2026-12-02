@@ -401,6 +401,111 @@ def transcript_failed(download: Download, error: str) -> Event:
     )
 
 
+def _edit_summary(
+    spellings_fixed: int,
+    spellings_remembered: int,
+    speakers_named: int,
+    note: str | None,
+    stopped_after: int | None,
+) -> str:
+    """Say what an edit did, then the editor's own sentence, then whether it was stopped."""
+    if not spellings_fixed:
+        fixed = "Fixed no spellings"
+    elif not spellings_remembered:
+        fixed = f"Fixed {_count(spellings_fixed, 'spelling')}"
+    elif spellings_fixed == 1:
+        fixed = "Fixed 1 spelling, remembered for this podcast,"
+    else:
+        fixed = (
+            f"Fixed {_count(spellings_fixed, 'spelling')}, "
+            f"{spellings_remembered:,} of them remembered for this podcast,"
+        )
+    named = (
+        f"named {_count(speakers_named, 'speaker')}"
+        if speakers_named
+        else "named no speakers"
+    )
+    sentences = [f"{fixed} and {named}."]
+    if note:
+        sentences.append(note)
+    if stopped_after is not None:
+        sentences.append(f"The editor was stopped after {stopped_after} requests.")
+    return " ".join(sentences)
+
+
+def transcript_edited(
+    download: Download,
+    model: str,
+    requests: int,
+    stopped: bool,
+    spellings_fixed: int,
+    spellings_remembered: int,
+    speakers_named: int,
+    speakers_unnamed: int,
+    note: str | None,
+) -> Event:
+    """Build the event for the editor finishing an edit of a transcript.
+
+    Args:
+        download: The download edited.
+        model: The model that edited it, as ``editor_model`` names it.
+        requests: How many requests the editor made of the model.
+        stopped: Whether it was stopped at its request limit.
+        spellings_fixed: How many spellings it fixed.
+        spellings_remembered: How many of them its podcast now remembers.
+        speakers_named: How many speaker labels it named.
+        speakers_unnamed: How many speaker labels have no name after it.
+        note: The editor's closing sentence; None when it was stopped
+            before it wrote one.
+
+    Returns:
+        The event.
+    """
+    return _download_event(
+        EventType.TRANSCRIPT_EDITED,
+        download,
+        _edit_summary(
+            spellings_fixed,
+            spellings_remembered,
+            speakers_named,
+            note,
+            requests if stopped else None,
+        ),
+        None,
+        {
+            "model": model,
+            "requests": requests,
+            "stopped": stopped,
+            "spellings_fixed": spellings_fixed,
+            "spellings_remembered": spellings_remembered,
+            "speakers_named": speakers_named,
+            "speakers_unnamed": speakers_unnamed,
+            "note": note,
+        },
+    )
+
+
+def transcript_edit_failed(download: Download, model: str, error: str) -> Event:
+    """Build the event for an edit of a transcript the editor could not finish.
+
+    Args:
+        download: The download whose edit failed.
+        model: The model it ran on, as ``editor_model`` names it.
+        error: Why, as a clause ending in a full stop, such as ``openai has
+            no model named gpt-6.2-sol.``
+
+    Returns:
+        The event.
+    """
+    return _download_event(
+        EventType.TRANSCRIPT_EDIT_FAILED,
+        download,
+        f"The editor could not run: {error} The transcript is published as transcribed.",
+        None,
+        {"model": model, "error": error},
+    )
+
+
 def _iso(day: date | None) -> str | None:
     return day.isoformat() if day else None
 
