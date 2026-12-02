@@ -337,6 +337,10 @@ class FeedDatabase:
     async def retire_feed(self, feed_id: str, run_id: str | None) -> None:
         """Disable a feed the config no longer lists, and write ``feed_retired``.
 
+        Its ``transcribe`` is turned off too, so a config that lists it again
+        with ``transcribe: true`` turns transcription on and queues its
+        episodes.
+
         Args:
             feed_id: The feed identifier.
             run_id: The run retiring it, if any.
@@ -346,7 +350,11 @@ class FeedDatabase:
             DatabaseOperationError: If the database operation fails.
         """
         async with self._db.session() as session:
-            stmt = update(Feed).where(col(Feed.id) == feed_id).values(is_enabled=False)
+            stmt = (
+                update(Feed)
+                .where(col(Feed.id) == feed_id)
+                .values(is_enabled=False, transcribe=False)
+            )
             try:
                 self._db.assert_exactly_one_row_affected(
                     await session.execute(stmt), feed_id=feed_id
