@@ -136,6 +136,12 @@ One row per MCP tool call or `/admin` request: when (`at`), `interface` (`mcp` o
 
 Indexes: `idx_call_at` `(at)` and `idx_call_name_at` `(name, at)`.
 
+### `clip`
+
+One row per clip: a stretch of one episode cut into a media file of its own, under `clips/<feed_id>/` in the data directory, with a public page at `/clips/<id>`. `id` is random and unguessable. The arguments it was cut from (`feed_id`, `download_id`, `start`, `end`, `title`, `audio_only`) are unique, so cutting the same again returns the row. `video` says whether the file has the picture, `ext` is `mp4` or `m4a`, and `status` is `rendering` until the file is written, then `ready`. `last_opened_at` is when its page or file was last opened, written at most once an hour; clips not opened within `clip_retention` are deleted once a day. A clip outlives its episode's media; a purge of its feed deletes it.
+
+Indexes: `idx_clip_arguments` (unique, the arguments above) and `idx_clip_created_at` `(created_at)`.
+
 ### `config_revision`
 
 Every version of `feeds.yaml` that took effect: its `revision` hash, when (`at`), `source` (`boot`, `api`, `mcp`, `file`), the caller's `reason`, and the full `text`.

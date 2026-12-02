@@ -20,7 +20,7 @@ from ..exceptions import DatabaseOperationError, FeedNotFoundError, NotFoundErro
 from . import events
 from .decorators import handle_db_errors, handle_feed_db_errors
 from .sqlalchemy_core import SqlalchemyCore
-from .types import CursorCause, Download, Event, Feed, SourceType
+from .types import Clip, CursorCause, Download, Event, Feed, SourceType
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ class FeedDatabase:
 
     @handle_feed_db_errors("purge feed")
     async def purge_feed(self, feed_id: str, files: int, run_id: str) -> int:
-        """Delete a feed's row, downloads and history, and write ``feed_purged``.
+        """Delete a feed's row, downloads, clips and history, and write ``feed_purged``.
 
         One transaction, so a failure leaves the feed as it was and the purge
         can be asked for again; ``feed_purged`` is all that remains of the
@@ -129,6 +129,7 @@ class FeedDatabase:
             downloads = await session.execute(
                 delete(Download).where(col(Download.feed_id) == feed_id)
             )
+            await session.execute(delete(Clip).where(col(Clip.feed_id) == feed_id))
             await session.execute(delete(Feed).where(col(Feed.id) == feed_id))
             await session.execute(delete(Event).where(col(Event.feed_id) == feed_id))
             deleted = self._db.as_cursor_result(downloads).rowcount
