@@ -414,7 +414,9 @@ async def test_cut_clip_burns_captions_in_anypods_fonts_and_never_reads_text_as_
     )
     script = odd / "captions.ass"
     script.write_text(
-        caption_script(ClipCaptions.HIGHLIGHT, transcript, 0, 4, 1280, 720)
+        caption_script(
+            ClipCaptions.HIGHLIGHT, transcript, 0, 4, 1280, 720, shaded=False
+        )
     )
 
     await FFmpeg().cut_clip(
@@ -587,7 +589,7 @@ async def test_cut_clip_draws_speakers_in_two_lines_at_most_under_the_name(
     )
     script = tmp_path / "captions.ass"
     script.write_text(
-        caption_script(ClipCaptions.SPEAKERS, transcript, 0, 3, 1280, 720)
+        caption_script(ClipCaptions.SPEAKERS, transcript, 0, 3, 1280, 720, shaded=False)
     )
 
     await FFmpeg().cut_clip(
@@ -605,3 +607,68 @@ async def test_cut_clip_draws_speakers_in_two_lines_at_most_under_the_name(
         # A gap of a few rows is within a line, as between an i and its dot.
         rows = 1 + int(np.count_nonzero(np.diff(lit) > 15))
         assert 2 <= rows <= 3, at
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "captions", [ClipCaptions.HIGHLIGHT, ClipCaptions.SPEAKERS, ClipCaptions.POP]
+)
+async def test_cut_clip_of_artwork_shades_its_captions_from_a_cover_as_light_as_they_are(
+    tmp_path: Path, captions: ClipCaptions
+) -> None:
+    """On a white cover, white captions sit on a dark shade low in the frame; the cover above stays white."""
+    source, image, clip = tmp_path / "s.m4a", tmp_path / "art.png", tmp_path / "c.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=3",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:s=720x720",
+            "-frames:v",
+            "1",
+            str(image),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    words = (Word(0.2, 0.6, "Keep"), Word(0.6, 1.0, "this"), Word(1.0, 1.6, "clear."))
+    transcript = Transcript(
+        kind=TranscriptKind.ANYPOD,
+        tenths=True,
+        sentences=(Sentence(0.2, 1.6, "Speaker 1", "Keep this clear.", words),),
+    )
+    script = tmp_path / "captions.ass"
+    script.write_text(caption_script(captions, transcript, 0, 3, 720, 720, shaded=True))
+
+    await FFmpeg().cut_clip(
+        source,
+        clip,
+        0,
+        3,
+        StillPicture(image, 720),
+        BurnedCaptions(script, FONTS_DIR),
+        lambda _: None,
+    )
+
+    shown = _frame(clip, 1.2).mean(axis=2)
+    low = shown[540:]
+    assert np.mean(low < 80) > 0.6
+    assert np.mean(low > 200) > 0.01
+    assert shown[:300].min() > 240
