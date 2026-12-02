@@ -12,7 +12,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, exists, tuple_
+from sqlalchemy import delete, exists, func, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -27,6 +27,9 @@ from .types import (
     Spelling,
     Voice,
 )
+
+NAMES_USED_LIMIT = 300
+"""The most names ``EpisodeSpeakers.used`` holds."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +47,79 @@ class EpisodeVoice:
     voiceprint: bytes
     speaker_id: int | None
     similarity: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class EpisodeSpeakers:
+    """Who an episode's voices are, as an edit of it starts from.
+
+    Attributes:
+        printed: For each label with a voice print, its speaker and that
+            speaker's name, if any.
+        names: The name of every named speaker on the server, by its ID.
+        used: The names this episode's podcast has used before: its named
+            speakers and the right sides of its remembered spellings, most
+            used first.
+    """
+
+    printed: dict[str, tuple[int, str | None]]
+    names: dict[int, str]
+    used: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class NewSpeaker:
+    """Add a speaker with a name.
+
+    Attributes:
+        ref: A negative number the later changes of the same edit refer to it by.
+        name: Its name.
+    """
+
+    ref: int
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class NameSpeaker:
+    """Name a speaker that has no name.
+
+    Attributes:
+        speaker: The speaker.
+        name: Its name.
+    """
+
+    speaker: int
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class MergeSpeaker:
+    """Make every voice of an unnamed speaker another's, and delete the first.
+
+    Attributes:
+        speaker: The speaker whose voices move.
+        into: The speaker they move to, or a ``NewSpeaker.ref``.
+    """
+
+    speaker: int
+    into: int
+
+
+@dataclass(frozen=True, slots=True)
+class NameLabel:
+    """Make a label without a voice print a speaker's, in its episode alone.
+
+    Attributes:
+        label: The label.
+        speaker: The speaker, or a ``NewSpeaker.ref``.
+    """
+
+    label: str
+    speaker: int
+
+
+type SpeakerChange = NewSpeaker | NameSpeaker | MergeSpeaker | NameLabel
 
 
 async def _drop_speakers_without_voices(session: AsyncSession) -> None:
@@ -244,3 +320,166 @@ class LayerDatabase:
             )
             for key in keys
         }
+
+    @handle_db_errors("read an episode's speakers")
+    async def episode_speakers(self, feed_id: str, download_id: str) -> EpisodeSpeakers:
+        """Read who an episode's voices are, for an edit of it.
+
+        Args:
+            feed_id: The episode's feed.
+            download_id: The episode.
+
+        Returns:
+            The speakers of its labels with prints, every named speaker, and
+            the names its podcast has used.
+        """
+        async with self._db.session() as session:
+            printed = {
+                voice.label: (voice.speaker_id, speaker.name)
+                for voice, speaker in (
+                    await session.execute(
+                        select(Voice, Speaker)
+                        .join(Speaker, col(Speaker.id) == col(Voice.speaker_id))
+                        .where(
+                            col(Voice.feed_id) == feed_id,
+                            col(Voice.download_id) == download_id,
+                            col(Voice.voiceprint).is_not(None),
+                        )
+                    )
+                ).all()
+            }
+            names: dict[int, str] = {}
+            for speaker in (
+                await session.execute(
+                    select(Speaker).where(col(Speaker.name).is_not(None))
+                )
+            ).scalars():
+                assert speaker.name is not None and speaker.id is not None
+                names[speaker.id] = speaker.name
+            uses: dict[str, tuple[str, int]] = {}
+            speaker_uses = await session.execute(
+                select(col(Speaker.name), func.count(func.distinct(Voice.download_id)))
+                .join(Speaker, col(Speaker.id) == col(Voice.speaker_id))
+                .where(col(Voice.feed_id) == feed_id, col(Speaker.name).is_not(None))
+                .group_by(col(Speaker.id))
+            )
+            spelling_uses = await session.execute(
+                select(col(RememberedSpelling.right), func.count())
+                .where(col(RememberedSpelling.feed_id) == feed_id)
+                .group_by(col(RememberedSpelling.right))
+            )
+            for name, count in [*speaker_uses.all(), *spelling_uses.all()]:
+                assert name is not None
+                shown, total = uses.get(name.casefold(), (name, 0))
+                uses[name.casefold()] = (shown, total + count)
+        used = sorted(uses.values(), key=lambda use: (-use[1], use[0].casefold()))
+        return EpisodeSpeakers(
+            printed=printed,
+            names=names,
+            used=[name for name, _ in used[:NAMES_USED_LIMIT]],
+        )
+
+    @handle_db_errors("commit a transcript edit")
+    async def commit_edit(
+        self,
+        feed_id: str,
+        download_id: str,
+        fixes: Sequence[Sequence[Spelling]],
+        remembered: Sequence[Spelling],
+        changes: Sequence[SpeakerChange],
+    ) -> None:
+        """Write one whole edit of an episode, in one transaction.
+
+        The edit replaces the episode's own layer: its earlier fixes and the
+        names of its labels without prints. Remembered spellings are added to
+        its podcast's, replacing any with the same wrong side. Speaker changes
+        are made in order.
+
+        Args:
+            feed_id: The episode's feed.
+            download_id: The episode.
+            fixes: The episode's fixes, batch by batch.
+            remembered: Spellings its podcast now remembers.
+            changes: The speakers named, added and joined.
+
+        Raises:
+            DatabaseOperationError: If the write fails, such as for a name
+                another speaker took since the edit started.
+        """
+        now = datetime.now(UTC)
+        async with self._db.session() as session:
+            await session.execute(
+                delete(EpisodeFix).where(
+                    col(EpisodeFix.feed_id) == feed_id,
+                    col(EpisodeFix.download_id) == download_id,
+                )
+            )
+            for batch, spellings in enumerate(fixes):
+                session.add_all(
+                    EpisodeFix(
+                        feed_id=feed_id,
+                        download_id=download_id,
+                        batch=batch,
+                        wrong=s.wrong,
+                        right=s.right,
+                    )
+                    for s in spellings
+                )
+            for s in remembered:
+                await session.execute(
+                    delete(RememberedSpelling).where(
+                        col(RememberedSpelling.feed_id) == feed_id,
+                        col(RememberedSpelling.wrong) == s.wrong,
+                    )
+                )
+                await session.flush()
+                session.add(
+                    RememberedSpelling(
+                        feed_id=feed_id,
+                        wrong=s.wrong,
+                        right=s.right,
+                        download_id=download_id,
+                        created_at=now,
+                    )
+                )
+                await session.flush()
+            await session.execute(
+                delete(Voice).where(
+                    col(Voice.feed_id) == feed_id,
+                    col(Voice.download_id) == download_id,
+                    col(Voice.voiceprint).is_(None),
+                )
+            )
+            refs: dict[int, int] = {}
+            for change in changes:
+                match change:
+                    case NewSpeaker(ref=ref, name=name):
+                        speaker = Speaker(name=name, created_at=now)
+                        session.add(speaker)
+                        await session.flush()
+                        assert speaker.id is not None
+                        refs[ref] = speaker.id
+                    case NameSpeaker(speaker=speaker_id, name=name):
+                        await session.execute(
+                            update(Speaker)
+                            .where(col(Speaker.id) == speaker_id)
+                            .values(name=name)
+                        )
+                    case MergeSpeaker(speaker=speaker_id, into=into):
+                        await session.execute(
+                            update(Voice)
+                            .where(col(Voice.speaker_id) == speaker_id)
+                            .values(speaker_id=refs.get(into, into))
+                        )
+                    case NameLabel(label=label, speaker=speaker_id):
+                        session.add(
+                            Voice(
+                                feed_id=feed_id,
+                                download_id=download_id,
+                                label=label,
+                                speaker_id=refs.get(speaker_id, speaker_id),
+                            )
+                        )
+                await session.flush()
+            await _drop_speakers_without_voices(session)
+            await session.commit()
