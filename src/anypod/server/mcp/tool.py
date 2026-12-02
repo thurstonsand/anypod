@@ -1,8 +1,7 @@
 """How a tool is declared, and how its declaration becomes what a client lists.
 
 A tool is one declaration: its name, description and annotations, a model of
-its arguments, a shallow output schema (none for a tool that returns
-Markdown), and the service call it makes. The
+its arguments, a shallow output schema, and the service call it makes. The
 input schema is generated from the arguments model, carrying only the
 keywords its fields declare (type, enum, minimum, maximum, default, format,
 required) and the descriptions written on its fields. Titles, class
@@ -210,17 +209,20 @@ class Tool[A: Arguments]:
         description: What the tool is for, as the agent surface words it.
         annotations: The tool's risk hints.
         arguments: The model its arguments are validated against.
-        output_schema: The fields of its result a client is told about up front,
-            or None for a tool whose result is Markdown text.
+        output_schema: The fields of its result a client is told about up front.
         call: Calls the service with validated arguments and returns its result.
+        text_field: The result's field whose text is the call's text content,
+            for a result that is a document, such as Markdown; None sends the
+            result's JSON as the text content.
     """
 
     name: str
     description: str
     annotations: types.ToolAnnotations
     arguments: type[A]
-    output_schema: dict[str, Any] | None
-    call: Callable[[Operations, A], Awaitable[BaseModel | str]]
+    output_schema: dict[str, Any]
+    call: Callable[[Operations, A], Awaitable[BaseModel]]
+    text_field: str | None = None
 
     def definition(self) -> types.Tool:
         """Return the tool as ``tools/list`` lists it.

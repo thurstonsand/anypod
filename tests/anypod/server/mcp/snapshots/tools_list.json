@@ -24,7 +24,15 @@
         "type": "object",
         "additionalProperties": false
       },
-      "name": "read_guide"
+      "name": "read_guide",
+      "outputSchema": {
+        "properties": {
+          "guide": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "annotations": {

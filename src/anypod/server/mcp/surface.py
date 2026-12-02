@@ -302,8 +302,9 @@ READ_GUIDE = Tool(
     ),
     annotations=READ_ONLY,
     arguments=ReadGuideArguments,
-    output_schema=None,
+    output_schema=object_of(nullable=False, guide=STRING),
     call=lambda operations, arguments: operations.read_guide(arguments.topic),
+    text_field="guide",
 )
 
 GET_STATUS = Tool(

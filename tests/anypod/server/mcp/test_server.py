@@ -130,7 +130,10 @@ async def test_server_text_and_tools_list_match_the_committed_snapshot(
 async def test_read_guide_returns_the_packaged_guide_as_markdown_text(
     connect: Connect, http: httpx2.AsyncClient
 ) -> None:
-    """The main guide is the packaged file; a topic is the same text REST serves."""
+    """The guide is the text content as Markdown, and the structured content's guide.
+
+    The main guide is the packaged file; a topic is the same text REST serves.
+    """
     async with connect() as client:
         main = await client.call_tool("read_guide", {})
         config = await client.call_tool("read_guide", {"topic": "config"})
@@ -138,7 +141,7 @@ async def test_read_guide_returns_the_packaged_guide_as_markdown_text(
     rest = await http.get("http://anypod.test/admin/guide", params={"topic": "config"})
 
     assert main.content == [types.TextContent(text=GUIDE_FILE.read_text())]
-    assert main.structured_content is None
+    assert main.structured_content == {"guide": GUIDE_FILE.read_text()}
     assert config.content == [types.TextContent(text=rest.text)]
     assert unknown.is_error
 
