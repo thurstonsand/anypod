@@ -12,6 +12,7 @@ from importlib import resources
 import json
 from typing import Any
 
+from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 from pydantic_core import to_jsonable_python
 
@@ -98,10 +99,20 @@ def _config_topic() -> str:
     )
 
 
+class Guide(BaseModel):
+    """The operating guide, or one of its topics.
+
+    Attributes:
+        guide: Its text, as Markdown.
+    """
+
+    guide: str
+
+
 class ReadGuide:
     """Return the operating guide, or one of its topics, as Markdown."""
 
-    async def __call__(self, topic: GuideTopic | None) -> str:
+    async def __call__(self, topic: GuideTopic | None) -> Guide:
         """Return the main guide, or one topic.
 
         Args:
@@ -112,8 +123,9 @@ class ReadGuide:
         """
         match topic:
             case None:
-                return _GUIDE.joinpath("main.md").read_text(encoding="utf-8")
+                text = _GUIDE.joinpath("main.md").read_text(encoding="utf-8")
             case GuideTopic.CONFIG:
-                return _config_topic()
+                text = _config_topic()
             case _:
-                return _GUIDE.joinpath(f"{topic}.md").read_text(encoding="utf-8")
+                text = _GUIDE.joinpath(f"{topic}.md").read_text(encoding="utf-8")
+        return Guide(guide=text)
