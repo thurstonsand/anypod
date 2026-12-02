@@ -518,6 +518,35 @@ async def test_a_fix_with_an_empty_right_is_refused_and_the_rest_of_its_batch_ap
 
 
 @pytest.mark.asyncio
+async def test_a_quote_must_be_in_one_source_not_across_two(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+) -> None:
+    """The transcript, each title and each description are checked apart, so no quote spans two."""
+    await _transcribe(core, paths)
+    script = Script(
+        [
+            _name("Speaker 2", "Pisco", "Ad break. Decoder"),
+            _name("Speaker 2", "Pisco", "from tech. Ep"),
+            _name("Speaker 2", "Pisco", "Ep. With Pisco"),
+            _name("Speaker 2", "Pisco", "With Pisco"),
+        ],
+        [TextPart("Done.")],
+    )
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    refused = (
+        "Not named: those words are not in the transcript or the descriptions as "
+        "one passage. Copy the quote from one place."
+    )
+    assert script.replies() == [refused, refused, refused, "Speaker 2 is Pisco."]
+
+
+@pytest.mark.asyncio
 async def test_the_next_episode_opens_with_the_names_and_spellings_the_last_one_taught(
     core: SqlalchemyCore,
     paths: PathManager,

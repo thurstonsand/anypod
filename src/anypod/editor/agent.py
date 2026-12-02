@@ -75,14 +75,15 @@ class _Run:
     Attributes:
         edit: The edit the tools make.
         labels: The episode's numbered labels, in order.
-        given: The words of the transcript as the run opened on it and of the
-            descriptions, as ``_words`` gives them.
+        given: The words of each source a quote may come from other than the
+            transcript as fixed so far: the transcript as the run opened on it,
+            and each title and description, as ``_words`` gives them.
         log_params: The episode, for the log.
     """
 
     edit: EpisodeEdit
     labels: tuple[str, ...]
-    given: str
+    given: tuple[str, ...]
     log_params: dict[str, str]
 
 
@@ -126,8 +127,9 @@ def name_speaker(ctx: RunContext[_Run], label: str, name: str, quote: str) -> st
     """
     run = ctx.deps
     quoted = _words(quote)
-    if quoted.strip() and (
-        quoted in run.given or quoted in _words(_spoken(run.edit.view().transcript))
+    if quoted.strip() and any(
+        quoted in source
+        for source in (*run.given, _words(_spoken(run.edit.view().transcript)))
     ):
         reply = name_reply(run.edit.name_speaker(label, name), run.labels)
     else:
@@ -224,8 +226,10 @@ async def run_editor(
     run = _Run(
         edit=edit,
         labels=tuple(label.label for label in view.labels),
-        given=_words(
-            " ".join([_spoken(view.transcript), *(d for d in descriptions if d)])
+        given=tuple(
+            _words(source)
+            for source in (_spoken(view.transcript), *descriptions)
+            if source
         ),
         log_params=log_params,
     )
