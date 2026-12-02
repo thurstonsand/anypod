@@ -11,6 +11,7 @@ back when it is done.
 
 import asyncio
 from collections import deque
+import contextlib
 from dataclasses import dataclass
 from datetime import timedelta
 import logging
@@ -270,7 +271,10 @@ class TranscriptionQueue:
                     )
             returncode = await process.wait()
         except asyncio.CancelledError:
-            process.kill()
+            # The worker leads its own process group; killing the group also
+            # stops the ffmpeg it may be running.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
             await process.wait()
             raise
         return returncode, output
