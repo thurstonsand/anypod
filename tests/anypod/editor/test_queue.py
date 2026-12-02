@@ -21,6 +21,7 @@ from helpers.voices import recognised_as, voiceprint
 from pydantic_ai import models
 from pydantic_ai.exceptions import ModelNotFoundError
 from pydantic_ai.messages import (
+    FinishReason,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -289,7 +290,9 @@ async def _transcribe(
 
 
 type Turn = (
-    Sequence[ModelResponsePart] | Callable[[], Awaitable[Sequence[ModelResponsePart]]]
+    Sequence[ModelResponsePart]
+    | ModelResponse
+    | Callable[[], Awaitable[Sequence[ModelResponsePart]]]
 )
 
 
@@ -314,6 +317,8 @@ class Script:
         self.requests.append(list(messages))
         self.info.append(info)
         turn = self.turns[min(len(self.requests), len(self.turns)) - 1]
+        if isinstance(turn, ModelResponse):
+            return turn
         parts = await turn() if callable(turn) else turn
         return ModelResponse(parts=list(parts))
 
@@ -649,6 +654,46 @@ async def test_a_run_stopped_at_the_request_limit_keeps_what_it_did(
     text = await _text(store, ep)
     assert "My guest is Pisco." in text
     assert "Hasan says hello." in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("finish_reason", "error"),
+    [
+        ("length", "the model's closing reply was cut off at its length limit."),
+        (
+            "content_filter",
+            "the provider's content filter stopped the model's closing reply.",
+        ),
+    ],
+)
+async def test_a_closing_reply_cut_off_or_filtered_is_a_failed_run(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+    finish_reason: FinishReason,
+    error: str,
+) -> None:
+    """The run did not end of the model's accord: nothing is written, and the next start tries again."""
+    ep = await _transcribe(core, paths)
+    script = Script(
+        [_fix(("Peace go", "Pisco", False))],
+        ModelResponse(parts=[TextPart("I named")], finish_reason=finish_reason),
+    )
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    [failed] = await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)
+    assert failed.detail == {"model": "openai:gpt-test", "error": error}
+    assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
+    assert "Peace go." in await _text(store, ep)
+
+    with EDITOR.override(model=Script([TextPart("Done.")]).model):
+        await _drain(_queue(core, edits, config_store))
+    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
 
 
 @pytest.mark.asyncio

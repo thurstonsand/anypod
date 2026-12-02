@@ -64,6 +64,14 @@ class TranscriptChangedError(AnypodError):
         self.download_id = download_id
 
 
+class EditorReplyIncompleteError(AnypodError):
+    """Raised when the editor's closing reply did not finish.
+
+    The provider cut it off at its length limit or held it back with its
+    content filter, so the run did not end of the model's own accord.
+    """
+
+
 class ConfigLoadError(AnypodError):
     """Raised when a configuration file fails to load.
 
