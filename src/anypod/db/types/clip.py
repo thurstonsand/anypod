@@ -37,19 +37,24 @@ class ClipStatus(StrEnum):
 class Clip(SQLModel, table=True):
     """ORM model of one clip.
 
-    What it was cut as (feed, download, start, end, title, ``audio_only`` and
-    its captions) identifies it: the same arguments cut it again only when
-    they come to the same, so cutting the same again returns this clip.
+    What was asked for (feed, download, start, end, title, ``audio_only`` and
+    captions, as given) identifies it, so the same arguments return this clip
+    without the episode's media or transcript, even after the episode is gone.
 
     Attributes:
         id: The clip's random, unguessable identifier.
         feed_id: The feed of the episode it was cut from.
         download_id: The episode it was cut from.
-        start: Where it was cut to start in the episode, in seconds, to a tenth.
-        end: Where it was cut to end in the episode, in seconds, to a tenth.
+        asked_start: Where it was asked to start, in seconds, to a tenth.
+        asked_end: Where it was asked to end, in seconds, to a tenth.
+        asked_captions: The captions asked for, or None when left out.
+        start: Where it was cut to start in the episode, in seconds, to the
+            millisecond: on a whole word when the transcript times words.
+        end: Where it was cut to end in the episode, in seconds, to the
+            millisecond.
         title: Shown on its page.
         audio_only: Whether the sound alone was asked for.
-        captions: The captions burned into its picture.
+        captions: The captions burned into its picture, the default settled.
         video: Whether its file has a picture: the episode's, or its podcast's
             artwork under captions.
         ext: Its media file's extension: ``mp4`` or ``m4a``.
@@ -62,6 +67,11 @@ class Clip(SQLModel, table=True):
     id: str = Field(primary_key=True)
     feed_id: str
     download_id: str
+    asked_start: float
+    asked_end: float
+    asked_captions: ClipCaptions | None = Field(
+        sa_column=str_enum_column(ClipCaptions, nullable=True)
+    )
     start: float
     end: float
     title: str
@@ -84,11 +94,11 @@ class Clip(SQLModel, table=True):
             "idx_clip_arguments",
             "feed_id",
             "download_id",
-            "start",
-            "end",
+            "asked_start",
+            "asked_end",
             "audio_only",
             "title",
-            "captions",
+            "asked_captions",
             unique=True,
         ),
         Index("idx_clip_created_at", "created_at"),

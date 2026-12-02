@@ -57,9 +57,18 @@ class ClipDatabase:
         end: float,
         audio_only: bool,
         title: str,
-        captions: ClipCaptions,
+        captions: ClipCaptions | None,
     ) -> Clip | None:
-        """Return the clip cut exactly so, if there is one.
+        """Return the clip asked for with exactly these arguments, if there is one.
+
+        Args:
+            feed_id: The feed identifier.
+            download_id: The episode it was cut from.
+            start: The start asked for, in seconds.
+            end: The end asked for, in seconds.
+            audio_only: Whether the sound alone was asked for.
+            title: Its title.
+            captions: The captions asked for, or None when left out.
 
         Raises:
             DatabaseOperationError: If the query fails.
@@ -67,11 +76,13 @@ class ClipDatabase:
         stmt = select(Clip).where(
             col(Clip.feed_id) == feed_id,
             col(Clip.download_id) == download_id,
-            col(Clip.start) == start,
-            col(Clip.end) == end,
+            col(Clip.asked_start) == start,
+            col(Clip.asked_end) == end,
             col(Clip.audio_only) == audio_only,
             col(Clip.title) == title,
-            col(Clip.captions) == captions,
+            col(Clip.asked_captions).is_(None)
+            if captions is None
+            else col(Clip.asked_captions) == captions,
         )
         async with self._db.session() as session:
             return (await session.execute(stmt)).scalars().first()

@@ -321,31 +321,47 @@ class CreateClip:
         end: float,
         title: str,
         audio_only: bool,
-        captions: ClipCaptions,
+        captions: ClipCaptions | None,
     ) -> Clip:
-        """Store a clip of an episode and start rendering it.
+        """Store a clip of an episode as asked, cut on whole words, and start rendering it.
 
         Raises:
-            OperationRefusedError: If the episode's media is not stored.
+            OperationRefusedError: If the episode's media is not stored,
+                ``end`` is past its end, or it cannot have the captions.
         """
         if download.status != DownloadStatus.DOWNLOADED:
             raise OperationRefusedError(
                 "This episode's media is not stored, so there is nothing to "
                 f"cut. Its status is {download.status}."
             )
+        if end > download.duration:
+            raise OperationRefusedError(
+                "The episode is "
+                f"{format_time(download.duration, tenths=False)} long, and "
+                f"end is {_shown(end)}."
+            )
+        settled = await self._choose_captions(download, audio_only, captions)
+        cut_start, cut_end = start, end
+        if transcript_kind(download) == TranscriptKind.ANYPOD:
+            cut_start, cut_end = _on_words(
+                await self._store.load(download), start, end, download.duration
+            )
         video = not audio_only and (
-            captions != ClipCaptions.NONE or await self._has_picture(download)
+            settled != ClipCaptions.NONE or await self._has_picture(download)
         )
         now = datetime.now(UTC)
         clip = Clip(
             id=secrets.token_urlsafe(9),
             feed_id=download.feed_id,
             download_id=download.id,
-            start=start,
-            end=end,
+            asked_start=start,
+            asked_end=end,
+            asked_captions=captions,
+            start=cut_start,
+            end=cut_end,
             title=title,
             audio_only=audio_only,
-            captions=captions,
+            captions=settled,
             video=video,
             ext=media_ext(video),
             status=ClipStatus.RENDERING,
@@ -401,26 +417,13 @@ class CreateClip:
             )
         await require_known_feed(self._config_store, self._feed_db, feed_id)
         [download] = await require_downloads(self._download_db, feed_id, [download_id])
-        if download.status == DownloadStatus.DOWNLOADED:
-            if end > download.duration:
-                raise OperationRefusedError(
-                    "The episode is "
-                    f"{format_time(download.duration, tenths=False)} long, and "
-                    f"end is {_shown(end)}."
-                )
-            captions = await self._choose_captions(download, audio_only, captions)
-            if transcript_kind(download) == TranscriptKind.ANYPOD:
-                start, end = _on_words(
-                    await self._store.load(download), start, end, download.duration
-                )
-        settled = captions or ClipCaptions.NONE
         async with self._lock:
             clip = await self._clip_db.find_clip(
-                feed_id, download_id, start, end, audio_only, title, settled
+                feed_id, download_id, start, end, audio_only, title, captions
             )
             if clip is None:
                 clip = await self._new_clip(
-                    download, start, end, title, audio_only, settled
+                    download, start, end, title, audio_only, captions
                 )
             elif clip.status == ClipStatus.RENDERING:
                 # Picks up a render that was lost, as when its request was
