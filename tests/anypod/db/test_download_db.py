@@ -1434,6 +1434,7 @@ async def test_an_episode_stays_next_until_its_transcription_is_recorded(
         seconds=271.4,
         words=9812,
         speakers=3,
+        voices=[],
         publish=publish,
     )
 
@@ -1493,7 +1494,13 @@ async def test_an_episode_queued_again_while_it_is_transcribed_stays_queued(
     await download_db.queue_transcriptions(download.feed_id, [download.id])
     publish = AsyncMock()
     published = await download_db.finish_transcription(
-        taken, audio_seconds=60, seconds=10, words=100, speakers=1, publish=publish
+        taken,
+        audio_seconds=60,
+        seconds=10,
+        words=100,
+        speakers=1,
+        voices=[],
+        publish=publish,
     )
 
     again = await download_db.next_transcription()
@@ -1570,7 +1577,13 @@ async def test_replacing_or_removing_media_forgets_anypods_transcript(
     taken = await download_db.next_transcription()
     assert taken is not None
     await download_db.finish_transcription(
-        taken, audio_seconds=60, seconds=10, words=100, speakers=1, publish=AsyncMock()
+        taken,
+        audio_seconds=60,
+        seconds=10,
+        words=100,
+        speakers=1,
+        voices=[],
+        publish=AsyncMock(),
     )
     await download_db.queue_transcriptions(download.feed_id, [download.id])
 
@@ -1590,7 +1603,13 @@ async def test_media_downloaded_again_on_a_transcribing_feed_is_queued_again(
     taken = await download_db.next_transcription()
     assert taken is not None
     await download_db.finish_transcription(
-        taken, audio_seconds=60, seconds=10, words=100, speakers=1, publish=AsyncMock()
+        taken,
+        audio_seconds=60,
+        seconds=10,
+        words=100,
+        speakers=1,
+        voices=[],
+        publish=AsyncMock(),
     )
 
     await _redownload_again(download_db, download, transcribe=True)
@@ -1617,7 +1636,13 @@ async def test_a_transcription_of_media_since_replaced_or_removed_is_not_recorde
     await change(download_db, download)
     publish = AsyncMock()
     published = await download_db.finish_transcription(
-        taken, audio_seconds=60, seconds=10, words=100, speakers=1, publish=publish
+        taken,
+        audio_seconds=60,
+        seconds=10,
+        words=100,
+        speakers=1,
+        voices=[],
+        publish=publish,
     )
     failed = await download_db.fail_transcription(taken, "the media file is gone.")
 

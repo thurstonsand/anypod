@@ -27,6 +27,7 @@ from ..db import (
     DownloadDatabase,
     EventDatabase,
     FeedDatabase,
+    LayerDatabase,
     RunDatabase,
 )
 from ..db.sqlalchemy_core import SqlalchemyCore
@@ -286,6 +287,7 @@ async def _init(
     run_db = RunDatabase(db_core)
     call_db = CallDatabase(db_core)
     clip_db = ClipDatabase(db_core)
+    layer_db = LayerDatabase(db_core)
     revision_db = ConfigRevisionDatabase(db_core)
     interrupted = await run_db.interrupt_unfinished_runs()
     if interrupted:
@@ -395,7 +397,7 @@ async def _init(
         data_coordinator=data_coordinator,
     )
     await config_applier.record_boot()
-    transcript_store = TranscriptStore(path_manager)
+    transcript_store = TranscriptStore(path_manager, layer_db)
     transcript_index = TranscriptIndex(
         path_manager.transcript_index_path, transcript_store, download_db
     )
@@ -412,6 +414,7 @@ async def _init(
     )
     transcription_queue = TranscriptionQueue(
         download_db=download_db,
+        layer_db=layer_db,
         config_store=config_store,
         paths=path_manager,
         data_coordinator=data_coordinator,
