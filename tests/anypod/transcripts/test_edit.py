@@ -1,3 +1,5 @@
+# pyright: reportPrivateUsage=false
+
 """Tests for editing an episode's transcript: spellings, names, and what readers see after."""
 
 from collections.abc import AsyncGenerator
@@ -26,7 +28,7 @@ from anypod.db.types import (
 )
 from anypod.exceptions import TranscriptChangedError
 from anypod.path_manager import PathManager
-from anypod.transcripts import TranscriptStore
+from anypod.transcripts import TranscriptIndex, TranscriptStore, parse_query
 from anypod.transcripts.edit import (
     FixResult,
     LabelView,
@@ -136,10 +138,22 @@ def store(paths: PathManager, layer_db: LayerDatabase) -> TranscriptStore:
     return TranscriptStore(paths, layer_db)
 
 
+@pytest_asyncio.fixture
+async def index(
+    tmp_path: Path, core: SqlalchemyCore, store: TranscriptStore
+) -> AsyncGenerator[TranscriptIndex]:
+    """The search index over the test database's transcripts, stopped after the test."""
+    index = TranscriptIndex(tmp_path / "index.db", store, DownloadDatabase(core))
+    yield index
+    await index.shutdown()
+
+
 @pytest.fixture
-def edits(paths: PathManager, layer_db: LayerDatabase) -> TranscriptEdits:
+def edits(
+    paths: PathManager, layer_db: LayerDatabase, index: TranscriptIndex
+) -> TranscriptEdits:
     """Opens edits."""
-    return TranscriptEdits(layer_db, paths)
+    return TranscriptEdits(layer_db, index, paths)
 
 
 async def _transcribed(
@@ -226,6 +240,29 @@ async def test_an_edit_leaves_no_trace_until_it_is_committed(
     assert "Pisco" in await _text(store, ep)
     assert await _speakers(store, ep) == ["Nilay Patel", "Speaker 2", "Speaker 3"]
     assert await store.fingerprints([ep]) != before
+
+
+@pytest.mark.asyncio
+async def test_a_committed_edit_reaches_search_in_every_episode_it_changed(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    index: TranscriptIndex,
+    edits: TranscriptEdits,
+) -> None:
+    """A spelling remembered on one episode is found in another, with no sync asked for by the caller."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    await _transcribed(core, paths, TALK, "older", (None, None))
+    before = await index.search(parse_query("Pisco"), None, None, None, None, 10)
+    edit = await edits.open(ep)
+    edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=True)])
+
+    await edit.commit()
+    assert index._worker is not None
+    await index._worker
+    after = await index.search(parse_query("Pisco"), None, None, None, None, 10)
+
+    assert before.total == 0
+    assert sorted(m.download.id for m in after.episodes) == ["ep", "older"]
 
 
 @pytest.mark.asyncio

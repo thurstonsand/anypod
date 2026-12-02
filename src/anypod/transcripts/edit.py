@@ -3,7 +3,8 @@
 An edit is what the transcript editor does to one episode in one run. It
 opens on the episode as transcribed, with its podcast's remembered spellings
 applied and its voices' known names, holds every fix and name in memory, and
-writes them all in one transaction when it is committed. An edit that is
+writes them all in one transaction when it is committed, then asks the
+search index to read again the episodes that changed. An edit that is
 never committed, such as one whose run was killed, leaves no trace, and one
 committed after its episode was transcribed again or removed is refused
 whole with ``TranscriptChangedError``.
@@ -44,6 +45,7 @@ from ..db.layer_db import (
 )
 from ..db.types import Download, Layers, Spelling
 from ..path_manager import PathManager
+from .index import TranscriptIndex
 from .layers import SpokenWord, apply_spellings, correct
 from .raw import RawTranscript
 from .render import label_numbers, render, spoken_words
@@ -166,6 +168,7 @@ class EpisodeEdit:
 
     Attributes:
         _layer_db: Where the edit is written.
+        _index: The search index, brought up to date once the edit is written.
         _download: The episode.
         _raw: Its raw transcript.
         _heard: Its words as transcribed, with their labels.
@@ -192,6 +195,7 @@ class EpisodeEdit:
     def __init__(
         self,
         layer_db: LayerDatabase,
+        index: TranscriptIndex,
         download: Download,
         raw: RawTranscript,
         remembered: tuple[Spelling, ...],
@@ -200,6 +204,7 @@ class EpisodeEdit:
         names_used: list[str],
     ) -> None:
         self._layer_db = layer_db
+        self._index = index
         self._download = download
         self._raw = raw
         self._heard = spoken_words(raw)
@@ -370,7 +375,7 @@ class EpisodeEdit:
         self._printless[label] = owner
 
     async def commit(self) -> None:
-        """Write the whole edit, in one transaction.
+        """Write the whole edit, in one transaction, and update search in the background.
 
         Raises:
             TranscriptChangedError: If the episode was transcribed again or
@@ -389,6 +394,7 @@ class EpisodeEdit:
             changes=self._changes,
         )
         self._committed = True
+        self._index.request_sync()
 
 
 class TranscriptEdits:
@@ -396,11 +402,15 @@ class TranscriptEdits:
 
     Attributes:
         _layer_db: Reads and writes the layers.
+        _index: The search index, brought up to date after each commit.
         _paths: Locates raw transcripts.
     """
 
-    def __init__(self, layer_db: LayerDatabase, paths: PathManager) -> None:
+    def __init__(
+        self, layer_db: LayerDatabase, index: TranscriptIndex, paths: PathManager
+    ) -> None:
         self._layer_db = layer_db
+        self._index = index
         self._paths = paths
 
     async def open(self, download: Download) -> EpisodeEdit:
@@ -434,6 +444,7 @@ class TranscriptEdits:
         return await asyncio.to_thread(
             EpisodeEdit,
             self._layer_db,
+            self._index,
             download,
             raw,
             remembered,

@@ -2,10 +2,18 @@
 
 The index is derived data. It lives in its own SQLite file in the data
 directory, apart from the application database, and is brought up to date
-from the transcripts before every search: an episode whose transcript
-changed, by its fingerprint, is indexed again, and one whose transcript is
-gone is dropped. A missing file, or one written by an older version of this
-module, is rebuilt from scratch.
+from the transcripts in the background whenever something asks for it: the
+server's start, a transcript published, a layer changed. An episode whose
+transcript changed, by its fingerprint, is indexed again, replacing what was
+indexed for it in one transaction, and one whose transcript is gone is
+dropped. A missing file, or one written by an older version of this module,
+is rebuilt from scratch.
+
+A search waits only for the first sync since the server started. After that
+it answers from the index as it stands, in one read snapshot, while a sync
+may be writing beside it: an episode being indexed again is found as it was
+until its new version commits. The episodes it may return are read from the
+database at each search, so one removed is never returned.
 
 Each episode is indexed whole, to decide which episodes have every word;
 once per speaker, to decide which have every word in what one speaker said;
@@ -15,7 +23,7 @@ passages. A chunk never spans two speakers.
 
 import asyncio
 from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 import logging
@@ -204,16 +212,18 @@ def _passage(sentences: Sequence[_SentenceRow], query: SearchQuery) -> Passage |
 class TranscriptIndex:
     """Search every stored transcript for words, keeping the index up to date.
 
-    One sync or search uses the index at a time, each step on a worker thread
-    with a connection of its own.
+    One sync writes the index at a time; searches read it beside a sync. Each
+    step runs on a worker thread with a connection of its own.
 
     Attributes:
         _path: The index's file.
         _store: Loads transcripts and their fingerprints.
         _download_db: Lists the downloads that have transcripts.
-        _lock: Lets one sync or search use the index at a time.
-        _downloads: Each indexed episode's download row, by feed ID and
-            download ID, as of the last sync.
+        _lock: Lets one sync write the index at a time.
+        _synced: Whether a sync has finished since the server started.
+        _requested: Whether a sync was asked for since the background worker
+            last started one.
+        _worker: The background task running the syncs asked for, if any.
         _unreadable: The fingerprint of each transcript that could not be
             read, by feed ID and download ID, so it is tried again only once
             it changes.
@@ -226,7 +236,9 @@ class TranscriptIndex:
         self._store = store
         self._download_db = download_db
         self._lock = asyncio.Lock()
-        self._downloads: dict[tuple[str, str], Download] = {}
+        self._synced = False
+        self._requested = False
+        self._worker: asyncio.Task[None] | None = None
         self._unreadable: dict[tuple[str, str], str] = {}
 
     @contextmanager
@@ -293,9 +305,10 @@ class TranscriptIndex:
     ) -> None:
         """Index one episode's transcript, replacing whatever is indexed for it.
 
-        A search cancelled while this runs on its worker thread lets the next
-        search start before this commits, so that search can find the episode
-        missing and index it as well; the later of the two replaces the other.
+        A sync cancelled while this runs on its worker thread, such as a
+        first search's whose caller went away, lets the next sync start before
+        this commits, so that sync can find the episode missing and index it
+        as well; the later of the two replaces the other.
         """
         sentences = transcript.sentences
         with self._connect() as connection, connection:
@@ -360,8 +373,35 @@ class TranscriptIndex:
                     (cursor.lastrowid, " ".join(texts)),
                 )
 
+    def request_sync(self) -> None:
+        """Bring the index up to date in the background, without waiting.
+
+        Asking while a sync runs makes one more sync follow it, however many
+        times it is asked, so what changed meanwhile is indexed too. A sync
+        that fails is logged; the next request tries again.
+        """
+        self._requested = True
+        if self._worker is None or self._worker.done():
+            self._worker = asyncio.create_task(self._run_requested())
+
+    async def _run_requested(self) -> None:
+        """Sync until no sync is asked for."""
+        while self._requested:
+            self._requested = False
+            try:
+                await self.sync()
+            except Exception as e:
+                logger.error("Indexing transcripts for search failed.", exc_info=e)
+
+    async def shutdown(self) -> None:
+        """Stop the background sync, if one runs; the next start syncs again."""
+        if self._worker is not None:
+            self._worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._worker
+
     async def sync(self) -> None:
-        """Bring the index up to date with every download's transcript.
+        """Bring the index up to date with every download's transcript, now.
 
         Raises:
             DatabaseOperationError: If listing the downloads fails.
@@ -370,15 +410,19 @@ class TranscriptIndex:
         async with self._lock:
             await self._sync()
 
-    async def _sync(self) -> None:
-        """Bring the index up to date; the caller holds the lock."""
-        downloads = {
+    async def _transcribed(self) -> dict[tuple[str, str], Download]:
+        """List the downloads that have a transcript, by feed ID and download ID."""
+        return {
             (download.feed_id, download.id): download
             for download in await self._download_db.get_downloads_by_status(
                 DownloadStatus.DOWNLOADED
             )
             if transcript_kind(download) != TranscriptKind.NONE
         }
+
+    async def _sync(self) -> None:
+        """Bring the index up to date; the caller holds the lock."""
+        downloads = await self._transcribed()
         fingerprints = await self._store.fingerprints(list(downloads.values()))
         if gone := len(downloads) - len(fingerprints):
             logger.warning(
@@ -387,44 +431,42 @@ class TranscriptIndex:
                 extra={"count": gone},
             )
         indexed = await asyncio.to_thread(self._indexed)
-        stale = [
+        removed = [
             episode_id
-            for key, (episode_id, fingerprint) in indexed.items()
-            if fingerprints.get(key) != fingerprint
+            for key, (episode_id, _) in indexed.items()
+            if key not in fingerprints
         ]
-        if stale:
-            await asyncio.to_thread(self._remove, stale)
         added = 0
-        for key, fingerprint in list(fingerprints.items()):
+        for key, fingerprint in fingerprints.items():
             if key in indexed and indexed[key][1] == fingerprint:
                 continue
             if self._unreadable.get(key) == fingerprint:
-                del fingerprints[key]
                 continue
             try:
                 transcript, loaded = await self._store.load_with_fingerprint(
                     downloads[key]
                 )
-            except FileNotFoundError:
-                del fingerprints[key]
-                continue
-            except TranscriptReadError as e:
-                logger.error(
-                    "A transcript cannot be read; its episode is left out of "
-                    "transcript search until it changes.",
-                    extra={"feed_id": key[0], "download_id": key[1]},
-                    exc_info=e,
-                )
-                self._unreadable[key] = fingerprint
-                del fingerprints[key]
+            except (FileNotFoundError, TranscriptReadError) as e:
+                if isinstance(e, TranscriptReadError):
+                    logger.error(
+                        "A transcript cannot be read; its episode is left out of "
+                        "transcript search until it changes.",
+                        extra={"feed_id": key[0], "download_id": key[1]},
+                        exc_info=e,
+                    )
+                    self._unreadable[key] = fingerprint
+                if key in indexed:
+                    removed.append(indexed[key][0])
                 continue
             await asyncio.to_thread(self._add, key, loaded, transcript)
             added += 1
-        self._downloads = {key: downloads[key] for key in fingerprints}
-        if stale or added:
+        if removed:
+            await asyncio.to_thread(self._remove, removed)
+        self._synced = True
+        if removed or added:
             logger.info(
                 "Updated the transcript search index.",
-                extra={"indexed": added, "removed": len(stale)},
+                extra={"indexed": added, "removed": len(removed)},
             )
 
     def _search(
@@ -434,8 +476,9 @@ class TranscriptIndex:
         speaker: str | None,
         limit: int,
     ) -> tuple[list[tuple[tuple[str, str], bool, list[Passage]]], int]:
-        """Run a search against the index; see ``search``."""
+        """Run a search against the index, in one read snapshot; see ``search``."""
         with self._connect() as connection:
+            connection.execute("BEGIN")
             return self._search_with(connection, query, allowed, speaker, limit)
 
     def _search_with(
@@ -591,7 +634,8 @@ class TranscriptIndex:
     ) -> SearchResult:
         """Find the episodes that say every word of a search, best first.
 
-        Brings the index up to date first.
+        Waits for the first sync since the server started, running one if
+        none is running, and never for a later one.
 
         Args:
             query: What must, and must not, be said.
@@ -610,24 +654,27 @@ class TranscriptIndex:
             DatabaseOperationError: If listing the downloads fails.
             sqlite3.Error: If the index cannot be read or written.
         """
-        async with self._lock:
-            await self._sync()
-            if not query.required:
-                return SearchResult(episodes=[], total=0)
-            allowed = {
-                key
-                for key, download in self._downloads.items()
-                if (feed_id is None or download.feed_id == feed_id)
-                and (published_after is None or download.published >= published_after)
-                and (published_before is None or download.published < published_before)
-            }
-            found, total = await asyncio.to_thread(
-                self._search, query, allowed, speaker, limit
-            )
-            return SearchResult(
-                episodes=[
-                    EpisodeMatch(self._downloads[key], tenths, passages)
-                    for key, tenths, passages in found
-                ],
-                total=total,
-            )
+        if not self._synced:
+            async with self._lock:
+                if not self._synced:
+                    await self._sync()
+        if not query.required:
+            return SearchResult(episodes=[], total=0)
+        downloads = await self._transcribed()
+        allowed = {
+            key
+            for key, download in downloads.items()
+            if (feed_id is None or download.feed_id == feed_id)
+            and (published_after is None or download.published >= published_after)
+            and (published_before is None or download.published < published_before)
+        }
+        found, total = await asyncio.to_thread(
+            self._search, query, allowed, speaker, limit
+        )
+        return SearchResult(
+            episodes=[
+                EpisodeMatch(downloads[key], tenths, passages)
+                for key, tenths, passages in found
+            ],
+            total=total,
+        )

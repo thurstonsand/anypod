@@ -34,6 +34,7 @@ from anypod.file_manager import FileManager
 from anypod.rss import RSSFeedGenerator
 from anypod.run_manager import RunManager
 from anypod.schedule import FeedScheduler
+from anypod.transcripts import TranscriptIndex
 
 # Test constants
 CRON_EVERY_SECOND = "* * * * * *"  # Every second for fast testing
@@ -108,7 +109,14 @@ def data_coordinator(
 ) -> DataCoordinator:
     """Provides a DataCoordinator instance combining all services."""
     return DataCoordinator(
-        enqueuer, downloader, pruner, rss_generator, download_db, feed_db, cookies_path
+        enqueuer,
+        downloader,
+        pruner,
+        rss_generator,
+        download_db,
+        feed_db,
+        MagicMock(spec=TranscriptIndex),
+        cookies_path,
     )
 
 

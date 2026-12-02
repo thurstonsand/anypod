@@ -2,6 +2,7 @@
 
 """Tests for the transcript search index over transcripts that name their speakers."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,19 +31,30 @@ FEED = "talk"
 
 
 class _Transcribed(TranscriptStore):
-    """A second producer behind the seam: transcripts held in memory, with speakers."""
+    """A second producer behind the seam: transcripts held in memory, with speakers.
+
+    Each transcript's fingerprint is its object's identity, so replacing one
+    changes it. A load waits for ``loads`` to be set, so a test can hold a
+    sync in the middle.
+    """
 
     def __init__(self, paths: PathManager, transcripts: dict[str, Transcript]) -> None:
         super().__init__(paths, Mock(spec=LayerDatabase))
         self.transcripts = transcripts
+        self.loads = asyncio.Event()
+        self.loads.set()
+        self.syncs = 0
 
     async def load_with_fingerprint(self, download: Download) -> tuple[Transcript, str]:
-        return self.transcripts[download.id], "v1"
+        await self.loads.wait()
+        transcript = self.transcripts[download.id]
+        return transcript, str(id(transcript))
 
     async def fingerprints(
         self, downloads: list[Download]
     ) -> dict[tuple[str, str], str]:
-        return {(d.feed_id, d.id): "v1" for d in downloads}
+        self.syncs += 1
+        return {(d.feed_id, d.id): str(id(self.transcripts[d.id])) for d in downloads}
 
 
 @pytest_asyncio.fixture
@@ -166,3 +178,84 @@ async def test_indexing_an_episode_already_indexed_replaces_it(
     found, total = await _search(index, "dairy quota", "alice")
 
     assert (list(found), total) == (["alice"], 1)
+
+
+@pytest.mark.asyncio
+async def test_the_first_search_waits_for_the_first_sync(
+    index: TranscriptIndex,
+) -> None:
+    """A search asked while the start's sync runs answers once it is done, from all of it."""
+    store = index._store
+    assert isinstance(store, _Transcribed)
+    store.loads.clear()
+    index.request_sync()
+
+    search = asyncio.create_task(_search(index, "dairy quota", None))
+    await asyncio.sleep(0.2)
+    waited = not search.done()
+    store.loads.set()
+    found, total = await search
+
+    assert waited
+    assert (set(found), total) == ({"split", "alice", "bob"}, 3)
+    assert store.syncs == 1
+
+
+@pytest.mark.asyncio
+async def test_a_later_search_answers_from_the_index_while_a_sync_runs(
+    index: TranscriptIndex,
+) -> None:
+    """During a sync an episode being read again is found as it was, at once; after it, as it is."""
+    await index.sync()
+    store = index._store
+    assert isinstance(store, _Transcribed)
+    store.loads.clear()
+    store.transcripts["alice"] = _transcript((0, "Alice", "The cheese quota."))
+    index.request_sync()
+    await asyncio.sleep(0.1)
+
+    async with asyncio.timeout(1):
+        during, _ = await _search(index, "dairy quota", "alice")
+    store.loads.set()
+    assert index._worker is not None
+    await index._worker
+    after, _ = await _search(index, "cheese quota", "alice")
+
+    assert list(during) == ["alice"]
+    assert list(after) == ["alice"]
+
+
+@pytest.mark.asyncio
+async def test_requests_during_a_sync_make_one_more_sync_that_reads_what_they_changed(
+    index: TranscriptIndex,
+) -> None:
+    """A change asked for while a sync runs is indexed by one sync after it, however often it is asked."""
+    store = index._store
+    assert isinstance(store, _Transcribed)
+    store.loads.clear()
+    index.request_sync()
+    await asyncio.sleep(0.1)
+
+    store.transcripts["bob"] = _transcript((0, "Bob", "The butter quota."))
+    index.request_sync()
+    index.request_sync()
+    store.loads.set()
+    assert index._worker is not None
+    await index._worker
+    found, _ = await _search(index, "butter", None)
+
+    assert list(found) == ["bob"]
+    assert store.syncs == 2
+
+
+@pytest.mark.asyncio
+async def test_a_removed_episode_is_not_found_before_the_index_catches_up(
+    index: TranscriptIndex, download_db: DownloadDatabase
+) -> None:
+    """Search returns only episodes the database still has, whatever the index holds."""
+    await index.sync()
+
+    await download_db.skip_download(FEED, "alice", "Removed by the user.")
+    found, total = await _search(index, "dairy quota", None)
+
+    assert (set(found), total) == ({"split", "bob"}, 2)

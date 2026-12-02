@@ -30,6 +30,7 @@ from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, EventType, Feed, SourceType
 from anypod.path_manager import PathManager
 from anypod.transcription.queue import TranscriptionQueue
+from anypod.transcripts import TranscriptIndex
 from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
 from anypod.transcripts.voices import encode
 
@@ -86,6 +87,7 @@ def _queue(
         config_store_with_feeds({FEED: config}),
         paths,
         MagicMock(spec=DataCoordinator),
+        MagicMock(spec=TranscriptIndex),
         threads=1,
         poll_interval=timedelta(milliseconds=20),
         model_retry=timedelta(seconds=1),

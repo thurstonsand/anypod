@@ -8,7 +8,8 @@ episode is transcribed in a child process (``worker``), at low priority, so a
 crash or an out-of-memory kill ends only that episode and its memory is given
 back when it is done. Once an episode's transcript is stored, its voices are
 recognised among the speakers already known (``transcripts.voices``), in the
-same transaction, so every transcribed episode's voices belong to speakers.
+same transaction, so every transcribed episode's voices belong to speakers,
+and the search index is asked to read it.
 """
 
 import asyncio
@@ -33,6 +34,7 @@ from ..db.layer_db import EpisodeVoice, Recogniser
 from ..db.types import AS_TRANSCRIBED, Download
 from ..exceptions import describe_error
 from ..path_manager import PathManager
+from ..transcripts.index import TranscriptIndex
 from ..transcripts.raw import RawTranscript
 from ..transcripts.render import render
 from ..transcripts.store import read_raw
@@ -89,6 +91,7 @@ class TranscriptionQueue:
         _config_store: Says whether a feed still transcribes.
         _paths: Locates media, raw transcripts, models and scratch space.
         _data_coordinator: Writes a feed's RSS again once an episode is transcribed.
+        _index: The search index, asked to read each episode transcribed.
         _threads: CPU threads a transcription may use.
         _poll_interval: How often an empty queue is checked again.
         _model_retry: How long to wait after the models could not be fetched.
@@ -102,6 +105,7 @@ class TranscriptionQueue:
         config_store: ConfigStore,
         paths: PathManager,
         data_coordinator: DataCoordinator,
+        index: TranscriptIndex,
         threads: int,
         poll_interval: timedelta,
         model_retry: timedelta,
@@ -111,6 +115,7 @@ class TranscriptionQueue:
         self._config_store = config_store
         self._paths = paths
         self._data_coordinator = data_coordinator
+        self._index = index
         self._threads = threads
         self._poll_interval = poll_interval
         self._model_retry = model_retry
@@ -268,6 +273,7 @@ class TranscriptionQueue:
                 extra=log_params,
             )
             return None
+        self._index.request_sync()
         logger.info(
             "Transcribed episode.",
             extra={
@@ -335,8 +341,13 @@ class TranscriptionQueue:
         return recognise
 
     async def _recognise_earlier_episodes(self) -> None:
-        """Recognise the voices of every transcribed episode that has none stored."""
-        for download in await self._layer_db.transcribed_without_voices():
+        """Recognise the voices of every transcribed episode that has none stored.
+
+        The search index is asked to read them again afterwards, since a
+        voice recognised as a named speaker renders under that name.
+        """
+        earlier = await self._layer_db.transcribed_without_voices()
+        for download in earlier:
             path = self._paths.raw_transcript_path(download.feed_id, download.id)
             try:
                 raw = await asyncio.to_thread(read_raw, path)
@@ -352,6 +363,8 @@ class TranscriptionQueue:
             await self._layer_db.record_voices(
                 download.feed_id, download.id, self._recogniser(download, raw)
             )
+        if earlier:
+            self._index.request_sync()
 
     @staticmethod
     async def _clear(scratch: Path) -> None:

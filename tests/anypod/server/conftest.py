@@ -192,6 +192,20 @@ async def clip_library(
     await library.shutdown()
 
 
+@pytest_asyncio.fixture
+async def transcript_index(
+    core: SqlalchemyCore, path_manager: PathManager
+) -> AsyncGenerator[TranscriptIndex]:
+    """The search index the admin app searches, stopped after the test."""
+    index = TranscriptIndex(
+        path_manager.transcript_index_path,
+        TranscriptStore(path_manager, LayerDatabase(core)),
+        DownloadDatabase(core),
+    )
+    yield index
+    await index.shutdown()
+
+
 @pytest.fixture
 def admin_app(
     core: SqlalchemyCore,
@@ -202,6 +216,7 @@ def admin_app(
     path_manager: PathManager,
     run_manager: RunManager,
     feed_configs: dict[str, FeedConfig],
+    transcript_index: TranscriptIndex,
 ) -> FastAPI:
     """The admin app, serving the admin API and the MCP server."""
     scheduler = MagicMock(spec=FeedScheduler)
@@ -232,9 +247,7 @@ def admin_app(
             manual_submission_service=submissions,
             ytdlp_wrapper=ytdlp_wrapper,
             transcript_store=transcript_store,
-            transcript_index=TranscriptIndex(
-                path_manager.transcript_index_path, transcript_store, download_db
-            ),
+            transcript_index=transcript_index,
             clip_db=ClipDatabase(core),
             clip_library=clip_library,
             ffprobe=ffprobe,

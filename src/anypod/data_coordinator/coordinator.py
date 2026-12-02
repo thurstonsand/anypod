@@ -24,6 +24,7 @@ from ..exceptions import (
     RSSGenerationError,
 )
 from ..rss import RSSFeedGenerator
+from ..transcripts import TranscriptIndex
 from .downloader import Downloader
 from .enqueuer import Enqueuer
 from .pruner import Pruner
@@ -46,6 +47,9 @@ class DataCoordinator:
         _rss_generator: Service for generating RSS feed XML.
         _download_db: Database manager for download record operations.
         _feed_db: Database manager for feed record operations.
+        _transcript_index: The search index, asked to catch up whenever a
+            feed's RSS is written, since its episodes or their transcripts
+            may have changed.
         _cookies_path: Path to cookies.txt file for yt-dlp authentication.
     """
 
@@ -57,6 +61,7 @@ class DataCoordinator:
         rss_generator: RSSFeedGenerator,
         download_db: DownloadDatabase,
         feed_db: FeedDatabase,
+        transcript_index: TranscriptIndex,
         cookies_path: Path | None = None,
     ):
         self._enqueuer = enqueuer
@@ -65,6 +70,7 @@ class DataCoordinator:
         self._rss_generator = rss_generator
         self._download_db = download_db
         self._feed_db = feed_db
+        self._transcript_index = transcript_index
         self._cookies_path = cookies_path
         logger.debug("DataCoordinator initialized.")
 
@@ -309,6 +315,9 @@ class DataCoordinator:
     async def regenerate_rss(self, feed_id: str) -> None:
         """Write the feed's RSS from its downloads and record when it was written.
 
+        The search index is asked to catch up with the downloads too, in the
+        background, whether or not the RSS is written.
+
         Args:
             feed_id: The feed identifier.
 
@@ -317,6 +326,7 @@ class DataCoordinator:
             FeedNotFoundError: If the feed is not in the database.
             DatabaseOperationError: If a database operation fails.
         """
+        self._transcript_index.request_sync()
         feed = await self._feed_db.get_feed_by_id(feed_id)
         await self._rss_generator.update_feed(feed_id, feed)
         await self._feed_db.mark_rss_generated(feed_id)

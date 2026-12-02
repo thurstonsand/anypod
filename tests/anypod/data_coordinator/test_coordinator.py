@@ -37,6 +37,7 @@ from anypod.file_manager import FileManager
 from anypod.media_processor import MediaProcessor, ProcessedMediaResult
 from anypod.path_manager import PathManager
 from anypod.rss import RSSFeedGenerator
+from anypod.transcripts import TranscriptIndex
 from anypod.ytdlp_wrapper import DownloadedMedia, YtdlpWrapper
 
 FEED_ID = "the-vergecast"
@@ -100,6 +101,7 @@ def _coordinator(
         rss_generator,
         DownloadDatabase(core),
         FeedDatabase(core),
+        MagicMock(spec=TranscriptIndex),
     )
 
 
@@ -381,6 +383,7 @@ async def test_add_download_of_an_episode_older_than_since_is_archived_by_the_sa
         RSSFeedGenerator(download_db, paths),
         download_db,
         FeedDatabase(core),
+        MagicMock(spec=TranscriptIndex),
     ).add_download(FEED_ID, config, tracker)
 
     assert (tracker.run.downloaded_count, tracker.run.archived_count) == (1, 1)
@@ -419,6 +422,7 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
         MagicMock(spec=RSSFeedGenerator),
         download_db,
         FeedDatabase(core),
+        MagicMock(spec=TranscriptIndex),
     )
     tracker = await _started_run(core, RunKind.REFRESH_METADATA)
 
@@ -450,6 +454,7 @@ async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_sour
         MagicMock(spec=RSSFeedGenerator),
         download_db,
         FeedDatabase(core),
+        MagicMock(spec=TranscriptIndex),
     )
     tracker = await _started_run(core, RunKind.REFRESH_METADATA)
 
