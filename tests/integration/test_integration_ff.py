@@ -610,6 +610,39 @@ async def test_cut_clip_draws_speakers_in_two_lines_at_most_under_the_name(
 
 
 @pytest.mark.asyncio
+async def test_cut_clip_draws_a_speakers_name_too_wide_for_the_frame_on_one_line(
+    tmp_path: Path,
+) -> None:
+    """A 55-letter name in a square frame 720 px wide is drawn smaller, on one line over its caption."""
+    source, clip = tmp_path / "source.mp4", tmp_path / "clip.mp4"
+    _lavfi_media(source, "color=black:s=720x720:r=25", 2)
+    words = (Word(0.2, 0.6, "Keep"), Word(0.6, 1.0, "this"), Word(1.0, 1.6, "clear."))
+    name = "Alexandra Katherine Montgomery-Westbrook of Ravensworth"
+    transcript = Transcript(
+        kind=TranscriptKind.ANYPOD,
+        tenths=True,
+        sentences=(Sentence(0.2, 1.6, name, "Keep this clear.", words),),
+    )
+    script = tmp_path / "captions.ass"
+    script.write_text(
+        caption_script(ClipCaptions.SPEAKERS, transcript, 0, 2, 720, 720, shaded=False)
+    )
+
+    await FFmpeg().cut_clip(
+        source,
+        clip,
+        0,
+        2,
+        SourcePicture(720, 720),
+        BurnedCaptions(script, FONTS_DIR),
+        lambda _: None,
+    )
+
+    lit = np.flatnonzero((_frame(clip, 1.2) > 150).any(axis=(1, 2)))
+    assert 1 + int(np.count_nonzero(np.diff(lit) > 15)) == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "captions", [ClipCaptions.HIGHLIGHT, ClipCaptions.SPEAKERS, ClipCaptions.POP]
 )

@@ -550,16 +550,23 @@ def _speakers(
     label_size: int,
     length: float,
 ) -> list[str]:
-    """Show each caption under its speaker's name, in the speaker's colour."""
+    """Show each caption under its speaker's name, in the speaker's colour.
+
+    A name too wide for one line at ``label_size`` is drawn smaller, so that
+    it fits: libass would break it, and the caption under it would rise by
+    a line.
+    """
     events: list[str] = []
     for i, caption in enumerate(captions):
         speaker = caption[0].speaker
-        label = (
-            ""
-            if speaker is None
-            else rf"{{\fs{label_size}\c{colours[speaker]}}}{plain(speaker.upper())}"
-            r"{\r}\N"
-        )
+        if speaker is None:
+            label = ""
+        else:
+            name = speaker.upper()
+            fitted = min(
+                label_size, math.floor(layout.room / layout.style.font.width(name))
+            )
+            label = rf"{{\fs{fitted}\c{colours[speaker]}}}{plain(name)}{{\r}}\N"
         lines = layout.lines(caption) or [caption]
         text = label + r"\N".join(
             " ".join(plain(token.text) for token in line) for line in lines
