@@ -24,6 +24,7 @@ import sqlite3
 
 from ..db import DownloadDatabase
 from ..db.types import Download, DownloadStatus
+from ..exceptions import TranscriptReadError
 from .query import SearchQuery, words_of
 from .store import TranscriptStore, transcript_kind
 from .transcript import Sentence, Transcript, TranscriptKind
@@ -213,6 +214,9 @@ class TranscriptIndex:
         _lock: Lets one sync or search use the index at a time.
         _downloads: Each indexed episode's download row, by feed ID and
             download ID, as of the last sync.
+        _unreadable: The fingerprint of each transcript that could not be
+            read, by feed ID and download ID, so it is tried again only once
+            it changes.
     """
 
     def __init__(
@@ -223,6 +227,7 @@ class TranscriptIndex:
         self._download_db = download_db
         self._lock = asyncio.Lock()
         self._downloads: dict[tuple[str, str], Download] = {}
+        self._unreadable: dict[tuple[str, str], str] = {}
 
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection]:
@@ -393,9 +398,22 @@ class TranscriptIndex:
         for key, fingerprint in list(fingerprints.items()):
             if key in indexed and indexed[key][1] == fingerprint:
                 continue
+            if self._unreadable.get(key) == fingerprint:
+                del fingerprints[key]
+                continue
             try:
                 transcript = await self._store.load(downloads[key])
             except FileNotFoundError:
+                del fingerprints[key]
+                continue
+            except TranscriptReadError as e:
+                logger.error(
+                    "A transcript cannot be read; its episode is left out of "
+                    "transcript search until it changes.",
+                    extra={"feed_id": key[0], "download_id": key[1]},
+                    exc_info=e,
+                )
+                self._unreadable[key] = fingerprint
                 del fingerprints[key]
                 continue
             await asyncio.to_thread(self._add, key, fingerprint, transcript)
