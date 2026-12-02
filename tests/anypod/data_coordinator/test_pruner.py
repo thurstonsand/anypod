@@ -535,6 +535,9 @@ async def test_process_single_download_downloaded_file_deleted_successfully(
     mock_file_manager.delete_download_file.assert_called_once_with(
         "test_feed", "test_dl_id_1", "mp4"
     )
+    mock_file_manager.delete_raw_transcript.assert_awaited_once_with(
+        "test_feed", "test_dl_id_1"
+    )
     mock_download_db.archive_download.assert_awaited_once_with(
         "test_feed",
         sample_downloaded_item.id,

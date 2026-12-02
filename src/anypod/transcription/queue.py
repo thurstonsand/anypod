@@ -25,20 +25,23 @@ import time
 import aiofiles.os
 
 from ..config import ConfigStore
-from ..db import DownloadDatabase, FeedDatabase
+from ..data_coordinator import DataCoordinator
+from ..db import DownloadDatabase
 from ..db.types import Download
 from ..exceptions import describe_error
 from ..path_manager import PathManager
-from ..rss import RSSFeedGenerator
 from ..transcripts.render import render
 from ..transcripts.store import read_raw
 from .models import ModelDownloadError, ensure_models
-from .worker import FAILURE_EXIT, FAILURE_PREFIX
+from .protocol import FAILURE_EXIT, FAILURE_PREFIX
 
 logger = logging.getLogger(__name__)
 
 _OUTPUT_LINES = 20
 """How many of the worker's last lines are kept to explain a failure."""
+
+_WORKER = (sys.executable, "-m", "anypod.transcription.worker")
+"""The command that starts a worker, before its arguments."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,10 +77,9 @@ class TranscriptionQueue:
 
     Attributes:
         _download_db: Holds the queue and each episode's transcription state.
-        _feed_db: Reads a feed's row to write its RSS again.
         _config_store: Says whether a feed still transcribes.
         _paths: Locates media, raw transcripts, models and scratch space.
-        _rss_generator: Writes a feed's RSS once an episode is transcribed.
+        _data_coordinator: Writes a feed's RSS again once an episode is transcribed.
         _threads: CPU threads a transcription may use.
         _poll_interval: How often an empty queue is checked again.
         _model_retry: How long to wait after the models could not be fetched.
@@ -87,19 +89,17 @@ class TranscriptionQueue:
     def __init__(
         self,
         download_db: DownloadDatabase,
-        feed_db: FeedDatabase,
         config_store: ConfigStore,
         paths: PathManager,
-        rss_generator: RSSFeedGenerator,
+        data_coordinator: DataCoordinator,
         threads: int,
         poll_interval: timedelta,
         model_retry: timedelta,
     ) -> None:
         self._download_db = download_db
-        self._feed_db = feed_db
         self._config_store = config_store
         self._paths = paths
-        self._rss_generator = rss_generator
+        self._data_coordinator = data_coordinator
         self._threads = threads
         self._poll_interval = poll_interval
         self._model_retry = model_retry
@@ -115,18 +115,19 @@ class TranscriptionQueue:
             DatabaseOperationError: If the database query fails.
         """
         current = self._current
-        queued = await self._download_db.count_queued_transcriptions()
-        return TranscriptionStatus(
-            queued=max(0, queued - (current is not None)), current=current
-        )
+        queued = await self._download_db.count_queued_transcriptions(excluding=current)
+        return TranscriptionStatus(queued=queued, current=current)
 
     async def run(self) -> None:
         """Transcribe queued episodes until cancelled.
 
         An empty queue is checked again every ``poll_interval``. An episode
         whose feed no longer transcribes is dropped from the queue, with the
-        rest of that feed's. Cancelling stops the episode in progress, which
-        stays queued and is transcribed again at the next start.
+        rest of that feed's. An episode that cannot be transcribed gets a
+        ``transcript_failed`` event and the queue moves on; a failure every
+        episode would share, such as models that cannot be fetched, makes the
+        queue wait and try again. Cancelling stops the episode in progress,
+        which stays queued and is transcribed again at the next start.
         """
         while True:
             try:
@@ -157,64 +158,93 @@ class TranscriptionQueue:
             )
             await asyncio.sleep(self._model_retry.total_seconds())
             return
+        log_params = {"feed_id": download.feed_id, "download_id": download.id}
         self._current = download
         try:
-            await self._transcribe(download)
+            reason = await self._transcribe(download, log_params)
+        except Exception as e:
+            logger.error("Could not transcribe episode.", extra=log_params, exc_info=e)
+            reason = describe_error(e)
         finally:
             self._current = None
+        if reason is not None:
+            logger.warning(
+                "Transcription failed.", extra={**log_params, "reason": reason}
+            )
+            if not await self._download_db.fail_transcription(download, reason):
+                logger.info(
+                    "Episode changed while it was transcribed; its failure is not recorded.",
+                    extra=log_params,
+                )
 
-    async def _transcribe(self, download: Download) -> None:
-        """Transcribe one episode in a worker and record how it went."""
-        log_params = {"feed_id": download.feed_id, "download_id": download.id}
+    async def _transcribe(
+        self, download: Download, log_params: dict[str, str]
+    ) -> str | None:
+        """Transcribe one episode in a worker and publish its transcript.
+
+        Returns:
+            Why the episode could not be transcribed, or None if it was, or
+            if it changed meanwhile and its transcript was discarded.
+        """
         media = await self._paths.media_file_path(
             download.feed_id, download.id, download.ext
         )
         if not await aiofiles.os.path.isfile(media):
-            await self._download_db.fail_transcription(
-                download, "the media file is not on disk."
-            )
-            return
-        out = self._paths.raw_transcript_path(download.feed_id, download.id)
-        await aiofiles.os.makedirs(out.parent, exist_ok=True)
+            return "the media file is not on disk."
         scratch = self._paths.transcription_tmp_dir
-        # Only one episode is transcribed at a time, so anything here was
-        # left by a worker that was killed.
-        await aiofiles.os.wrap(shutil.rmtree)(scratch, ignore_errors=True)
-        await aiofiles.os.makedirs(scratch, exist_ok=True)
-
+        staged = scratch / "transcript.json"
         logger.info("Transcribing episode.", extra=log_params)
         started = time.monotonic()
-        returncode, output = await self._run_worker(media, out, scratch, log_params)
+        returncode, output = await self._run_worker(media, staged, scratch, log_params)
         seconds = time.monotonic() - started
         if returncode != 0:
-            reason = _failure(returncode, output)
-            logger.warning(
-                "Transcription failed.", extra={**log_params, "reason": reason}
-            )
-            await self._download_db.fail_transcription(download, reason)
-            return
-
+            return _failure(returncode, output)
         try:
-            transcript_raw = await asyncio.to_thread(read_raw, out)
+            return await self._publish(download, staged, seconds, log_params)
+        finally:
+            await self._clear(scratch)
+
+    async def _publish(
+        self,
+        download: Download,
+        staged: Path,
+        seconds: float,
+        log_params: dict[str, str],
+    ) -> str | None:
+        """Put a worker's transcript in place, if the episode still waits for it.
+
+        Returns:
+            Why the transcript could not be published, or None if it was, or
+            if the episode changed meanwhile and the transcript was discarded.
+        """
+        try:
+            transcript_raw = await asyncio.to_thread(read_raw, staged)
             transcript = await asyncio.to_thread(render, transcript_raw)
         except Exception as e:
-            # Left queued, a transcript that cannot be read would be made
-            # again and again; failing it waits for someone to look.
             logger.error(
                 "Could not read the new transcript.", extra=log_params, exc_info=e
             )
-            await self._download_db.fail_transcription(
-                download, f"the new transcript could not be read: {describe_error(e)}"
-            )
-            return
+            return f"the new transcript could not be read: {describe_error(e)}"
         speakers = {s.speaker for s in transcript.sentences if s.speaker is not None}
-        await self._download_db.finish_transcription(
+        out = self._paths.raw_transcript_path(download.feed_id, download.id)
+
+        async def publish() -> None:
+            await aiofiles.os.makedirs(out.parent, exist_ok=True)
+            await aiofiles.os.replace(staged, out)
+
+        if not await self._download_db.finish_transcription(
             download,
             audio_seconds=transcript_raw.duration,
             seconds=seconds,
             words=len(transcript_raw.words),
             speakers=len(speakers),
-        )
+            publish=publish,
+        ):
+            logger.info(
+                "Episode changed while it was transcribed; its transcript is discarded.",
+                extra=log_params,
+            )
+            return None
         logger.info(
             "Transcribed episode.",
             extra={
@@ -225,22 +255,39 @@ class TranscriptionQueue:
                 "speakers": len(speakers),
             },
         )
-        feed = await self._feed_db.get_feed_by_id(download.feed_id)
-        await self._rss_generator.update_feed(download.feed_id, feed)
+        try:
+            await self._data_coordinator.regenerate_rss(download.feed_id)
+        except Exception as e:
+            # The transcript is published; the feed's next sync writes its
+            # RSS with it.
+            logger.error(
+                "Could not write the feed's RSS after transcribing.",
+                extra=log_params,
+                exc_info=e,
+            )
+        return None
+
+    @staticmethod
+    async def _clear(scratch: Path) -> None:
+        """Remove the scratch directory and everything a worker left in it."""
+        await aiofiles.os.wrap(shutil.rmtree)(scratch, ignore_errors=True)
 
     async def _run_worker(
         self, media: Path, out: Path, scratch: Path, log_params: dict[str, str]
     ) -> tuple[int, deque[str]]:
         """Run the worker on one episode, logging what it reports.
 
+        However the worker ends, the processes it started are killed with it
+        and only its transcript, if it wrote one, is left in ``scratch``.
+
         Returns:
             The worker's exit code and its last lines of output.
         """
+        await self._clear(scratch)
+        await aiofiles.os.makedirs(scratch, exist_ok=True)
         threads = str(self._threads)
         process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "anypod.transcription.worker",
+            *_WORKER,
             str(media),
             str(out),
             str(self._paths.models_dir),
@@ -249,8 +296,9 @@ class TranscriptionQueue:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
-            # A Ctrl-C in the server's terminal is the server's to handle: it
-            # stops the worker itself, and the episode stays queued.
+            # The worker leads a process group of its own, which holds the
+            # ffmpeg it starts too, so killing the group stops both; and a
+            # Ctrl-C in the server's terminal is left to the server.
             start_new_session=True,
             env={
                 **os.environ,
@@ -259,22 +307,29 @@ class TranscriptionQueue:
                 "MKL_NUM_THREADS": threads,
             },
         )
-        assert process.stderr is not None
+        stderr = process.stderr
+        assert stderr is not None
         output: deque[str] = deque(maxlen=_OUTPUT_LINES)
-        try:
-            async for raw_line in process.stderr:
+
+        async def read() -> None:
+            async for raw_line in stderr:
                 line = raw_line.decode(errors="replace").rstrip()
                 if line:
                     output.append(line)
                     logger.info(
                         "Transcriber: %s", line, extra={**log_params, "worker": line}
                     )
+
+        # Read beside waiting: a process the worker left behind can hold its
+        # output open after the worker itself has died.
+        reader = asyncio.create_task(read())
+        try:
             returncode = await process.wait()
-        except asyncio.CancelledError:
-            # The worker leads its own process group; killing the group also
-            # stops the ffmpeg it may be running.
+        finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             await process.wait()
-            raise
+            await reader
+            if process.returncode != 0:
+                await self._clear(scratch)
         return returncode, output
