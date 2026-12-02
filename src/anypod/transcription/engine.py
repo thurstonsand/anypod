@@ -174,6 +174,7 @@ def diarize(
     extractor = sherpa_onnx.SpeakerEmbeddingExtractor(embedding)
     turns: list[RawTurn] = []
     prints: dict[str, NDArray[np.float64]] = {}
+    seconds: dict[str, float] = {}
     window = 0
     while (offset := window * pipeline.WINDOW_SECONDS) < audio.duration:
         samples = audio.read(offset, offset + pipeline.WINDOW_SECONDS)
@@ -191,13 +192,14 @@ def diarize(
         for label, voice_turns in by_label.items():
             if spans := pipeline.print_spans(voice_turns):
                 prints[label] = _embed(extractor, audio, spans)
+                seconds[label] = sum(turn.end - turn.start for turn in voice_turns)
         log(f"diarized window {window + 1}: {len(found)} turns, {len(by_label)} voices")
         window += 1
         gc.collect()
     del diarizer, extractor
     gc.collect()
 
-    merged = pipeline.merge_voices(prints)
+    merged = pipeline.merge_voices(prints, seconds)
     linked = [
         turn.model_copy(update={"label": merged.get(turn.label, turn.label)})
         for turn in turns

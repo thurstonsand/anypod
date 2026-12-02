@@ -159,19 +159,60 @@ def test_merge_voices_links_alike_voices_by_average_not_nearest_member() -> None
     x and y (cosine 0.64) join. z is 0.5 like y but -0.34 like x, so its
     average with the group, 0.08, is under 0.4; single linkage would join it.
     """
-    merged = merge_voices({"x": _at(0), "y": _at(50), "z": _at(110), "w": _at(5)})
+    merged = merge_voices(
+        {"x": _at(0), "y": _at(50), "z": _at(110), "w": _at(5)},
+        {"x": 10.0, "y": 1.0, "z": 10.0, "w": 10.0},
+    )
 
     assert merged == {"x": "x", "y": "x", "w": "x", "z": "z"}
 
 
-@pytest.mark.unit
-def test_merge_voices_keeps_voices_less_alike_than_the_threshold_apart() -> None:
-    """Two voices with cosine 0.39 are two voices; with 0.41 they are one."""
-    apart = merge_voices({"a": _at(0), "b": _at(math.degrees(math.acos(0.39)))})
-    joined = merge_voices({"a": _at(0), "b": _at(math.degrees(math.acos(0.41)))})
+def _alike(similarity: float) -> np.ndarray[tuple[int], np.dtype[np.float64]]:
+    return _at(math.degrees(math.acos(similarity)))
 
-    assert apart == {"a": "a", "b": "b"}
-    assert joined == {"a": "a", "b": "a"}
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("similarity", "joined"), [(0.54, False), (0.56, True)])
+def test_merge_voices_joins_two_main_voices_only_when_alike_by_055(
+    similarity: float, joined: bool
+) -> None:
+    """Two voices that each speak half the time, as alike as two people in one room, stay two."""
+    merged = merge_voices(
+        {"a": _at(0), "b": _alike(similarity)}, {"a": 100.0, "b": 100.0}
+    )
+
+    assert (merged["b"] == "a") is joined
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("similarity", "joined"), [(0.39, False), (0.41, True)])
+def test_merge_voices_joins_a_minor_voice_to_a_main_one_from_04(
+    similarity: float, joined: bool
+) -> None:
+    """A voice with under 5 % of the speech joins a main voice alike by 0.4."""
+    merged = merge_voices(
+        {"a": _at(0), "b": _alike(similarity)}, {"a": 100.0, "b": 4.0}
+    )
+
+    assert (merged["b"] == "a") is joined
+
+
+@pytest.mark.unit
+def test_merge_voices_stops_a_grown_minor_group_from_joining_a_main_one() -> None:
+    """Minor voices that together reach 5 % are a main voice and keep apart from another at 0.44.
+
+    m1 and m2 (cosine 0.9) join first, into a group of 10 % of the speech.
+    That group is 0.44 alike to the host on average, which would join a
+    minor voice but not a main one.
+    """
+    host = _at(0)
+    angle = math.degrees(math.acos(0.45))
+    merged = merge_voices(
+        {"host": host, "m1": _at(angle - 12.9), "m2": _at(angle + 12.9)},
+        {"host": 90.0, "m1": 4.0, "m2": 6.0},
+    )
+
+    assert merged == {"host": "host", "m1": "m1", "m2": "m1"}
 
 
 # --- renumber ---
