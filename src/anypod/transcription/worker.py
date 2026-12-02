@@ -4,6 +4,8 @@
 writes the episode's raw transcript to OUT. Progress goes to stderr, one
 line per step. When the episode cannot be transcribed, the last line says
 why after ``FAILURE_PREFIX`` and the process exits with ``FAILURE_EXIT``.
+The queue that runs it puts the transcript in place, and removes TMP_DIR
+however the worker ends.
 """
 
 import argparse
@@ -13,13 +15,10 @@ from pathlib import Path
 import resource
 import signal
 import sys
-import tempfile
 
 from .engine import TranscriptionFailure, run
 from .models import ModelPaths
-
-FAILURE_PREFIX = "anypod-transcription-failure: "
-FAILURE_EXIT = 3
+from .protocol import FAILURE_EXIT, FAILURE_PREFIX
 
 
 def _log(line: str) -> None:
@@ -45,21 +44,18 @@ def main() -> None:
     args = parser.parse_args()
 
     os.nice(10)
-    with tempfile.TemporaryDirectory(dir=args.tmp_dir) as tmp:
-        try:
-            raw = run(
-                args.media,
-                Path(tmp) / "audio.pcm",
-                ModelPaths.under(args.models_dir),
-                args.threads,
-                _log,
-            )
-        except TranscriptionFailure as e:
-            _log(f"{FAILURE_PREFIX}{e.reason}")
-            sys.exit(FAILURE_EXIT)
-    partial = args.out.with_name(f"{args.out.name}.part")
-    partial.write_text(raw.model_dump_json(), encoding="utf-8")
-    partial.replace(args.out)
+    try:
+        raw = run(
+            args.media,
+            args.tmp_dir / "audio.pcm",
+            ModelPaths.under(args.models_dir),
+            args.threads,
+            _log,
+        )
+    except TranscriptionFailure as e:
+        _log(f"{FAILURE_PREFIX}{e.reason}")
+        sys.exit(FAILURE_EXIT)
+    args.out.write_text(raw.model_dump_json(), encoding="utf-8")
     peak = max(
         resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,

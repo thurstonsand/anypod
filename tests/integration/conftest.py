@@ -480,7 +480,7 @@ def operations(
         clip_library=clip_library,
         ffprobe=ffprobe,
         transcription_queue=idle_transcription_queue(
-            download_db, feed_db, config_store, path_manager
+            download_db, config_store, path_manager
         ),
         cookies_path=cookies_path,
     )

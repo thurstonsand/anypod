@@ -4,15 +4,14 @@ from datetime import timedelta
 from unittest.mock import MagicMock
 
 from anypod.config import ConfigStore
-from anypod.db import DownloadDatabase, FeedDatabase
+from anypod.data_coordinator import DataCoordinator
+from anypod.db import DownloadDatabase
 from anypod.path_manager import PathManager
-from anypod.rss import RSSFeedGenerator
 from anypod.transcription.queue import TranscriptionQueue
 
 
 def idle_transcription_queue(
     download_db: DownloadDatabase,
-    feed_db: FeedDatabase,
     config_store: ConfigStore,
     path_manager: PathManager,
 ) -> TranscriptionQueue:
@@ -23,7 +22,6 @@ def idle_transcription_queue(
 
     Args:
         download_db: The test's download database.
-        feed_db: The test's feed database.
         config_store: The test's config.
         path_manager: The test's paths.
 
@@ -32,10 +30,9 @@ def idle_transcription_queue(
     """
     return TranscriptionQueue(
         download_db,
-        feed_db,
         config_store,
         path_manager,
-        MagicMock(spec=RSSFeedGenerator),
+        MagicMock(spec=DataCoordinator),
         threads=1,
         poll_interval=timedelta(seconds=1),
         model_retry=timedelta(seconds=1),

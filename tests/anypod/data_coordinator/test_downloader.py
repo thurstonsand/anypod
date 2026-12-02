@@ -197,10 +197,11 @@ async def test_handle_download_success_updates_db(
     _mock_stat: AsyncMock,
     downloader: Downloader,
     mock_download_db: MagicMock,
+    mock_file_manager: MagicMock,
     mock_ffprobe: MagicMock,
     sample_download: Download,
 ):
-    """Tests that _handle_download_success updates download and calls upsert."""
+    """Tests that _handle_download_success updates download, and drops a transcript of earlier media."""
     downloaded_file = Path("/path/to/downloaded_video.mp4")
     logs = "yt-dlp stdout/stderr"
 
@@ -224,6 +225,9 @@ async def test_handle_download_success_updates_db(
         seconds_taken=42,
         queue_transcription=True,
         run_id=RUN_ID,
+    )
+    mock_file_manager.delete_raw_transcript.assert_awaited_once_with(
+        sample_download.feed_id, sample_download.id
     )
 
 

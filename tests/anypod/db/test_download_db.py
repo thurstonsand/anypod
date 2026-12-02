@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import inspect
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 from helpers.alembic import run_migrations
 from helpers.downloads import seed_download
@@ -1407,7 +1408,7 @@ async def test_transcription_queue_takes_the_newest_request_then_the_newest_epis
     assert queued == 3
     assert first is not None and first.id == "new"
     assert after_download is not None and after_download.id == sample_download_queued.id
-    assert await download_db.count_queued_transcriptions() == 4
+    assert await download_db.count_queued_transcriptions(excluding=None) == 4
 
 
 @pytest.mark.asyncio
@@ -1426,12 +1427,20 @@ async def test_an_episode_stays_next_until_its_transcription_is_recorded(
     assert taken is not None
     assert (await download_db.next_transcription()) == taken
 
-    await download_db.finish_transcription(
-        taken, audio_seconds=3734.2, seconds=271.4, words=9812, speakers=3
+    publish = AsyncMock()
+    published = await download_db.finish_transcription(
+        taken,
+        audio_seconds=3734.2,
+        seconds=271.4,
+        words=9812,
+        speakers=3,
+        publish=publish,
     )
 
     following = await download_db.next_transcription()
     stored = await download_db.get_download_by_id(feed_id, taken.id)
+    assert published
+    publish.assert_awaited_once()
     assert following is not None and following.id == "a"
     assert stored.transcribed_at is not None
     assert stored.transcription_queued_at is None
@@ -1456,7 +1465,9 @@ async def test_a_failed_transcription_leaves_the_queue_and_says_why(
     taken = await download_db.next_transcription()
     assert taken is not None
 
-    await download_db.fail_transcription(taken, "the media file has no audio stream.")
+    assert await download_db.fail_transcription(
+        taken, "the media file has no audio stream."
+    )
 
     stored = await download_db.get_download_by_id(download.feed_id, download.id)
     assert await download_db.next_transcription() is None
@@ -1473,20 +1484,172 @@ async def test_a_failed_transcription_leaves_the_queue_and_says_why(
 async def test_an_episode_queued_again_while_it_is_transcribed_stays_queued(
     download_db: DownloadDatabase, sample_download_queued: Download
 ) -> None:
-    """Asking for a new transcript mid-transcription is kept, so it is made again."""
+    """A transcript made before a newer request is not published; the newer request stays."""
     download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
     await download_db.queue_untranscribed(download.feed_id)
     taken = await download_db.next_transcription()
     assert taken is not None
 
     await download_db.queue_transcriptions(download.feed_id, [download.id])
-    await download_db.finish_transcription(
-        taken, audio_seconds=60, seconds=10, words=100, speakers=1
+    publish = AsyncMock()
+    published = await download_db.finish_transcription(
+        taken, audio_seconds=60, seconds=10, words=100, speakers=1, publish=publish
     )
 
     again = await download_db.next_transcription()
+    assert not published
+    publish.assert_not_awaited()
     assert again is not None and again.id == download.id
-    assert again.transcribed_at is not None
+    assert again.transcribed_at is None
+
+
+async def _redownload_again(
+    download_db: DownloadDatabase, download: Download, transcribe: bool
+) -> None:
+    await download_db.mark_as_downloaded(
+        download.feed_id,
+        download.id,
+        ext="mp4",
+        mime_type="video/mp4",
+        filesize=2,
+        duration=61,
+        download_logs="",
+        thumbnail_ext=None,
+        from_status=DownloadStatus.DOWNLOADED,
+        seconds_taken=1,
+        queue_transcription=transcribe,
+        run_id=None,
+    )
+
+
+async def _redownload_media(download_db: DownloadDatabase, download: Download) -> None:
+    await _redownload_again(download_db, download, transcribe=False)
+
+
+async def _archive_media(download_db: DownloadDatabase, download: Download) -> None:
+    await download_db.archive_download(
+        download.feed_id,
+        download.id,
+        DownloadStatus.DOWNLOADED,
+        ArchiveRule.KEEP_LAST,
+        None,
+    )
+
+
+async def _skip_media(download_db: DownloadDatabase, download: Download) -> None:
+    await download_db.skip_download(download.feed_id, download.id, "test")
+
+
+async def _retry_media(download_db: DownloadDatabase, download: Download) -> None:
+    await download_db.requeue_downloads(
+        download.feed_id,
+        download.id,
+        DownloadStatus.DOWNLOADED,
+        QueueCause.RETRY,
+        None,
+    )
+
+
+_MEDIA_CHANGES = pytest.mark.parametrize(
+    "change",
+    [_redownload_media, _archive_media, _skip_media, _retry_media],
+    ids=["downloaded again", "archived", "skipped", "retried"],
+)
+
+
+@pytest.mark.asyncio
+@_MEDIA_CHANGES
+async def test_replacing_or_removing_media_forgets_anypods_transcript(
+    download_db: DownloadDatabase,
+    sample_download_queued: Download,
+    change: Callable[[DownloadDatabase, Download], Awaitable[None]],
+) -> None:
+    """A transcript of the old media no longer counts, and the episode leaves the queue."""
+    download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
+    await download_db.queue_untranscribed(download.feed_id)
+    taken = await download_db.next_transcription()
+    assert taken is not None
+    await download_db.finish_transcription(
+        taken, audio_seconds=60, seconds=10, words=100, speakers=1, publish=AsyncMock()
+    )
+    await download_db.queue_transcriptions(download.feed_id, [download.id])
+
+    await change(download_db, download)
+
+    stored = await download_db.get_download_by_id(download.feed_id, download.id)
+    assert (stored.transcribed_at, stored.transcription_queued_at) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_media_downloaded_again_on_a_transcribing_feed_is_queued_again(
+    download_db: DownloadDatabase, sample_download_queued: Download
+) -> None:
+    """New media on a feed that transcribes waits for a transcript of its own."""
+    download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
+    await download_db.queue_untranscribed(download.feed_id)
+    taken = await download_db.next_transcription()
+    assert taken is not None
+    await download_db.finish_transcription(
+        taken, audio_seconds=60, seconds=10, words=100, speakers=1, publish=AsyncMock()
+    )
+
+    await _redownload_again(download_db, download, transcribe=True)
+
+    again = await download_db.next_transcription()
+    assert again is not None and again.id == download.id
+    assert again.transcribed_at is None
+
+
+@pytest.mark.asyncio
+@_MEDIA_CHANGES
+async def test_a_transcription_of_media_since_replaced_or_removed_is_not_recorded(
+    download_db: DownloadDatabase,
+    db_core: SqlalchemyCore,
+    sample_download_queued: Download,
+    change: Callable[[DownloadDatabase, Download], Awaitable[None]],
+) -> None:
+    """A worker that finishes after its episode changed publishes nothing and records nothing."""
+    download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
+    await download_db.queue_untranscribed(download.feed_id)
+    taken = await download_db.next_transcription()
+    assert taken is not None
+
+    await change(download_db, download)
+    publish = AsyncMock()
+    published = await download_db.finish_transcription(
+        taken, audio_seconds=60, seconds=10, words=100, speakers=1, publish=publish
+    )
+    failed = await download_db.fail_transcription(taken, "the media file is gone.")
+
+    stored = await download_db.get_download_by_id(download.feed_id, download.id)
+    assert (published, failed) == (False, False)
+    publish.assert_not_awaited()
+    assert stored.transcribed_at is None
+    assert await _transcription_events(db_core, download) == []
+
+
+@pytest.mark.asyncio
+async def test_count_queued_transcriptions_leaves_out_only_the_episode_named(
+    download_db: DownloadDatabase,
+    feed_db: FeedDatabase,
+    test_feed: Feed,
+    sample_download_queued: Download,
+) -> None:
+    """An episode in progress that left the queue is not taken off the count again."""
+    await feed_db.upsert_feed(test_feed.model_copy(update={"id": "other"}))
+    await _seed_downloaded(download_db, sample_download_queued, "a", 0)
+    other = sample_download_queued.model_copy(update={"feed_id": "other"})
+    await _seed_downloaded(download_db, other, "b", 0)
+    await download_db.queue_untranscribed(test_feed.id)
+    await download_db.queue_untranscribed("other")
+    current = await download_db.next_transcription()
+    assert current is not None
+
+    before = await download_db.count_queued_transcriptions(excluding=current)
+    await download_db.dequeue_transcriptions(current.feed_id)
+    after = await download_db.count_queued_transcriptions(excluding=current)
+
+    assert (before, after) == (1, 1)
 
 
 @pytest.mark.asyncio
@@ -1502,7 +1665,7 @@ async def test_queue_transcriptions_takes_only_downloaded_episodes(
     )
 
     assert queued == 1
-    assert await download_db.count_queued_transcriptions() == 1
+    assert await download_db.count_queued_transcriptions(excluding=None) == 1
 
 
 @pytest.mark.asyncio
@@ -1525,7 +1688,7 @@ async def test_dequeue_transcriptions_empties_only_that_feeds_part_of_the_queue(
     remaining = await download_db.next_transcription()
     assert dequeued == 1
     assert remaining is not None and remaining.feed_id == "other"
-    assert await download_db.count_queued_transcriptions() == 1
+    assert await download_db.count_queued_transcriptions(excluding=None) == 1
 
 
 @pytest.mark.asyncio

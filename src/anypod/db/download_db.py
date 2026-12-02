@@ -5,7 +5,7 @@ including the Download dataclass, DownloadStatus enum, and DownloadDatabase
 class for all database interactions.
 """
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 import logging
@@ -33,6 +33,13 @@ from .sqlalchemy_core import SqlalchemyCore
 from .types import ArchiveRule, Download, DownloadStatus, QueueCause, TranscriptSource
 
 logger = logging.getLogger(__name__)
+
+_MEDIA_GONE: dict[str, object] = {
+    "transcribed_at": None,
+    "transcription_queued_at": None,
+}
+"""What a transition that removes a download's media clears: anypod's transcript
+of it, and its place in the transcription queue."""
 
 
 class DownloadDatabase:
@@ -418,6 +425,7 @@ class DownloadDatabase:
                             "status": DownloadStatus.QUEUED,
                             "retries": 0,
                             "last_error": None,
+                            **_MEDIA_GONE,
                         },
                     )
                 except DownloadNotFoundError, DownloadStatusChangedError:
@@ -492,9 +500,12 @@ class DownloadDatabase:
             "duration": duration,
             "download_logs": download_logs,
             "thumbnail_ext": thumbnail_ext,
+            # New media: anypod's transcript of the old one no longer fits it.
+            "transcribed_at": None,
+            "transcription_queued_at": datetime.now(UTC)
+            if queue_transcription
+            else None,
         }
-        if queue_transcription:
-            values["transcription_queued_at"] = datetime.now(UTC)
         async with self._db.session() as session:
             updated = await self._guarded_update(
                 session, feed_id, download_id, from_status, values
@@ -679,7 +690,7 @@ class DownloadDatabase:
                     col(Download.id) == download_id,
                     col(Download.status) != DownloadStatus.SKIPPED,
                 )
-                .values(status=DownloadStatus.SKIPPED)
+                .values(status=DownloadStatus.SKIPPED, **_MEDIA_GONE)
             )
             changed = self._db.as_cursor_result(await session.execute(stmt)).rowcount
             skipped = await session.get(
@@ -727,7 +738,11 @@ class DownloadDatabase:
                 feed_id,
                 download_id,
                 from_status,
-                {"status": DownloadStatus.ARCHIVED, "thumbnail_ext": None},
+                {
+                    "status": DownloadStatus.ARCHIVED,
+                    "thumbnail_ext": None,
+                    **_MEDIA_GONE,
+                },
             )
             session.add(events.archived(archived, rule, run_id))
             await session.commit()
@@ -1125,8 +1140,12 @@ class DownloadDatabase:
             return result.scalars().first()
 
     @handle_db_errors("count the transcription queue")
-    async def count_queued_transcriptions(self) -> int:
-        """Count the episodes in the transcription queue, the one in progress included.
+    async def count_queued_transcriptions(self, excluding: Download | None) -> int:
+        """Count the episodes in the transcription queue.
+
+        Args:
+            excluding: An episode not to count, such as the one in progress;
+                None to count every queued episode.
 
         Returns:
             How many episodes are queued.
@@ -1134,43 +1153,45 @@ class DownloadDatabase:
         Raises:
             DatabaseOperationError: If the database query fails.
         """
+        where = self._queued_for_transcription()
+        if excluding is not None:
+            where.append(
+                ~(
+                    (col(Download.feed_id) == excluding.feed_id)
+                    & (col(Download.id) == excluding.id)
+                )
+            )
         async with self._db.session() as session:
             result = await session.execute(
-                select(func.count(col(Download.id))).where(
-                    *self._queued_for_transcription()
-                )
+                select(func.count(col(Download.id))).where(*where)
             )
             return result.scalar_one()
 
     async def _end_transcription(
         self, session: AsyncSession, download: Download, values: dict[str, object]
     ) -> bool:
-        """Store how a transcription ended, and take the episode out of the queue.
+        """Take an episode out of the queue with how its transcription ended.
 
-        An episode queued again while it was transcribed stays queued, so it
-        is transcribed again.
+        Only the request the transcription answered is ended: if the episode
+        has since left the queue, been queued again, or lost or changed its
+        media, which every such transition does by clearing or renewing
+        ``transcription_queued_at``, nothing is stored.
 
         Returns:
-            False if the download no longer exists.
+            Whether the episode still waited for this transcription.
         """
-        if await session.get(Download, (download.feed_id, download.id)) is None:
-            return False
-        key = (
-            col(Download.feed_id) == download.feed_id,
-            col(Download.id) == download.id,
-        )
-        if values:
-            await session.execute(update(Download).where(*key).values(**values))
-        await session.execute(
+        result = await session.execute(
             update(Download)
             .where(
-                *key,
+                col(Download.feed_id) == download.feed_id,
+                col(Download.id) == download.id,
+                *self._queued_for_transcription(),
                 col(Download.transcription_queued_at)
                 == download.transcription_queued_at,
             )
-            .values(transcription_queued_at=None)
+            .values(transcription_queued_at=None, **values)
         )
-        return True
+        return self._db.as_cursor_result(result).rowcount == 1
 
     @handle_download_db_errors(
         "record a transcription",
@@ -1184,8 +1205,9 @@ class DownloadDatabase:
         seconds: float,
         words: int,
         speakers: int,
-    ) -> None:
-        """Record that anypod stored its own transcript of an episode.
+        publish: Callable[[], Awaitable[None]],
+    ) -> bool:
+        """Record that anypod made its own transcript of an episode, and publish it.
 
         Args:
             download: The episode, as read when its transcription started.
@@ -1193,40 +1215,53 @@ class DownloadDatabase:
             seconds: How long transcribing it took.
             words: How many words the transcript has.
             speakers: How many speakers it numbers.
+            publish: Puts the transcript in place; called, before the record
+                is committed, only when the episode still waits for it.
+
+        Returns:
+            Whether the transcript was published; it is not when the episode
+            left the queue, was queued again or changed its media meanwhile.
 
         Raises:
             DatabaseOperationError: If the database operation fails.
         """
         async with self._db.session() as session:
-            if await self._end_transcription(
+            if not await self._end_transcription(
                 session, download, {"transcribed_at": datetime.now(UTC)}
             ):
-                session.add(
-                    events.transcribed(
-                        download, audio_seconds, seconds, words, speakers
-                    )
-                )
+                return False
+            await publish()
+            session.add(
+                events.transcribed(download, audio_seconds, seconds, words, speakers)
+            )
             await session.commit()
+        return True
 
     @handle_download_db_errors(
         "record a failed transcription",
         feed_id_from="download.feed_id",
         download_id_from="download.id",
     )
-    async def fail_transcription(self, download: Download, error: str) -> None:
+    async def fail_transcription(self, download: Download, error: str) -> bool:
         """Record that an episode's transcription failed; it is not retried.
 
         Args:
             download: The episode, as read when its transcription started.
             error: Why, as a clause ending in a full stop.
 
+        Returns:
+            Whether the failure was recorded; it is not when the episode left
+            the queue, was queued again or changed its media meanwhile.
+
         Raises:
             DatabaseOperationError: If the database operation fails.
         """
         async with self._db.session() as session:
-            if await self._end_transcription(session, download, {}):
-                session.add(events.transcript_failed(download, error))
+            if not await self._end_transcription(session, download, {}):
+                return False
+            session.add(events.transcript_failed(download, error))
             await session.commit()
+        return True
 
     @handle_feed_db_errors("get downloads by status")
     async def get_downloads_by_status(

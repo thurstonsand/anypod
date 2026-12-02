@@ -227,7 +227,6 @@ def admin_app(
             ffprobe=ffprobe,
             transcription_queue=idle_transcription_queue(
                 download_db,
-                feed_db,
                 config_store_with_feeds(feed_configs),
                 path_manager,
             ),

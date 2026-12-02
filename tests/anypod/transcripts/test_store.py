@@ -3,6 +3,7 @@
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
@@ -91,7 +92,7 @@ async def _transcribe(
     taken = await download_db.next_transcription()
     assert taken is not None
     await download_db.finish_transcription(
-        taken, audio_seconds=60, seconds=5, words=4, speakers=2
+        taken, audio_seconds=60, seconds=5, words=4, speakers=2, publish=AsyncMock()
     )
     return await download_db.get_download_by_id(download.feed_id, download.id)
 
@@ -138,3 +139,4 @@ async def test_the_index_reads_an_episode_again_once_anypod_transcribes_it(
     assert [(p.speaker, p.text) for m in after.episodes for p in m.passages] == [
         ("Speaker 1", "The dairy quota.")
     ]
+

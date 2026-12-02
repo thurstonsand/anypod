@@ -547,6 +547,41 @@ class FileManager:
                     file_name=f"{download_id}.{lang}.{ext}",
                 ) from e
 
+    async def delete_raw_transcript(self, feed_id: str, download_id: str) -> None:
+        """Delete anypod's raw transcript of a download.
+
+        Args:
+            feed_id: The name of the feed.
+            download_id: The unique identifier for the download.
+
+        Raises:
+            FileNotFoundError: If the download has no raw transcript.
+            FileOperationError: If an OS-level error occurs during file deletion, or if feed/download identifiers are invalid.
+        """
+        try:
+            file_path = self._paths.raw_transcript_path(feed_id, download_id)
+        except ValueError as e:
+            raise FileOperationError(
+                "Invalid feed or download identifier.",
+                feed_id=feed_id,
+                download_id=download_id,
+            ) from e
+        if not await aiofiles.os.path.isfile(file_path):
+            raise FileNotFoundError(f"Raw transcript not found: {file_path}")
+        try:
+            await aiofiles.os.remove(file_path)
+        except OSError as e:
+            raise FileOperationError(
+                "Failed to delete raw transcript.",
+                feed_id=feed_id,
+                download_id=download_id,
+                file_name=file_path.name,
+            ) from e
+        logger.debug(
+            "Raw transcript deleted.",
+            extra={"feed_id": feed_id, "download_id": download_id},
+        )
+
     async def get_feed_xml_path(self, feed_id: str) -> Path:
         """Get the file path for a feed's RSS XML file.
 

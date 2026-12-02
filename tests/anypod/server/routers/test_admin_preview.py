@@ -235,9 +235,7 @@ async def server(
             ClipDatabase(core), download_db, path_manager, FFmpeg()
         ),
         ffprobe=FFProbe(),
-        transcription_queue=idle_transcription_queue(
-            download_db, feed_db, store, path_manager
-        ),
+        transcription_queue=idle_transcription_queue(download_db, store, path_manager),
         cookies_path=None,
     )
     mcp = McpServer(app.state.operations)
