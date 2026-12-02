@@ -18,8 +18,9 @@ async def said_in(
         clip: The clip.
 
     Returns:
-        Every sentence that ends after the clip starts and starts before it
-        ends; none when the episode has no transcript.
+        Every sentence with a word in the clip, or, in a transcript that does
+        not time its words, every sentence that ends after the clip starts and
+        starts before it ends; none when the episode has no transcript.
     """
     if transcript_kind(download) == TranscriptKind.NONE:
         return []
@@ -28,5 +29,9 @@ async def said_in(
     except FileNotFoundError:
         return []
     return [
-        s for s in transcript.sentences if s.end > clip.start and s.start < clip.end
+        s
+        for s in transcript.sentences
+        if any(
+            word.end > clip.start and word.start < clip.end for word in s.words or (s,)
+        )
     ]
