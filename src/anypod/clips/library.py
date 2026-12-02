@@ -8,7 +8,9 @@ its clips; only purging the feed deletes them with the rest of its files.
 Rendering is not a run. It takes no feed lock, so a clip never waits behind a
 sync; clips render one at a time, in the order they were cut, each with the
 threads ``FFmpeg.cut_clip`` allows. A render cut short by a shutdown leaves
-its clip ``rendering``, and the next start renders it again.
+its clip ``rendering``, and the next start renders it again; a render that
+dies while the server runs deletes its clip, so the same arguments cut it
+again.
 """
 
 import asyncio
@@ -23,7 +25,7 @@ import aiofiles.os
 
 from ..db import ClipDatabase, DownloadDatabase
 from ..db.types import Clip, ClipStatus, DownloadStatus
-from ..exceptions import AnypodError, FFmpegInterruptedError, FileOperationError
+from ..exceptions import AnypodError, FileOperationError
 from ..ffmpeg import FFmpeg
 from ..path_manager import PathManager
 
@@ -156,9 +158,9 @@ class ClipLibrary:
     ) -> AnypodError | None:
         """Cut a clip's media and thumbnail, then mark it ready.
 
-        A failed render deletes the clip, so the same arguments cut it again.
-        A render whose ffmpeg was stopped by a signal leaves the clip
-        ``rendering``, for the next start or the same arguments sent again.
+        A failed render, including an ffmpeg that died, deletes the clip, so
+        the same arguments cut it again. A render the server's shutdown
+        cancels leaves the clip ``rendering`` for the next start.
 
         Returns:
             The error that failed the render, or None when it succeeded.
@@ -206,12 +208,6 @@ class ClipLibrary:
             with contextlib.suppress(OSError):
                 await aiofiles.os.remove(part)
             raise
-        except FFmpegInterruptedError:
-            # Signalled along with the server; the next start renders it again.
-            logger.warning("Rendering a clip was stopped.", extra=log_params)
-            with contextlib.suppress(OSError):
-                await aiofiles.os.remove(part)
-            return None
         except AnypodError as e:
             logger.error("Rendering a clip failed.", extra=log_params, exc_info=e)
             try:
@@ -310,12 +306,13 @@ class ClipLibrary:
             DatabaseOperationError: If deleting the row fails.
             FileOperationError: If deleting a file fails.
         """
+        # The row goes first, so a call holding for the render finds it gone.
+        await self._clip_db.delete_clip(clip.id)
         render = self._renders.get(clip.id)
         if render is not None:
             render.task.cancel()
             await asyncio.wait({render.task})
         await self._delete_files(clip)
-        await self._clip_db.delete_clip(clip.id)
 
     async def expire(self, retention: timedelta) -> int:
         """Delete every clip not opened for ``retention``.
@@ -338,14 +335,22 @@ class ClipLibrary:
             await self.remove(clip)
         return len(expired)
 
-    async def opened(self, clip_id: str) -> None:
+    async def opened(self, clip: Clip) -> None:
         """Record that a clip's page or file was opened, for ``clip_retention``.
+
+        A player reads a file in many requests, so nothing is written when
+        the clip was opened within ``OPEN_WRITE_INTERVAL``.
+
+        Args:
+            clip: The clip as just read.
 
         Raises:
             DatabaseOperationError: If the write fails.
         """
         now = datetime.now(UTC)
-        await self._clip_db.mark_opened(clip_id, now, now - OPEN_WRITE_INTERVAL)
+        since = now - OPEN_WRITE_INTERVAL
+        if clip.last_opened_at < since:
+            await self._clip_db.mark_opened(clip.id, now, since)
 
     async def shutdown(self) -> None:
         """Stop every render, leaving its clip ``rendering`` for the next start."""

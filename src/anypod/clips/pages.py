@@ -45,11 +45,10 @@ class ClipPages:
         self._paths = paths
 
     async def _clip(self, clip_id: str) -> Clip:
-        """Return a clip, recording that it was opened."""
+        """Return a clip."""
         clip = await self._clip_db.get_clip(clip_id)
         if clip is None:
             raise UnknownClipError(f'No clip "{clip_id}".', clip_id=clip_id)
-        await self._library.opened(clip.id)
         return clip
 
     async def page(self, clip_id: str) -> str:
@@ -60,6 +59,7 @@ class ClipPages:
             DatabaseOperationError: If a database query fails.
         """
         clip = await self._clip(clip_id)
+        await self._library.opened(clip)
         download = await self._download_db.get_download_by_id(
             clip.feed_id, clip.download_id
         )
@@ -99,9 +99,13 @@ class ClipPages:
             DatabaseOperationError: If a database query fails.
         """
         clip = await self._clip(clip_id)
-        if clip.status == ClipStatus.READY:
-            if ext == clip.ext:
-                return self._library.media_path(clip)
-            if ext == THUMBNAIL_EXT and clip.video:
-                return self._library.thumbnail_path(clip)
-        raise UnknownClipError(f'No file "{clip_id}.{ext}".', clip_id=clip_id)
+        if clip.status != ClipStatus.READY:
+            raise UnknownClipError(f'No file "{clip_id}.{ext}".', clip_id=clip_id)
+        if ext == clip.ext:
+            path = self._library.media_path(clip)
+        elif ext == THUMBNAIL_EXT and clip.video:
+            path = self._library.thumbnail_path(clip)
+        else:
+            raise UnknownClipError(f'No file "{clip_id}.{ext}".', clip_id=clip_id)
+        await self._library.opened(clip)
+        return path
