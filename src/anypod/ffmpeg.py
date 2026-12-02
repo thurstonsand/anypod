@@ -1,13 +1,15 @@
 """Thin async wrapper around ffmpeg for simple media conversions.
 
 Provides helpers for image conversion, soft-subtitle muxing into MP4
-containers, and cutting clips.
+containers, and cutting clips, with captions burned in.
 """
 
 import asyncio
 from collections.abc import Callable
 import contextlib
+from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import cast
 import uuid
 
@@ -18,6 +20,80 @@ from .exceptions import FFmpegError
 
 CLIP_THREADS = 2
 """Threads cutting a clip may use to decode, and as many again to encode."""
+
+CLIP_HEIGHT = 720
+"""The tallest picture a clip has."""
+
+STILL_RATE = 25
+"""Frames a second of a clip whose picture is one image, so captions change on time."""
+
+
+@dataclass(frozen=True, slots=True)
+class SourcePicture:
+    """The episode's own picture, scaled to a clip's frame.
+
+    Attributes:
+        width: The clip's frame width, in pixels.
+        height: The clip's frame height, in pixels.
+    """
+
+    width: int
+    height: int
+
+    @classmethod
+    def fitting(cls, width: int, height: int) -> SourcePicture:
+        """Scale a picture to at most ``CLIP_HEIGHT`` tall, each side even.
+
+        Args:
+            width: The source picture's width, in pixels.
+            height: The source picture's height, in pixels.
+
+        Returns:
+            The clip's frame.
+        """
+        tall = min(CLIP_HEIGHT, height) // 2 * 2
+        return cls(width=max(2, round(width * tall / height / 2) * 2), height=tall)
+
+
+@dataclass(frozen=True, slots=True)
+class StillPicture:
+    """One image for the whole clip, fitted into a square frame.
+
+    Attributes:
+        image: The image, such as the podcast's artwork; None for black.
+        side: The frame's width and height, in pixels.
+    """
+
+    image: Path | None
+    side: int
+
+
+ClipPicture = SourcePicture | StillPicture
+"""The picture a clip is cut with."""
+
+
+@dataclass(frozen=True, slots=True)
+class BurnedCaptions:
+    """Captions to burn into a clip's picture.
+
+    Attributes:
+        script: An ASS script, timed from the clip's start, sized to its frame.
+        fonts: A directory of the fonts the script names.
+    """
+
+    script: Path
+    fonts: Path
+
+
+def _filter_value(value: str) -> str:
+    r"""Escape a value for a filter option inside an ffmpeg filtergraph.
+
+    Escapes it once for the option list (``'``, ``\``, ``:``) and again for
+    the filtergraph (``'``, ``\``, ``[``, ``]``, ``,``, ``;``), as ffmpeg's
+    filtergraph escaping rules require.
+    """
+    option = re.sub(r"(['\\:])", r"\\\1", value)
+    return re.sub(r"(['\\\[\],;])", r"\\\1", option)
 
 
 def _to_iso639_2(lang: str) -> str | None:
@@ -168,38 +244,98 @@ class FFmpeg:
         output: Path,
         start: float,
         duration: float,
-        video: bool,
+        picture: ClipPicture | None,
+        captions: BurnedCaptions | None,
         on_progress: Callable[[float], None],
     ) -> None:
         """Cut a stretch of a media file into an MP4 that plays in any browser.
 
-        Both streams are encoded again, so the cut starts and ends where it
-        is asked to rather than on a keyframe: video as H.264 at 720p at
-        most, sound as AAC, with the index at the front so playback can
-        start before the whole file arrives. Decoding and encoding use two
-        threads each and scaling one, which keeps the whole cut to about four
-        cores.
+        Every stream is encoded again, so the cut starts and ends where it is
+        asked to rather than on a keyframe: the picture as H.264, sound as
+        AAC, with the index at the front so playback can start before the
+        whole file arrives. Decoding and encoding use two threads each and
+        filtering one, captions included, which keeps the whole cut to about
+        four cores.
 
         Args:
             source: The episode's media file.
             output: Where to write the clip; replaced if it exists.
             start: Where the clip starts in the source, in seconds.
             duration: How long the clip is, in seconds.
-            video: Whether to keep the picture; False keeps the sound alone.
+            picture: The clip's picture; None keeps the sound alone.
+            captions: Captions to burn into the picture, or None.
             on_progress: Called with how many seconds of the clip are
                 written, as ffmpeg reports them.
 
         Raises:
             FFmpegError: If ffmpeg is unavailable or fails.
         """
-        streams = (
-            [
-                "-map",
-                "0:V:0",
-                "-map",
-                "0:a:0?",
-                "-vf",
-                "scale=-2:'min(720,ih)'",
+        inputs = [
+            "-threads",
+            str(CLIP_THREADS),
+            "-ss",
+            f"{start:.3f}",
+            "-i",
+            str(source),
+        ]
+        burned = (
+            ""
+            if captions is None
+            else (
+                f",ass=filename={_filter_value(str(captions.script))}"
+                f":fontsdir={_filter_value(str(captions.fonts))}"
+            )
+        )
+        match picture:
+            case None:
+                streams = ["-map", "0:a:0", "-vn"]
+            case SourcePicture(width=width, height=height):
+                streams = [
+                    "-map",
+                    "0:V:0",
+                    "-map",
+                    "0:a:0?",
+                    "-vf",
+                    f"scale={width}:{height},setsar=1{burned}",
+                    # Keeps each frame at its own time rather than rounding it
+                    # to the frame rate's grid, which put the picture up to
+                    # half a frame behind the sound when a cut fell between
+                    # frames.
+                    "-enc_time_base:v",
+                    "demux",
+                ]
+            case StillPicture(image=image, side=side):
+                if image is None:
+                    inputs += [
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        f"color=c=black:s={side}x{side}:r={STILL_RATE}",
+                    ]
+                    fitted = "null"
+                else:
+                    inputs += [
+                        "-loop",
+                        "1",
+                        "-framerate",
+                        str(STILL_RATE),
+                        "-i",
+                        str(image),
+                    ]
+                    fitted = (
+                        f"scale={side}:{side}:force_original_aspect_ratio=decrease,"
+                        f"pad={side}:{side}:(ow-iw)/2:(oh-ih)/2"
+                    )
+                streams = [
+                    "-map",
+                    "1:v:0",
+                    "-map",
+                    "0:a:0",
+                    "-vf",
+                    f"{fitted},setsar=1{burned}",
+                ]
+        if picture is not None:
+            streams += [
                 "-filter_threads",
                 "1",
                 "-c:v",
@@ -210,26 +346,13 @@ class FFmpeg:
                 "23",
                 "-pix_fmt",
                 "yuv420p",
-                # Keeps each frame at its own time rather than rounding it to
-                # the frame rate's grid, which put the picture up to half a
-                # frame behind the sound when a cut fell between frames.
-                "-enc_time_base:v",
-                "demux",
             ]
-            if video
-            else ["-map", "0:a:0", "-vn"]
-        )
         args = [
             "-nostdin",
             "-hide_banner",
             "-loglevel",
             "error",
-            "-threads",
-            str(CLIP_THREADS),
-            "-ss",
-            f"{start:.3f}",
-            "-i",
-            str(source),
+            *inputs,
             "-t",
             f"{duration:.3f}",
             *streams,

@@ -2,20 +2,26 @@
 
 """Integration tests for FFProbe and FFmpeg utilities.
 
-Covers real ffprobe format detection and ffmpeg image conversion, plus
-duration detection from direct media URLs for individual YouTube videos.
+Covers real ffprobe format detection and ffmpeg image conversion, cutting
+clips with burned-in captions, plus duration detection from direct media URLs
+for individual YouTube videos.
 """
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 from typing import Any
 
+import numpy as np
 import pytest
 
+from anypod.clips.captions import FONTS_DIR, LEAST_CAPITAL, caption_script
+from anypod.db.types import ClipCaptions
 from anypod.exceptions import FFmpegError
-from anypod.ffmpeg import FFmpeg
+from anypod.ffmpeg import BurnedCaptions, FFmpeg, SourcePicture, StillPicture
 from anypod.ffprobe import FFProbe
+from anypod.transcripts import Sentence, Transcript, TranscriptKind, Word
 from anypod.ytdlp_wrapper.core import YtdlpArgs, YtdlpCore
 
 
@@ -280,7 +286,9 @@ async def test_cut_clip_starts_and_ends_between_keyframes_where_asked(
     )
     progress: list[float] = []
 
-    await FFmpeg().cut_clip(source, clip, 1.3, 2.4, True, progress.append)
+    await FFmpeg().cut_clip(
+        source, clip, 1.3, 2.4, SourcePicture(64, 64), None, progress.append
+    )
 
     streams = {s["codec_type"]: s for s in _probe_streams(clip)}
     first_video_packet = subprocess.check_output(
@@ -311,3 +319,172 @@ async def test_cut_clip_starts_and_ends_between_keyframes_where_asked(
     assert abs(_y_plane_mean(clip, 0, size) - 1.3 * 40) < 4
     assert abs(_y_plane_mean(clip, 2.36, size) - 3.66 * 40) < 4
     assert progress and progress[-1] > 2
+
+
+def _frame(path: Path, at: float) -> np.ndarray[Any, np.dtype[np.uint8]]:
+    """Return the frame shown at ``at`` seconds as rows of RGB pixels."""
+    [stream] = [s for s in _probe_streams(path) if s["codec_type"] == "video"]
+    width, height = int(str(stream["width"])), int(str(stream["height"]))
+    raw = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-ss",
+            f"{at:.3f}",
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    return np.frombuffer(raw, np.uint8).reshape(height, width, 3)
+
+
+def _rows(mask: np.ndarray[Any, np.dtype[np.bool_]]) -> tuple[int, int] | None:
+    """Return the first and last row with any pixel set, or None."""
+    rows = np.flatnonzero(mask.any(axis=1))
+    return (int(rows[0]), int(rows[-1])) if rows.size else None
+
+
+def _lavfi_media(path: Path, video: str, seconds: float) -> None:
+    """Write an H.264 and AAC MP4 of a lavfi picture and a tone."""
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"{video}:d={seconds}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=48000:duration={seconds}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_cut_clip_burns_captions_in_anypods_fonts_and_never_reads_text_as_markup(
+    tmp_path: Path,
+) -> None:
+    r"""The spoken word is yellow low in the frame, at the font's size, and gone in the silence.
+
+    On black, only the letters' fill shows. "HIHI" in Montserrat ExtraBold has
+    capitals ``LEAST_CAPITAL`` of the frame's width tall (54 px of 1280); a
+    fallback font draws them about 40 % taller. The next word holds a tag and ``\n``, which
+    capitals make a line break; drawn as text, the line stays one capital tall
+    plus the braces. The script and the fonts sit in a directory whose name
+    needs filtergraph escaping.
+    """
+    odd = tmp_path / "a:b,c'd [e];f\\g"
+    fonts = odd / "fonts"
+    shutil.copytree(FONTS_DIR, fonts)
+    source, clip = tmp_path / "source.mp4", odd / "clip.mp4"
+    _lavfi_media(source, "color=black:s=1280x720:r=25", 4)
+    transcript = Transcript(
+        kind=TranscriptKind.ANYPOD,
+        tenths=True,
+        sentences=(
+            Sentence(
+                0.4,
+                1.2,
+                "Speaker 1",
+                "HIHI {\\b0}A\\nB",
+                (Word(0.4, 0.8, "HIHI"), Word(0.8, 1.2, "{\\b0}A\\nB")),
+            ),
+        ),
+    )
+    script = odd / "captions.ass"
+    script.write_text(
+        caption_script(ClipCaptions.HIGHLIGHT, transcript, 0, 4, 1280, 720)
+    )
+
+    await FFmpeg().cut_clip(
+        source,
+        clip,
+        0,
+        4,
+        SourcePicture(1280, 720),
+        BurnedCaptions(script, fonts),
+        lambda _: None,
+    )
+
+    spoken, silence = _frame(clip, 0.6).astype(int), _frame(clip, 2.5)
+    red, green, blue = spoken[..., 0], spoken[..., 1], spoken[..., 2]
+    yellow = (red > 200) & (green > 180) & (blue < 90)
+    lit = (red > 150) & (green > 150)
+    yellow_rows, lit_rows = _rows(yellow), _rows(lit)
+    assert yellow_rows is not None and lit_rows is not None
+    assert abs(yellow_rows[1] - yellow_rows[0] + 1 - LEAST_CAPITAL * 1280) <= 3
+    assert lit_rows[0] > 720 * 0.6
+    assert lit_rows[1] - lit_rows[0] < LEAST_CAPITAL * 1280 * 1.6
+    assert not _frame(clip, 0.6)[:360].any(axis=2).any()
+    assert int(silence.max()) < 40
+
+
+@pytest.mark.asyncio
+async def test_cut_clip_of_artwork_fits_the_image_into_a_square_with_the_sound(
+    tmp_path: Path,
+) -> None:
+    """A 3:2 image fills the middle of a 720 px square, black above and below, for the clip's length."""
+    source, image, clip = tmp_path / "s.m4a", tmp_path / "art.png", tmp_path / "c.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=5",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=300x200",
+            "-frames:v",
+            "1",
+            str(image),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    await FFmpeg().cut_clip(
+        source, clip, 1, 2.5, StillPicture(image, 720), None, lambda _: None
+    )
+
+    streams = {s["codec_type"]: s for s in _probe_streams(clip)}
+    frame = _frame(clip, 1).astype(int)
+    assert (streams["video"]["width"], streams["video"]["height"]) == (720, 720)
+    assert abs(float(str(streams["audio"]["duration"])) - 2.5) < 0.05
+    assert abs(float(str(streams["video"]["duration"])) - 2.5) < 0.1
+    assert frame[360, 360, 0] > 200 and frame[360, 360, 1] < 60
+    assert frame[60, 360].max() < 30 and frame[660, 360].max() < 30

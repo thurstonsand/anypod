@@ -22,6 +22,7 @@ from ...config import Section
 from ...db.types import (
     CallInterface,
     CallOutcome,
+    ClipCaptions,
     ConfigSource,
     DownloadStatus,
     EventType,
@@ -488,6 +489,7 @@ class CreateClipRequest(_Request):
         end: Where the clip ends.
         title: Shown on the clip's page.
         audio_only: `true` cuts the sound alone from an episode that has a picture.
+        captions: Captions burned into the picture; omit for the default.
     """
 
     feed_id: str
@@ -496,6 +498,7 @@ class CreateClipRequest(_Request):
     end: EpisodeTime
     title: str
     audio_only: bool = False
+    captions: ClipCaptions | None = None
 
 
 @router.post("/clips")
@@ -519,6 +522,7 @@ async def create_clip(
         payload.end,
         payload.title,
         payload.audio_only,
+        payload.captions,
         wait,
     )
 

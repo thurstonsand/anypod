@@ -613,6 +613,16 @@
             "default": false,
             "description": "`true` cuts the sound alone from an episode that has a picture.",
             "type": "boolean"
+          },
+          "captions": {
+            "enum": [
+              "highlight",
+              "speakers",
+              "pop",
+              "none"
+            ],
+            "type": "string",
+            "description": "Captions burned into the picture: `highlight` (a few words, the spoken one coloured), `speakers` (two lines with the speaker's name), `pop` (one large word at a time). Omit for `highlight` when the episode has a picture and anypod's own transcript, otherwise `none`. On an episode without a picture, a style makes a video of the artwork with the captions over it."
           }
         },
         "required": [
