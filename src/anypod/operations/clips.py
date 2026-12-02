@@ -2,10 +2,13 @@
 
 A clip is identified by what it was cut as: its episode, title and
 ``audio_only``, where it was cut and its captions, omitted ones settled to the
-default. The same arguments come to the same clip, so cutting the same again
-returns it. Cutting holds while the clip renders, up to the caller's wait; a
-clip still rendering after that keeps rendering, and its ``note`` says about
-how long it has left.
+default. On an episode anypod transcribed, a cut starts and ends on whole
+words: at the start of the word that starts nearest ``start`` and the end of
+the word that ends nearest ``end``, each when there is one within
+``SNAP_SECONDS``. The same arguments come to the same cut, so cutting the same
+again returns the same clip. Cutting holds while the clip renders, up to the
+caller's wait; a clip still rendering after that keeps rendering, and its
+``note`` says about how long it has left.
 """
 
 import asyncio
@@ -24,6 +27,7 @@ from ..ffprobe import FFProbe
 from ..path_manager import PathManager
 from ..transcripts import (
     SearchQuery,
+    Transcript,
     TranscriptKind,
     TranscriptStore,
     format_time,
@@ -37,6 +41,12 @@ from .feed_checks import require_downloads, require_known_feed
 
 LIST_LIMIT = 20
 """The most clips one listing returns."""
+
+SNAP_SECONDS = 1.0
+"""How far from ``start`` or ``end`` a cut looks for a word to start or end on."""
+
+WORD_LEAD_SECONDS = 0.1
+"""How much of the silence before a clip's first word and after its last the cut keeps."""
 
 _WORD_TIMED = (ClipCaptions.HIGHLIGHT, ClipCaptions.POP)
 """The caption styles that time each word, which a ``source`` transcript cannot."""
@@ -120,6 +130,46 @@ def _shown(seconds: float) -> str:
     return format_time(seconds, tenths=seconds != int(seconds))
 
 
+def _on_words(
+    transcript: Transcript, start: float, end: float, duration: float
+) -> tuple[float, float]:
+    """Move a cut's start and end onto whole words, each when one is within a second.
+
+    The start moves to the start of the word that starts nearest it and the
+    end to the end of the word that ends nearest it, each with up to
+    ``WORD_LEAD_SECONDS`` of the silence around the word, short of the word
+    beside it.
+
+    Args:
+        transcript: The episode's transcript, timing every word.
+        start: Where the cut is asked to start, in seconds.
+        end: Where the cut is asked to end, in seconds.
+        duration: How long the episode is, in seconds.
+
+    Returns:
+        Where to cut, start and end, to the millisecond; as asked when moving
+        them would leave nothing to cut.
+    """
+    words = [word for s in transcript.sentences for word in s.words or ()]
+    if not words:
+        return start, end
+    cut_start, cut_end = start, end
+    first = min(range(len(words)), key=lambda i: abs(words[i].start - start))
+    if abs(words[first].start - start) <= SNAP_SECONDS:
+        before = words[first - 1].end if first else 0.0
+        cut_start = max(
+            min(before, words[first].start), words[first].start - WORD_LEAD_SECONDS
+        )
+    last = min(range(len(words)), key=lambda i: abs(words[i].end - end))
+    if abs(words[last].end - end) <= SNAP_SECONDS:
+        after = words[last + 1].start if last + 1 < len(words) else duration
+        cut_end = min(
+            max(after, words[last].end), words[last].end + WORD_LEAD_SECONDS, duration
+        )
+    cut_start, cut_end = round(cut_start, 3), round(cut_end, 3)
+    return (cut_start, cut_end) if cut_end > cut_start else (start, end)
+
+
 def _wait_phrase(seconds: float) -> str:
     """Say about how long is left, such as ``2 minutes``."""
     if seconds < 55:
@@ -178,7 +228,8 @@ class CreateClip:
         _feed_db: Feed database.
         _download_db: Download database.
         _clip_db: Clip database.
-        _store: Loads transcripts, to say what is said in a clip.
+        _store: Loads transcripts, to put a cut on whole words and to say
+            what is said in a clip.
         _library: Renders clips.
         _paths: Locates episodes' media and builds clips' URLs.
         _ffprobe: Tells whether an episode has a picture.
@@ -321,7 +372,7 @@ class CreateClip:
             wait: The longest to hold for the clip to render, in seconds.
 
         Returns:
-            The clip, ``ready`` or still ``rendering``.
+            The clip, ``ready`` or still ``rendering``, with where it was cut.
 
         Raises:
             InvalidArgumentsError: If ``end`` is not after ``start``.
@@ -349,6 +400,10 @@ class CreateClip:
                     f"end is {_shown(end)}."
                 )
             captions = await self._choose_captions(download, audio_only, captions)
+            if transcript_kind(download) == TranscriptKind.ANYPOD:
+                start, end = _on_words(
+                    await self._store.load(download), start, end, download.duration
+                )
         settled = captions or ClipCaptions.NONE
         async with self._lock:
             clip = await self._clip_db.find_clip(

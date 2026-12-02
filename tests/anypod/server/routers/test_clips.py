@@ -344,6 +344,33 @@ async def test_create_clip_refuses_in_one_sentence(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("interview")
+async def test_a_cut_on_anypods_transcript_starts_and_ends_on_whole_words(
+    client: httpx.AsyncClient, ffmpeg: MagicMock
+) -> None:
+    """The cut moves to the nearest word's start and end within a second, and reports it.
+
+    Asked from inside "tell" to inside "first.", it starts where "tell" ends
+    and "me" starts, and ends a tenth after "first." ends, short of "Then".
+    The same arguments, or the times it reports, return the same clip; a
+    start in a silence more than a second from any word stays as asked.
+    """
+    asked = {"download_id": "interview", "start": "0:10.6", "end": "0:13.9"}
+
+    clip = await _cut(client, **asked)
+    again = await _cut(client, **asked)
+    reported = await _cut(
+        client, download_id="interview", start=clip["start"], end=clip["end"]
+    )
+    silence = await _cut(client, download_id="interview", start="0:15.5", end="0:17.8")
+
+    assert (clip["start"], clip["end"]) == ("0:10.7", "0:14.2")
+    assert ffmpeg.cut_clip.await_args_list[0].args[2:4] == (10.7, pytest.approx(3.45))
+    assert again["clip_id"] == reported["clip_id"] == clip["clip_id"]
+    assert (silence["start"], silence["end"]) == ("0:15.5", "0:18")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("interview")
 async def test_captions_are_highlight_by_default_on_anypods_transcript_and_part_of_the_clip(
     client: httpx.AsyncClient,
     clip_library: ClipLibrary,
