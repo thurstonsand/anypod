@@ -21,12 +21,14 @@ from helpers.transcripts import captions, store_captions
 import httpx
 import pytest
 import pytest_asyncio
+from pytest_mock import MockerFixture
 
 from anypod.clips import ClipLibrary, ClipPages
 from anypod.db import ClipDatabase, DownloadDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import DownloadStatus
-from anypod.exceptions import FFmpegError, FFmpegInterruptedError
+from anypod.db.types import Clip, ClipStatus, DownloadStatus
+from anypod.exceptions import FFmpegError
+from anypod.ffmpeg import FFmpeg
 from anypod.ffprobe import MediaStreamInfo
 from anypod.path_manager import PathManager
 from anypod.server.routers.clips import router
@@ -285,22 +287,48 @@ async def test_a_failed_cut_deletes_the_clip_so_the_same_arguments_cut_it_again(
 
 
 @pytest.mark.asyncio
-async def test_a_cut_stopped_with_the_server_is_cut_again_at_the_next_start(
+async def test_a_cut_whose_ffmpeg_dies_while_the_server_runs_fails_instead_of_rendering(
+    client: httpx.AsyncClient, ffmpeg: MagicMock, mocker: MockerFixture
+) -> None:
+    """A killed ffmpeg is a failed render, so no clip is left rendering for an agent to poll."""
+    spawn = asyncio.create_subprocess_exec
+
+    async def killed(*_args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        return await spawn("sh", "-c", "kill -KILL $$", **kwargs)
+
+    mocker.patch.object(asyncio, "create_subprocess_exec", side_effect=killed)
+    ffmpeg.cut_clip.side_effect = FFmpeg().cut_clip
+
+    response = await client.post("/clips", params={"wait": 5}, json=QUOTAS)
+
+    assert response.status_code == 500
+    assert await _listed(client) == []
+
+
+@pytest.mark.asyncio
+async def test_a_cut_stopped_by_shutdown_is_cut_again_at_the_next_start(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
     path_manager: PathManager,
     ffmpeg: MagicMock,
+    clip_library: ClipLibrary,
 ) -> None:
-    """A stopped cut stays rendering; the next start cuts it again, unless its media is gone."""
+    """Shutdown leaves cuts rendering; the next start cuts them again, unless the media is gone."""
     download_db = DownloadDatabase(core)
     other = (await download_db.get_download_by_id(SCHEDULED, "talk")).model_copy(
         update={"id": "other"}
     )
     await seed_download(download_db, other)
     cut = ffmpeg.cut_clip.side_effect
-    ffmpeg.cut_clip.side_effect = FFmpegInterruptedError("stopped")
-    stopped = await _cut(client)
-    orphan = await _cut(client, download_id="other", title="Orphan")
+    ffmpeg.cut_clip.side_effect = _held(asyncio.Event(), None)
+    stopped = (await client.post("/clips", json=QUOTAS)).json()
+    orphan = (
+        await client.post(
+            "/clips", json=QUOTAS | {"download_id": "other", "title": "Orphan"}
+        )
+    ).json()
+    await clip_library.shutdown()
+    left = await _listed(client)
     await seed_download(
         download_db, other.model_copy(update={"status": DownloadStatus.ARCHIVED})
     )
@@ -311,6 +339,7 @@ async def test_a_cut_stopped_with_the_server_is_cut_again_at_the_next_start(
     await restarted.wait(stopped["clip_id"], 5)
     await restarted.shutdown()
 
+    assert sorted(left) == ["Orphan", "Quotas"]
     assert (stopped["status"], orphan["status"]) == ("rendering", "rendering")
     assert resumed == 1
     [again] = (await client.get("/clips")).json()["clips"]
@@ -319,25 +348,35 @@ async def test_a_cut_stopped_with_the_server_is_cut_again_at_the_next_start(
 
 @pytest.mark.asyncio
 async def test_the_same_arguments_pick_up_a_clip_whose_render_was_lost(
-    client: httpx.AsyncClient, ffmpeg: MagicMock
+    client: httpx.AsyncClient, core: SqlalchemyCore
 ) -> None:
-    """A clip left rendering with nothing rendering it, as after ffmpeg alone was stopped, is cut again."""
-    cut = ffmpeg.cut_clip.side_effect
-    ffmpeg.cut_clip.side_effect = FFmpegInterruptedError("stopped")
-    lost = await _cut(client)
-    ffmpeg.cut_clip.side_effect = cut
+    """A clip stored rendering with nothing rendering it, as when its request was cancelled, is cut again."""
+    lost = Clip(
+        id="lostclip0001",
+        feed_id=SCHEDULED,
+        download_id="talk",
+        start=58,
+        end=130,
+        title="Quotas",
+        audio_only=False,
+        video=True,
+        ext="mp4",
+        status=ClipStatus.RENDERING,
+        created_at=datetime.now(UTC),
+        last_opened_at=datetime.now(UTC),
+    )
+    await ClipDatabase(core).add_clip(lost)
 
     again = await _cut(client)
 
-    assert (lost["status"], again["status"]) == ("rendering", "ready")
-    assert again["clip_id"] == lost["clip_id"]
+    assert (again["clip_id"], again["status"]) == ("lostclip0001", "ready")
 
 
 @pytest.mark.asyncio
-async def test_removing_a_clip_while_a_call_holds_for_it_answers_that_call(
+async def test_removing_a_clip_while_a_call_holds_for_it_refuses_that_call(
     client: httpx.AsyncClient, ffmpeg: MagicMock
 ) -> None:
-    """The holding call returns the clip it cut instead of failing with the cancelled render."""
+    """The holding call says the clip is gone rather than handing out dead links."""
     gate = asyncio.Event()
     ffmpeg.cut_clip.side_effect = _held(gate, ffmpeg.cut_clip.side_effect)
     holding = asyncio.create_task(
@@ -345,12 +384,13 @@ async def test_removing_a_clip_while_a_call_holds_for_it_answers_that_call(
     )
     while not (clips := (await client.get("/clips")).json()["clips"]):
         await asyncio.sleep(0.01)
+    clip_id = clips[0]["clip_id"]
 
-    removed = await client.delete(f"/clips/{clips[0]['clip_id']}")
+    removed = await client.delete(f"/clips/{clip_id}")
     held = await holding
 
     assert removed.status_code == 200
-    assert (held.status_code, held.json()["clip_id"]) == (200, clips[0]["clip_id"])
+    assert (held.status_code, held.json()) == (404, {"error": f'No clip "{clip_id}".'})
 
 
 # --- Listing and removing ---
@@ -463,6 +503,37 @@ async def test_clip_page_reads_the_transcript_when_opened_and_escapes_the_title(
         f'<meta property="og:image" content="http://anypod.test/clips/{clip["clip_id"]}.jpg">'
     ) in page
     assert 'href="https://www.youtube.com/watch?v=talk&amp;t=58s"' in page
+
+
+@pytest.mark.asyncio
+async def test_opening_a_clip_writes_only_a_real_open_over_an_hour_after_the_last(
+    client: httpx.AsyncClient,
+    public: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    mocker: MockerFixture,
+) -> None:
+    """A player's many requests write nothing; a file that is not the clip's records no open."""
+    clip_id = (await _cut(client))["clip_id"]
+    clip_db = ClipDatabase(core)
+    writes = mocker.spy(ClipDatabase, "mark_opened")
+
+    await public.get(f"/clips/{clip_id}")
+    await public.get(f"/clips/{clip_id}.mp4", headers={"Range": "bytes=0-1"})
+    writes_when_fresh = writes.call_count
+    now = datetime.now(UTC)
+    await clip_db.mark_opened(clip_id, now - timedelta(days=2), now)
+    wrong = await public.get(f"/clips/{clip_id}.m4a")
+    stored = await clip_db.get_clip(clip_id)
+    assert stored is not None
+    opened_after_wrong = stored.last_opened_at
+    await public.get(f"/clips/{clip_id}.mp4", headers={"Range": "bytes=0-1"})
+    stored = await clip_db.get_clip(clip_id)
+    assert stored is not None
+
+    assert writes_when_fresh == 0
+    assert wrong.status_code == 404
+    assert opened_after_wrong < now - timedelta(days=1)
+    assert stored.last_opened_at >= now
 
 
 @pytest.mark.asyncio
