@@ -210,6 +210,11 @@ class FFmpeg:
                 "23",
                 "-pix_fmt",
                 "yuv420p",
+                # Keeps each frame at its own time rather than rounding it to
+                # the frame rate's grid, which put the picture up to half a
+                # frame behind the sound when a cut fell between frames.
+                "-enc_time_base:v",
+                "demux",
             ]
             if video
             else ["-map", "0:a:0", "-vn"]
