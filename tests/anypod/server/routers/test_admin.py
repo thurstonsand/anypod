@@ -1049,6 +1049,32 @@ async def test_read_transcript_returns_2000_words_and_reads_on_without_repeats(
 
 
 @pytest.mark.asyncio
+async def test_read_transcript_returns_a_moment_over_the_word_limit_whole(
+    client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
+) -> None:
+    """Sentences that all start at one moment and pass 2,000 words come back together.
+
+    Captions whose cues all start at zero would otherwise return the same
+    page from every ``next_start``.
+    """
+    ep1 = await DownloadDatabase(core).get_download_by_id(SCHEDULED, "ep1")
+    cues = [(0, 0, _sentence(i, 100)) for i in range(25)]
+    cues += [(10, 20, _sentence(25, 100)), (20, 30, _sentence(26, 100))]
+    await store_captions(DownloadDatabase(core), path_manager, ep1, captions(*cues))
+    path = f"/feeds/{SCHEDULED}/downloads/ep1/transcript"
+
+    first = (await client.get(path)).json()
+    rest = (await client.get(path, params={"start": first["next_start"]})).json()
+
+    assert [s["text"].split()[0] for s in first["sentences"]] == [
+        f"s{i}w0" for i in range(25)
+    ]
+    assert first["next_start"] == "0:10"
+    assert [s["text"].split()[0] for s in rest["sentences"]] == ["s25w0", "s26w0"]
+    assert rest["next_start"] is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("transcribed")
 @pytest.mark.parametrize(
     ("download_id", "params", "status_code", "sentence"),
