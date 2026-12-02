@@ -129,6 +129,20 @@ async def _drop_speakers_without_voices(session: AsyncSession) -> None:
     )
 
 
+async def _release_remembered(
+    session: AsyncSession, feed_id: str, download_id: str
+) -> None:
+    """Make the spellings an episode's edit remembered apply to it first, outside its fixes."""
+    await session.execute(
+        update(RememberedSpelling)
+        .where(
+            col(RememberedSpelling.feed_id) == feed_id,
+            col(RememberedSpelling.download_id) == download_id,
+        )
+        .values(batch=None)
+    )
+
+
 async def replace_voices(
     session: AsyncSession,
     feed_id: str,
@@ -138,7 +152,8 @@ async def replace_voices(
     """Store a newly transcribed episode's voices, in place of anything its last transcript had.
 
     The episode's earlier voices and fixes are deleted, since its labels and
-    words are new; speakers left with no voice go with them.
+    words are new; speakers left with no voice go with them, and the
+    spellings it remembered apply to it first, like any other episode's.
 
     Args:
         session: The open transaction, which the caller commits.
@@ -157,6 +172,7 @@ async def replace_voices(
             col(EpisodeFix.download_id) == download_id,
         )
     )
+    await _release_remembered(session, feed_id, download_id)
     now = datetime.now(UTC)
     for voice in voices:
         speaker_id = voice.speaker_id
@@ -268,7 +284,7 @@ class LayerDatabase:
         if not keys:
             return {}
         feeds = {feed_id for feed_id, _ in keys}
-        remembered: dict[str, list[Spelling]] = defaultdict(list)
+        remembered: dict[str, list[RememberedSpelling]] = defaultdict(list)
         fixes: dict[tuple[str, str], dict[int, list[Spelling]]] = defaultdict(
             lambda: defaultdict(list)
         )
@@ -281,9 +297,7 @@ class LayerDatabase:
                     .order_by(col(RememberedSpelling.id))
                 )
             ).scalars():
-                remembered[spelling.feed_id].append(
-                    Spelling(spelling.wrong, spelling.right)
-                )
+                remembered[spelling.feed_id].append(spelling)
             for fix in (
                 await session.execute(
                     select(EpisodeFix)
@@ -310,9 +324,20 @@ class LayerDatabase:
             ).all():
                 assert speaker.name is not None
                 names[voice.feed_id, voice.download_id][voice.label] = speaker.name
+        wanted = set(keys)
+        for spellings in remembered.values():
+            for s in spellings:
+                if s.batch is not None and (s.feed_id, s.download_id) in wanted:
+                    fixes[s.feed_id, s.download_id][s.batch].append(
+                        Spelling(s.wrong, s.right)
+                    )
         return {
             key: Layers(
-                remembered=tuple(remembered[key[0]]),
+                remembered=tuple(
+                    Spelling(s.wrong, s.right)
+                    for s in remembered[key[0]]
+                    if s.batch is None or s.download_id != key[1]
+                ),
                 fixes=tuple(
                     tuple(batch) for _, batch in sorted(fixes.get(key, {}).items())
                 ),
@@ -320,6 +345,28 @@ class LayerDatabase:
             )
             for key in keys
         }
+
+    @handle_db_errors("read remembered spellings")
+    async def remembered_spellings(self, feed_id: str) -> tuple[Spelling, ...]:
+        """Read every spelling a podcast remembers, oldest first.
+
+        Args:
+            feed_id: The podcast's feed.
+
+        Returns:
+            Its remembered spellings.
+        """
+        async with self._db.session() as session:
+            return tuple(
+                Spelling(s.wrong, s.right)
+                for s in (
+                    await session.execute(
+                        select(RememberedSpelling)
+                        .where(col(RememberedSpelling.feed_id) == feed_id)
+                        .order_by(col(RememberedSpelling.id))
+                    )
+                ).scalars()
+            )
 
     @handle_db_errors("read an episode's speakers")
     async def episode_speakers(self, feed_id: str, download_id: str) -> EpisodeSpeakers:
@@ -385,21 +432,24 @@ class LayerDatabase:
         feed_id: str,
         download_id: str,
         fixes: Sequence[Sequence[Spelling]],
-        remembered: Sequence[Spelling],
+        remembered: Sequence[tuple[int, Spelling]],
         changes: Sequence[SpeakerChange],
     ) -> None:
         """Write one whole edit of an episode, in one transaction.
 
         The edit replaces the episode's own layer: its earlier fixes and the
         names of its labels without prints. Remembered spellings are added to
-        its podcast's, replacing any with the same wrong side. Speaker changes
+        its podcast's, replacing any with the same wrong side; this episode
+        applies each in the batch it was made in, after that batch's fixes,
+        and the ones an earlier edit of it remembered first. Speaker changes
         are made in order.
 
         Args:
             feed_id: The episode's feed.
             download_id: The episode.
             fixes: The episode's fixes, batch by batch.
-            remembered: Spellings its podcast now remembers.
+            remembered: Spellings its podcast now remembers, each with the
+                batch it was made in.
             changes: The speakers named, added and joined.
 
         Raises:
@@ -425,7 +475,8 @@ class LayerDatabase:
                     )
                     for s in spellings
                 )
-            for s in remembered:
+            await _release_remembered(session, feed_id, download_id)
+            for batch, s in remembered:
                 await session.execute(
                     delete(RememberedSpelling).where(
                         col(RememberedSpelling.feed_id) == feed_id,
@@ -439,6 +490,7 @@ class LayerDatabase:
                         wrong=s.wrong,
                         right=s.right,
                         download_id=download_id,
+                        batch=batch,
                         created_at=now,
                     )
                 )

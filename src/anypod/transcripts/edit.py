@@ -13,8 +13,10 @@ podcast's remembered spellings and to the server's speakers stays.
 Spelling fixes come in batches. Every fix of a batch is matched against the
 text as it stood before the batch, so one fix never matches what another of
 the same batch wrote. A fix marked ``remember`` joins the podcast's
-remembered spellings, which every episode of the podcast applies before its
-own fixes; the others are this episode's alone.
+remembered spellings, which every other episode of the podcast applies
+before its own fixes; this episode applies it where it was made, among the
+batches of the edit, so that it reads what the edit's earlier batches wrote.
+The others are this episode's alone.
 
 Naming a label names its speaker. A label with a voice print belongs to a
 speaker other episodes may share, so its name reaches all of them; a label
@@ -170,9 +172,10 @@ class EpisodeEdit:
         _shares: Each numbered label's share of the words.
         _names_used: The names its podcast has used before.
         _remembered: The podcast's remembered spellings when the edit opened.
-        _new_remembered: Spellings the edit adds to them, by wrong side
-            folded to lower case.
-        _batches: The edit's own fixes, batch by batch.
+        _new_remembered: Spellings the edit adds to them, each with the batch
+            it was made in, by wrong side folded to lower case.
+        _batches: The edit's own fixes, batch by batch, without the ones it
+            remembers.
         _words: The words with every spelling of the edit so far applied.
         _printed: The speaker of each label with a voice print.
         _recognised: Labels whose speaker had a name when the edit opened.
@@ -189,7 +192,7 @@ class EpisodeEdit:
         layer_db: LayerDatabase,
         download: Download,
         raw: RawTranscript,
-        layers: Layers,
+        remembered: tuple[Spelling, ...],
         printed: dict[str, tuple[int, str | None]],
         names: dict[int, str],
         names_used: list[str],
@@ -205,8 +208,8 @@ class EpisodeEdit:
             label: counts[label] / len(self._heard) for label in self._numbers
         }
         self._names_used = tuple(names_used)
-        self._remembered = layers.remembered
-        self._new_remembered: dict[str, Spelling] = {}
+        self._remembered = remembered
+        self._new_remembered: dict[str, tuple[int, Spelling]] = {}
         self._batches: list[tuple[Spelling, ...]] = []
         self._words: list[SpokenWord] = correct(self._heard, self._spellings())
         self._printed = {label: speaker for label, (speaker, _) in printed.items()}
@@ -220,11 +223,19 @@ class EpisodeEdit:
 
     def _spellings(self) -> Layers:
         """The edit's spelling layers so far, without names."""
-        new = self._new_remembered
-        remembered = tuple(
-            s for s in self._remembered if s.wrong.lower() not in new
-        ) + tuple(new.values())
-        return Layers(remembered=remembered, fixes=tuple(self._batches), names={})
+        new = self._new_remembered.values()
+        return Layers(
+            remembered=tuple(
+                s
+                for s in self._remembered
+                if s.wrong.lower() not in self._new_remembered
+            ),
+            fixes=tuple(
+                batch + tuple(s for made, s in new if made == i)
+                for i, batch in enumerate(self._batches)
+            ),
+            names={},
+        )
 
     def _name_of(self, label: str) -> str | None:
         """The name a label has now."""
@@ -270,16 +281,17 @@ class EpisodeEdit:
                     max(0, r.first - CONTEXT_WORDS) : r.first + r.count + CONTEXT_WORDS
                 ]
                 first[r.spelling] = " ".join(w.text for w in around)
+        made = len(self._batches)
         batch: list[Spelling] = []
         for i, fix in enumerate(fixes):
             if not places[i]:
                 continue
             if fix.remember:
                 self._new_remembered.pop(fix.wrong.lower(), None)
-                self._new_remembered[fix.wrong.lower()] = spellings[i]
+                self._new_remembered[fix.wrong.lower()] = (made, spellings[i])
             else:
                 batch.append(spellings[i])
-        if batch:
+        if places:
             self._batches.append(tuple(batch))
         self._words = correct(self._heard, self._spellings())
         return [
@@ -406,8 +418,7 @@ class TranscriptEdits:
         raw = await asyncio.to_thread(
             read_raw, self._paths.raw_transcript_path(download.feed_id, download.id)
         )
-        key = (download.feed_id, download.id)
-        layers = (await self._layer_db.layers([key]))[key]
+        remembered = await self._layer_db.remembered_spellings(download.feed_id)
         speakers = await self._layer_db.episode_speakers(download.feed_id, download.id)
         if missing := {v.label for v in raw.voices} - speakers.printed.keys():
             raise ValueError(
@@ -419,7 +430,7 @@ class TranscriptEdits:
             self._layer_db,
             download,
             raw,
-            layers,
+            remembered,
             speakers.printed,
             speakers.names,
             speakers.used,

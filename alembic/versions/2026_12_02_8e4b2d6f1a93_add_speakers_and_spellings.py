@@ -47,6 +47,7 @@ def upgrade() -> None:
         sa.Column("wrong", sa.String(collation="NOCASE"), nullable=False),
         sa.Column("right", sa.String(), nullable=False),
         sa.Column("download_id", sa.String(), nullable=False),
+        sa.Column("batch", sa.Integer(), nullable=True),
         sa.Column("created_at", TimezoneAwareDatetime(), nullable=False),
     )
     op.create_index(
