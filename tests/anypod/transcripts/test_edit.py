@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
 from helpers.downloads import seed_download
-from helpers.voices import voiceprint
+from helpers.voices import recognised_as, voiceprint
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete
@@ -173,10 +173,12 @@ async def _transcribed(
         seconds=5,
         words=100,
         speakers=3,
-        voices=[
-            EpisodeVoice(v.label, encode(v.voiceprint), speaker, None)
-            for v, speaker in zip(raw.voices, speakers, strict=True)
-        ],
+        recognise=recognised_as(
+            [
+                EpisodeVoice(v.label, encode(v.voiceprint), speaker, None)
+                for v, speaker in zip(raw.voices, speakers, strict=True)
+            ]
+        ),
         publish=AsyncMock(),
     )
     return await download_db.get_download_by_id(feed_id, download_id)

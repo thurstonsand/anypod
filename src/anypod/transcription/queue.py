@@ -29,7 +29,7 @@ import aiofiles.os
 from ..config import ConfigStore
 from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, LayerDatabase
-from ..db.layer_db import EpisodeVoice
+from ..db.layer_db import EpisodeVoice, Recogniser
 from ..db.types import AS_TRANSCRIBED, Download
 from ..exceptions import describe_error
 from ..path_manager import PathManager
@@ -248,7 +248,6 @@ class TranscriptionQueue:
             )
             return f"the new transcript could not be read: {describe_error(e)}"
         speakers = {s.speaker for s in transcript.sentences if s.speaker is not None}
-        voices = await self._recognise(download, transcript_raw)
         out = self._paths.raw_transcript_path(download.feed_id, download.id)
 
         async def publish() -> None:
@@ -261,7 +260,7 @@ class TranscriptionQueue:
             seconds=seconds,
             words=len(transcript_raw.words),
             speakers=len(speakers),
-            voices=voices,
+            recognise=self._recogniser(download, transcript_raw),
             publish=publish,
         ):
             logger.info(
@@ -291,44 +290,49 @@ class TranscriptionQueue:
             )
         return None
 
-    async def _recognise(
-        self, download: Download, raw: RawTranscript
-    ) -> list[EpisodeVoice]:
-        """Recognise an episode's voices among the speakers known now.
+    @staticmethod
+    def _recogniser(download: Download, raw: RawTranscript) -> Recogniser:
+        """Recognise an episode's voices among the prints the database gives it.
 
-        Its own earlier voices, from a transcript it is replacing, count as
-        known, so its speakers keep their names through a redo.
+        Its own earlier voices, from a transcript it is replacing, are among
+        them, so its speakers keep their names through a redo.
 
         Returns:
-            Each voice with a print, and the known speaker it is, if any.
+            What matches each voice with a print to the known speaker it is,
+            if any.
         """
-        prints = await self._layer_db.voiceprints()
-        known = await asyncio.to_thread(known_speakers, prints)
-        matches = await asyncio.to_thread(match, known, raw.voices)
-        logger.info(
-            "Recognised the episode's voices.",
-            extra={
-                "feed_id": download.feed_id,
-                "download_id": download.id,
-                "voices": [
-                    {
-                        "label": m.label,
-                        "speaker_id": m.speaker_id,
-                        "best_similarity": None if m.best is None else round(m.best, 3),
-                    }
-                    for m in matches
-                ],
-            },
-        )
-        return [
-            EpisodeVoice(
-                label=m.label,
-                voiceprint=encode(voice.voiceprint),
-                speaker_id=m.speaker_id,
-                similarity=m.similarity,
+
+        async def recognise(prints: list[tuple[int, bytes]]) -> list[EpisodeVoice]:
+            known = await asyncio.to_thread(known_speakers, prints)
+            matches = await asyncio.to_thread(match, known, raw.voices)
+            logger.info(
+                "Recognised the episode's voices.",
+                extra={
+                    "feed_id": download.feed_id,
+                    "download_id": download.id,
+                    "voices": [
+                        {
+                            "label": m.label,
+                            "speaker_id": m.speaker_id,
+                            "best_similarity": None
+                            if m.best is None
+                            else round(m.best, 3),
+                        }
+                        for m in matches
+                    ],
+                },
             )
-            for m, voice in zip(matches, raw.voices, strict=True)
-        ]
+            return [
+                EpisodeVoice(
+                    label=m.label,
+                    voiceprint=encode(voice.voiceprint),
+                    speaker_id=m.speaker_id,
+                    similarity=m.similarity,
+                )
+                for m, voice in zip(matches, raw.voices, strict=True)
+            ]
+
+        return recognise
 
     async def _recognise_earlier_episodes(self) -> None:
         """Recognise the voices of every transcribed episode that has none stored."""
@@ -345,8 +349,9 @@ class TranscriptionQueue:
                 continue
             if not raw.voices:
                 continue
-            voices = await self._recognise(download, raw)
-            await self._layer_db.record_voices(download.feed_id, download.id, voices)
+            await self._layer_db.record_voices(
+                download.feed_id, download.id, self._recogniser(download, raw)
+            )
 
     @staticmethod
     async def _clear(scratch: Path) -> None:
