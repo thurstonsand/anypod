@@ -596,18 +596,24 @@ async def test_captions_are_highlight_by_default_on_anypods_transcript_and_part_
     assert picture == SourcePicture(1280, 720)
     assert captions is not None and captions.fonts == FONTS_DIR
     assert not captions.script.exists()
+    assert "\\p1" not in drawn
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("interview")
 async def test_captions_on_an_episode_without_a_picture_make_a_video_of_the_artwork(
     client: httpx.AsyncClient,
+    clip_library: ClipLibrary,
     ffprobe: MagicMock,
     ffmpeg: MagicMock,
     core: SqlalchemyCore,
     path_manager: PathManager,
 ) -> None:
-    """A style makes an MP4 of the podcast's artwork under the captions; omitted, the sound alone."""
+    """A style makes an MP4 of the podcast's artwork under the captions; omitted, the sound alone.
+
+    Over artwork, whose colours nothing controls, the captions are drawn on a
+    shade; over an episode's own picture, they are not.
+    """
     ffprobe.probe_media_streams.return_value = MediaStreamInfo(
         video_codec=None,
         video_codec_tag=None,
@@ -622,6 +628,7 @@ async def test_captions_on_an_episode_without_a_picture_make_a_video_of_the_artw
 
     sound = await _cut(client, **interview)
     artwork = await _cut(client, **interview, captions="pop")
+    stored = await ClipDatabase(core).get_clip(artwork["clip_id"])
 
     assert (sound["captions"], sound["video"], sound["file_url"][-4:]) == (
         "none",
@@ -637,6 +644,8 @@ async def test_captions_on_an_episode_without_a_picture_make_a_video_of_the_artw
     assert picture == StillPicture(
         image=await path_manager.image_path(SCHEDULED, None, "jpg"), side=720
     )
+    assert stored is not None
+    assert "\\p1" in clip_library.media_path(stored).read_text()
 
 
 @pytest.mark.asyncio
