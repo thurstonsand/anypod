@@ -4,7 +4,9 @@ An edit is what the transcript editor does to one episode in one run. It
 opens on the episode as transcribed, with its podcast's remembered spellings
 applied and its voices' known names, holds every fix and name in memory, and
 writes them all in one transaction when it is committed. An edit that is
-never committed, such as one whose run was killed, leaves no trace.
+never committed, such as one whose run was killed, leaves no trace, and one
+committed after its episode was transcribed again or removed is refused
+whole with ``TranscriptChangedError``.
 
 A committed edit replaces the episode's own layer, the fixes and the names of
 labels without a voice print that an earlier edit made; what it adds to the
@@ -371,13 +373,17 @@ class EpisodeEdit:
         """Write the whole edit, in one transaction.
 
         Raises:
+            TranscriptChangedError: If the episode was transcribed again or
+                removed since the edit was opened; nothing of it is written.
             DatabaseOperationError: If the write fails; nothing of the edit
                 is written then.
         """
         assert not self._committed
+        assert self._download.transcribed_at is not None
         await self._layer_db.commit_edit(
             self._download.feed_id,
             self._download.id,
+            self._download.transcribed_at,
             fixes=self._batches,
             remembered=list(self._new_remembered.values()),
             changes=self._changes,
