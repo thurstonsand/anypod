@@ -439,6 +439,7 @@ async def _init(
         feed_db=feed_db,
         edits=TranscriptEdits(layer_db, transcript_index, path_manager),
         config_store=config_store,
+        voices_recognised=transcription_queue.voices_recognised,
         poll_interval=EDITOR_POLL_INTERVAL,
     )
     operations = Operations.create(

@@ -96,6 +96,8 @@ class TranscriptionQueue:
         _poll_interval: How often an empty queue is checked again.
         _model_retry: How long to wait after the models could not be fetched.
         _current: The episode being transcribed, if any.
+        voices_recognised: Set once the queue has recognised, or tried to,
+            the voices of episodes transcribed before speakers existed.
     """
 
     def __init__(
@@ -120,6 +122,7 @@ class TranscriptionQueue:
         self._poll_interval = poll_interval
         self._model_retry = model_retry
         self._current: Download | None = None
+        self.voices_recognised = asyncio.Event()
 
     async def status(self) -> TranscriptionStatus:
         """Report how many episodes wait and which one is being transcribed.
@@ -146,7 +149,8 @@ class TranscriptionQueue:
         which stays queued and is transcribed again at the next start.
 
         First, the voices of episodes transcribed before speakers were
-        recognised are recognised, oldest transcription first.
+        recognised are recognised, oldest transcription first; then
+        ``voices_recognised`` is set, whether or not that succeeded.
         """
         try:
             await self._recognise_earlier_episodes()
@@ -156,6 +160,7 @@ class TranscriptionQueue:
                 "the next start tries again.",
                 exc_info=e,
             )
+        self.voices_recognised.set()
         while True:
             try:
                 await self._step()

@@ -1,9 +1,11 @@
 """The background queue that has the editor edit each transcribed episode, one at a time.
 
 The queue lives in the database: an episode waits while anypod's transcript
-of it is newer than its last edit, its voices have been recognised and no
-redo is about to replace it (``DownloadDatabase.waiting_for_editor``),
-newest published first. Nothing waits while ``editor_model`` is unset; the
+of it is newer than its last edit and no redo is about to replace it
+(``DownloadDatabase.waiting_for_editor``), newest published first. The queue
+starts once the transcription queue has recognised the voices of earlier
+transcriptions, which an edit needs. Nothing waits while ``editor_model`` is
+unset; the
 setting is read at every step, so setting it starts the queue and changing it
 moves to the new model, without editing again what was edited. One edit runs
 at a time, beside syncs and transcription, taking no feed lock.
@@ -44,6 +46,8 @@ class EditorQueue:
         _feed_db: Gives each episode's podcast.
         _edits: Opens edits of episodes.
         _config_store: Holds ``editor_model``.
+        _voices_recognised: Set once the transcription queue has recognised
+            the voices of episodes transcribed before speakers existed.
         _poll_interval: How often the queue looks again when nothing waits.
         _model: The model the last step ran on.
         _failed: Episodes whose edit failed since the server started or the
@@ -56,18 +60,21 @@ class EditorQueue:
         feed_db: FeedDatabase,
         edits: TranscriptEdits,
         config_store: ConfigStore,
+        voices_recognised: asyncio.Event,
         poll_interval: timedelta,
     ) -> None:
         self._download_db = download_db
         self._feed_db = feed_db
         self._edits = edits
         self._config_store = config_store
+        self._voices_recognised = voices_recognised
         self._poll_interval = poll_interval
         self._model: EditorModel | None = None
         self._failed: dict[tuple[str, str], datetime | None] = {}
 
     async def run(self) -> None:
-        """Edit waiting episodes until cancelled."""
+        """Edit waiting episodes until cancelled, once earlier voices are recognised."""
+        await self._voices_recognised.wait()
         while True:
             try:
                 edited = await self._step()
