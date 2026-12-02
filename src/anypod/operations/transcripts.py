@@ -232,7 +232,9 @@ def _page(
     and stops before the first sentence that starts at or after ``end``, or
     before the one that would take it past the word limit. Sentences that
     start at the same moment are never split across two reads, so reading on
-    from ``next_start`` repeats none and skips none.
+    from ``next_start`` repeats none and skips none; when those that start
+    with the read are more than the limit, they are returned whole, so the
+    next read always starts later.
 
     Returns:
         The sentences, and where to read on, or None when nothing is left
@@ -252,8 +254,8 @@ def _page(
         if end is not None and sentence.start >= end:
             return page, None
         count = len(sentence.text.split())
-        if page and words + count > READ_WORDS:
-            while len(page) > 1 and page[-1].start == sentence.start:
+        if page and words + count > READ_WORDS and sentence.start != page[0].start:
+            while page[-1].start == sentence.start:
                 page.pop()
             return page, sentence.start
         page.append(sentence)
