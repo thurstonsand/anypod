@@ -9,10 +9,12 @@ least 5 % of the words gets a voice print. Everything that needs a model is in
 ``engine``; what is here takes plain data and is tested on its own.
 """
 
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
+import re
 
 import numpy as np
 from numpy.typing import NDArray
@@ -25,6 +27,7 @@ CHUNK_SECONDS = 60.0
 OVERLAP_SECONDS = 10.0
 TOKEN_SECONDS = 0.08
 """How long the transcriber's last token of a word is taken to last: one encoder frame."""
+_BARE = re.compile(r"[^\w']")
 
 WINDOW_SECONDS = 3600.0
 """How much audio the diarizer hears at once; its memory grows with the square of it."""
@@ -157,10 +160,18 @@ def speech_gaps(
     return gaps
 
 
+def _same_word(a: str, b: str) -> bool:
+    """Whether two words are one, ignoring case and punctuation."""
+    return _BARE.sub("", a.lower()) == _BARE.sub("", b.lower())
+
+
 def fill_gaps(
     words: Sequence[RawWord], found: Iterable[tuple[tuple[float, float], list[RawWord]]]
 ) -> list[RawWord]:
     """Add the words a second decode found inside each blank.
+
+    A found word that starts within one frame of a word already there and is
+    the same word is that word timed a frame differently, and is dropped.
 
     Args:
         words: The words, in order of start.
@@ -170,11 +181,18 @@ def fill_gaps(
         Every word, in order of start, with those that start inside a blank
         added.
     """
+    starts = [word.start for word in words]
+
+    def known(word: RawWord) -> bool:
+        low = bisect_left(starts, word.start - TOKEN_SECONDS)
+        high = bisect_right(starts, word.start + TOKEN_SECONDS)
+        return any(_same_word(word.text, other.text) for other in words[low:high])
+
     added = [
         word
         for (start, end), decoded in found
         for word in decoded
-        if start <= word.start < end
+        if start <= word.start < end and not known(word)
     ]
     return sorted([*words, *added], key=lambda word: word.start)
 
