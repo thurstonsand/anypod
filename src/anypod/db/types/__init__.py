@@ -2,6 +2,7 @@
 
 from .app_state import AppState
 from .call import Call, CallInterface, CallOutcome
+from .clip import Clip, ClipStatus
 from .config_revision import ConfigRevision
 from .config_source import ConfigSource
 from .download import Download
@@ -27,6 +28,8 @@ __all__ = [
     "Call",
     "CallInterface",
     "CallOutcome",
+    "Clip",
+    "ClipStatus",
     "ConfigRevision",
     "ConfigSource",
     "CursorCause",
