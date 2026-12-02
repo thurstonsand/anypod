@@ -16,6 +16,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import Response
 from starlette.routing import Route
 
+from ..clips import ClipPages
 from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
 from ..file_manager import FileManager
@@ -24,7 +25,7 @@ from ..operations.status import anypod_version
 from .call_recording import AdminCallRecorder
 from .errors import register_admin_error_handlers
 from .mcp import MCP_PATH, McpServer
-from .routers import admin, health, static
+from .routers import admin, clips, health, static
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +121,7 @@ def create_app(
     feed_database: FeedDatabase,
     download_database: DownloadDatabase,
     operations: Operations,
+    clip_pages: ClipPages,
     shutdown_callback: Callable[[], Awaitable[None]] | None = None,
     include_admin: bool = False,
 ) -> FastAPI:
@@ -133,6 +135,7 @@ def create_app(
         feed_database: The feed database instance.
         download_database: The download database instance.
         operations: Admin operation services served by the admin routes.
+        clip_pages: Builds clips' public pages and finds their files.
         shutdown_callback: Optional callback function for graceful shutdown.
         include_admin: When true, mount admin routes on this app (single-server mode).
 
@@ -181,9 +184,11 @@ def create_app(
     app.state.feed_database = feed_database
     app.state.download_database = download_database
     app.state.operations = operations
+    app.state.clip_pages = clip_pages
 
     # Include public routers
     app.include_router(static.router, tags=["static"])
+    app.include_router(clips.router, tags=["clips"])
     app.include_router(health.router, tags=["health"])  # /api/health on public server
 
     # Include the admin API and MCP server in single-server mode

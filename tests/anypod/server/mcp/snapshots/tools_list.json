@@ -1,13 +1,13 @@
 {
-  "description": "Manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, and find out why an episode is missing, duplicated, late or failing.",
-  "instructions": "Manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, and find out why an episode is missing, duplicated, late or failing.\n- Call read_guide before proceeding.\n- Start with get_status: it lists every feed_id and what is running or failing.\n- Tools that do work return a run. A run still going when the call returns keeps going; follow it with get_run instead of calling the tool again.",
+  "description": "Manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, find out why an episode is missing, duplicated, late or failing, search what was said in any episode, and cut clips of it.",
+  "instructions": "Manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, find out why an episode is missing, duplicated, late or failing, search what was said in any episode, and cut clips of it.\n- Call read_guide before proceeding.\n- Start with get_status: it lists every feed_id and what is running or failing.\n- Tools that do work return a run. A run still going when the call returns keeps going; follow it with get_run instead of calling the tool again.",
   "tools": [
     {
       "annotations": {
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The operating guide for these tools: how to combine them to add or change a feed, write yt-dlp filters, and find out why an episode is missing, duplicated, late or failing.",
+      "description": "The operating guide for these tools: how to combine them to add or change a feed, write yt-dlp filters, find out why an episode is missing, duplicated, late or failing, and find and clip what was said in an episode.",
       "inputSchema": {
         "properties": {
           "topic": {
@@ -15,7 +15,8 @@
               "filters",
               "patreon",
               "sources",
-              "config"
+              "config",
+              "clips"
             ],
             "type": "string",
             "description": "Omit for the main guide."
@@ -554,6 +555,290 @@
               "string",
               "null"
             ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Cuts a clip from an episode and returns a link to its page, which has a player and the clip's transcript, and a link to the media file. The same arguments return the same clip.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "download_id": {
+            "type": "string"
+          },
+          "start": {
+            "description": "Such as `1:13:30`.",
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          },
+          "title": {
+            "description": "Shown on the clip's page.",
+            "type": "string"
+          },
+          "audio_only": {
+            "default": false,
+            "description": "`true` cuts the sound alone from an episode that has a picture.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "feed_id",
+          "download_id",
+          "start",
+          "end",
+          "title"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "create_clip",
+      "outputSchema": {
+        "properties": {
+          "clip_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "feed_id": {
+            "type": "string"
+          },
+          "download_id": {
+            "type": "string"
+          },
+          "episode_title": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          },
+          "duration": {
+            "type": "string"
+          },
+          "video": {
+            "type": "boolean"
+          },
+          "captions": {
+            "type": "string",
+            "enum": [
+              "highlight",
+              "speakers",
+              "pop",
+              "none"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "rendering",
+              "ready"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          },
+          "file_url": {
+            "type": "string"
+          },
+          "source_url_at_start": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_sentence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_sentence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Lists clips cut earlier, newest first, 20 at most, with their links. Use to find a clip again, and to check on one still rendering.",
+      "inputSchema": {
+        "properties": {
+          "clip_id": {
+            "description": "Returns that clip alone.",
+            "type": "string"
+          },
+          "feed_id": {
+            "type": "string"
+          },
+          "download_id": {
+            "type": "string"
+          },
+          "query": {
+            "description": "Words that must all appear in the clip's title or in what is said in it.",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "list_clips",
+      "outputSchema": {
+        "properties": {
+          "clips": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "feed_id": {
+                  "type": "string"
+                },
+                "download_id": {
+                  "type": "string"
+                },
+                "episode_title": {
+                  "type": "string"
+                },
+                "start": {
+                  "type": "string"
+                },
+                "end": {
+                  "type": "string"
+                },
+                "duration": {
+                  "type": "string"
+                },
+                "video": {
+                  "type": "boolean"
+                },
+                "captions": {
+                  "type": "string",
+                  "enum": [
+                    "highlight",
+                    "speakers",
+                    "pop",
+                    "none"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "rendering",
+                    "ready"
+                  ]
+                },
+                "note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "url": {
+                  "type": "string"
+                },
+                "file_url": {
+                  "type": "string"
+                },
+                "source_url_at_start": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "first_sentence": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "last_sentence": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "created": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Deletes a clip and its media file.",
+      "inputSchema": {
+        "properties": {
+          "clip_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "clip_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "remove_clip",
+      "outputSchema": {
+        "properties": {
+          "clip_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "type": "object"

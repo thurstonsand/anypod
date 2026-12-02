@@ -11,6 +11,7 @@ from pydantic import Field
 from ...config import ConfigSource, ConfigStatus, Section
 from ...db.types import (
     CallOutcome,
+    ClipStatus,
     DownloadStatus,
     EventType,
     RunKind,
@@ -19,6 +20,7 @@ from ...db.types import (
     RunTrigger,
 )
 from ...operations import (
+    ClipCaptions,
     FeedEdit,
     FeedState,
     GuideTopic,
@@ -42,6 +44,7 @@ from .tool import (
     READ_ONLY,
     READ_ONLY_ONLINE,
     STRING,
+    WRITES_ADDITIVE_IDEMPOTENT,
     WRITES_ADDITIVE_ONLINE,
     WRITES_DESTRUCTIVE,
     WRITES_DESTRUCTIVE_IDEMPOTENT_ONLINE,
@@ -56,8 +59,9 @@ from .tool import (
 DESCRIPTION = (
     "Manage a self-hosted anypod server, which turns YouTube channels and "
     "playlists, Patreon creators and X posts into podcast RSS feeds: add, change, "
-    "test and remove feeds, sync them, add or remove single episodes, and find out "
-    "why an episode is missing, duplicated, late or failing."
+    "test and remove feeds, sync them, add or remove single episodes, find out "
+    "why an episode is missing, duplicated, late or failing, search what was said "
+    "in any episode, and cut clips of it."
 )
 """What the server is for, in one sentence.
 
@@ -169,6 +173,40 @@ class ReadTranscriptArguments(Arguments):
     end: EpisodeTime | None = Field(
         default=None, description="Omit to read 2,000 words."
     )
+
+
+class CreateClipArguments(Arguments):
+    """Arguments of create_clip."""
+
+    feed_id: str
+    download_id: str
+    start: EpisodeTime = Field(description="Such as `1:13:30`.")
+    end: EpisodeTime
+    title: str = Field(description="Shown on the clip's page.")
+    audio_only: bool = Field(
+        default=False,
+        description="`true` cuts the sound alone from an episode that has a picture.",
+    )
+
+
+class ListClipsArguments(Arguments):
+    """Arguments of list_clips."""
+
+    clip_id: str | None = Field(default=None, description="Returns that clip alone.")
+    feed_id: str | None = None
+    download_id: str | None = None
+    query: str | None = Field(
+        default=None,
+        description=(
+            "Words that must all appear in the clip's title or in what is said in it."
+        ),
+    )
+
+
+class RemoveClipArguments(Arguments):
+    """Arguments of remove_clip."""
+
+    clip_id: str
 
 
 class GetHistoryArguments(Arguments):
@@ -340,8 +378,9 @@ READ_GUIDE = Tool(
     name="read_guide",
     description=(
         "The operating guide for these tools: how to combine them to add or change "
-        "a feed, write yt-dlp filters, and find out why an episode is missing, "
-        "duplicated, late or failing."
+        "a feed, write yt-dlp filters, find out why an episode is missing, "
+        "duplicated, late or failing, and find and clip what was said in an "
+        "episode."
     ),
     annotations=READ_ONLY,
     arguments=ReadGuideArguments,
@@ -502,6 +541,77 @@ READ_TRANSCRIPT = Tool(
     call=lambda operations, arguments: operations.read_transcript(
         arguments.feed_id, arguments.download_id, arguments.start, arguments.end
     ),
+)
+
+_CLIP = object_of(
+    nullable=False,
+    clip_id=STRING,
+    title=STRING,
+    feed_id=STRING,
+    download_id=STRING,
+    episode_title=STRING,
+    start=STRING,
+    end=STRING,
+    duration=STRING,
+    video=BOOLEAN,
+    captions=enum_of(ClipCaptions, nullable=False),
+    status=enum_of(ClipStatus, nullable=False),
+    note=NULLABLE_STRING,
+    url=STRING,
+    file_url=STRING,
+    source_url_at_start=NULLABLE_STRING,
+    first_sentence=NULLABLE_STRING,
+    last_sentence=NULLABLE_STRING,
+    created=STRING,
+)
+
+CREATE_CLIP = Tool(
+    name="create_clip",
+    description=(
+        "Cuts a clip from an episode and returns a link to its page, which has a "
+        "player and the clip's transcript, and a link to the media file. The same "
+        "arguments return the same clip."
+    ),
+    annotations=WRITES_ADDITIVE_IDEMPOTENT,
+    arguments=CreateClipArguments,
+    output_schema=_CLIP,
+    call=lambda operations, arguments: operations.create_clip(
+        arguments.feed_id,
+        arguments.download_id,
+        arguments.start,
+        arguments.end,
+        arguments.title,
+        arguments.audio_only,
+        HOLD_SECONDS,
+    ),
+)
+
+LIST_CLIPS = Tool(
+    name="list_clips",
+    description=(
+        "Lists clips cut earlier, newest first, 20 at most, with their links. Use "
+        "to find a clip again, and to check on one still rendering."
+    ),
+    annotations=READ_ONLY,
+    arguments=ListClipsArguments,
+    output_schema=object_of(
+        nullable=False,
+        clips=array_of(_CLIP),
+        total=INTEGER,
+        truncated=NULLABLE_STRING,
+    ),
+    call=lambda operations, arguments: operations.list_clips(
+        arguments.clip_id, arguments.feed_id, arguments.download_id, arguments.query
+    ),
+)
+
+REMOVE_CLIP = Tool(
+    name="remove_clip",
+    description="Deletes a clip and its media file.",
+    annotations=WRITES_DESTRUCTIVE,
+    arguments=RemoveClipArguments,
+    output_schema=object_of(nullable=False, clip_id=STRING, title=STRING),
+    call=lambda operations, arguments: operations.remove_clip(arguments.clip_id),
 )
 
 GET_HISTORY = Tool(
@@ -831,6 +941,9 @@ TOOLS: tuple[Tool[Any], ...] = (
     LIST_DOWNLOADS,
     SEARCH_TRANSCRIPTS,
     READ_TRANSCRIPT,
+    CREATE_CLIP,
+    LIST_CLIPS,
+    REMOVE_CLIP,
     GET_HISTORY,
     GET_CONFIG,
     GET_RUN,

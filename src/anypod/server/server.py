@@ -9,6 +9,7 @@ import logging
 
 import uvicorn
 
+from ..clips import ClipPages
 from ..config import AppSettings
 from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
@@ -26,6 +27,7 @@ def create_server(
     feed_database: FeedDatabase,
     download_database: DownloadDatabase,
     operations: Operations,
+    clip_pages: ClipPages,
     shutdown_callback: Callable[[], Awaitable[None]] | None = None,
     include_admin: bool = False,
 ) -> uvicorn.Server:
@@ -37,6 +39,7 @@ def create_server(
         feed_database: The feed database instance.
         download_database: The download database instance.
         operations: Admin operation services served by the admin routes.
+        clip_pages: Builds clips' public pages and finds their files.
         shutdown_callback: Optional callback to execute during shutdown.
         include_admin: When true, mount admin routes on the main app (single-server mode).
 
@@ -49,6 +52,7 @@ def create_server(
         feed_database=feed_database,
         download_database=download_database,
         operations=operations,
+        clip_pages=clip_pages,
         shutdown_callback=shutdown_callback,
         include_admin=include_admin,
     )

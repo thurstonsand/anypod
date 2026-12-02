@@ -13,6 +13,7 @@ from helpers.test_client import ClientProtocol, create_test_client
 import pytest
 import pytest_asyncio
 
+from anypod.clips import ClipLibrary, ClipPages
 from anypod.config import ConfigStore, FeedConfig
 from anypod.config_applier import ConfigApplier
 from anypod.data_coordinator import DataCoordinator
@@ -22,6 +23,7 @@ from anypod.data_coordinator.pruner import Pruner
 from anypod.db import (
     AppStateDatabase,
     CallDatabase,
+    ClipDatabase,
     ConfigRevisionDatabase,
     EventDatabase,
     RunDatabase,
@@ -420,6 +422,17 @@ def manual_submission_service(
 
 
 @pytest.fixture
+def clip_library(
+    db_core: SqlalchemyCore,
+    download_db: DownloadDatabase,
+    path_manager: PathManager,
+    ffmpeg: FFmpeg,
+) -> ClipLibrary:
+    """Provide the clip library backed by real dependencies."""
+    return ClipLibrary(ClipDatabase(db_core), download_db, path_manager, ffmpeg)
+
+
+@pytest.fixture
 def operations(
     config_store: ConfigStore,
     feed_db: FeedDatabase,
@@ -435,6 +448,8 @@ def operations(
     db_core: SqlalchemyCore,
     manual_submission_service: ManualSubmissionService,
     ytdlp_wrapper: YtdlpWrapper,
+    clip_library: ClipLibrary,
+    ffprobe: FFProbe,
     cookies_path: Path | None,
 ) -> Operations:
     """Provide admin operation services backed by real dependencies."""
@@ -460,6 +475,9 @@ def operations(
             TranscriptStore(path_manager),
             download_db,
         ),
+        clip_db=ClipDatabase(db_core),
+        clip_library=clip_library,
+        ffprobe=ffprobe,
         cookies_path=cookies_path,
     )
 
@@ -470,6 +488,9 @@ def test_app(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     operations: Operations,
+    clip_library: ClipLibrary,
+    db_core: SqlalchemyCore,
+    path_manager: PathManager,
 ) -> Iterator[ClientProtocol]:
     """Create a FastAPI test client with real dependencies.
 
@@ -481,6 +502,14 @@ def test_app(
         feed_database=feed_db,
         download_database=download_db,
         operations=operations,
+        clip_pages=ClipPages(
+            ClipDatabase(db_core),
+            download_db,
+            feed_db,
+            TranscriptStore(path_manager),
+            clip_library,
+            path_manager,
+        ),
     )
     client = create_test_client(app)
     try:

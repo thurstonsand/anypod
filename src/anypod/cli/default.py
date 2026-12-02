@@ -15,12 +15,14 @@ from alembic.config import Config as AlembicConfig
 
 from alembic import command as alembic_command
 
+from ..clips import ClipLibrary, ClipPages
 from ..config import AppSettings, ConfigStore, MediaConversionPreset
 from ..config_applier import ConfigApplier
 from ..data_coordinator import DataCoordinator, Downloader, Enqueuer, Pruner
 from ..db import (
     AppStateDatabase,
     CallDatabase,
+    ClipDatabase,
     ConfigRevisionDatabase,
     DownloadDatabase,
     EventDatabase,
@@ -145,6 +147,7 @@ async def graceful_shutdown(
     reconcile_task: asyncio.Task[None] | None,
     watch_task: asyncio.Task[None] | None,
     index_task: asyncio.Task[None] | None,
+    clip_library: ClipLibrary | None,
 ) -> None:
     """Perform graceful shutdown of all components in correct order.
 
@@ -155,6 +158,7 @@ async def graceful_shutdown(
         reconcile_task: The background boot apply task, cancelled if still running.
         watch_task: The task applying hand edits of the config file.
         index_task: The task bringing the transcript search index up to date.
+        clip_library: Renders clips; a render it stops resumes at the next start.
     """
     logger.info("Shutdown signal received.")
 
@@ -163,6 +167,8 @@ async def graceful_shutdown(
     await _cancel(watch_task, "Config file watch")
     await _cancel(reconcile_task, "Background boot apply")
     await _cancel(index_task, "Transcript indexing")
+    if clip_library:
+        await clip_library.shutdown()
 
     # Step 1: Stop scheduler (finish current jobs, no new ones)
     if scheduler:
@@ -232,6 +238,8 @@ async def _init(
     Operations,
     ConfigApplier,
     TranscriptIndex,
+    ClipLibrary,
+    ClipPages,
 ]:
     settings = config_store.settings
     _validate_runtime_paths(settings)
@@ -268,6 +276,7 @@ async def _init(
     event_db = EventDatabase(db_core)
     run_db = RunDatabase(db_core)
     call_db = CallDatabase(db_core)
+    clip_db = ClipDatabase(db_core)
     revision_db = ConfigRevisionDatabase(db_core)
     interrupted = await run_db.interrupt_unfinished_runs()
     if interrupted:
@@ -381,6 +390,15 @@ async def _init(
     transcript_index = TranscriptIndex(
         path_manager.transcript_index_path, transcript_store, download_db
     )
+    clip_library = ClipLibrary(clip_db, download_db, path_manager, ffmpeg)
+    if resumed := await clip_library.resume():
+        logger.info(
+            "Rendering clips left unfinished by the previous process again.",
+            extra={"clips": resumed},
+        )
+    clip_pages = ClipPages(
+        clip_db, download_db, feed_db, transcript_store, clip_library, path_manager
+    )
     operations = Operations.create(
         config_store=config_store,
         feed_db=feed_db,
@@ -399,6 +417,9 @@ async def _init(
         ytdlp_wrapper=ytdlp_wrapper,
         transcript_store=transcript_store,
         transcript_index=transcript_index,
+        clip_db=clip_db,
+        clip_library=clip_library,
+        ffprobe=ffprobe,
         cookies_path=settings.cookies_path,
     )
     scheduler.schedule_maintenance_job(
@@ -409,7 +430,12 @@ async def _init(
     )
     call_retention = settings.call_retention
     history_retention = settings.history_retention
-    if call_retention is not None or history_retention is not None:
+    clip_retention = settings.clip_retention
+    if (
+        call_retention is not None
+        or history_retention is not None
+        or clip_retention is not None
+    ):
 
         async def prune_records() -> bool:
             if call_retention is not None:
@@ -432,6 +458,12 @@ async def _init(
                         "history_retention": str(history_retention),
                     },
                 )
+            if clip_retention is not None:
+                clips = await clip_library.expire(clip_retention)
+                logger.info(
+                    "Deleted clips not opened within the clip retention.",
+                    extra={"deleted": clips, "clip_retention": str(clip_retention)},
+                )
             return True
 
         scheduler.schedule_maintenance_job(
@@ -451,6 +483,8 @@ async def _init(
         operations,
         config_applier,
         transcript_index,
+        clip_library,
+        clip_pages,
     )
 
 
@@ -476,6 +510,7 @@ async def default(config_store: ConfigStore) -> None:
     reconcile_task: asyncio.Task[None] | None = None
     watch_task: asyncio.Task[None] | None = None
     index_task: asyncio.Task[None] | None = None
+    clip_library: ClipLibrary | None = None
     try:
         (
             db_core,
@@ -487,6 +522,8 @@ async def default(config_store: ConfigStore) -> None:
             operations,
             config_applier,
             transcript_index,
+            clip_library,
+            clip_pages,
         ) = await _init(config_store)
 
         # Create HTTP server with shutdown callback
@@ -496,6 +533,7 @@ async def default(config_store: ConfigStore) -> None:
             feed_database=feed_db,
             download_database=download_db,
             operations=operations,
+            clip_pages=clip_pages,
             shutdown_callback=lambda: graceful_shutdown(
                 scheduler,
                 run_manager,
@@ -503,6 +541,7 @@ async def default(config_store: ConfigStore) -> None:
                 reconcile_task,
                 watch_task,
                 index_task,
+                clip_library,
             ),
             include_admin=settings.single_server_mode,
         )
@@ -596,5 +635,11 @@ async def default(config_store: ConfigStore) -> None:
     except Exception as e:
         logger.error("Unexpected error during execution.", exc_info=e)
         await graceful_shutdown(
-            scheduler, run_manager, db_core, reconcile_task, watch_task, index_task
+            scheduler,
+            run_manager,
+            db_core,
+            reconcile_task,
+            watch_task,
+            index_task,
+            clip_library,
         )

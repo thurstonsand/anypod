@@ -266,6 +266,9 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `DELETE /admin/feeds/{feed_id}/downloads/{download_id}` – Remove a download from its feed and RSS, delete its media, and keep it skipped. Query: `reason`.
 - `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript` – Return one episode's transcript from `start`, up to 2,000 words. Query: `start`, `end`.
 - `GET /admin/transcripts/search` – Search what was said in every episode that has a transcript, best first. Query: `q`, `feed_id`, `speaker`, `published_after`, `published_before`, `limit`.
+- `POST /admin/clips` – Cut a clip from an episode, or return the one cut from the same arguments. Query: `wait`. Body: `feed_id`, `download_id`, `start`, `end`, `title`, `audio_only`.
+- `GET /admin/clips` – List clips cut earlier, newest first, 20 at most. Query: `clip_id`, `feed_id`, `download_id`, `q`.
+- `DELETE /admin/clips/{clip_id}` – Delete a clip and its media file.
 - `GET /admin/config` – Return feeds.yaml, the defaults every feed inherits, and the server settings. With `Accept: application/yaml`, return only the file's text, with its revision as the `ETag`. Query: `revision`.
 - `PUT /admin/config` – Replace feeds.yaml whole; the one write allowed while the file is invalid. Query: `reason`, `wait`. Body: the whole file as `application/yaml`.
 - `PATCH /admin/config` – Change the defaults every feed inherits, or a server setting. Query: `wait`. Body: `section`, `set`, `unset`, `reason`.
@@ -335,12 +338,15 @@ The server keeps no sessions, so a client keeps working across an Anypod restart
 The tools:
 
 <!-- BEGIN GENERATED: mcp-tools (scripts/generate_readme_reference.py) -->
-- `read_guide` – The operating guide for these tools: how to combine them to add or change a feed, write yt-dlp filters, and find out why an episode is missing, duplicated, late or failing.
+- `read_guide` – The operating guide for these tools: how to combine them to add or change a feed, write yt-dlp filters, find out why an episode is missing, duplicated, late or failing, and find and clip what was said in an episode.
 - `get_status` – Reports the state of the server and of every feed: feed IDs, sync state, failures, and what is running now. Start here when you do not know a feed's ID or what is wrong.
 - `get_feed` – Returns one feed in full: its raw YAML, the effective config after defaults, the sync cursor, the schedule, recent runs and download counts. Use before changing a feed and to check how it is doing.
 - `list_downloads` – Lists a feed's downloads (its episodes), newest first. Use to find a download_id, to see what is queued or failing, or to spot duplicates. It shows only what anypod stored; for entries anypod saw in the source and did not take, use get_history.
 - `search_transcripts` – Searches what was said in every episode that has a transcript. Returns matching episodes, best first, each with up to three passages, their times and a link that opens the source at that moment. Use to find where something was said.
 - `read_transcript` – Returns one episode's transcript from `start`, as sentences with their times and speakers, up to 2,000 words a call. Use to read around a search passage and to choose where a clip starts and ends.
+- `create_clip` – Cuts a clip from an episode and returns a link to its page, which has a player and the clip's transcript, and a link to the media file. The same arguments return the same clip.
+- `list_clips` – Lists clips cut earlier, newest first, 20 at most, with their links. Use to find a clip again, and to check on one still rendering.
+- `remove_clip` – Deletes a clip and its media file.
 - `get_history` – Returns the recorded timeline of events, newest first. Use to find out why an episode is missing, duplicated, late or failing. It holds only what anypod saw; to check what the source lists now, use preview_feed.
 - `get_config` – Returns feeds.yaml, the defaults every feed inherits, and the server settings. Use before changing defaults or settings, and to read an earlier revision of the file.
 - `get_run` – Returns one run's status, progress and errors, waiting up to 20 seconds for a run still going. A run that downloads or transcribes can take hours; check back later instead of calling in a loop.

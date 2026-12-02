@@ -8,6 +8,7 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from anypod.clips import ClipPages
 from anypod.db.download_db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
 from anypod.file_manager import FileManager
@@ -62,8 +63,21 @@ def get_operations(request: Request) -> Operations:
     return request.app.state.operations
 
 
+def get_clip_pages(request: Request) -> ClipPages:
+    """Return the :class:`ClipPages` stored on ``app.state``.
+
+    Args:
+        request: Incoming FastAPI request.
+
+    Returns:
+        Builds clips' pages and finds their files.
+    """
+    return request.app.state.clip_pages
+
+
 FileManagerDep = Annotated[FileManager, Depends(get_file_manager)]
 # RSS feed serving no longer depends on RSSFeedGenerator; feeds are served from disk
 FeedDatabaseDep = Annotated[FeedDatabase, Depends(get_feed_database)]
 DownloadDatabaseDep = Annotated[DownloadDatabase, Depends(get_download_database)]
 OperationsDep = Annotated[Operations, Depends(get_operations)]
+ClipPagesDep = Annotated[ClipPages, Depends(get_clip_pages)]

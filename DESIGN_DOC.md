@@ -203,6 +203,7 @@ YT_CHANNEL=stable                      # yt-dlp update channel: stable, nightly,
 YT_DLP_UPDATE_FREQ=12h                 # Minimum interval between yt-dlp --update-to invocations (default: 12h)
 HISTORY_RETENTION=365d                 # How long to keep finished runs and events; null keeps them forever (default: 365d)
 CALL_RETENTION=90d                     # How long to keep recorded admin and MCP calls; null keeps them forever (default: 90d)
+CLIP_RETENTION=90d                     # Delete a clip this long after it was last opened; unset keeps clips forever (default: unset)
 PUID=1000                             # User ID for non-root execution (Docker only)
 PGID=1000                             # Group ID for non-root execution (Docker only)
 ```
@@ -419,6 +420,27 @@ The event table is the recorded history: one row for each thing that happened, w
 What `pre_process` can see is bounded by how yt-dlp lists. Under the lazy `--break-match-filters` on the upload date, the entry that breaks the listing reaches `pre_process` (when the playlist's own listing does not carry the upload date, as on YouTube, Patreon and RSS) and nothing after it does, so the history names at most one entry older than the cursor per sync, and none for an entry the feed already has, which is the usual breaker. `--playlist-items` (`keep_last`) stops the listing, so entries past it are never seen. An entry that fails extraction never reaches `pre_process` and is known only by its ID and error. A `--match-filters` rule on a field the playlist listing already carries, such as the title on YouTube, rejects the entry before extraction, and anypod sees nothing of it.
 
 Other code writes an event with one call: `await event_db.append(events.config_applied(...))` for a type with a builder in `anypod.db.events`, which holds each type's sentence, or `await event_db.record(EventType.<type>, feed_id, "<one sentence>", run_id=..., detail={...})` for any other. Events and finished runs older than `history_retention` (default `365d`, `null` keeps everything) are deleted by a daily maintenance job.
+
+### Clip Table
+
+```sql
+CREATE TABLE clip (
+  id              TEXT PRIMARY KEY,  -- random, unguessable; the public page is /clips/{id}
+  feed_id         TEXT NOT NULL,
+  download_id     TEXT NOT NULL,
+  start           FLOAT NOT NULL,    -- seconds in the episode, to a tenth
+  "end"           FLOAT NOT NULL,
+  title           TEXT NOT NULL,
+  audio_only      BOOLEAN NOT NULL,  -- the sound alone was asked for
+  video           BOOLEAN NOT NULL,  -- the file has the picture
+  ext             TEXT NOT NULL,     -- mp4 or m4a
+  status          TEXT NOT NULL,     -- rendering, ready
+  created_at      TEXT NOT NULL,
+  last_opened_at  TEXT NOT NULL      -- when its page or file was last opened, or created_at
+);
+```
+
+The arguments a clip was cut from (`feed_id`, `download_id`, `start`, `end`, `title`, `audio_only`) have a unique index, so the same arguments return the same clip. No foreign key ties a clip to its download: the clip keeps its own media file and outlives the episode's, and only a purge of the feed deletes it.
 
 ### AppState Table
 
@@ -642,6 +664,16 @@ A preview (`operations/preview.py`, `preview/`) tests what a config, or an edit 
 - **Passages.** Up to three chunks per episode, those holding every word first, and with `speaker` only that speaker's; each is cut to the sentence that meets the most of the search and its neighbours, about 30 words, and holds every match touching that sentence, including a phrase that runs on into the next. A phrase that runs across two chunks is found in the episode's sentences instead, so every episode returned has a passage. `source_url_at_start` opens YouTube and X links at the passage's start with `t`; other sources' links cannot carry a time.
 - **Reading.** `read_transcript` returns sentences from the one under `start` until `end`, the end of the episode, or 2,000 words, and `next_start` where to read on. Sentences starting in the same second never straddle two reads; when they alone pass 2,000 words they are returned whole, so `next_start` always moves on.
 
+### Clips
+
+`create_clip`, `list_clips` and `remove_clip` (`operations/clips.py`) cut and keep clips; `ClipLibrary` (`clips/library.py`) renders them and `ClipPages` (`clips/pages.py`) serves them.
+
+- **Cutting.** ffmpeg encodes both streams again from the asked-for start, so a clip starts and ends where it is asked to rather than on a keyframe: H.264 (`veryfast`, CRF 23, 720p at most, `yuv420p`) with AAC in MP4 when the episode has a picture and `audio_only` is not set, AAC alone in M4A otherwise, with `+faststart` so playback starts before the file arrives. Decoding and encoding take two threads each and scaling one. A video clip also gets a JPG of the frame at 1 second for link previews. Times are kept to a tenth of a second.
+- **Rendering.** A render is not a run and does not wait for a feed's lock. Renders queue behind each other, one at a time, in the background; the call holds up to 20 seconds and returns the clip `rendering` with a `note` estimating the time left when it is not done, from ffmpeg's progress once it reports any. The file is written beside its final name and renamed when complete. A render that fails deletes its clip, so the same arguments cut it again; a render the server's shutdown stops, or whose ffmpeg a signal stops, leaves its clip `rendering`, and the next start renders it again, or deletes it when the episode's media is gone. The same arguments sent again also render a clip left `rendering` that nothing is rendering.
+- **What is said.** `first_sentence`, `last_sentence` and the page's transcript are the episode's sentences that overlap the clip, read from `TranscriptStore` each time, so a transcript corrected later shows corrected. `query` on `list_clips` uses `search_transcripts`' word rules over the title and those sentences.
+- **Keeping.** A clip's files live under `clips/<feed_id>/`. Removing the episode or retiring the feed keeps them; a purge deletes them with the feed. Opening the page or the file records `last_opened_at`, at most once an hour, and a daily job deletes clips not opened within `clip_retention`.
+- **The page.** One server-rendered HTML document with its styles and script inline: the podcast's artwork and title, the episode's title and date, the clip's title, the player pinned to the top, links to the full episode at the clip's start and to the file, and the transcript, whose spoken sentence is marked and kept in view until the reader scrolls. Open Graph tags give a link a card with the clip's title, the podcast and the clip's length, and the thumbnail or the artwork.
+
 ---
 
 ## YouTube URL Handling by `YtdlpWrapper`
@@ -688,11 +720,14 @@ The `RSSFeedGenerator` module **persists RSS XML files to disk** under the data 
 | `/images/{feed}.jpg`                             | Feed artwork/thumbnail                                                 |
 | `/images/{feed}/{download_id}.jpg`               | Episode thumbnail                                                      |
 | `/transcripts/{feed}/{download_id}.{lang}.{ext}` | Episode transcript file                                                |
+| `/clips/{clip_id}`                               | A clip's page: player and transcript; found only by its random ID      |
+| `/clips/{clip_id}.{mp4,m4a}`                     | A clip's media file, served in ranges                                  |
+| `/clips/{clip_id}.jpg`                           | A video clip's thumbnail, for link previews                            |
 | `/api/health`                                    | Health check endpoint returning service status, timestamp, and version |
 
 ### Admin Endpoints (Private/Trusted Access)
 
-Each endpoint is a thin route over one service in `operations/`. Endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50, default 0) and return the run once it finishes or the time is up; a run returned unfinished carries a `note`. Errors are `{"error": "<sentence>"}` with status 422 (invalid arguments), 404 (unknown feed, download or run), 409 (refused) or 500.
+Each endpoint is a thin route over one service in `operations/`. Endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50, default 0) and return the run once it finishes or the time is up; a run returned unfinished carries a `note`. Errors are `{"error": "<sentence>"}` with status 422 (invalid arguments), 404 (unknown feed, download, run or clip), 409 (refused) or 500.
 
 | Path                                                       | Description                                                                                     |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -714,6 +749,9 @@ Each endpoint is a thin route over one service in `operations/`. Endpoints that 
 | `GET /admin/feeds/{feed_id}/downloads/{download_id}`       | A download's stored columns (`fields`)                                                          |
 | `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript` | One episode's transcript as sentences from `start`, up to 2,000 words (`start`, `end`), with `next_start` |
 | `GET /admin/transcripts/search`                            | Episodes that say every word of `q`, best first, each with up to three passages (`feed_id`, `speaker`, `published_after`, `published_before`, `limit`) |
+| `POST /admin/clips`                                        | Cut a clip of an episode, or return the one cut from the same arguments; `?wait` holds for it to render |
+| `GET /admin/clips`                                         | Clips, newest first, 20 at most (`clip_id`, `feed_id`, `download_id`, `q`)                      |
+| `DELETE /admin/clips/{clip_id}`                            | Delete a clip and its files                                                                     |
 | `POST /admin/feeds/{feed_id}/downloads`                    | Start an import run of one URL on any feed; returns the run, `download_id` and `new`            |
 | `DELETE /admin/feeds/{feed_id}/downloads/{download_id}`    | Remove a download (`reason` required): deletes its files, rewrites RSS, leaves the row `SKIPPED` |
 | `GET /admin/runs`                                          | List runs, newest first (`feed_id`, `kind`, `status`, `since`, `limit`)                         |

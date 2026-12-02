@@ -1,0 +1,484 @@
+# pyright: reportPrivateUsage=false
+
+"""Tests for clips: cut, listed and removed through the admin API, and served publicly.
+
+ffmpeg and ffprobe are faked (see the server conftest); everything else is
+real: the database, the transcripts, the clip library and both routers.
+"""
+
+import asyncio
+from collections.abc import AsyncGenerator, Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+import re
+from typing import Any
+from unittest.mock import MagicMock
+
+from fastapi import FastAPI
+from helpers.admin_seed import SCHEDULED, make_download
+from helpers.downloads import seed_download
+from helpers.transcripts import captions, store_captions
+import httpx
+import pytest
+import pytest_asyncio
+
+from anypod.clips import ClipLibrary, ClipPages
+from anypod.db import ClipDatabase, DownloadDatabase, FeedDatabase
+from anypod.db.sqlalchemy_core import SqlalchemyCore
+from anypod.db.types import DownloadStatus
+from anypod.exceptions import FFmpegError, FFmpegInterruptedError
+from anypod.ffprobe import MediaStreamInfo
+from anypod.path_manager import PathManager
+from anypod.server.routers.clips import router
+from anypod.transcripts import TranscriptStore
+
+QUOTAS = {
+    "feed_id": SCHEDULED,
+    "download_id": "talk",
+    "start": "0:58",
+    "end": "2:10",
+    "title": "Quotas",
+}
+
+
+@pytest_asyncio.fixture
+async def client(admin_app: FastAPI) -> AsyncGenerator[httpx.AsyncClient]:
+    """An HTTP client for the admin API, running in the test's event loop."""
+    transport = httpx.ASGITransport(app=admin_app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://anypod.test/admin"
+    ) as http:
+        yield http
+
+
+@pytest_asyncio.fixture
+async def public(
+    core: SqlalchemyCore, clip_library: ClipLibrary, path_manager: PathManager
+) -> AsyncGenerator[httpx.AsyncClient]:
+    """An HTTP client for the public clip routes."""
+    app = FastAPI()
+    app.include_router(router)
+    app.state.clip_pages = ClipPages(
+        ClipDatabase(core),
+        DownloadDatabase(core),
+        FeedDatabase(core),
+        TranscriptStore(path_manager),
+        clip_library,
+        path_manager,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://anypod.test"
+    ) as http:
+        yield http
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def talk(core: SqlalchemyCore, path_manager: PathManager) -> None:
+    """A ten-minute YouTube episode with captions, and one whose media is archived."""
+    download_db = DownloadDatabase(core)
+    episode = make_download(
+        "talk", DownloadStatus.DOWNLOADED, "The talk", datetime(2026, 11, 1, tzinfo=UTC)
+    ).model_copy(
+        update={"duration": 600, "source_url": "https://www.youtube.com/watch?v=talk"}
+    )
+    await store_captions(
+        download_db,
+        path_manager,
+        episode,
+        captions(
+            (0, 5, "We start with dairy."),
+            (60, 65, "Then quotas came up."),
+            (120, 125, "Finally the trade deal."),
+            (180, 185, "Thanks for listening."),
+        ),
+    )
+    await seed_download(
+        download_db,
+        make_download(
+            "gone", DownloadStatus.ARCHIVED, "Gone", datetime(2026, 10, 1, tzinfo=UTC)
+        ),
+    )
+
+
+async def _cut(client: httpx.AsyncClient, **changes: Any) -> dict[str, Any]:
+    """Cut a clip, holding until it renders, and return it."""
+    response = await client.post("/clips", params={"wait": 5}, json=QUOTAS | changes)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _listed(client: httpx.AsyncClient, **params: str) -> list[str]:
+    """Return the titles of the clips a listing returns, newest first."""
+    response = await client.get("/clips", params=params)
+    assert response.status_code == 200, response.text
+    return [clip["title"] for clip in response.json()["clips"]]
+
+
+def _held(gate: asyncio.Event, then: Callable[..., Any] | None) -> Callable[..., Any]:
+    """Make a cut that waits for ``gate``, then writes the clip or raises."""
+
+    async def cut(
+        source: Path,
+        output: Path,
+        start: float,
+        duration: float,
+        video: bool,
+        on_progress: Callable[[float], None],
+    ) -> None:
+        on_progress(duration / 4)
+        await gate.wait()
+        if then is not None:
+            await then(source, output, start, duration, video, on_progress)
+
+    return cut
+
+
+# --- Cutting ---
+
+
+@pytest.mark.asyncio
+async def test_create_clip_cuts_once_and_the_same_arguments_return_the_same_clip(
+    client: httpx.AsyncClient, ffmpeg: MagicMock
+) -> None:
+    """The second call returns the first clip without cutting; audio_only is another clip."""
+    first = await _cut(client)
+    again = await _cut(client)
+    sound = await _cut(client, audio_only=True)
+
+    assert again["clip_id"] == first["clip_id"]
+    assert ffmpeg.cut_clip.await_count == 2
+    assert {key: first[key] for key in first if key not in ("clip_id", "created")} == {
+        "title": "Quotas",
+        "feed_id": SCHEDULED,
+        "download_id": "talk",
+        "episode_title": "The talk",
+        "start": "0:58",
+        "end": "2:10",
+        "duration": "1:12",
+        "video": True,
+        "captions": "none",
+        "status": "ready",
+        "note": None,
+        "url": f"http://anypod.test/clips/{first['clip_id']}",
+        "file_url": f"http://anypod.test/clips/{first['clip_id']}.mp4",
+        "source_url_at_start": "https://www.youtube.com/watch?v=talk&t=58s",
+        "first_sentence": "Then quotas came up.",
+        "last_sentence": "Finally the trade deal.",
+    }
+    assert sound["clip_id"] != first["clip_id"]
+    assert (sound["video"], sound["file_url"][-4:]) == (False, ".m4a")
+
+
+@pytest.mark.asyncio
+async def test_a_clip_of_an_episode_without_a_picture_is_audio_and_needs_no_transcript(
+    client: httpx.AsyncClient, ffprobe: MagicMock, core: SqlalchemyCore
+) -> None:
+    """No picture makes an M4A; no transcript leaves the sentences null."""
+    ffprobe.probe_media_streams.return_value = MediaStreamInfo(
+        video_codec=None, video_codec_tag=None, audio_codec="aac", has_attached_pic=True
+    )
+    await seed_download(
+        DownloadDatabase(core),
+        make_download(
+            "radio",
+            DownloadStatus.DOWNLOADED,
+            "Radio",
+            datetime(2026, 11, 2, tzinfo=UTC),
+        ),
+    )
+
+    clip = await _cut(client, download_id="radio", start="0:10", end="0:20.5")
+
+    assert (clip["video"], clip["file_url"][-4:], clip["duration"]) == (
+        False,
+        ".m4a",
+        "0:10.5",
+    )
+    assert (clip["first_sentence"], clip["last_sentence"]) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_clip_still_rendering_says_how_long_is_left_until_listed_ready(
+    client: httpx.AsyncClient,
+    public: httpx.AsyncClient,
+    ffmpeg: MagicMock,
+    clip_library: ClipLibrary,
+) -> None:
+    """The call returns while the cut runs; its page waits and its file is not served."""
+    gate = asyncio.Event()
+    ffmpeg.cut_clip.side_effect = _held(gate, ffmpeg.cut_clip.side_effect)
+
+    rendering = (await client.post("/clips", json=QUOTAS)).json()
+    clip_id = rendering["clip_id"]
+    waiting_page = (await public.get(f"/clips/{clip_id}")).text
+    waiting_file = await public.get(f"/clips/{clip_id}.mp4")
+    gate.set()
+    await clip_library.wait(clip_id, 5)
+    [ready] = (await client.get("/clips", params={"clip_id": clip_id})).json()["clips"]
+
+    assert rendering["status"] == "rendering"
+    assert re.fullmatch(
+        r"Still rendering, about \d+ (seconds|minutes?) to go\. "
+        r"list_clips with this clip_id shows when it is ready\.",
+        rendering["note"],
+    )
+    assert "still being cut" in waiting_page
+    assert waiting_file.status_code == 404
+    assert (ready["status"], ready["note"]) == ("ready", None)
+    assert (await public.get(f"/clips/{clip_id}.mp4")).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("changes", "status_code", "sentence"),
+    [
+        (
+            {"download_id": "gone"},
+            409,
+            "This episode's media is not stored, so there is nothing to cut. "
+            "Its status is ARCHIVED.",
+        ),
+        (
+            {"start": "9:00", "end": "11:00"},
+            409,
+            "The episode is 10:00 long, and end is 11:00.",
+        ),
+        (
+            {"start": "2:00", "end": "1:59.9"},
+            422,
+            "end (1:59.9) is not after start (2:00); give a later end.",
+        ),
+        ({"download_id": "nope"}, 404, f'No download "nope" in feed "{SCHEDULED}".'),
+    ],
+)
+async def test_create_clip_refuses_in_one_sentence(
+    client: httpx.AsyncClient,
+    ffmpeg: MagicMock,
+    changes: dict[str, str],
+    status_code: int,
+    sentence: str,
+) -> None:
+    """Nothing is cut when the episode or the times cannot make a clip."""
+    response = await client.post("/clips", json=QUOTAS | changes)
+
+    assert response.status_code == status_code
+    assert response.json() == {"error": sentence}
+    assert ffmpeg.cut_clip.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cut_deletes_the_clip_so_the_same_arguments_cut_it_again(
+    client: httpx.AsyncClient, ffmpeg: MagicMock
+) -> None:
+    """The failure reaches the caller holding the call, and leaves no clip behind."""
+    cut = ffmpeg.cut_clip.side_effect
+    ffmpeg.cut_clip.side_effect = FFmpegError("no audio stream")
+
+    failed = await client.post("/clips", params={"wait": 5}, json=QUOTAS)
+    listed = await _listed(client)
+    ffmpeg.cut_clip.side_effect = cut
+    retried = await _cut(client)
+
+    assert failed.status_code == 500
+    assert listed == []
+    assert retried["status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_cut_stopped_with_the_server_is_cut_again_at_the_next_start(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    ffmpeg: MagicMock,
+) -> None:
+    """A stopped cut stays rendering; the next start cuts it again, unless its media is gone."""
+    download_db = DownloadDatabase(core)
+    other = (await download_db.get_download_by_id(SCHEDULED, "talk")).model_copy(
+        update={"id": "other"}
+    )
+    await seed_download(download_db, other)
+    cut = ffmpeg.cut_clip.side_effect
+    ffmpeg.cut_clip.side_effect = FFmpegInterruptedError("stopped")
+    stopped = await _cut(client)
+    orphan = await _cut(client, download_id="other", title="Orphan")
+    await seed_download(
+        download_db, other.model_copy(update={"status": DownloadStatus.ARCHIVED})
+    )
+    ffmpeg.cut_clip.side_effect = cut
+    restarted = ClipLibrary(ClipDatabase(core), download_db, path_manager, ffmpeg)
+
+    resumed = await restarted.resume()
+    await restarted.wait(stopped["clip_id"], 5)
+    await restarted.shutdown()
+
+    assert (stopped["status"], orphan["status"]) == ("rendering", "rendering")
+    assert resumed == 1
+    [again] = (await client.get("/clips")).json()["clips"]
+    assert (again["clip_id"], again["status"]) == (stopped["clip_id"], "ready")
+
+
+@pytest.mark.asyncio
+async def test_the_same_arguments_pick_up_a_clip_whose_render_was_lost(
+    client: httpx.AsyncClient, ffmpeg: MagicMock
+) -> None:
+    """A clip left rendering with nothing rendering it, as after ffmpeg alone was stopped, is cut again."""
+    cut = ffmpeg.cut_clip.side_effect
+    ffmpeg.cut_clip.side_effect = FFmpegInterruptedError("stopped")
+    lost = await _cut(client)
+    ffmpeg.cut_clip.side_effect = cut
+
+    again = await _cut(client)
+
+    assert (lost["status"], again["status"]) == ("rendering", "ready")
+    assert again["clip_id"] == lost["clip_id"]
+
+
+@pytest.mark.asyncio
+async def test_removing_a_clip_while_a_call_holds_for_it_answers_that_call(
+    client: httpx.AsyncClient, ffmpeg: MagicMock
+) -> None:
+    """The holding call returns the clip it cut instead of failing with the cancelled render."""
+    gate = asyncio.Event()
+    ffmpeg.cut_clip.side_effect = _held(gate, ffmpeg.cut_clip.side_effect)
+    holding = asyncio.create_task(
+        client.post("/clips", params={"wait": 5}, json=QUOTAS)
+    )
+    while not (clips := (await client.get("/clips")).json()["clips"]):
+        await asyncio.sleep(0.01)
+
+    removed = await client.delete(f"/clips/{clips[0]['clip_id']}")
+    held = await holding
+
+    assert removed.status_code == 200
+    assert (held.status_code, held.json()["clip_id"]) == (200, clips[0]["clip_id"])
+
+
+# --- Listing and removing ---
+
+
+@pytest.mark.asyncio
+async def test_list_clips_query_matches_the_title_or_what_is_said_in_the_clip(
+    client: httpx.AsyncClient,
+) -> None:
+    """A word in the title or in the clip's sentences matches; -word excludes either."""
+    await _cut(client, start="0:00", end="0:10", title="Opening")
+    await _cut(client, start="0:58", end="1:10", title="Dairy follow-up")
+    await _cut(client, start="2:58", end="3:10", title="Goodbye")
+
+    assert await _listed(client, q="dairy") == ["Dairy follow-up", "Opening"]
+    assert await _listed(client, q="quota") == ["Dairy follow-up"]
+    assert await _listed(client, q="dairy -quota") == ["Opening"]
+    assert await _listed(client, q='"start with dairy"') == ["Opening"]
+    assert await _listed(client) == ["Goodbye", "Dairy follow-up", "Opening"]
+
+
+@pytest.mark.asyncio
+async def test_a_clip_outlives_its_episodes_removal_and_remove_clip_deletes_it(
+    client: httpx.AsyncClient,
+    public: httpx.AsyncClient,
+    clip_library: ClipLibrary,
+    core: SqlalchemyCore,
+) -> None:
+    """Removing the episode keeps the clip's own file; removing the clip deletes it."""
+    clip = await _cut(client)
+    stored = await ClipDatabase(core).get_clip(clip["clip_id"])
+    assert stored is not None
+    files = [clip_library.media_path(stored), clip_library.thumbnail_path(stored)]
+
+    removed_episode = await client.delete(
+        f"/feeds/{SCHEDULED}/downloads/talk", params={"reason": "Done with it."}
+    )
+    kept = await public.get(f"/clips/{clip['clip_id']}.mp4")
+    removed = await client.delete(f"/clips/{clip['clip_id']}")
+    again = await client.delete(f"/clips/{clip['clip_id']}")
+
+    assert removed_episode.status_code == 200
+    assert kept.status_code == 200
+    assert removed.json() == {"clip_id": clip["clip_id"], "title": "Quotas"}
+    assert [path.exists() for path in files] == [False, False]
+    assert await _listed(client) == []
+    assert (await public.get(f"/clips/{clip['clip_id']}")).status_code == 404
+    assert (again.status_code, again.json()) == (
+        404,
+        {"error": f'No clip "{clip["clip_id"]}".'},
+    )
+
+
+@pytest.mark.asyncio
+async def test_expire_deletes_only_clips_not_opened_within_the_retention(
+    client: httpx.AsyncClient,
+    public: httpx.AsyncClient,
+    clip_library: ClipLibrary,
+    core: SqlalchemyCore,
+) -> None:
+    """Opening a clip's page keeps it; a clip nobody opened since the cutoff goes."""
+    old = await _cut(client, title="Old")
+    opened = await _cut(client, title="Opened")
+    clip_db = ClipDatabase(core)
+    now = datetime.now(UTC)
+    for clip_id in (old["clip_id"], opened["clip_id"]):
+        await clip_db.mark_opened(clip_id, now - timedelta(days=100), now)
+
+    await public.get(f"/clips/{opened['clip_id']}")
+    expired = await clip_library.expire(timedelta(days=90))
+
+    assert expired == 1
+    assert await _listed(client) == ["Opened"]
+
+
+# --- The public page and file ---
+
+
+@pytest.mark.asyncio
+async def test_clip_page_reads_the_transcript_when_opened_and_escapes_the_title(
+    client: httpx.AsyncClient,
+    public: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+) -> None:
+    """A transcript corrected after the cut shows corrected; the title cannot inject markup."""
+    clip = await _cut(client, title='<script>alert("x")</script> & co')
+    talk = await DownloadDatabase(core).get_download_by_id(SCHEDULED, "talk")
+    await store_captions(
+        DownloadDatabase(core),
+        path_manager,
+        talk,
+        captions((60, 65, "Then quotas came up, corrected."), (120, 125, "Fine.")),
+    )
+
+    page = (await public.get(f"/clips/{clip['clip_id']}")).text
+
+    assert "Then quotas came up, corrected." in page
+    assert "Finally the trade deal." not in page
+    assert '<script>alert("x")' not in page
+    assert (
+        '<meta property="og:title" content="&lt;script&gt;alert(&quot;x&quot;)'
+        '&lt;/script&gt; &amp; co">'
+    ) in page
+    assert (
+        f'<meta property="og:description" content="{SCHEDULED} · 1 min 12 s clip">'
+        in page
+    )
+    assert (
+        f'<meta property="og:image" content="http://anypod.test/clips/{clip["clip_id"]}.jpg">'
+    ) in page
+    assert 'href="https://www.youtube.com/watch?v=talk&amp;t=58s"' in page
+
+
+@pytest.mark.asyncio
+async def test_clip_file_is_served_in_ranges_and_only_under_its_own_extension(
+    client: httpx.AsyncClient, public: httpx.AsyncClient
+) -> None:
+    """A player can seek in the file; another extension or a crafted ID finds nothing."""
+    clip = await _cut(client)
+    clip_id = clip["clip_id"]
+
+    whole = await public.get(f"/clips/{clip_id}.mp4")
+    part = await public.get(f"/clips/{clip_id}.mp4", headers={"Range": "bytes=2-5"})
+
+    assert (whole.status_code, whole.headers["content-type"]) == (200, "video/mp4")
+    assert (part.status_code, part.content) == (206, whole.content[2:6])
+    assert part.headers["content-range"] == f"bytes 2-5/{len(whole.content)}"
+    assert (await public.get(f"/clips/{clip_id}.m4a")).status_code == 404
+    assert (await public.get("/clips/..%2Fanypod.db")).status_code in (404, 422)
+    assert (await public.get("/clips/unknownclip1")).status_code == 404

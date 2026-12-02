@@ -58,3 +58,4 @@ A feed in state `apply_failed` did not take its config, usually because its sour
 - `patreon`: read for any feed whose source is Patreon.
 - `sources`: read when adding a feed or pointing one at a new URL.
 - `config`: what each config field means and what changing it does.
+- `clips`: read before searching transcripts or cutting a clip.
