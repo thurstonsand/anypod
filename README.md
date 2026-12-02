@@ -206,7 +206,7 @@ Add `transcript_lang` to a feed (or `defaults:`) to fetch subtitles/transcripts 
 
 Control preference with `transcript_source_priority` (defaults to `['creator', 'auto']`).
 
-Set `transcribe: true` on a feed to have Anypod transcribe each episode itself, on the server's CPU, with a time for every word and a numbered speaker for every stretch. Its transcript, served from `/transcripts/{feed_id}/{download_id}.vtt` with each cue's speaker, replaces the source's captions in the RSS once it exists. The models (about 700 MB) are downloaded the first time an episode is transcribed. See [docs/configuration.md](docs/configuration.md#transcription).
+Set `transcribe: true` on a feed to have Anypod transcribe each episode itself, on the server's CPU, with a time for every word and a numbered speaker for every stretch. Its transcript, served from `/transcripts/{feed_id}/{download_id}/anypod.vtt` with each cue's speaker, replaces the source's captions in the RSS once it exists. The models (about 700 MB) are downloaded the first time an episode is transcribed. See [docs/configuration.md](docs/configuration.md#transcription).
 
 Stored transcripts are searchable: the `search_transcripts` and `read_transcript` MCP tools, and `GET /admin/transcripts/search` and `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript`, find what was said in every episode and read it as sentences with their times.
 
