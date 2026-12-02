@@ -162,7 +162,7 @@ def ffprobe() -> MagicMock:
         return_value=MediaStreamInfo(
             video_codec="h264",
             video_codec_tag="avc1",
-            video_size=(1280, 720),
+            display_size=(1280, 720),
             audio_codec="aac",
             has_attached_pic=False,
         )

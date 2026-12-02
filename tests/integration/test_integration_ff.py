@@ -441,6 +441,80 @@ async def test_cut_clip_burns_captions_in_anypods_fonts_and_never_reads_text_as_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "pixels", "rotation", "shown", "band"),
+    [
+        # Stored 320x180 and turned a quarter turn by its display matrix: the
+        # white third of the width becomes a third of the height, full width.
+        ("320x180", "1", "90", (180, 320), "rows"),
+        # Stored 240x180 with pixels twice as wide as tall: shown 480x180, the
+        # white third twice as wide as stored.
+        ("240x180", "2", "0", (480, 180), "columns"),
+    ],
+    ids=["rotated", "anamorphic"],
+)
+async def test_cut_clip_keeps_the_shape_a_source_is_shown_in(
+    tmp_path: Path,
+    ffprobe: FFProbe,
+    stored: str,
+    pixels: str,
+    rotation: str,
+    shown: tuple[int, int],
+    band: str,
+) -> None:
+    """A source whose display geometry differs from its stored size is cut as it is shown, not stretched back."""
+    width = int(stored.split("x")[0])
+    plain, source, clip = tmp_path / "plain.mp4", tmp_path / "s.mp4", tmp_path / "c.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=gray:s={stored}:r=25:d=2,"
+            f"drawbox=x=0:y=0:w={width // 3}:h=ih:color=white:t=fill,"
+            f"setsar={pixels}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(plain),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-display_rotation",
+            rotation,
+            "-i",
+            str(plain),
+            "-c",
+            "copy",
+            str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    size = (await ffprobe.probe_media_streams(source)).display_size
+    assert size is not None and size == shown
+
+    await FFmpeg().cut_clip(
+        source, clip, 0, 1, SourcePicture.fitting(*size), None, lambda _: None
+    )
+
+    frame = _frame(clip, 0.5).astype(int)
+    assert (frame.shape[1], frame.shape[0]) == shown
+    white = frame.min(axis=2) > 200
+    lines = white.all(axis=1) if band == "rows" else white.all(axis=0)
+    across = shown[1] if band == "rows" else shown[0]
+    assert abs(int(lines.sum()) - across / 3) <= 3
+
+
+@pytest.mark.asyncio
 async def test_cut_clip_of_artwork_fits_the_image_into_a_square_with_the_sound(
     tmp_path: Path,
 ) -> None:
