@@ -2,9 +2,10 @@
 
 import math
 
+from helpers.voices import voiceprint
 import pytest
 
-from anypod.transcripts.raw import RawVoice
+from anypod.transcripts.raw import RawTranscript, RawVoice
 from anypod.transcripts.voices import (
     MATCH_SIMILARITY,
     Match,
@@ -65,3 +66,31 @@ def test_match_never_compares_voices_of_the_same_episode_with_each_other() -> No
     matches = match([], [_voice("v1", 1.0, 0.0), _voice("v2", 1.0, 0.0)])
 
     assert matches == [Match("v1", None, None, None), Match("v2", None, None, None)]
+
+
+@pytest.mark.unit
+def test_a_raw_transcript_leaves_out_prints_that_cannot_be_compared() -> None:
+    """Prints of the wrong size, with no length or not a number read as no print, and the rest still match."""
+    healthy = voiceprint(0.6, 0.8)
+    raw = RawTranscript(
+        version=1,
+        duration=60.0,
+        models={},
+        words=[],
+        turns=[],
+        voices=[
+            RawVoice(label="v1", words=10, voiceprint=[0.6, 0.8]),
+            RawVoice(label="v2", words=10, voiceprint=voiceprint()),
+            RawVoice(label="v3", words=10, voiceprint=voiceprint(math.nan, 1.0)),
+            RawVoice(label="v4", words=10, voiceprint=voiceprint(math.inf)),
+            RawVoice(label="v5", words=10, voiceprint=healthy),
+        ],
+    )
+    known = known_speakers(
+        [(i, encode(voice.voiceprint)) for i, voice in enumerate(raw.voices)]
+    )
+
+    matches = match(known, [RawVoice(label="v1", words=10, voiceprint=healthy)])
+
+    assert [voice.label for voice in raw.voices] == ["v5"]
+    assert [(m.speaker_id, m.similarity) for m in matches] == [(0, pytest.approx(1.0))]
