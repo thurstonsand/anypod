@@ -314,9 +314,12 @@ class FFmpeg:
                     ]
                     fitted = "null"
                 else:
+                    # Read once: the fitted frame is repeated, rather than a
+                    # looped input decoding and scaling a large image for
+                    # every frame.
                     inputs += [
-                        "-loop",
-                        "1",
+                        "-threads",
+                        str(CLIP_THREADS),
                         "-framerate",
                         str(STILL_RATE),
                         "-i",
@@ -324,7 +327,8 @@ class FFmpeg:
                     ]
                     fitted = (
                         f"scale={side}:{side}:force_original_aspect_ratio=decrease,"
-                        f"pad={side}:{side}:(ow-iw)/2:(oh-ih)/2"
+                        f"pad={side}:{side}:(ow-iw)/2:(oh-ih)/2,"
+                        "loop=loop=-1:size=1"
                     )
                 streams = [
                     "-map",
