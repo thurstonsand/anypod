@@ -228,15 +228,26 @@ def _queue(
     )
 
 
+def _voices(
+    raw: RawTranscript, speakers: tuple[int | None, int | None]
+) -> list[EpisodeVoice]:
+    return [
+        EpisodeVoice(v.label, encode(v.voiceprint), speaker, None)
+        for v, speaker in zip(raw.voices, speakers, strict=True)
+    ]
+
+
 async def _transcribe(
     core: SqlalchemyCore,
     paths: PathManager,
     download_id: str = "ep",
     speakers: tuple[int | None, int | None] = (None, None),
+    recognised: bool = True,
 ) -> Download:
     """Store an episode as anypod transcribed it, again if it was before.
 
-    Its v1 and v2 take the given known speakers, or new unnamed ones.
+    Its v1 and v2 take the given known speakers, or new unnamed ones; without
+    ``recognised``, none are stored, as before voices were recognised.
     """
     download_db = DownloadDatabase(core)
     if not await download_db.get_downloads_by_ids(FEED, [download_id]):
@@ -263,12 +274,7 @@ async def _transcribe(
         seconds=5,
         words=25,
         speakers=3,
-        recognise=recognised_as(
-            [
-                EpisodeVoice(v.label, encode(v.voiceprint), speaker, None)
-                for v, speaker in zip(raw.voices, speakers, strict=True)
-            ]
-        ),
+        recognise=recognised_as(_voices(raw, speakers) if recognised else []),
         publish=AsyncMock(),
     )
     return await download_db.get_download_by_id(FEED, download_id)
@@ -549,6 +555,31 @@ async def test_an_episode_queued_to_be_transcribed_again_waits_for_its_new_trans
         await _drain(queue)
 
     assert before_redo == 0
+    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_episode_transcribed_before_voices_were_recognised_waits_for_them(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+) -> None:
+    """The editor leaves it to the transcription queue's backfill, and records no failure."""
+    await _transcribe(core, paths, recognised=False)
+    script = Script([TextPart("Done.")])
+    queue = _queue(core, edits, config_store)
+
+    with EDITOR.override(model=script.model):
+        await _drain(queue)
+        before_backfill = len(script.requests)
+        await LayerDatabase(core).record_voices(
+            FEED, "ep", recognised_as(_voices(_raw(), (None, None)))
+        )
+        await _drain(queue)
+
+    assert before_backfill == 0
+    assert await _events(core, EventType.TRANSCRIPT_EDIT_FAILED) == []
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
 
 

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import logging
 from typing import Any
 
-from sqlalchemy import case, delete, func, or_, update
+from sqlalchemy import case, delete, exists, func, or_, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -31,7 +31,14 @@ from .decorators import (
 )
 from .layer_db import Recogniser, replace_voices
 from .sqlalchemy_core import SqlalchemyCore
-from .types import ArchiveRule, Download, DownloadStatus, QueueCause, TranscriptSource
+from .types import (
+    ArchiveRule,
+    Download,
+    DownloadStatus,
+    QueueCause,
+    TranscriptSource,
+    Voice,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1275,8 +1282,9 @@ class DownloadDatabase:
     # --- The editor ---
     #
     # An episode waits for the editor while anypod's transcript of it is newer
-    # than its last edit and is not about to be replaced by a redo. Newest
-    # published goes first.
+    # than its last edit, its voices have been recognised, and no redo is about
+    # to replace it. Newest published goes first. An episode transcribed before
+    # voices were recognised waits for the transcription queue's backfill.
 
     @handle_db_errors("read the episodes waiting for the editor")
     async def waiting_for_editor(self, limit: int) -> list[Download]:
@@ -1297,6 +1305,10 @@ class DownloadDatabase:
                 .where(
                     col(Download.transcribed_at).is_not(None),
                     col(Download.transcription_queued_at).is_(None),
+                    exists().where(
+                        col(Voice.feed_id) == Download.feed_id,
+                        col(Voice.download_id) == Download.id,
+                    ),
                     or_(
                         col(Download.edited_at).is_(None),
                         col(Download.edited_at) < col(Download.transcribed_at),

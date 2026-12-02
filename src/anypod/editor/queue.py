@@ -1,8 +1,9 @@
 """The background queue that has the editor edit each transcribed episode, one at a time.
 
 The queue lives in the database: an episode waits while anypod's transcript
-of it is newer than its last edit and no redo is about to replace it
-(``DownloadDatabase.waiting_for_editor``), newest published first. Nothing waits while ``editor_model`` is unset; the
+of it is newer than its last edit, its voices have been recognised and no
+redo is about to replace it (``DownloadDatabase.waiting_for_editor``),
+newest published first. Nothing waits while ``editor_model`` is unset; the
 setting is read at every step, so setting it starts the queue and changing it
 moves to the new model, without editing again what was edited. One edit runs
 at a time, beside syncs and transcription, taking no feed lock.
