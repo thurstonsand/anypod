@@ -32,6 +32,20 @@ def describe_error(error: BaseException) -> str:
     return ": ".join(messages) + "."
 
 
+class TranscriptReadError(AnypodError):
+    """Raised when a download's transcript file exists but cannot be read.
+
+    Attributes:
+        feed_id: The feed identifier.
+        download_id: The download identifier.
+    """
+
+    def __init__(self, message: str, feed_id: str, download_id: str):
+        super().__init__(message)
+        self.feed_id = feed_id
+        self.download_id = download_id
+
+
 class ConfigLoadError(AnypodError):
     """Raised when a configuration file fails to load.
 
