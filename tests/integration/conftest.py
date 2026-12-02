@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator, Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import cast
+from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 from helpers.alembic import run_migrations
@@ -329,6 +330,7 @@ def data_coordinator(
         rss_generator=rss_generator,
         download_db=download_db,
         feed_db=feed_db,
+        transcript_index=MagicMock(spec=TranscriptIndex),
         cookies_path=cookies_path,
     )
 

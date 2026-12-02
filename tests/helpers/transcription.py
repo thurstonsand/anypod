@@ -8,6 +8,7 @@ from anypod.data_coordinator import DataCoordinator
 from anypod.db import DownloadDatabase, LayerDatabase
 from anypod.path_manager import PathManager
 from anypod.transcription.queue import TranscriptionQueue
+from anypod.transcripts import TranscriptIndex
 
 
 def idle_transcription_queue(
@@ -36,6 +37,7 @@ def idle_transcription_queue(
         config_store,
         path_manager,
         MagicMock(spec=DataCoordinator),
+        MagicMock(spec=TranscriptIndex),
         threads=1,
         poll_interval=timedelta(seconds=1),
         model_retry=timedelta(seconds=1),

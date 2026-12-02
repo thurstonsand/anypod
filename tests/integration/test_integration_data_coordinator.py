@@ -9,6 +9,7 @@ as recorded on the run's tracker.
 
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 from helpers.downloads import seed_download
@@ -37,6 +38,7 @@ from anypod.db.types import (
 from anypod.file_manager import FileManager
 from anypod.rss import RSSFeedGenerator
 from anypod.state_reconciler import MIN_SYNC_DATE
+from anypod.transcripts import TranscriptIndex
 
 # Test constants - same as other integration tests for consistency
 BIG_BUCK_BUNNY_VIDEO_ID = "aqz-KE-bpKQ"
@@ -80,6 +82,7 @@ def data_coordinator(
         rss_generator,
         download_db,
         feed_db,
+        MagicMock(spec=TranscriptIndex),
         cookies_path=cookies_path,
     )
 
