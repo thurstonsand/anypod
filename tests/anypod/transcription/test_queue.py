@@ -17,6 +17,7 @@ from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
+from helpers.voices import voiceprint
 import pytest
 import pytest_asyncio
 
@@ -244,7 +245,7 @@ pathlib.Path(out).write_text(json.dumps({
     "version": 1, "duration": 2.0, "models": {"transcriber": "stand-in"},
     "words": [{"start": 0.5, "end": 0.9, "text": "Hello."}],
     "turns": [{"start": 0.0, "end": 1.0, "label": "v1"}],
-    "voices": [{"label": "v1", "words": 1, "voiceprint": [0.6, 0.8]}],
+    "voices": [{"label": "v1", "words": 1, "voiceprint": [0.6, 0.8] + [0.0] * 510}],
 }))
 """
 
@@ -359,7 +360,7 @@ async def test_the_queue_first_recognises_the_voices_of_earlier_transcriptions(
             models={},
             words=[RawWord(start=0.5, end=0.9, text="Hello.")],
             turns=[RawTurn(start=0.0, end=1.0, label="v1")],
-            voices=[RawVoice(label="v1", words=1, voiceprint=[0.6, 0.8])],
+            voices=[RawVoice(label="v1", words=1, voiceprint=voiceprint(0.6, 0.8))],
         ).model_dump_json()
     )
     await download_db.queue_untranscribed(FEED)

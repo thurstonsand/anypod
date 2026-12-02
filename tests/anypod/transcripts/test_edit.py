@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
 from helpers.downloads import seed_download
+from helpers.voices import voiceprint
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete
@@ -91,8 +92,8 @@ def _raw() -> RawTranscript:
         words=words,
         turns=turns,
         voices=[
-            RawVoice(label="v1", words=60, voiceprint=[1.0, 0.0]),
-            RawVoice(label="v2", words=38, voiceprint=[0.0, 1.0]),
+            RawVoice(label="v1", words=60, voiceprint=voiceprint(1.0, 0.0)),
+            RawVoice(label="v2", words=38, voiceprint=voiceprint(0.0, 1.0)),
         ],
     )
 
