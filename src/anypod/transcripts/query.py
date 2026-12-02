@@ -47,23 +47,24 @@ class Term:
         """Write the term as an FTS5 phrase."""
         return f'"{" ".join(self.words)}"' + ("*" if self.prefix else "")
 
-    def found_in(self, words: list[str]) -> bool:
-        """Whether the term appears in a sequence of words.
+    def occurrences(self, words: list[str]) -> list[int]:
+        """Find where the term appears in a sequence of words.
 
         Args:
             words: The words to look in, as ``words_of`` splits them.
 
         Returns:
-            True when the term's words appear there in order.
+            The position of the term's first word at each place it appears.
         """
         *leading, last = self.words
+        found: list[int] = []
         for i in range(len(words) - len(self.words) + 1):
-            if list(words[i : i + len(leading)]) != leading:
+            if words[i : i + len(leading)] != leading:
                 continue
             candidate = words[i + len(leading)]
             if candidate == last or (self.prefix and candidate.startswith(last)):
-                return True
-        return False
+                found.append(i)
+        return found
 
 
 type Requirement = tuple[Term, ...]
@@ -102,20 +103,22 @@ class SearchQuery:
         excluded = " OR ".join(term.fts() for term in self.excluded)
         return f"({self.all_of()}) NOT ({excluded})"
 
-    def requirements_met(self, text: str) -> int:
-        """Count the requirements a piece of text meets.
+    def matches(self, words: list[str]) -> list[tuple[int, int, int]]:
+        """Find every place a requirement is met in a sequence of words.
 
         Args:
-            text: The text, such as one sentence.
+            words: The words to look in, as ``words_of`` splits them.
 
         Returns:
-            How many requirements have a term that appears in it.
+            Each place as the requirement's position in ``required``, and the
+            first and last position of the words that meet it.
         """
-        words = words_of(text)
-        return sum(
-            any(term.found_in(words) for term in requirement)
-            for requirement in self.required
-        )
+        return [
+            (index, start, start + len(term.words) - 1)
+            for index, requirement in enumerate(self.required)
+            for term in requirement
+            for start in term.occurrences(words)
+        ]
 
 
 def parse_query(text: str) -> SearchQuery:

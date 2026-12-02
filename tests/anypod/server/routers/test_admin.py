@@ -4,9 +4,11 @@
 
 import asyncio
 from collections.abc import AsyncGenerator
+from contextlib import closing
 from datetime import UTC, datetime
 from importlib.metadata import version
 import re
+import sqlite3
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -883,9 +885,47 @@ async def test_search_matches_word_starts_phrases_alternatives_and_exclusions(
     """A word matches longer words; a phrase keeps its order; OR and -word work."""
     assert await _found(client, "tariff") == ["x1"]
     assert await _found(client, "dairy -quota") == ["x1"]
+    assert sorted(await _found(client, '"trade deal"')) == ["ep1", "yt"]
     assert await _found(client, '"deal trade"') == []
+    assert await _found(client, '"quota was"') == ["yt"]
     assert sorted(await _found(client, "quota OR imports")) == ["ep1", "x1", "yt"]
     assert sorted(await _found(client, "dairy*: (quota)")) == ["ep1", "yt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("transcribed")
+async def test_search_returns_a_passage_holding_a_phrase_said_across_two_sentences(
+    client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
+) -> None:
+    """A phrase that runs from one sentence into the next is found and shown whole.
+
+    The 40-second sentence fills the index's first chunk, so the phrase also
+    runs across two chunks, neither of which holds it.
+    """
+    ep1 = await DownloadDatabase(core).get_download_by_id(SCHEDULED, "ep1")
+    await store_captions(
+        DownloadDatabase(core),
+        path_manager,
+        ep1,
+        captions(
+            (0, 40, "We talked about the open sea."),
+            (40, 45, "Fid whatever was left came later."),
+            (45, 50, "Nothing else."),
+        ),
+    )
+
+    response = await client.get("/transcripts/search", params={"q": '"sea fid"'})
+
+    assert response.status_code == 200
+    [episode] = response.json()["episodes"]
+    assert episode["download_id"] == "ep1"
+    assert [(p["start"], p["text"]) for p in episode["passages"]] == [
+        (
+            "0:00",
+            "We talked about the open sea. Fid whatever was left came later. "
+            "Nothing else.",
+        )
+    ]
 
 
 @pytest.mark.asyncio
@@ -939,6 +979,24 @@ async def test_search_follows_a_transcript_that_changed_or_was_removed(
     await client.delete(f"/feeds/{SCHEDULED}/downloads/ep1", params={"reason": "Gone."})
 
     assert await _found(client, "cheese") == []
+    with closing(sqlite3.connect(path_manager.transcript_index_path)) as index:
+        indexed = {row[0] for row in index.execute("SELECT download_id FROM episode")}
+        orphans = [
+            index.execute(
+                f"SELECT count(*) FROM {table} "
+                "WHERE episode_id NOT IN (SELECT id FROM episode)"
+            ).fetchone()[0]
+            for table in ("sentence", "chunk", "episode_speaker")
+        ]
+        [[chunks, chunk_texts, episodes, episode_texts]] = index.execute(
+            "SELECT (SELECT count(*) FROM chunk), "
+            "(SELECT count(*) FROM chunk_text_docsize), "
+            "(SELECT count(*) FROM episode), "
+            "(SELECT count(*) FROM episode_text_docsize)"
+        )
+    assert indexed == {"yt", "x1"}
+    assert orphans == [0, 0, 0]
+    assert (chunk_texts, episode_texts) == (chunks, episodes)
 
 
 def _sentence(index: int, words: int) -> str:
