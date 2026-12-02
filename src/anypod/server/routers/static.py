@@ -408,7 +408,9 @@ async def serve_download_transcript(
     )
 
 
-@router.api_route("/transcripts/{feed_id}/{filename}.vtt", methods=["GET", "HEAD"])
+@router.api_route(
+    "/transcripts/{feed_id}/{filename}/anypod.vtt", methods=["GET", "HEAD"]
+)
 async def serve_anypod_transcript(
     feed_id: ValidatedFeedId,
     filename: ValidatedFilename,
@@ -416,9 +418,6 @@ async def serve_anypod_transcript(
     transcript_store: TranscriptStoreDep,
 ) -> Response:
     """Serve anypod's own transcript of a download as WebVTT, with its speakers.
-
-    Registered after the route for a source's caption files, which have a
-    language in their name, so it only takes names without one.
 
     Args:
         feed_id: The unique identifier for the feed.

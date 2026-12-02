@@ -1237,10 +1237,10 @@ def test_serve_transcript_security_validation(
 # --- Tests for anypod's own transcript endpoint ---
 
 
-def _transcribed_download(transcribed: bool) -> Download:
+def _transcribed_download(transcribed: bool, download_id: str = "ep") -> Download:
     return Download(
         feed_id="test_feed",
-        id="ep",
+        id=download_id,
         source_url="https://example.com/ep",
         title="Ep",
         published=datetime(2026, 11, 1, tzinfo=UTC),
@@ -1256,10 +1256,10 @@ def _transcribed_download(transcribed: bool) -> Download:
 def test_serve_anypod_transcript_as_webvtt_with_speakers(
     app: FastAPI, client: TestClient, mock_download_database: Mock, tmp_path: Path
 ) -> None:
-    """A transcribed episode's transcript is served as WebVTT with voice spans."""
+    """A transcribed episode's transcript is served at its URL, even when its ID has dots."""
     paths = PathManager(tmp_path, "http://localhost")
     app.state.transcript_store = TranscriptStore(paths)
-    raw = paths.raw_transcript_path("test_feed", "ep")
+    raw = paths.raw_transcript_path("test_feed", "part.1")
     raw.parent.mkdir(parents=True)
     raw.write_text(
         RawTranscript(
@@ -1271,10 +1271,16 @@ def test_serve_anypod_transcript_as_webvtt_with_speakers(
             voices=[],
         ).model_dump_json()
     )
-    mock_download_database.get_download_by_id.return_value = _transcribed_download(True)
+    mock_download_database.get_download_by_id.return_value = _transcribed_download(
+        True, "part.1"
+    )
+    url = paths.anypod_transcript_url("test_feed", "part.1")
 
-    response = client.get("/transcripts/test_feed/ep.vtt")
+    response = client.get(url.removeprefix("http://localhost"))
 
+    mock_download_database.get_download_by_id.assert_called_once_with(
+        "test_feed", "part.1"
+    )
     assert response.status_code == 200
     assert response.headers["content-type"] == "text/vtt; charset=utf-8"
     assert response.text == (
@@ -1291,6 +1297,6 @@ def test_serve_anypod_transcript_of_an_untranscribed_episode_is_not_found(
         False
     )
 
-    response = client.get("/transcripts/test_feed/ep.vtt")
+    response = client.get("/transcripts/test_feed/ep/anypod.vtt")
 
     assert response.status_code == 404

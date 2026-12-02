@@ -419,6 +419,10 @@ class PathManager:
     def anypod_transcript_url(self, feed_id: str, download_id: str) -> str:
         """Return the HTTP URL of anypod's own transcript of a download, as WebVTT.
 
+        The download ID is a path segment of its own, so no ID, whatever dots
+        it holds, makes a URL that the route for a source's captions,
+        ``{download_id}.{lang}.{ext}``, also matches.
+
         Args:
             feed_id: Unique identifier for the feed.
             download_id: Unique identifier for the download.
@@ -433,7 +437,7 @@ class PathManager:
             raise ValueError("feed_id cannot be empty or whitespace-only")
         if not download_id or not download_id.strip():
             raise ValueError("download_id cannot be empty or whitespace-only")
-        return f"{self._base_url}/transcripts/{feed_id}/{download_id}.vtt"
+        return f"{self._base_url}/transcripts/{feed_id}/{download_id}/anypod.vtt"
 
     def feed_url(self, feed_id: str) -> str:
         """Return the full URL for a feed's RSS XML.
