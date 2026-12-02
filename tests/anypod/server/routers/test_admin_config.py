@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -47,6 +48,7 @@ from anypod.db import (
 )
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, Feed, SourceType
+from anypod.editor import models as editor_models
 from anypod.exceptions import RSSGenerationError, YtdlpApiError
 from anypod.ffmpeg import FFmpeg
 from anypod.ffprobe import FFProbe
@@ -1440,10 +1442,12 @@ async def test_a_refused_config_tool_call_changes_nothing(
 
 
 class _FakeOpenAI(BaseHTTPRequestHandler):
-    """Answers OpenAI's model lookup: gpt-6.2-sol exists, nothing else does."""
+    """Answers OpenAI's model lookup: gpt-6.2-sol exists, gpt-slow takes 2 s to say it does not, nothing else does."""
 
     def do_GET(self) -> None:
         """Answer ``GET /v1/models/{model}``."""
+        if self.path == "/v1/models/gpt-slow":
+            time.sleep(2)
         found = self.path == "/v1/models/gpt-6.2-sol"
         body = (
             {"id": "gpt-6.2-sol", "object": "model", "created": 0, "owned_by": "x"}
@@ -1491,6 +1495,12 @@ def fake_openai() -> Iterator[str]:
             "openai could not be reached to check the model, so nothing was changed: "
             "Connection error: All connection attempts failed.",
         ),
+        (
+            "openai:gpt-slow",
+            True,
+            "openai could not be reached to check the model, so nothing was changed: "
+            "it did not answer within 0.5 seconds.",
+        ),
     ],
 )
 async def test_set_config_refuses_an_editor_model_the_server_cannot_use(
@@ -1509,6 +1519,7 @@ async def test_set_config_refuses_an_editor_model_the_server_cannot_use(
     monkeypatch.setenv(
         "OPENAI_BASE_URL", fake_openai if reachable else "http://127.0.0.1:9/v1"
     )
+    monkeypatch.setattr(editor_models, "LOOKUP_SECONDS", 0.5)
 
     async with server.mcp() as client:
         result = await client.call_tool(

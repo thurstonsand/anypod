@@ -6,6 +6,7 @@ setting is written, by asking the provider for the model; a model retired
 later fails the runs that use it, and each failure is recorded.
 """
 
+import asyncio
 import os
 
 from anthropic import AsyncAnthropic, NotFoundError as AnthropicNotFound
@@ -28,6 +29,9 @@ KEY_VARIABLES: dict[EditorProvider, str] = {
     EditorProvider.GOOGLE: "GEMINI_API_KEY",
 }
 """The environment variable that holds each provider's key."""
+
+LOOKUP_SECONDS = 10.0
+"""How long the provider has to answer whether it has the model, in total."""
 
 _NOT_FOUND = 404
 
@@ -92,13 +96,19 @@ async def check_model(model: EditorModel) -> None:
     Raises:
         InvalidArgumentsError: If the server has no key for the provider, or
             the provider has no such model.
-        OperationRefusedError: If the provider could not be asked.
+        OperationRefusedError: If the provider could not be asked, or did
+            not answer within ``LOOKUP_SECONDS``.
     """
     key = api_key(model.provider)
     if key is None:
         raise InvalidArgumentsError(_no_key(model.provider))
     try:
-        await _ask_for(model, key)
+        async with asyncio.timeout(LOOKUP_SECONDS):
+            await _ask_for(model, key)
+    except TimeoutError as e:
+        raise _unreachable(
+            model, TimeoutError(f"it did not answer within {LOOKUP_SECONDS:g} seconds")
+        ) from e
     except (OpenAINotFound, AnthropicNotFound) as e:
         raise InvalidArgumentsError(
             f"{model.provider} has no model named {model.name}."
