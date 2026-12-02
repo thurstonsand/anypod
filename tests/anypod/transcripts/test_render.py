@@ -48,6 +48,17 @@ def test_speaker_labels_takes_a_turn_within_a_second_or_none() -> None:
     assert speaker_labels(words, turns) == ["a", None]
 
 
+@pytest.mark.unit
+def test_speaker_labels_finds_the_nearest_turn_behind_shorter_overlapping_ones() -> (
+    None
+):
+    """A long turn that ends just before a word wins over later, shorter turns inside it."""
+    words = [_w(10.5, "after")]
+    turns = [_t(0.0, 10.0, "a"), _t(1.0, 2.0, "b"), _t(3.0, 4.0, "b")]
+
+    assert speaker_labels(words, turns) == ["a"]
+
+
 # --- render ---
 
 

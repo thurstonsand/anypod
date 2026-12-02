@@ -9,7 +9,6 @@ see the sentences it renders to.
 
 from bisect import bisect_right
 from collections.abc import Sequence
-from itertools import accumulate
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -114,23 +113,29 @@ def speaker_labels(
         Each word's label, or None for a word the diarizer gave to nobody.
     """
     starts = [turn.start for turn in turns]
-    # The latest end of any turn up to each one, so the search for turns
-    # overlapping a word stops once none further back can reach it.
-    reach = list(accumulate((turn.end for turn in turns), max))
+    # The turn that ends latest among those up to each one: the search for
+    # turns overlapping a word stops once none further back can reach it,
+    # and it is the nearest turn before a word that overlaps none.
+    latest: list[int] = []
+    for k, turn in enumerate(turns):
+        if latest and turns[latest[-1]].end >= turn.end:
+            latest.append(latest[-1])
+        else:
+            latest.append(k)
     labels: list[str | None] = []
     for word in words:
         i = bisect_right(starts, word.end)
         best: str | None = None
         most = 0.0
         j = i - 1
-        while j >= 0 and reach[j] > word.start:
+        while j >= 0 and turns[latest[j]].end > word.start:
             turn = turns[j]
             overlap = min(turn.end, word.end) - max(turn.start, word.start)
             if overlap > most:
                 best, most = turn.label, overlap
             j -= 1
         if best is None:
-            nearby = turns[max(0, i - 2) : i + 2]
+            nearby = ([turns[latest[i - 1]]] if i else []) + list(turns[i : i + 1])
             gaps = [_gap(word, turn) for turn in nearby]
             if gaps and min(gaps) <= NEAREST_TURN_SECONDS:
                 best = nearby[gaps.index(min(gaps))].label
