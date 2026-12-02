@@ -126,6 +126,37 @@ def test_apply_spellings_scans_on_after_each_match_and_takes_the_first_of_same_w
     assert _texts(vaush) == ["Vaush"]
 
 
+@pytest.mark.unit
+def test_apply_spellings_takes_the_longer_of_wrong_sides_that_differ_only_in_case_folding() -> (
+    None
+):
+    """Greek ``os`` with a final sigma and with a sigma match the same text, so the longer spelling through them wins."""
+    final_sigma, sigma, kalo = (
+        "\u03bf\u03c2",
+        "\u03bf\u03c3",
+        "\u03ba\u03b1\u03bb\u03cc",
+    )
+    words = _words((0.0, 0.5, sigma), (0.6, 1.0, kalo))
+
+    out, replacements = apply_spellings(
+        words, [Spelling(final_sigma, "A"), Spelling(f"{sigma} {kalo}", "B")]
+    )
+
+    assert _texts(out) == ["B"]
+    assert [r.spelling for r in replacements] == [1]
+
+
+@pytest.mark.unit
+def test_apply_spellings_matches_a_wrong_side_of_any_length() -> None:
+    """A wrong side of 150 words is matched whole, like a short one."""
+    texts = ["example"] * 150 + ["end"]
+    words = _words(*((float(i), i + 0.5, t) for i, t in enumerate(texts)))
+
+    out, _ = apply_spellings(words, [Spelling(" ".join(["example"] * 150), "E")])
+
+    assert _texts(out) == ["E", "end"]
+
+
 def _expected(text: str, spellings: list[Spelling]) -> str:
     """Apply a pass the slow way its contract reads, position by position.
 

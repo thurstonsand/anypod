@@ -61,14 +61,32 @@ class _Node:
     """One character of the wrong sides of a pass, as a trie.
 
     Attributes:
-        char: The character as the first spelling through here wrote it.
-        children: The characters that follow, by their lowercase.
+        chars: The characters the spellings through here wrote, which match
+            each other ignoring case.
+        children: The characters that follow, by their case-folded form.
         spelling: The index of the spelling that ends here, if any.
     """
 
-    char: str
+    chars: list[str]
     children: dict[str, _Node]
     spelling: int | None
+
+
+def _fold(char: str) -> str:
+    """Fold a character's case the way a case-insensitive match compares it, such as final sigma to sigma."""
+    for folded in (char.casefold(), char.lower()):
+        if len(folded) == 1:
+            return folded
+    return char
+
+
+def _char_pattern(node: _Node) -> str:
+    """Match a node's character, or any space between words."""
+    if node.chars == [" "]:
+        return r"\s+"
+    if len(node.chars) == 1:
+        return re.escape(node.chars[0])
+    return f"[{''.join(map(re.escape, node.chars))}]"
 
 
 def _pattern(spellings: Sequence[Spelling]) -> tuple[re.Pattern[str], list[int]]:
@@ -77,7 +95,8 @@ def _pattern(spellings: Sequence[Spelling]) -> tuple[re.Pattern[str], list[int]]
     The wrong sides are woven into one trie, so the text is scanned once
     however many spellings a pass has. Each node tries the longer wrong sides
     through it before the one that ends there, so a match is the longest one
-    at its place.
+    at its place. A run of nodes with one way on is written as one piece, so
+    only a branch nests the pattern deeper, however long a wrong side is.
 
     Returns:
         The pattern, and the index of the spelling each of its groups
@@ -86,25 +105,28 @@ def _pattern(spellings: Sequence[Spelling]) -> tuple[re.Pattern[str], list[int]]
     Raises:
         ValueError: If a spelling's wrong side has no words.
     """
-    root = _Node("", {}, None)
+    root = _Node([], {}, None)
     for i, spelling in enumerate(spellings):
         words = spelling.wrong.split()
         if not words:
             raise ValueError("A spelling's wrong side has no words.")
         node = root
         for char in " ".join(words):
-            lower = char.lower()
-            key = lower if len(lower) == 1 else char
-            node = node.children.setdefault(key, _Node(char, {}, None))
+            node = node.children.setdefault(_fold(char), _Node([], {}, None))
+            if char not in node.chars:
+                node.chars.append(char)
         if node.spelling is None:
             node.spelling = i
     owners: list[int] = []
 
     def emit(node: _Node) -> str:
-        branches = [
-            (r"\s+" if child.char == " " else re.escape(child.char)) + emit(child)
-            for child in node.children.values()
-        ]
+        branches: list[str] = []
+        for child in node.children.values():
+            run = [_char_pattern(child)]
+            while child.spelling is None and len(child.children) == 1:
+                [child] = child.children.values()
+                run.append(_char_pattern(child))
+            branches.append("".join(run) + emit(child))
         if node.spelling is not None:
             owners.append(node.spelling)
             branches.append(r"()(?!\w)")
