@@ -66,6 +66,40 @@ class PathManager:
         return self._base_data_dir / "transcript_index.db"
 
     @property
+    def base_clips_dir(self) -> Path:
+        """Return the directory holding clips' media files and thumbnails."""
+        return self._base_data_dir / "clips"
+
+    def clip_file_path(self, feed_id: str, clip_id: str, ext: str) -> Path:
+        """Return the path of one of a clip's files: its media or its thumbnail.
+
+        Clips sit under their feed's directory, so purging the feed deletes
+        them with the rest of its files. The directory is not created.
+
+        Args:
+            feed_id: The feed the clip was cut from.
+            clip_id: The clip identifier.
+            ext: File extension without the leading dot.
+
+        Returns:
+            The file's path.
+        """
+        return self.base_clips_dir / feed_id / f"{clip_id}.{ext}"
+
+    def clip_url(self, clip_id: str, ext: str | None) -> str:
+        """Return the URL of a clip's page, or of one of its files.
+
+        Args:
+            clip_id: The clip identifier.
+            ext: The file's extension, or None for the page.
+
+        Returns:
+            The URL.
+        """
+        url = f"{self._base_url}/clips/{clip_id}"
+        return url if ext is None else f"{url}.{ext}"
+
+    @property
     def base_feeds_dir(self) -> Path:
         """Return the directory used for persisted RSS XML files."""
         return self._base_data_dir / "feeds"

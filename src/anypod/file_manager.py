@@ -121,7 +121,7 @@ class FileManager:
         return len(roots)
 
     async def delete_feed_files(self, feed_id: str) -> int:
-        """Delete every file a feed has: media, artwork, transcripts, temporary files and RSS.
+        """Delete every file a feed has: media, artwork, transcripts, clips, temporary files and RSS.
 
         Args:
             feed_id: The feed whose files to delete.
@@ -139,6 +139,7 @@ class FileManager:
             self._paths.base_data_dir / feed_id,
             self._paths.base_images_dir / feed_id,
             self._paths.base_transcripts_dir / feed_id,
+            self._paths.base_clips_dir / feed_id,
             self._paths.base_tmp_dir / feed_id,
         ]
         rss = self._paths.base_feeds_dir / f"{feed_id}.xml"

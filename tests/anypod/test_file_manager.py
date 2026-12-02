@@ -67,7 +67,7 @@ async def test_delete_abandoned_staging_dirs_keeps_other_tmp_files(
 async def test_delete_feed_files_deletes_every_file_of_one_feed(
     file_manager: FileManager, temp_base_download_path: Path
 ):
-    """A feed's media, artwork, transcripts, temporary files and RSS go; others stay."""
+    """A feed's media, artwork, transcripts, clips, temporary files and RSS go; others stay."""
     base = temp_base_download_path
     for relative in [
         "media/show/ep1.mp4",
@@ -75,9 +75,12 @@ async def test_delete_feed_files_deletes_every_file_of_one_feed(
         "images/show/show.jpg",
         "images/show/downloads/ep1.jpg",
         "transcripts/show/ep1.en.vtt",
+        "clips/show/aBcD1234efGh.mp4",
+        "clips/show/aBcD1234efGh.jpg",
         "tmp/show/staging/ep3/ep3.part",
         "feeds/show.xml",
         "media/show-two/ep1.mp4",
+        "clips/show-two/zYx987wvUts6.m4a",
         "feeds/show-two.xml",
     ]:
         (base / relative).parent.mkdir(parents=True, exist_ok=True)
@@ -85,8 +88,9 @@ async def test_delete_feed_files_deletes_every_file_of_one_feed(
 
     deleted = await file_manager.delete_feed_files("show")
 
-    assert deleted == 7
+    assert deleted == 9
     assert sorted(str(p.relative_to(base)) for p in base.rglob("*") if p.is_file()) == [
+        "clips/show-two/zYx987wvUts6.m4a",
         "feeds/show-two.xml",
         "media/show-two/ep1.mp4",
     ]

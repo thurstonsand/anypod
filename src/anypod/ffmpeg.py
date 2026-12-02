@@ -1,9 +1,11 @@
 """Thin async wrapper around ffmpeg for simple media conversions.
 
-Provides helpers for image conversion and soft-subtitle muxing into MP4 containers.
+Provides helpers for image conversion, soft-subtitle muxing into MP4
+containers, and cutting clips.
 """
 
 import asyncio
+from collections.abc import Callable
 import contextlib
 from pathlib import Path
 from typing import cast
@@ -12,7 +14,15 @@ import uuid
 import aiofiles.os
 import pycountry
 
-from .exceptions import FFmpegError
+from .exceptions import FFmpegError, FFmpegInterruptedError
+
+CLIP_THREADS = 2
+"""Threads cutting a clip may use to decode, and as many again to encode."""
+
+
+def _stopped(returncode: int) -> bool:
+    """Whether ffmpeg was stopped by a signal: it exits 255 on SIGINT or SIGTERM."""
+    return returncode < 0 or returncode == 255
 
 
 def _to_iso639_2(lang: str) -> str | None:
@@ -156,6 +166,172 @@ class FFmpeg:
                 with contextlib.suppress(OSError):
                     await aiofiles.os.remove(temp_path)
             raise
+
+    async def cut_clip(
+        self,
+        source: Path,
+        output: Path,
+        start: float,
+        duration: float,
+        video: bool,
+        on_progress: Callable[[float], None],
+    ) -> None:
+        """Cut a stretch of a media file into an MP4 that plays in any browser.
+
+        Both streams are encoded again, so the cut starts and ends where it
+        is asked to rather than on a keyframe: video as H.264 at 720p at
+        most, sound as AAC, with the index at the front so playback can
+        start before the whole file arrives. Decoding and encoding use two
+        threads each and scaling one, which keeps the whole cut to about four
+        cores.
+
+        Args:
+            source: The episode's media file.
+            output: Where to write the clip; replaced if it exists.
+            start: Where the clip starts in the source, in seconds.
+            duration: How long the clip is, in seconds.
+            video: Whether to keep the picture; False keeps the sound alone.
+            on_progress: Called with how many seconds of the clip are
+                written, as ffmpeg reports them.
+
+        Raises:
+            FFmpegInterruptedError: If a signal stopped ffmpeg.
+            FFmpegError: If ffmpeg is unavailable or fails.
+        """
+        streams = (
+            [
+                "-map",
+                "0:V:0",
+                "-map",
+                "0:a:0?",
+                "-vf",
+                "scale=-2:'min(720,ih)'",
+                "-filter_threads",
+                "1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+            ]
+            if video
+            else ["-map", "0:a:0", "-vn"]
+        )
+        args = [
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-threads",
+            str(CLIP_THREADS),
+            "-ss",
+            f"{start:.3f}",
+            "-i",
+            str(source),
+            "-t",
+            f"{duration:.3f}",
+            *streams,
+            "-c:a",
+            "aac",
+            "-aac_coder",
+            "fast",
+            "-b:a",
+            "128k",
+            "-threads",
+            str(CLIP_THREADS),
+            "-sn",
+            "-dn",
+            "-map_metadata",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            "-y",
+            str(output),
+        ]
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "ffmpeg",
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError as e:
+            raise FFmpegError("ffmpeg executable not found") from e
+        except OSError as e:
+            raise FFmpegError("Failed to execute ffmpeg") from e
+
+        assert process.stdout is not None and process.stderr is not None
+        stderr = asyncio.create_task(process.stderr.read())
+        try:
+            async for line in process.stdout:
+                key, _, value = line.decode(errors="replace").strip().partition("=")
+                if key == "out_time_us" and value.isdigit():
+                    on_progress(int(value) / 1_000_000)
+            rc = await process.wait()
+        except BaseException:
+            # Cancelled, such as when the clip is removed while it renders.
+            process.kill()
+            await process.wait()
+            stderr.cancel()
+            raise
+        if _stopped(rc):
+            stderr.cancel()
+            raise FFmpegInterruptedError(f"Cutting the clip was stopped ({rc})")
+        if rc != 0:
+            raise FFmpegError(
+                f"Cutting the clip failed with exit code {rc}",
+                stderr=(await stderr).decode(errors="replace") or None,
+            )
+        await stderr
+
+    async def extract_frame(self, source: Path, output: Path, at: float) -> None:
+        """Write one frame of a video as a JPG.
+
+        Args:
+            source: The video.
+            output: Where to write the frame.
+            at: Which moment of the video, in seconds.
+
+        Raises:
+            FFmpegInterruptedError: If a signal stopped ffmpeg.
+            FFmpegError: If ffmpeg is unavailable or fails.
+        """
+        rc, _, stderr = await self._run(
+            "-nostdin",
+            "-threads",
+            str(CLIP_THREADS),
+            "-ss",
+            f"{at:.3f}",
+            "-i",
+            str(source),
+            "-frames:v",
+            "1",
+            "-q:v",
+            "3",
+            "-f",
+            "image2",
+            "-update",
+            "1",
+            "-y",
+            str(output),
+        )
+        if _stopped(rc):
+            raise FFmpegInterruptedError(f"Extracting a frame was stopped ({rc})")
+        if rc != 0:
+            raise FFmpegError(
+                "Extracting a frame failed",
+                stderr=stderr.decode(errors="replace") if stderr else None,
+            )
 
     async def run_conversion(self, args: list[str]) -> str:
         """Execute an ffmpeg media conversion command.
