@@ -25,13 +25,20 @@ from ...operations import (
     PreviewShow,
     PreviewStatus,
 )
-from ...operations.arguments import IsoDate, IsoDateOrDateTime, IsoDateOrDateTimeEnd
+from ...operations.arguments import (
+    EpisodeTime,
+    IsoDate,
+    IsoDateOrDateTime,
+    IsoDateOrDateTimeEnd,
+)
 from ...preview import RULES, Decision
+from ...transcripts import TranscriptKind
 from .tool import (
     BOOLEAN,
     INTEGER,
     NULLABLE_NUMBER,
     NULLABLE_STRING,
+    NUMBER,
     READ_ONLY,
     READ_ONLY_ONLINE,
     STRING,
@@ -126,6 +133,38 @@ class ListDownloadsArguments(Arguments):
     published_after: IsoDate | None = Field(default=None, description="Inclusive.")
     published_before: IsoDate | None = Field(default=None, description="Inclusive.")
     limit: int = Field(default=20, ge=1, le=100)
+
+
+class SearchTranscriptsArguments(Arguments):
+    """Arguments of search_transcripts."""
+
+    query: str = Field(
+        description=(
+            "Words that must all appear, such as `dairy quota trade deal`. A word "
+            'also matches longer words that start with it. `"an exact phrase"`, '
+            "`OR` and `-word` narrow it."
+        )
+    )
+    feed_id: str | None = None
+    speaker: str | None = Field(
+        default=None, description="Case-insensitive substring of the speaker's name."
+    )
+    published_after: IsoDate | None = Field(default=None, description="Inclusive.")
+    published_before: IsoDate | None = Field(default=None, description="Inclusive.")
+    limit: int = Field(default=10, ge=1, le=50, description="Episodes to return.")
+
+
+class ReadTranscriptArguments(Arguments):
+    """Arguments of read_transcript."""
+
+    feed_id: str
+    download_id: str
+    start: EpisodeTime | None = Field(
+        default=None, description="Such as `1:13:30`. Omit for the beginning."
+    )
+    end: EpisodeTime | None = Field(
+        default=None, description="Omit to read 2,000 words."
+    )
 
 
 class GetHistoryArguments(Arguments):
@@ -371,6 +410,7 @@ LIST_DOWNLOADS = Tool(
                 title=STRING,
                 status=enum_of(DownloadStatus, nullable=False),
                 published=STRING,
+                transcript=enum_of(TranscriptKind, nullable=False),
             )
         ),
         total=INTEGER,
@@ -384,6 +424,79 @@ LIST_DOWNLOADS = Tool(
         arguments.published_before,
         arguments.limit,
         0,
+    ),
+)
+
+_SENTENCE = {
+    "start": STRING,
+    "end": STRING,
+    "speaker": NULLABLE_STRING,
+    "text": STRING,
+}
+
+SEARCH_TRANSCRIPTS = Tool(
+    name="search_transcripts",
+    description=(
+        "Searches what was said in every episode that has a transcript. Returns "
+        "matching episodes, best first, each with up to three passages, their "
+        "times and a link that opens the source at that moment. Use to find where "
+        "something was said."
+    ),
+    annotations=READ_ONLY,
+    arguments=SearchTranscriptsArguments,
+    output_schema=object_of(
+        nullable=False,
+        episodes=array_of(
+            object_of(
+                nullable=False,
+                feed_id=STRING,
+                download_id=STRING,
+                title=STRING,
+                published=STRING,
+                passages=array_of(
+                    object_of(
+                        nullable=False,
+                        **_SENTENCE,
+                        source_url_at_start=NULLABLE_STRING,
+                    )
+                ),
+            )
+        ),
+        total=INTEGER,
+        truncated=NULLABLE_STRING,
+    ),
+    call=lambda operations, arguments: operations.search_transcripts(
+        arguments.query,
+        arguments.feed_id,
+        arguments.speaker,
+        arguments.published_after,
+        arguments.published_before,
+        arguments.limit,
+    ),
+)
+
+READ_TRANSCRIPT = Tool(
+    name="read_transcript",
+    description=(
+        "Returns one episode's transcript from `start`, as sentences with their "
+        "times and speakers, up to 2,000 words a call. Use to read around a search "
+        "passage and to choose where a clip starts and ends."
+    ),
+    annotations=READ_ONLY,
+    arguments=ReadTranscriptArguments,
+    output_schema=object_of(
+        nullable=False,
+        title=STRING,
+        duration=STRING,
+        transcript=enum_of(
+            (TranscriptKind.SOURCE, TranscriptKind.ANYPOD), nullable=False
+        ),
+        speakers=array_of(object_of(nullable=False, speaker=STRING, share=NUMBER)),
+        sentences=array_of(object_of(nullable=False, **_SENTENCE)),
+        next_start=NULLABLE_STRING,
+    ),
+    call=lambda operations, arguments: operations.read_transcript(
+        arguments.feed_id, arguments.download_id, arguments.start, arguments.end
     ),
 )
 
@@ -712,6 +825,8 @@ TOOLS: tuple[Tool[Any], ...] = (
     GET_STATUS,
     GET_FEED,
     LIST_DOWNLOADS,
+    SEARCH_TRANSCRIPTS,
+    READ_TRANSCRIPT,
     GET_HISTORY,
     GET_CONFIG,
     GET_RUN,

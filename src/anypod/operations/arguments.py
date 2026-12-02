@@ -1,7 +1,8 @@
 """Argument types shared by adapters.
 
-Dates and timestamps accept exactly one ISO 8601 form each, and a value in
-any other form is refused with an error that names the form expected.
+Dates and timestamps accept exactly one ISO 8601 form each, and a moment in
+an episode is written ``h:mm:ss`` or ``m:ss``; a value in any other form is
+refused with an error that names the form expected.
 """
 
 from datetime import UTC, date, datetime, time
@@ -96,3 +97,23 @@ IsoDateOrDateTimeEnd = Annotated[
     ),
 ]
 """The end of a range: a date (meaning its last instant, UTC) or a date-time."""
+
+
+_TIME_PATTERN = re.compile(r"^(\d+)(?::([0-5]\d))?:([0-5]\d)(?:\.(\d))?$")
+
+
+def _parse_episode_time(value: Any) -> float:
+    """Parse ``h:mm:ss`` or ``m:ss``, with optional tenths, into seconds."""
+    if isinstance(value, str) and (match := _TIME_PATTERN.match(value)):
+        first, middle, seconds, tenths = match.groups()
+        hours, minutes = (int(first), int(middle)) if middle else (0, int(first))
+        return hours * 3600 + minutes * 60 + int(seconds) + int(tenths or 0) / 10
+    raise PydanticCustomError("episode_time", "expected a time such as 1:13:30")
+
+
+EpisodeTime = Annotated[
+    float,
+    BeforeValidator(_parse_episode_time),
+    WithJsonSchema({"type": "string"}),
+]
+"""A moment in an episode, written ``h:mm:ss`` or ``m:ss``, in seconds."""

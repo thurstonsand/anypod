@@ -206,6 +206,8 @@ Add `transcript_lang` to a feed (or `defaults:`) to fetch subtitles/transcripts 
 
 Control preference with `transcript_source_priority` (defaults to `['creator', 'auto']`).
 
+Stored transcripts are searchable: the `search_transcripts` and `read_transcript` MCP tools, and `GET /admin/transcripts/search` and `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript`, find what was said in every episode and read it as sentences with their times.
+
 For full configuration details including `defaults:`, manual feeds, metadata overrides, and reserved `yt-dlp` options, see [docs/configuration.md](docs/configuration.md).
 
 ## Environment variables
@@ -262,6 +264,8 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `POST /admin/feeds/{feed_id}/downloads` – Add one video or post by URL to a feed, scheduled or manual. Query: `wait`. Body: `url`.
 - `GET /admin/feeds/{feed_id}/downloads/{download_id}` – Return a download's stored columns. Query: `fields`.
 - `DELETE /admin/feeds/{feed_id}/downloads/{download_id}` – Remove a download from its feed and RSS, delete its media, and keep it skipped. Query: `reason`.
+- `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript` – Return one episode's transcript from `start`, up to 2,000 words. Query: `start`, `end`.
+- `GET /admin/transcripts/search` – Search what was said in every episode that has a transcript, best first. Query: `q`, `feed_id`, `speaker`, `published_after`, `published_before`, `limit`.
 - `GET /admin/config` – Return feeds.yaml, the defaults every feed inherits, and the server settings. With `Accept: application/yaml`, return only the file's text, with its revision as the `ETag`. Query: `revision`.
 - `PUT /admin/config` – Replace feeds.yaml whole; the one write allowed while the file is invalid. Query: `reason`, `wait`. Body: the whole file as `application/yaml`.
 - `PATCH /admin/config` – Change the defaults every feed inherits, or a server setting. Query: `wait`. Body: `section`, `set`, `unset`, `reason`.
@@ -335,6 +339,8 @@ The tools:
 - `get_status` – Reports the state of the server and of every feed: feed IDs, sync state, failures, and what is running now. Start here when you do not know a feed's ID or what is wrong.
 - `get_feed` – Returns one feed in full: its raw YAML, the effective config after defaults, the sync cursor, the schedule, recent runs and download counts. Use before changing a feed and to check how it is doing.
 - `list_downloads` – Lists a feed's downloads (its episodes), newest first. Use to find a download_id, to see what is queued or failing, or to spot duplicates. It shows only what anypod stored; for entries anypod saw in the source and did not take, use get_history.
+- `search_transcripts` – Searches what was said in every episode that has a transcript. Returns matching episodes, best first, each with up to three passages, their times and a link that opens the source at that moment. Use to find where something was said.
+- `read_transcript` – Returns one episode's transcript from `start`, as sentences with their times and speakers, up to 2,000 words a call. Use to read around a search passage and to choose where a clip starts and ends.
 - `get_history` – Returns the recorded timeline of events, newest first. Use to find out why an episode is missing, duplicated, late or failing. It holds only what anypod saw; to check what the source lists now, use preview_feed.
 - `get_config` – Returns feeds.yaml, the defaults every feed inherits, and the server settings. Use before changing defaults or settings, and to read an earlier revision of the file.
 - `get_run` – Returns one run's status, progress and errors, waiting up to 20 seconds for a run still going. A run that downloads or transcribes can take hours; check back later instead of calling in a loop.
@@ -489,3 +495,4 @@ Tracked in [GitHub Issues](https://github.com/thurstonsand/anypod/issues). Plann
   - Media: `${DATA_DIR}/media/<feed_id>/<download_id>.<ext>`
   - Feed XML: `${DATA_DIR}/feeds/<feed_id>.xml`
   - Transcripts: `${DATA_DIR}/transcripts/<feed_id>/<download_id>.<lang>.vtt`
+  - Transcript search index: `${DATA_DIR}/transcript_index.db`, rebuilt from the transcripts when it is missing
