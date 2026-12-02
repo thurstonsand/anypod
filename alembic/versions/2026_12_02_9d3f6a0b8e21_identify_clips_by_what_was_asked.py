@@ -30,7 +30,7 @@ def upgrade() -> None:
         batch.add_column(sa.Column("asked_end", sa.Float(), nullable=True))
         batch.add_column(sa.Column("asked_captions", sa.String(), nullable=True))
     op.execute(
-        "UPDATE clip SET asked_start = start, asked_end = \"end\", "
+        'UPDATE clip SET asked_start = start, asked_end = "end", '
         "asked_captions = NULLIF(captions, 'none')"
     )
     with op.batch_alter_table("clip") as batch:
