@@ -1,8 +1,9 @@
 """One run of the editor on one episode: the model calls its tools until it is done.
 
 Pydantic AI owns the loop. A run ends when the model replies without calling
-a tool, and that reply is the editor's note; a run still calling tools after
-``REQUEST_LIMIT`` requests is stopped, keeping what it did. The tools work
+a tool, and that reply is the editor's note; a reply the provider cut off or
+filtered fails the run. A run still calling tools after ``REQUEST_LIMIT``
+requests is stopped, keeping what it did. The tools work
 on an ``EpisodeEdit`` held in memory, which the caller commits.
 """
 
@@ -21,6 +22,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition, ToolPrepareFunc
 from pydantic_ai.usage import RunUsage
 
+from ..exceptions import EditorReplyIncompleteError
 from ..transcripts.edit import EpisodeEdit, FixResult, SpellingFix
 from ..transcripts.transcript import Transcript
 from .prompt import (
@@ -202,6 +204,7 @@ async def run_editor(
         How the run went.
 
     Raises:
+        EditorReplyIncompleteError: If the closing reply was cut off or filtered.
         Exception: Whatever the model's provider or Pydantic AI raised, other
             than reaching the request limit.
     """
@@ -233,6 +236,15 @@ async def run_editor(
         except UsageLimitExceeded:
             return EditorRun(stopped=True, note=None, usage=agent_run.usage)
         assert agent_run.result is not None
+        finish = agent_run.result.response.finish_reason
+        if finish == "length":
+            raise EditorReplyIncompleteError(
+                "the model's closing reply was cut off at its length limit"
+            )
+        if finish == "content_filter":
+            raise EditorReplyIncompleteError(
+                "the provider's content filter stopped the model's closing reply"
+            )
         return EditorRun(
             stopped=False,
             note=agent_run.result.output.strip() or None,
