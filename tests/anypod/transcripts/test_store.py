@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
 from helpers.transcripts import captions, store_captions
+from helpers.voices import recognised_as
 import pytest
 import pytest_asyncio
 
@@ -110,7 +111,7 @@ async def _transcribe(
         seconds=5,
         words=4,
         speakers=2,
-        voices=[],
+        recognise=recognised_as([]),
         publish=AsyncMock(),
     )
     return await download_db.get_download_by_id(download.feed_id, download.id)

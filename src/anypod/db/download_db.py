@@ -5,7 +5,7 @@ including the Download dataclass, DownloadStatus enum, and DownloadDatabase
 class for all database interactions.
 """
 
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 import logging
@@ -29,7 +29,7 @@ from .decorators import (
     handle_download_db_errors,
     handle_feed_db_errors,
 )
-from .layer_db import EpisodeVoice, replace_voices
+from .layer_db import Recogniser, replace_voices
 from .sqlalchemy_core import SqlalchemyCore
 from .types import ArchiveRule, Download, DownloadStatus, QueueCause, TranscriptSource
 
@@ -1206,7 +1206,7 @@ class DownloadDatabase:
         seconds: float,
         words: int,
         speakers: int,
-        voices: Sequence[EpisodeVoice],
+        recognise: Recogniser,
         publish: Callable[[], Awaitable[None]],
     ) -> bool:
         """Record that anypod made its own transcript of an episode, and publish it.
@@ -1217,7 +1217,10 @@ class DownloadDatabase:
             seconds: How long transcribing it took.
             words: How many words the transcript has.
             speakers: How many speakers it numbers.
-            voices: Its voices with prints and the speakers they are; they
+            recognise: Matches its voices against the stored prints, called
+                once the episode is known to still wait for this transcript
+                and the database is locked for writing, so the speakers it
+                matches are the ones its voices are stored under; they
                 replace its earlier voices and fixes (see ``replace_voices``).
             publish: Puts the transcript in place; called, before the record
                 is committed, only when the episode still waits for it.
@@ -1234,7 +1237,7 @@ class DownloadDatabase:
                 session, download, {"transcribed_at": datetime.now(UTC)}
             ):
                 return False
-            await replace_voices(session, download.feed_id, download.id, voices)
+            await replace_voices(session, download.feed_id, download.id, recognise)
             await publish()
             session.add(
                 events.transcribed(download, audio_seconds, seconds, words, speakers)

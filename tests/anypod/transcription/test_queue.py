@@ -11,24 +11,27 @@ import shutil
 import signal
 import subprocess
 import sys
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
-from helpers.voices import voiceprint
+from helpers.voices import recognised_as, stored_prints, voiceprint
 import pytest
 import pytest_asyncio
 
 from anypod.config import FeedConfig
 from anypod.data_coordinator import DataCoordinator
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDatabase
+from anypod.db.layer_db import EpisodeVoice, MergeSpeaker, NameSpeaker
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import DownloadStatus, EventType, Feed, SourceType
+from anypod.db.types import Download, DownloadStatus, EventType, Feed, SourceType
 from anypod.path_manager import PathManager
 from anypod.transcription.queue import TranscriptionQueue
 from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
+from anypod.transcripts.voices import encode
 
 FEED = "talk"
 
@@ -340,9 +343,88 @@ async def test_a_voice_heard_before_is_recognised_as_the_same_speaker(
 
     await _run_until(queue, both_transcribed)
 
-    prints = await LayerDatabase(core).voiceprints()
+    prints = await stored_prints(core)
     assert len(prints) == 2
     assert prints[0][0] == prints[1][0]
+
+
+async def _transcribed_with(
+    core: SqlalchemyCore, download_id: str, day: int, voice: EpisodeVoice
+) -> Download:
+    """Store a transcribed episode whose one voice is recognised as ``voice`` says."""
+    download_db = DownloadDatabase(core)
+    await seed_download(
+        download_db,
+        make_download(
+            download_id,
+            DownloadStatus.DOWNLOADED,
+            download_id,
+            datetime(2026, 11, day, tzinfo=UTC),
+            FEED,
+        ),
+    )
+    await download_db.queue_transcriptions(FEED, [download_id])
+    taken = await download_db.next_transcription()
+    assert taken is not None and taken.id == download_id
+    await download_db.finish_transcription(
+        taken,
+        audio_seconds=2,
+        seconds=1,
+        words=1,
+        speakers=1,
+        recognise=recognised_as([voice]),
+        publish=AsyncMock(),
+    )
+    return await download_db.get_download_by_id(FEED, download_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("stand_in")
+async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_transcribed(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """An edit that merges the speaker a voice matches, just before it is published, takes the voice along.
+
+    The worker's voice is the second episode's speaker's; the edit names the
+    first episode's speaker and merges the second's into it, deleting the
+    second, before the queue publishes.
+    """
+    layer_db = LayerDatabase(core)
+    await _transcribed_with(
+        core, "host", 2, EpisodeVoice("v1", encode(voiceprint(1.0)), None, None)
+    )
+    await _transcribed_with(
+        core, "again", 3, EpisodeVoice("v1", encode(voiceprint(0.6, 0.8)), None, None)
+    )
+    host = (await layer_db.episode_speakers(FEED, "host")).printed["v1"][0]
+    merged = (await layer_db.episode_speakers(FEED, "again")).printed["v1"][0]
+    await _write_media(paths, "ep", "speech")
+    await DownloadDatabase(core).queue_transcriptions(FEED, ["ep"])
+    queue = _queue(core, paths, transcribe=True)
+    finish = queue._download_db.finish_transcription
+
+    async def merge_then_finish(*args: Any, **kwargs: Any) -> bool:
+        await layer_db.commit_edit(
+            FEED,
+            "again",
+            fixes=[],
+            remembered=[],
+            changes=[NameSpeaker(host, "Nilay Patel"), MergeSpeaker(merged, host)],
+        )
+        return await finish(*args, **kwargs)
+
+    async def ended() -> bool:
+        return bool(await _events(core, EventType.TRANSCRIBED)) or bool(
+            await _failures(core)
+        )
+
+    with patch.object(queue._download_db, "finish_transcription", merge_then_finish):
+        await _run_until(queue, ended)
+
+    assert await _failures(core) == []
+    assert (await layer_db.episode_speakers(FEED, "ep")).printed == {
+        "v1": (host, "Nilay Patel")
+    }
 
 
 @pytest.mark.asyncio
@@ -372,14 +454,14 @@ async def test_the_queue_first_recognises_the_voices_of_earlier_transcriptions(
         seconds=1,
         words=1,
         speakers=1,
-        voices=[],
+        recognise=recognised_as([]),
         publish=AsyncMock(),
     )
     layer_db = LayerDatabase(core)
     queue = _queue(core, paths, transcribe=True)
 
     async def recognised() -> bool:
-        return bool(await layer_db.voiceprints())
+        return bool(await stored_prints(core))
 
     await _run_until(queue, recognised)
 

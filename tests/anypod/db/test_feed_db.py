@@ -9,6 +9,7 @@ import time
 
 from helpers.alembic import run_migrations
 from helpers.downloads import seed_download
+from helpers.voices import recognised_as, stored_prints
 import pytest
 import pytest_asyncio
 
@@ -378,16 +379,18 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
     await layer_db.record_voices(
         sample_feed.id,
         kept.id,
-        [EpisodeVoice("v1", encode([1.0]), None, None)],
+        recognised_as([EpisodeVoice("v1", encode([1.0]), None, None)]),
     )
     await layer_db.record_voices(
         sample_feed.id,
         "other",
-        [EpisodeVoice("v1", encode([0.5]), None, None)],
+        recognised_as([EpisodeVoice("v1", encode([0.5]), None, None)]),
     )
-    (shared,) = [s for s, vp in await layer_db.voiceprints() if vp == encode([0.5])]
+    (shared,) = [s for s, vp in await stored_prints(db_core) if vp == encode([0.5])]
     await layer_db.record_voices(
-        minimal_feed.id, kept.id, [EpisodeVoice("v2", encode([0.5]), shared, None)]
+        minimal_feed.id,
+        kept.id,
+        recognised_as([EpisodeVoice("v2", encode([0.5]), shared, None)]),
     )
     async with db_core.session() as session:
         session.add(
@@ -438,7 +441,7 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
     assert await layer_db.layers([(sample_feed.id, kept.id)]) == {
         (sample_feed.id, kept.id): AS_TRANSCRIBED
     }
-    assert [speaker for speaker, _ in await layer_db.voiceprints()] == [shared]
+    assert [speaker for speaker, _ in await stored_prints(db_core)] == [shared]
 
 
 # --- Tests for FeedDatabase.get_feed_by_id ---
