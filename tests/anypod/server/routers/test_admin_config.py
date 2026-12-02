@@ -27,11 +27,13 @@ import pytest
 import pytest_asyncio
 from starlette.routing import Route
 
+from anypod.clips import ClipLibrary
 from anypod.config import ConfigStore, FeedConfig
 from anypod.config_applier import ConfigApplier
 from anypod.data_coordinator import DataCoordinator, Downloader, RunTracker
 from anypod.db import (
     CallDatabase,
+    ClipDatabase,
     ConfigRevisionDatabase,
     DownloadDatabase,
     EventDatabase,
@@ -41,6 +43,8 @@ from anypod.db import (
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, Feed, SourceType
 from anypod.exceptions import RSSGenerationError, YtdlpApiError
+from anypod.ffmpeg import FFmpeg
+from anypod.ffprobe import FFProbe
 from anypod.file_manager import FileManager
 from anypod.image_downloader import ImageDownloader
 from anypod.manual_submission_service import ManualSubmissionService
@@ -292,6 +296,11 @@ async def server(
             TranscriptStore(path_manager),
             download_db,
         ),
+        clip_db=ClipDatabase(core),
+        clip_library=ClipLibrary(
+            ClipDatabase(core), download_db, path_manager, FFmpeg()
+        ),
+        ffprobe=FFProbe(),
         cookies_path=None,
     )
     mcp = McpServer(app.state.operations)

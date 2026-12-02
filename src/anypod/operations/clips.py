@@ -1,0 +1,461 @@
+"""Clip operations: cut a clip from an episode, list clips, and remove one.
+
+A clip is identified by the arguments it was cut from, so cutting the same
+again returns the same clip. Cutting holds while the clip renders, up to the
+caller's wait; a clip still rendering after that keeps rendering, and its
+``note`` says about how long it has left.
+"""
+
+import asyncio
+from datetime import UTC, datetime
+from enum import StrEnum
+import math
+import secrets
+
+from pydantic import BaseModel
+
+from ..clips import ClipLibrary, media_ext, said_in
+from ..config import ConfigStore
+from ..db import ClipDatabase, DownloadDatabase, FeedDatabase
+from ..db.types import Clip, ClipStatus, Download, DownloadStatus
+from ..exceptions import InvalidArgumentsError, OperationRefusedError, UnknownClipError
+from ..ffprobe import FFProbe
+from ..path_manager import PathManager
+from ..transcripts import (
+    SearchQuery,
+    TranscriptStore,
+    format_time,
+    parse_query,
+    quantize,
+    source_url_at,
+)
+from ..transcripts.query import words_of
+from .feed_checks import require_downloads, require_known_feed
+
+LIST_LIMIT = 20
+"""The most clips one listing returns."""
+
+
+class ClipCaptions(StrEnum):
+    """Captions burned into a clip's picture."""
+
+    HIGHLIGHT = "highlight"
+    SPEAKERS = "speakers"
+    POP = "pop"
+    NONE = "none"
+
+
+class ClipResult(BaseModel):
+    """One clip, with its links.
+
+    Attributes:
+        clip_id: The clip identifier.
+        title: Shown on its page.
+        feed_id: The feed identifier.
+        download_id: The episode it was cut from.
+        episode_title: The episode's title.
+        start: Where it starts in the episode.
+        end: Where it ends in the episode.
+        duration: How long it is.
+        video: Whether it has the picture.
+        captions: The captions burned into its picture.
+        status: Whether its file is ready.
+        note: While it renders, about how long it has left; null when ready.
+        url: Its page.
+        file_url: Its media file.
+        source_url_at_start: The episode at its source, opened at ``start``,
+            or None when the source's links cannot carry a time.
+        first_sentence: The first sentence said in it, or None when the
+            episode has no transcript.
+        last_sentence: The last sentence said in it, or None when the episode
+            has no transcript.
+        created: When it was cut.
+    """
+
+    clip_id: str
+    title: str
+    feed_id: str
+    download_id: str
+    episode_title: str
+    start: str
+    end: str
+    duration: str
+    video: bool
+    captions: ClipCaptions
+    status: ClipStatus
+    note: str | None
+    url: str
+    file_url: str
+    source_url_at_start: str | None
+    first_sentence: str | None
+    last_sentence: str | None
+    created: datetime
+
+
+class ClipList(BaseModel):
+    """Clips cut earlier, newest first.
+
+    Attributes:
+        clips: The clips returned.
+        total: How many clips match.
+        truncated: When more clips match than are returned, how many.
+    """
+
+    clips: list[ClipResult]
+    total: int
+    truncated: str | None
+
+
+class RemovedClip(BaseModel):
+    """A clip that was deleted.
+
+    Attributes:
+        clip_id: The clip identifier.
+        title: Its title.
+    """
+
+    clip_id: str
+    title: str
+
+
+def _shown(seconds: float) -> str:
+    """Write a clip's time, with tenths only when it has them."""
+    return format_time(seconds, tenths=seconds != int(seconds))
+
+
+def _wait_phrase(seconds: float) -> str:
+    """Say about how long is left, such as ``2 minutes``."""
+    if seconds < 55:
+        return f"{max(5, math.ceil(seconds / 5) * 5)} seconds"
+    minutes = max(1, round(seconds / 60))
+    return "1 minute" if minutes == 1 else f"{minutes} minutes"
+
+
+def _note(library: ClipLibrary, clip: Clip) -> str | None:
+    """Say how long a clip still rendering has left, or None for a ready one."""
+    if clip.status == ClipStatus.READY:
+        return None
+    remaining = library.remaining(clip.id)
+    left = "" if remaining is None else f", about {_wait_phrase(remaining)} to go"
+    return (
+        f"Still rendering{left}. list_clips with this clip_id shows when it is ready."
+    )
+
+
+async def _result(
+    clip: Clip,
+    download: Download,
+    store: TranscriptStore,
+    library: ClipLibrary,
+    paths: PathManager,
+) -> ClipResult:
+    """Describe a clip as the tools return it, with what is said in it now."""
+    said = await said_in(store, download, clip)
+    return ClipResult(
+        clip_id=clip.id,
+        title=clip.title,
+        feed_id=clip.feed_id,
+        download_id=clip.download_id,
+        episode_title=download.title,
+        start=_shown(clip.start),
+        end=_shown(clip.end),
+        duration=_shown(round(clip.end - clip.start, 1)),
+        video=clip.video,
+        captions=ClipCaptions.NONE,
+        status=clip.status,
+        note=_note(library, clip),
+        url=paths.clip_url(clip.id, None),
+        file_url=paths.clip_url(clip.id, clip.ext),
+        source_url_at_start=source_url_at(download.source_url, clip.start),
+        first_sentence=said[0].text if said else None,
+        last_sentence=said[-1].text if said else None,
+        created=clip.created_at,
+    )
+
+
+class CreateClip:
+    """Cut a clip from an episode, or return the one cut from the same arguments.
+
+    Attributes:
+        _config_store: Source of every feed's configuration.
+        _feed_db: Feed database.
+        _download_db: Download database.
+        _clip_db: Clip database.
+        _store: Loads transcripts.
+        _library: Renders clips.
+        _paths: Locates episodes' media and builds clips' URLs.
+        _ffprobe: Tells whether an episode has a picture.
+        _lock: Lets one call at a time find or store a clip, so the same
+            arguments sent twice at once store one clip.
+    """
+
+    def __init__(
+        self,
+        config_store: ConfigStore,
+        feed_db: FeedDatabase,
+        download_db: DownloadDatabase,
+        clip_db: ClipDatabase,
+        store: TranscriptStore,
+        library: ClipLibrary,
+        paths: PathManager,
+        ffprobe: FFProbe,
+    ) -> None:
+        self._config_store = config_store
+        self._feed_db = feed_db
+        self._download_db = download_db
+        self._clip_db = clip_db
+        self._store = store
+        self._library = library
+        self._paths = paths
+        self._ffprobe = ffprobe
+        self._lock = asyncio.Lock()
+
+    async def _new_clip(
+        self,
+        download: Download,
+        start: float,
+        end: float,
+        title: str,
+        audio_only: bool,
+    ) -> Clip:
+        """Store a clip of an episode and start rendering it.
+
+        Raises:
+            OperationRefusedError: If the episode's media is not stored, or
+                ``end`` is past its end.
+        """
+        if download.status != DownloadStatus.DOWNLOADED:
+            raise OperationRefusedError(
+                "This episode's media is not stored, so there is nothing to "
+                f"cut. Its status is {download.status}."
+            )
+        if end > download.duration:
+            raise OperationRefusedError(
+                f"The episode is {format_time(download.duration, tenths=False)} "
+                f"long, and end is {_shown(end)}."
+            )
+        source = await self._paths.media_file_path(
+            download.feed_id, download.id, download.ext
+        )
+        video = (
+            not audio_only
+            and (await self._ffprobe.probe_media_streams(source)).video_codec
+            is not None
+        )
+        now = datetime.now(UTC)
+        clip = Clip(
+            id=secrets.token_urlsafe(9),
+            feed_id=download.feed_id,
+            download_id=download.id,
+            start=start,
+            end=end,
+            title=title,
+            audio_only=audio_only,
+            video=video,
+            ext=media_ext(video),
+            status=ClipStatus.RENDERING,
+            created_at=now,
+            last_opened_at=now,
+        )
+        await self._clip_db.add_clip(clip)
+        self._library.render(clip, source)
+        return clip
+
+    async def __call__(
+        self,
+        feed_id: str,
+        download_id: str,
+        start: float,
+        end: float,
+        title: str,
+        audio_only: bool,
+        wait: float,
+    ) -> ClipResult:
+        """Return the clip cut from these arguments, cutting it when it is new.
+
+        Args:
+            feed_id: The feed identifier.
+            download_id: The episode to cut from.
+            start: Where the clip starts, in seconds.
+            end: Where the clip ends, in seconds.
+            title: Shown on the clip's page.
+            audio_only: Cut the sound alone from an episode that has a picture.
+            wait: The longest to hold for the clip to render, in seconds.
+
+        Returns:
+            The clip, ``ready`` or still ``rendering``.
+
+        Raises:
+            InvalidArgumentsError: If ``end`` is not after ``start``.
+            UnknownFeedError: If the feed does not exist.
+            UnknownDownloadError: If the download does not exist.
+            OperationRefusedError: If the episode's media is not stored, or
+                ``end`` is past its end.
+            AnypodError: If rendering the clip failed within the hold.
+            DatabaseOperationError: If a database query fails.
+        """
+        start, end = quantize(start, tenths=True), quantize(end, tenths=True)
+        if end <= start:
+            raise InvalidArgumentsError(
+                f"end ({_shown(end)}) is not after start ({_shown(start)}); "
+                "give a later end."
+            )
+        await require_known_feed(self._config_store, self._feed_db, feed_id)
+        [download] = await require_downloads(self._download_db, feed_id, [download_id])
+        async with self._lock:
+            clip = await self._clip_db.find_clip(
+                feed_id, download_id, start, end, audio_only, title
+            )
+            if clip is None:
+                clip = await self._new_clip(download, start, end, title, audio_only)
+            elif clip.status == ClipStatus.RENDERING:
+                # Picks up a render that was lost, as when its request was
+                # cancelled after storing the clip; one still going goes on.
+                self._library.render(
+                    clip,
+                    await self._paths.media_file_path(
+                        download.feed_id, download.id, download.ext
+                    ),
+                )
+        await self._library.wait(clip.id, wait)
+        clip = await self._clip_db.get_clip(clip.id) or clip
+        return await _result(clip, download, self._store, self._library, self._paths)
+
+
+def _matches(query: SearchQuery, *texts: str) -> bool:
+    """Whether every requirement of a search is met in one of the texts, and no exclusion."""
+    met: set[int] = set()
+    for text in texts:
+        words = words_of(text)
+        if any(term.occurrences(words) for term in query.excluded):
+            return False
+        met.update(index for index, _, _ in query.matches(words))
+    return len(met) == len(query.required)
+
+
+class ListClips:
+    """List clips cut earlier, newest first.
+
+    Attributes:
+        _config_store: Source of every feed's configuration.
+        _feed_db: Feed database.
+        _download_db: Download database.
+        _clip_db: Clip database.
+        _store: Loads transcripts.
+        _library: Estimates how long rendering clips have left.
+        _paths: Builds clips' URLs.
+    """
+
+    def __init__(
+        self,
+        config_store: ConfigStore,
+        feed_db: FeedDatabase,
+        download_db: DownloadDatabase,
+        clip_db: ClipDatabase,
+        store: TranscriptStore,
+        library: ClipLibrary,
+        paths: PathManager,
+    ) -> None:
+        self._config_store = config_store
+        self._feed_db = feed_db
+        self._download_db = download_db
+        self._clip_db = clip_db
+        self._store = store
+        self._library = library
+        self._paths = paths
+
+    async def __call__(
+        self,
+        clip_id: str | None,
+        feed_id: str | None,
+        download_id: str | None,
+        query: str | None,
+    ) -> ClipList:
+        """Return the clips matching every given filter, newest first, 20 at most.
+
+        Args:
+            clip_id: Only the clip with this ID; None for every clip.
+            feed_id: Only this feed's clips; None for every feed.
+            download_id: Only clips of this episode; None for every episode.
+            query: Words that must all appear in the clip's title or in what
+                is said in it, as ``search_transcripts`` reads them; None for
+                every clip.
+
+        Returns:
+            The newest matching clips, and how many match.
+
+        Raises:
+            UnknownFeedError: If ``feed_id`` names no feed.
+            DatabaseOperationError: If a database query fails.
+        """
+        if feed_id is not None:
+            await require_known_feed(self._config_store, self._feed_db, feed_id)
+        clips = await self._clip_db.list_clips(
+            clip_id=clip_id,
+            feed_id=feed_id,
+            download_id=download_id,
+            status=None,
+            opened_before=None,
+        )
+        downloads: dict[tuple[str, str], Download] = {}
+        for clip in clips:
+            key = (clip.feed_id, clip.download_id)
+            if key not in downloads:
+                downloads[key] = await self._download_db.get_download_by_id(*key)
+        if query is not None:
+            search = parse_query(query)
+            matched: list[Clip] = []
+            for clip in clips:
+                download = downloads[(clip.feed_id, clip.download_id)]
+                said = await said_in(self._store, download, clip)
+                spoken = " ".join(sentence.text for sentence in said)
+                if search.required and _matches(search, clip.title, spoken):
+                    matched.append(clip)
+            clips = matched
+        return ClipList(
+            clips=[
+                await _result(
+                    clip,
+                    downloads[(clip.feed_id, clip.download_id)],
+                    self._store,
+                    self._library,
+                    self._paths,
+                )
+                for clip in clips[:LIST_LIMIT]
+            ],
+            total=len(clips),
+            truncated=f"{len(clips)} clips match." if len(clips) > LIST_LIMIT else None,
+        )
+
+
+class RemoveClip:
+    """Delete a clip and its files.
+
+    Attributes:
+        _clip_db: Clip database.
+        _library: Deletes the clip's files, stopping its render first.
+    """
+
+    def __init__(self, clip_db: ClipDatabase, library: ClipLibrary) -> None:
+        self._clip_db = clip_db
+        self._library = library
+
+    async def __call__(self, clip_id: str) -> RemovedClip:
+        """Delete a clip and its files.
+
+        Args:
+            clip_id: The clip identifier.
+
+        Returns:
+            The clip deleted.
+
+        Raises:
+            UnknownClipError: If there is no such clip.
+            DatabaseOperationError: If a database query fails.
+            FileOperationError: If deleting a file fails.
+        """
+        clip = await self._clip_db.get_clip(clip_id)
+        if clip is None:
+            raise UnknownClipError(f'No clip "{clip_id}".', clip_id=clip_id)
+        await self._library.remove(clip)
+        return RemovedClip(clip_id=clip.id, title=clip.title)

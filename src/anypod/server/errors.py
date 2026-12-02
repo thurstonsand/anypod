@@ -21,6 +21,7 @@ from ..exceptions import (
     AnypodError,
     InvalidArgumentsError,
     OperationRefusedError,
+    UnknownClipError,
     UnknownDownloadError,
     UnknownFeedError,
     UnknownRevisionError,
@@ -78,6 +79,7 @@ async def _anypod_error(request: Request, exc: Exception) -> Response:
             | UnknownDownloadError()
             | UnknownRunError()
             | UnknownRevisionError()
+            | UnknownClipError()
         ):
             status_code = 404
         case OperationRefusedError():

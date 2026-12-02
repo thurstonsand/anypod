@@ -29,6 +29,7 @@ class GuideTopic(StrEnum):
     PATREON = "patreon"
     SOURCES = "sources"
     CONFIG = "config"
+    CLIPS = "clips"
 
 
 def _config_value(value: Any) -> str:
