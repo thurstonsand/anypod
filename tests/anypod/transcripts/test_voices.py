@@ -51,13 +51,18 @@ def test_match_compares_a_voice_with_the_mean_of_a_speakers_prints() -> None:
 
 
 @pytest.mark.unit
-def test_match_lets_two_voices_of_one_episode_take_the_same_speaker() -> None:
-    """A person the diarizer split in two is still one known speaker."""
-    known = known_speakers([(7, encode([1.0, 0.0]))])
+def test_match_gives_a_speaker_to_one_voice_of_an_episode_the_most_alike() -> None:
+    """The voice heard first, less alike the speaker than a later one, starts its own rather than take its second best."""
+    known = known_speakers([(1, encode([1.0, 0.0, 0.0])), (2, encode([0.6, 0.8, 0.0]))])
+    first = _voice("v1", 1.0, 0.45, 0.0)  # 0.912 like speaker 1, 0.875 like 2
+    second = _voice("v3", 1.0, 0.1, 0.0)  # 0.995 like speaker 1
 
-    matches = match(known, [_voice("v1", 0.95, 0.31), _voice("v3", 0.9, -0.43)])
+    matches = match(known, [first, second])
 
-    assert [m.speaker_id for m in matches] == [7, 7]
+    assert [(m.label, m.speaker_id) for m in matches] == [("v1", None), ("v3", 1)]
+    assert matches[0].similarity is None
+    assert matches[0].best == pytest.approx(1 / math.sqrt(1 + 0.45**2))
+    assert matches[1].similarity == pytest.approx(1 / math.sqrt(1 + 0.1**2))
 
 
 @pytest.mark.unit
