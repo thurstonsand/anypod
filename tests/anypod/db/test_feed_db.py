@@ -12,6 +12,7 @@ from helpers.downloads import seed_download
 from helpers.voices import recognised_as, stored_prints
 import pytest
 import pytest_asyncio
+from sqlmodel import col, select
 
 from anypod.config.types import PodcastCategories
 from anypod.db import (
@@ -36,6 +37,7 @@ from anypod.db.types import (
     Feed,
     RememberedSpelling,
     SourceType,
+    Speaker,
 )
 from anypod.exceptions import DatabaseOperationError, FeedNotFoundError
 from anypod.transcripts.voices import encode
@@ -442,6 +444,10 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
         (sample_feed.id, kept.id): AS_TRANSCRIBED
     }
     assert [speaker for speaker, _ in await stored_prints(db_core)] == [shared]
+    async with db_core.session() as session:
+        assert (await session.execute(select(col(Speaker.id)))).scalars().all() == [
+            shared
+        ]
 
 
 # --- Tests for FeedDatabase.get_feed_by_id ---
