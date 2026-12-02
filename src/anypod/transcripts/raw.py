@@ -9,11 +9,18 @@ see the sentences it renders to.
 
 from bisect import bisect_right
 from collections.abc import Sequence
+import logging
+import math
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
+
+logger = logging.getLogger(__name__)
 
 RAW_VERSION = 1
+
+VOICEPRINT_VALUES = 512
+"""How many values a voice print has: the size of ERes2Net base's embedding."""
 
 NEAREST_TURN_SECONDS = 1.0
 """How far a word outside every stretch of speech may sit from one to take its label."""
@@ -79,6 +86,10 @@ class RawTranscript(BaseModel):
         words: Every word, in order of its start.
         turns: Every stretch of speech the diarizer heard, in order of start.
         voices: The voice print of each voice with at least 5 % of the words.
+            A print that is not ``VOICEPRINT_VALUES`` finite values with a
+            length above zero is left out, so its label reads as one without
+            a print: it cannot be compared with any other, and one such print
+            would break the comparison of every voice after it.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -89,6 +100,28 @@ class RawTranscript(BaseModel):
     words: list[RawWord]
     turns: list[RawTurn]
     voices: list[RawVoice]
+
+    @field_validator("voices")
+    @classmethod
+    def _drop_unusable_prints(cls, voices: list[RawVoice]) -> list[RawVoice]:
+        """Leave out the voices whose print cannot be compared."""
+        usable = [voice for voice in voices if _comparable(voice.voiceprint)]
+        if len(usable) < len(voices):
+            logger.warning(
+                "A raw transcript has voice prints that cannot be compared; "
+                "their labels are read as ones without a print.",
+                extra={
+                    "labels": [voice.label for voice in voices if voice not in usable]
+                },
+            )
+        return usable
+
+
+def _comparable(voiceprint: Sequence[float]) -> bool:
+    """Say whether a voice print can be scaled to unit length and compared."""
+    if len(voiceprint) != VOICEPRINT_VALUES or not all(map(math.isfinite, voiceprint)):
+        return False
+    return 0 < math.sumprod(voiceprint, voiceprint) < math.inf
 
 
 def _gap(word: RawWord, turn: RawTurn) -> float:
