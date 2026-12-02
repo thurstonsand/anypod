@@ -2,6 +2,7 @@
 
 import pytest
 
+from anypod.db.types import AS_TRANSCRIBED, Layers, Spelling
 from anypod.transcripts.raw import RawTranscript, RawTurn, RawWord, speaker_labels
 from anypod.transcripts.render import render
 from anypod.transcripts.transcript import TranscriptKind, Word
@@ -70,7 +71,7 @@ def test_render_numbers_speakers_in_order_of_first_appearance() -> None:
         [_t(0.0, 0.5, "v7"), _t(0.9, 1.5, "v2"), _t(1.9, 2.5, "v7")],
     )
 
-    transcript = render(raw)
+    transcript = render(raw, AS_TRANSCRIBED)
 
     assert transcript.kind == TranscriptKind.ANYPOD
     assert transcript.tenths
@@ -89,7 +90,7 @@ def test_render_leaves_words_the_diarizer_gave_nobody_without_a_speaker() -> Non
         [_t(0.0, 1.0, "v1")],
     )
 
-    sentences = render(raw).sentences
+    sentences = render(raw, AS_TRANSCRIBED).sentences
 
     assert [(s.speaker, s.text) for s in sentences] == [
         ("Speaker 1", "Mine now"),
@@ -108,7 +109,7 @@ def test_render_numbers_only_labels_with_a_share_of_the_words() -> None:
         _t(19.975, 20.1, "frag1"),
     ]
 
-    sentences = render(_raw(words, turns)).sentences
+    sentences = render(_raw(words, turns), AS_TRANSCRIBED).sentences
 
     assert [(s.speaker, len(s.text.split())) for s in sentences] == [
         (None, 1),
@@ -134,7 +135,7 @@ def test_render_ends_a_sentence_at_its_punctuation_or_a_change_of_speaker() -> N
         [_t(0.0, 2.3, "a"), _t(2.3, 3.0, "b")],
     )
 
-    sentences = render(raw).sentences
+    sentences = render(raw, AS_TRANSCRIBED).sentences
 
     assert [s.text for s in sentences] == ["Ask Dr. Lee today.", "Then go", "No"]
 
@@ -147,7 +148,7 @@ def test_render_cuts_a_sentence_without_punctuation_at_thirty_seconds() -> None:
         [_t(0.0, 70.0, "a")],
     )
 
-    starts = [s.start for s in render(raw).sentences]
+    starts = [s.start for s in render(raw, AS_TRANSCRIBED).sentences]
 
     assert starts == [0.0, 30.0, 60.0]
 
@@ -164,7 +165,7 @@ def test_render_times_sentences_to_tenths_and_keeps_each_words_times() -> None:
         [_t(0.0, 3.0, "a")],
     )
 
-    first, second = render(raw).sentences
+    first, second = render(raw, AS_TRANSCRIBED).sentences
 
     assert (first.start, first.end) == (1.0, 2.1)
     assert (second.start, second.end) == (2.1, 2.5)
@@ -174,7 +175,56 @@ def test_render_times_sentences_to_tenths_and_keeps_each_words_times() -> None:
 @pytest.mark.unit
 def test_render_of_an_empty_transcript_has_no_sentences() -> None:
     """An episode with no speech renders to no sentences."""
-    assert render(_raw([], [])).sentences == ()
+    assert render(_raw([], []), AS_TRANSCRIBED).sentences == ()
+
+
+@pytest.mark.unit
+def test_render_names_voices_and_keeps_the_numbers_of_the_others() -> None:
+    """A named voice reads as its name; an unnamed one keeps the number it had."""
+    raw = _raw(
+        [_w(0.0, "Hi."), _w(1.0, "Hello."), _w(2.0, "Again.")],
+        [_t(0.0, 0.5, "v7"), _t(0.9, 1.5, "v2"), _t(1.9, 2.5, "v9")],
+    )
+    layers = Layers(remembered=(), fixes=(), names={"v7": "Nilay Patel"})
+
+    sentences = render(raw, layers).sentences
+
+    assert [s.speaker for s in sentences] == ["Nilay Patel", "Speaker 2", "Speaker 3"]
+
+
+@pytest.mark.unit
+def test_render_applies_remembered_spellings_then_each_batch_of_fixes() -> None:
+    """A batch of fixes reads the text the remembered spellings and earlier batches left."""
+    raw = _raw(
+        [_w(0.0, "Peace"), _w(0.4, "go"), _w(0.8, "and"), _w(1.2, "Hassan.")],
+        [_t(0.0, 2.0, "v1")],
+    )
+    layers = Layers(
+        remembered=(Spelling("Hassan", "Hasan"),),
+        fixes=((Spelling("Peace go", "Pisco"),), (Spelling("Pisco and Hasan", "x"),)),
+        names={},
+    )
+
+    (sentence,) = render(raw, layers).sentences
+
+    assert sentence.text == "x."
+    assert sentence.words == (Word(0.0, 1.5, "x."),)
+
+
+@pytest.mark.unit
+def test_render_ends_sentences_at_the_punctuation_a_fix_leaves() -> None:
+    """Sentences are cut after the fixes, so a fix that adds a full stop ends one."""
+    raw = _raw(
+        [_w(0.0, "Ask"), _w(0.4, "Avi"), _w(0.8, "then"), _w(1.2, "go")],
+        [_t(0.0, 2.0, "v1")],
+    )
+    layers = Layers(
+        remembered=(), fixes=((Spelling("Avi then", "Avi. Then"),),), names={}
+    )
+
+    sentences = render(raw, layers).sentences
+
+    assert [s.text for s in sentences] == ["Ask Avi.", "Then go"]
 
 
 # --- to_webvtt ---
@@ -186,7 +236,7 @@ def test_to_webvtt_names_each_cues_speaker_and_splits_long_sentences() -> None:
     words = [_w(i * 0.5, f"w{i}") for i in range(19)] + [_w(9.5, "end.")]
     raw = _raw(words, [_t(0.0, 10.0, "a")])
 
-    vtt = to_webvtt(render(raw))
+    vtt = to_webvtt(render(raw, AS_TRANSCRIBED))
 
     assert vtt == (
         "WEBVTT\n\n"
@@ -202,7 +252,7 @@ def test_to_webvtt_escapes_text_and_leaves_unattributed_cues_bare() -> None:
     """Markup in a word is escaped, and a cue nobody said has no voice span."""
     raw = _raw([_w(0.0, "<b>&"), _w(0.4, "co.")], [])
 
-    vtt = to_webvtt(render(raw))
+    vtt = to_webvtt(render(raw, AS_TRANSCRIBED))
 
     assert vtt == "WEBVTT\n\n00:00:00.000 --> 00:00:00.700\n&lt;b&gt;&amp; co.\n"
 
@@ -215,6 +265,6 @@ def test_to_webvtt_times_cues_from_their_words_to_the_millisecond() -> None:
         [_t(0.0, 2.0, "a")],
     )
 
-    vtt = to_webvtt(render(raw))
+    vtt = to_webvtt(render(raw, AS_TRANSCRIBED))
 
     assert "00:00:00.160 --> 00:00:00.240\n<v Speaker 1>Hi." in vtt

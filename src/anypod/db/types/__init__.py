@@ -18,11 +18,15 @@ from .event import (
     Sighting,
 )
 from .feed import Feed
+from .layers import AS_TRANSCRIBED, Layers, Spelling
 from .run import Run, RunError, RunKind, RunPhase, RunStatus, RunTrigger
 from .source_type import SourceType
+from .speaker import Speaker, Voice
+from .spelling import EpisodeFix, RememberedSpelling
 from .transcript_source import TranscriptSource
 
 __all__ = [
+    "AS_TRANSCRIBED",
     "AppState",
     "ArchiveRule",
     "Call",
@@ -36,12 +40,15 @@ __all__ = [
     "CursorCause",
     "Download",
     "DownloadStatus",
+    "EpisodeFix",
     "Event",
     "EventType",
     "Feed",
+    "Layers",
     "QueueCause",
     "Rejection",
     "RejectionRule",
+    "RememberedSpelling",
     "Run",
     "RunError",
     "RunKind",
@@ -50,5 +57,8 @@ __all__ = [
     "RunTrigger",
     "Sighting",
     "SourceType",
+    "Speaker",
+    "Spelling",
     "TranscriptSource",
+    "Voice",
 ]

@@ -38,6 +38,7 @@ from anypod.db import (
     DownloadDatabase,
     EventDatabase,
     FeedDatabase,
+    LayerDatabase,
     RunDatabase,
 )
 from anypod.db.sqlalchemy_core import SqlalchemyCore
@@ -182,7 +183,7 @@ async def clip_library(
         ClipDatabase(core),
         DownloadDatabase(core),
         FeedDatabase(core),
-        TranscriptStore(path_manager),
+        TranscriptStore(path_manager, LayerDatabase(core)),
         path_manager,
         ffmpeg,
         ffprobe,
@@ -209,7 +210,7 @@ def admin_app(
     ytdlp_wrapper.yt_dlp_version = AsyncMock(return_value="2026.11.01")
     feed_db, download_db = FeedDatabase(core), DownloadDatabase(core)
     file_manager = FileManager(path_manager)
-    transcript_store = TranscriptStore(path_manager)
+    transcript_store = TranscriptStore(path_manager, LayerDatabase(core))
     return create_admin_app(
         file_manager=file_manager,
         feed_database=feed_db,
@@ -239,6 +240,7 @@ def admin_app(
             ffprobe=ffprobe,
             transcription_queue=idle_transcription_queue(
                 download_db,
+                LayerDatabase(core),
                 config_store_with_feeds(feed_configs),
                 path_manager,
             ),

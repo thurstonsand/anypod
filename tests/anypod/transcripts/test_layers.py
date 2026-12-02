@@ -1,0 +1,110 @@
+"""Tests for spelling corrections over a transcript's words."""
+
+import pytest
+
+from anypod.db.types import Spelling
+from anypod.transcripts.layers import Replacement, SpokenWord, apply_spellings
+
+
+def _words(*items: tuple[float, float, str]) -> list[SpokenWord]:
+    return [SpokenWord(start=s, end=e, text=t, label="v1") for s, e, t in items]
+
+
+def _texts(words: list[SpokenWord]) -> list[str]:
+    return [w.text for w in words]
+
+
+@pytest.mark.unit
+def test_apply_spellings_replaces_whole_words_ignoring_case_and_keeps_punctuation() -> (
+    None
+):
+    """A misspelling is found in any case and beside punctuation, never inside a longer word."""
+    words = _words(
+        (0.0, 0.4, "HASSAN's"),
+        (0.5, 0.9, "stream,"),
+        (1.0, 1.4, "hassan."),
+        (1.5, 1.9, "Hassanova"),
+    )
+
+    out, replacements = apply_spellings(words, [Spelling("Hassan", "Hasan")])
+
+    assert _texts(out) == ["Hasan's", "stream,", "Hasan.", "Hassanova"]
+    assert replacements == [
+        Replacement(spelling=0, first=0, count=1),
+        Replacement(spelling=0, first=2, count=1),
+    ]
+
+
+@pytest.mark.unit
+def test_apply_spellings_joins_two_words_into_one_spanning_both() -> None:
+    """``Peace go`` read as ``Pisco`` starts where Peace did and ends where go did."""
+    words = _words((9.0, 9.6, "Call"), (10.0, 10.3, "Peace"), (10.4, 10.7, "go,"))
+
+    out, _ = apply_spellings(words, [Spelling("peace go", "Pisco")])
+
+    assert [(w.start, w.end, w.text) for w in out] == [
+        (9.0, 9.6, "Call"),
+        (10.0, 10.7, "Pisco,"),
+    ]
+
+
+@pytest.mark.unit
+def test_apply_spellings_splits_one_word_by_the_length_of_each_part() -> None:
+    """One word read as two shares its time out by how long each new word is."""
+    words = _words((2.0, 3.0, "Aiweiwei"), (3.1, 3.4, "said"))
+
+    out, _ = apply_spellings(words, [Spelling("Aiweiwei", "Ai Weiwei")])
+
+    assert [(w.start, w.end, w.text) for w in out] == [
+        (2.0, 2.25, "Ai"),
+        (2.25, 3.0, "Weiwei"),
+        (3.1, 3.4, "said"),
+    ]
+
+
+@pytest.mark.unit
+def test_apply_spellings_keeps_each_words_time_when_the_count_is_the_same() -> None:
+    """Two words corrected to two keep their own times one for one."""
+    words = _words((1.0, 1.2, "Dan"), (1.5, 2.5, "Saltmen"))
+
+    out, _ = apply_spellings(words, [Spelling("Dan Saltmen", "Dan Saltman")])
+
+    assert [(w.start, w.end, w.text) for w in out] == [
+        (1.0, 1.2, "Dan"),
+        (1.5, 2.5, "Saltman"),
+    ]
+
+
+@pytest.mark.unit
+def test_apply_spellings_matches_every_fix_against_the_text_before_the_batch() -> None:
+    """A fix never matches words another fix of the same batch wrote."""
+    words = _words((0.0, 0.5, "Vosh"), (1.0, 1.5, "Vaush"))
+
+    out, replacements = apply_spellings(
+        words, [Spelling("Vosh", "Vaush"), Spelling("Vaush", "Vaush (V)")]
+    )
+
+    assert _texts(out) == ["Vaush", "Vaush", "(V)"]
+    assert [r.spelling for r in replacements] == [0, 1]
+
+
+@pytest.mark.unit
+def test_apply_spellings_prefers_the_earliest_then_longest_of_overlapping_matches() -> (
+    None
+):
+    """Where two fixes match overlapping words, the longer one starting first wins."""
+    words = _words((0.0, 0.5, "Ezra"), (0.6, 1.0, "Levont"), (1.1, 1.5, "Levont"))
+
+    out, replacements = apply_spellings(
+        words, [Spelling("Levont", "Levant"), Spelling("Ezra Levont", "Ezra Levant")]
+    )
+
+    assert _texts(out) == ["Ezra", "Levant", "Levant"]
+    assert [r.spelling for r in replacements] == [1, 0]
+
+
+@pytest.mark.unit
+def test_apply_spellings_refuses_a_fix_with_no_words() -> None:
+    """A blank wrong side would match everywhere, so it is an error."""
+    with pytest.raises(ValueError):
+        apply_spellings(_words((0.0, 1.0, "hi")), [Spelling("  ", "x")])
