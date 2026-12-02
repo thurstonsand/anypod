@@ -117,7 +117,7 @@ async def talk(core: SqlalchemyCore, path_manager: PathManager) -> None:
 
 @pytest_asyncio.fixture
 async def interview(core: SqlalchemyCore, path_manager: PathManager) -> None:
-    """A one-minute episode anypod transcribed: two speakers, then a silence."""
+    """A one-minute episode anypod transcribed: two speakers, a silence, then a short word close before another."""
     episode = make_download(
         "interview",
         DownloadStatus.DOWNLOADED,
@@ -135,6 +135,9 @@ async def interview(core: SqlalchemyCore, path_manager: PathManager) -> None:
         (13.4, 14.05, "first."),
         (17.0, 17.3, "Then"),
         (17.3, 17.9, "trade."),
+        (20.95, 20.97, "a"),
+        (21.1, 21.4, "word"),
+        (22.0, 22.4, "here."),
     ]
     await store_raw_transcript(
         DownloadDatabase(core),
@@ -351,8 +354,10 @@ async def test_a_cut_on_anypods_transcript_starts_and_ends_on_whole_words(
 
     Asked from inside "tell" to inside "first.", it starts where "tell" ends
     and "me" starts, and ends a tenth after "first." ends, short of "Then".
-    The same arguments, or the times it reports, return the same clip; a
-    start in a silence more than a second from any word stays as asked.
+    The same arguments, or the times it reports, return the same clip, even
+    where a start reported a tenth before "word" is nearer the start of the
+    short "a" before it; a start in a silence more than a second from any
+    word stays as asked.
     """
     asked = {"download_id": "interview", "start": "0:10.6", "end": "0:13.9"}
 
@@ -362,11 +367,17 @@ async def test_a_cut_on_anypods_transcript_starts_and_ends_on_whole_words(
         client, download_id="interview", start=clip["start"], end=clip["end"]
     )
     silence = await _cut(client, download_id="interview", start="0:15.5", end="0:17.8")
+    short = await _cut(client, download_id="interview", start="0:21.1", end="0:22.4")
+    short_reported = await _cut(
+        client, download_id="interview", start=short["start"], end=short["end"]
+    )
 
     assert (clip["start"], clip["end"]) == ("0:10.7", "0:14.2")
     assert ffmpeg.cut_clip.await_args_list[0].args[2:4] == (10.7, pytest.approx(3.45))
     assert again["clip_id"] == reported["clip_id"] == clip["clip_id"]
     assert (silence["start"], silence["end"]) == ("0:15.5", "0:18")
+    assert (short["start"], short["end"]) == ("0:21", "0:22.5")
+    assert short_reported["clip_id"] == short["clip_id"]
 
 
 @pytest.mark.asyncio
