@@ -8,10 +8,13 @@ and metadata, artwork downloads, and the work a sync does.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
+import threading
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1434,3 +1437,110 @@ async def test_a_refused_config_tool_call_changes_nothing(
     [call] = calls.structured_content["calls"]
     assert (call["outcome"], call["error"]) == (outcome, sentence)
     assert config_path.read_text(encoding="utf-8") == CONFIG
+
+
+class _FakeOpenAI(BaseHTTPRequestHandler):
+    """Answers OpenAI's model lookup: gpt-6.2-sol exists, nothing else does."""
+
+    def do_GET(self) -> None:
+        """Answer ``GET /v1/models/{model}``."""
+        found = self.path == "/v1/models/gpt-6.2-sol"
+        body = (
+            {"id": "gpt-6.2-sol", "object": "model", "created": 0, "owned_by": "x"}
+            if found
+            else {
+                "error": {"message": "No such model", "type": "invalid_request_error"}
+            }
+        )
+        payload = json.dumps(body).encode()
+        self.send_response(200 if found else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep the test's output quiet."""
+
+
+@pytest.fixture
+def fake_openai() -> Iterator[str]:
+    """OpenAI's API as far as checking a model goes, at the base URL returned."""
+    http = ThreadingHTTPServer(("127.0.0.1", 0), _FakeOpenAI)
+    thread = threading.Thread(target=http.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{http.server_address[1]}/v1"
+    http.shutdown()
+    http.server_close()
+    thread.join()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "reachable", "sentence"),
+    [
+        (
+            "google:gemini-4-hydrogen",
+            True,
+            "This server has no key for google. It can use openai and anthropic.",
+        ),
+        ("openai:gpt-6.2-soll", True, "openai has no model named gpt-6.2-soll."),
+        (
+            "openai:gpt-6.2-sol",
+            False,
+            "openai could not be reached to check the model, so nothing was changed: "
+            "Connection error: All connection attempts failed.",
+        ),
+    ],
+)
+async def test_set_config_refuses_an_editor_model_the_server_cannot_use(
+    server: Server,
+    config_path: Path,
+    fake_openai: str,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    reachable: bool,
+    sentence: str,
+) -> None:
+    """The provider is asked for the model before anything is written."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv(
+        "OPENAI_BASE_URL", fake_openai if reachable else "http://127.0.0.1:9/v1"
+    )
+
+    async with server.mcp() as client:
+        result = await client.call_tool(
+            "set_config",
+            {"section": "settings", "reason": "Edit.", "set": {"editor_model": model}},
+        )
+
+    assert result.is_error
+    assert result.content == [types.TextContent(text=sentence)]
+    assert config_path.read_text(encoding="utf-8") == CONFIG
+    assert server.store.settings.editor_model is None
+
+
+@pytest.mark.asyncio
+async def test_set_config_puts_an_editor_model_the_provider_has_in_force_at_once(
+    server: Server, fake_openai: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model the provider answers with is written, and needs no restart."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", fake_openai)
+
+    async with server.mcp() as client:
+        result = await client.call_tool(
+            "set_config",
+            {
+                "section": "settings",
+                "reason": "Edit transcripts.",
+                "set": {"editor_model": "openai:gpt-6.2-sol"},
+            },
+        )
+    status = (await server.admin.get("/status")).json()
+
+    assert not result.is_error
+    assert str(server.store.settings.editor_model) == "openai:gpt-6.2-sol"
+    assert status["config"]["restart_required"] == []

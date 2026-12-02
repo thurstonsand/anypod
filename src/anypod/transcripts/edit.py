@@ -3,8 +3,9 @@
 An edit is what the transcript editor does to one episode in one run. It
 opens on the episode as transcribed, with its podcast's remembered spellings
 applied and its voices' known names, holds every fix and name in memory, and
-writes them all in one transaction when it is committed, then asks the
-search index to read again the episodes that changed. An edit that is
+writes them all in one transaction when it is committed, with the event
+that records the edit and the episode's ``edited_at``, then asks the search
+index to read again the episodes that changed. An edit that is
 never committed, such as one whose run was killed, leaves no trace, and one
 committed after its episode was transcribed again or removed is refused
 whole with ``TranscriptChangedError``.
@@ -43,7 +44,7 @@ from ..db.layer_db import (
     NewSpeaker,
     SpeakerChange,
 )
-from ..db.types import Download, Layers, Spelling
+from ..db.types import Download, Event, Layers, Spelling
 from ..path_manager import PathManager
 from .index import TranscriptIndex
 from .layers import SpokenWord, apply_spellings, correct
@@ -143,6 +144,24 @@ class LabelView:
     label: str
     share: float
     name: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class EditCounts:
+    """What an edit did, as counts.
+
+    Attributes:
+        spellings_fixed: The fixes it keeps, remembered ones included.
+        spellings_remembered: The fixes its podcast remembers.
+        speakers_named: The numbered labels that have a name now and were not
+            recognised under one before the edit.
+        speakers_unnamed: The numbered labels with no name.
+    """
+
+    spellings_fixed: int
+    spellings_remembered: int
+    speakers_named: int
+    speakers_unnamed: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +283,24 @@ class EpisodeEdit:
             transcript=render(self._raw, self._spellings()),
         )
 
+    def counts(self) -> EditCounts:
+        """Count what the edit has done so far.
+
+        Returns:
+            Its fixes and the labels it named and left unnamed.
+        """
+        names = {label: self._name_of(label) for label in self._numbers}
+        return EditCounts(
+            spellings_fixed=sum(map(len, self._batches)) + len(self._new_remembered),
+            spellings_remembered=len(self._new_remembered),
+            speakers_named=sum(
+                1
+                for label, name in names.items()
+                if name is not None and label not in self._recognised
+            ),
+            speakers_unnamed=sum(1 for name in names.values() if name is None),
+        )
+
     def fix_spelling(self, fixes: Sequence[SpellingFix]) -> list[FixResult]:
         """Fix one batch of misspellings, everywhere they appear.
 
@@ -374,8 +411,12 @@ class EpisodeEdit:
         self._changes.append(NameLabel(label=label, speaker=owner))
         self._printless[label] = owner
 
-    async def commit(self) -> None:
-        """Write the whole edit, in one transaction, and update search in the background.
+    async def commit(self, event: Event) -> None:
+        """Write the whole edit and mark the episode edited, then update search in the background.
+
+        Args:
+            event: The event that records the edit, written in the same
+                transaction.
 
         Raises:
             TranscriptChangedError: If the episode was transcribed again or
@@ -392,6 +433,7 @@ class EpisodeEdit:
             fixes=self._batches,
             remembered=list(self._new_remembered.values()),
             changes=self._changes,
+            event=event,
         )
         self._committed = True
         self._index.request_sync()

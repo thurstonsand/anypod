@@ -623,7 +623,10 @@ def test_settings_info_reports_value_source_and_shadowing(
         SettingSource.DEFAULT,
         8024,
     )
-    assert all(info.restart_required and info.description for info in infos.values())
+    assert all(info.description for info in infos.values())
+    assert [name for name, info in infos.items() if not info.restart_required] == [
+        "editor_model"
+    ]
 
 
 def test_settings_info_with_env_setting_part_of_a_feed(

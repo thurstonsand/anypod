@@ -1,0 +1,273 @@
+"""Every word the editor's model reads: its prompt, its first message, its tools and their replies.
+
+The owner approved this text word for word. It is anypod's own, sent only to
+the provider of ``editor_model``, and appears on neither MCP nor REST.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+import math
+from typing import Any
+
+from ..transcripts.edit import EditorView, FixResult, NameOutcome, NameResult
+
+SYSTEM_PROMPT = """\
+You edit the machine transcript of one podcast episode before it is published. \
+Speech recognition wrote the words and misspells names. A diarizer split the voices \
+into speaker labels and does not know who they are. Correct the misspelled names with \
+fix_spelling, and say who each unrecognised label is with name_speaker. When nothing \
+is left to fix, reply with one sentence that says which labels you left unnamed and \
+why, or that none are.
+
+Spelling
+- Fix the names of people, organisations, products and places, and technical terms. \
+Leave grammar, filler and ordinary words as they are, and leave a speaker's own slip \
+or wrong word as they said it.
+- Fix a spelling only when the descriptions, the names this podcast has used before, \
+or the conversation make the right one certain.
+
+Speakers
+- Use the name the show uses for the person, correctly spelled: the full name when \
+the transcript or the descriptions give it, otherwise the first name or handle they \
+are called by.
+- A name needs evidence that this label is that person: they introduce themselves, \
+someone addresses them by name and they answer, or the descriptions name a role only \
+they fill. A person who is talked about is not thereby a speaker.
+- The diarizer sometimes splits one person across multiple labels. Give all the same \
+name.
+- A label that is a played recording (a news clip, an advert, another show) is named \
+only when the transcript says whose recording it is.
+- Leave a label unnamed when the evidence does not settle it. A wrong name is worse \
+than none."""
+
+FIX_SPELLING = "fix_spelling"
+FIX_SPELLING_DESCRIPTION = (
+    "Replaces misspellings everywhere they appear in this episode, as whole words, "
+    "ignoring case. Returns how many places each one changed, with the first in "
+    "context."
+)
+FIX_SPELLING_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "fixes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "wrong": {
+                        "type": "string",
+                        "description": (
+                            "The misspelling, copied exactly from the transcript, "
+                            "with enough words that it cannot match correct text."
+                        ),
+                    },
+                    "right": {"type": "string"},
+                    "remember": {
+                        "type": "boolean",
+                        "description": (
+                            "`true` when these words are wrong wherever this podcast "
+                            "says them, such as a host's mangled name. They are then "
+                            "replaced in all of its episodes. `false` when they could "
+                            "be right in another episode."
+                        ),
+                    },
+                },
+                "required": ["wrong", "right", "remember"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["fixes"],
+    "additionalProperties": False,
+}
+
+NAME_SPEAKER = "name_speaker"
+NAME_SPEAKER_DESCRIPTION = "Names one speaker label in this episode."
+NAME_SPEAKER_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "label": {"type": "string", "description": "Such as `Speaker 2`."},
+        "name": {"type": "string"},
+        "quote": {
+            "type": "string",
+            "description": (
+                "The words the name rests on, copied exactly from one place in the "
+                "transcript or the descriptions."
+            ),
+        },
+    },
+    "required": ["label", "name", "quote"],
+    "additionalProperties": False,
+}
+
+QUOTE_NOT_FOUND = (
+    "Not named: those words are not in the transcript or the descriptions as one "
+    "passage. Copy the quote from one place."
+)
+
+UNKNOWN_SPEAKER = "Speaker ?"
+"""How the transcript marks words the diarizer gave to nobody."""
+
+
+@dataclass(frozen=True, slots=True)
+class EpisodeHeader:
+    """What the first message says about the podcast and the episode.
+
+    Attributes:
+        podcast: The podcast's title.
+        podcast_description: Its description, if it has one.
+        episode: The episode's title.
+        published: The day it was published.
+        episode_description: Its description as the source gives it, if any.
+    """
+
+    podcast: str
+    podcast_description: str | None
+    episode: str
+    published: date
+    episode_description: str | None
+
+
+def _clock(seconds: float) -> str:
+    """Write a time as ``h:mm:ss``, hours always shown."""
+    whole = math.floor(seconds)
+    hours, rest = divmod(whole, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02}:{secs:02}"
+
+
+def _and(items: Sequence[str]) -> str:
+    """Join items as ``a``, ``a and b`` or ``a, b and c``."""
+    if len(items) < 2:
+        return "".join(items)
+    return f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def transcript_lines(view: EditorView) -> list[str]:
+    """Write the transcript one line per turn: its start, its label and what is said.
+
+    Args:
+        view: The episode as the edit shows it.
+
+    Returns:
+        One line for each run of sentences by one label, such as
+        ``[0:00:03] Speaker 2: Talk to Dan, talking to the client on that?``
+    """
+    lines: list[str] = []
+    speaker: str | None = None
+    start = 0.0
+    texts: list[str] = []
+    for sentence in view.transcript.sentences:
+        label = sentence.speaker or UNKNOWN_SPEAKER
+        if texts and label != speaker:
+            lines.append(f"[{_clock(start)}] {speaker}: {' '.join(texts)}")
+            texts = []
+        if not texts:
+            speaker, start = label, sentence.start
+        texts.append(sentence.text)
+    if texts:
+        lines.append(f"[{_clock(start)}] {speaker}: {' '.join(texts)}")
+    return lines
+
+
+def first_message(header: EpisodeHeader, view: EditorView) -> str:
+    """Write the one message that starts an edit.
+
+    Args:
+        header: The podcast and the episode.
+        view: The episode as the edit opens on it, with the podcast's
+            remembered spellings already applied.
+
+    Returns:
+        The message.
+    """
+    labels = [
+        f"- {label.label}: {round(label.share * 100)} % of the words, "
+        + (
+            "not recognised"
+            if label.name is None
+            else f"recognised by voice as {label.name}"
+        )
+        for label in view.labels
+    ]
+    return "\n".join(
+        [
+            f"Podcast: {header.podcast}",
+            f"Podcast description: {header.podcast_description or 'none'}",
+            f"Episode: {header.episode} ({header.published.isoformat()})",
+            "Episode description:",
+            header.episode_description or "none",
+            "",
+            "Names this podcast has used before: "
+            + (", ".join(view.names_used) or "none"),
+            "",
+            "Speaker labels:",
+            *labels,
+            "",
+            'Transcript. "Speaker ?" marks words the diarizer gave to nobody.',
+            *transcript_lines(view),
+        ]
+    )
+
+
+def fix_reply(results: Sequence[FixResult]) -> str:
+    """Answer one call of ``fix_spelling``, one line per fix.
+
+    Args:
+        results: What each fix of the call changed, in the order given.
+
+    Returns:
+        The reply.
+    """
+    lines: list[str] = []
+    for result in results:
+        fix = result.fix
+        if result.first is None:
+            lines.append(f'"{fix.wrong}": not in the transcript, nothing changed.')
+        elif result.places == 1:
+            lines.append(
+                f'"{fix.wrong}" -> "{fix.right}": 1 place, in "...{result.first}..."'
+            )
+        else:
+            lines.append(
+                f'"{fix.wrong}" -> "{fix.right}": {result.places:,} places, '
+                f'the first in "...{result.first}..."'
+            )
+    return "\n".join(lines)
+
+
+def name_reply(result: NameResult, labels: Sequence[str]) -> str:
+    """Answer one call of ``name_speaker``.
+
+    Args:
+        result: What naming the label did.
+        labels: The episode's numbered labels, for a label it does not have.
+
+    Returns:
+        The reply, one line.
+    """
+    match result.outcome:
+        case NameOutcome.NAMED if result.same_as:
+            return (
+                f"{result.label} is {result.name}, the same person as "
+                f"{_and(result.same_as)}."
+            )
+        case NameOutcome.NAMED:
+            return f"{result.label} is {result.name}."
+        case NameOutcome.RECOGNISED:
+            return f"Not named: {result.label} is recognised by voice as {result.name}."
+        case NameOutcome.NOT_A_NAME if result.name:
+            return f'Not named: "{result.name}" is a label, not a name.'
+        case NameOutcome.NOT_A_NAME:
+            return "Not named: the name is empty."
+        case NameOutcome.UNKNOWN_LABEL:
+            return (
+                f"Not named: this episode has no {result.label}. "
+                f"Its labels are {_and(labels)}."
+            )
+        case NameOutcome.ALREADY_NAMED:
+            return (
+                f"Not named: {result.label} was named {result.name} earlier in this "
+                "edit, and keeps that name."
+            )

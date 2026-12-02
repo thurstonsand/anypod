@@ -6,6 +6,7 @@ from pydantic import ValidationError
 import pytest
 
 from anypod.config.config import load_settings_from_text
+from anypod.config.types import EditorModel, EditorProvider
 
 
 @pytest.mark.parametrize(
@@ -62,3 +63,38 @@ def test_history_retention_is_a_duration_or_null(
     settings = load_settings_from_text(f"{line}\nfeeds: {{}}\n")
 
     assert settings.history_retention == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (
+            "editor_model: anthropic:claude-sonnet-5-5",
+            EditorModel(EditorProvider.ANTHROPIC, "claude-sonnet-5-5"),
+        ),
+        (
+            "editor_model: google:gemini-4.0:latest",
+            EditorModel(EditorProvider.GOOGLE, "gemini-4.0:latest"),
+        ),
+        ("editor_model: null", None),
+        ("", None),
+    ],
+)
+def test_editor_model_is_a_provider_and_its_model_or_unset(
+    line: str, expected: EditorModel | None
+) -> None:
+    """The text after the first colon is the provider's own name for the model."""
+    settings = load_settings_from_text(f"{line}\nfeeds: {{}}\n")
+
+    assert settings.editor_model == expected
+
+
+@pytest.mark.parametrize(
+    "value", ["gpt-6.2-sol", "mistral:large", "openai:", ":gpt", "openai:gpt 6"]
+)
+def test_editor_model_refuses_what_is_not_one_of_the_three_providers_and_a_model(
+    value: str,
+) -> None:
+    """Without a provider, with another provider or without a model, it is refused."""
+    with pytest.raises(ValidationError):
+        load_settings_from_text(f"editor_model: '{value}'\nfeeds: {{}}\n")
