@@ -156,11 +156,12 @@ async def replace_voices(
 ) -> None:
     """Recognise a newly transcribed episode's voices and store them in place of its last transcript's.
 
-    The episode's earlier voices and fixes are deleted, since its labels and
-    words are new; speakers left with no voice go with them, and the
-    spellings it remembered apply to it first, like any other episode's. Its
-    earlier voices are among the prints it is recognised against, so a
-    redo keeps their speakers.
+    The episode's earlier voices and fixes are deleted first, since its
+    labels and words are new, and speakers left with no voice go with them,
+    names included; so its voices are recognised against other episodes'
+    prints alone, and a redo cannot keep a voice its earlier transcript got
+    wrong. The spellings it remembered apply to it first, like any other
+    episode's.
 
     Args:
         session: The open transaction, which the caller commits.
@@ -170,6 +171,12 @@ async def replace_voices(
     """
     # Writing first takes the database's write lock, so no edit can merge or
     # delete a speaker between reading the prints and storing the matches.
+    await session.execute(
+        delete(Voice).where(
+            col(Voice.feed_id) == feed_id, col(Voice.download_id) == download_id
+        )
+    )
+    await _drop_speakers_without_voices(session)
     await session.execute(
         delete(EpisodeFix).where(
             col(EpisodeFix.feed_id) == feed_id,
@@ -189,11 +196,6 @@ async def replace_voices(
         if voiceprint is not None
     ]
     voices = await recognise(prints)
-    await session.execute(
-        delete(Voice).where(
-            col(Voice.feed_id) == feed_id, col(Voice.download_id) == download_id
-        )
-    )
     now = datetime.now(UTC)
     for voice in voices:
         speaker_id = voice.speaker_id
@@ -214,7 +216,6 @@ async def replace_voices(
             )
         )
     await session.flush()
-    await _drop_speakers_without_voices(session)
 
 
 async def delete_feed_layers(session: AsyncSession, feed_id: str) -> None:
