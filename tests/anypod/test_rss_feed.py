@@ -782,7 +782,7 @@ async def test_anypods_transcript_replaces_the_captions_in_the_feed(
     assert [[dict(t.attrib) for t in found] for found in transcripts] == [
         [
             {
-                "url": f"{TEST_BASE_URL}/transcripts/{TEST_FEED_ID}/video1.vtt",
+                "url": f"{TEST_BASE_URL}/transcripts/{TEST_FEED_ID}/video1/anypod.vtt",
                 "type": "text/vtt",
                 "language": "en",
                 "rel": "captions",
