@@ -272,7 +272,9 @@ class CreateClip:
         source = await self._paths.media_file_path(
             download.feed_id, download.id, download.ext
         )
-        return (await self._ffprobe.probe_media_streams(source)).video_size is not None
+        return (
+            await self._ffprobe.probe_media_streams(source)
+        ).display_size is not None
 
     async def _choose_captions(
         self, download: Download, audio_only: bool, captions: ClipCaptions | None

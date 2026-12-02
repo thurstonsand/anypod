@@ -173,7 +173,7 @@ class ClipLibrary:
         """
         if not clip.video:
             return None
-        size = (await self._ffprobe.probe_media_streams(source)).video_size
+        size = (await self._ffprobe.probe_media_streams(source)).display_size
         if size is not None:
             return SourcePicture.fitting(*size)
         feed = await self._feed_db.get_feed_by_id(clip.feed_id)

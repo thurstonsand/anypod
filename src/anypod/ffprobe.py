@@ -12,6 +12,7 @@ import asyncio
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 from typing import Any, cast
 
 from .exceptions import FFProbeError
@@ -24,16 +25,36 @@ class MediaStreamInfo:
     Attributes:
         video_codec: Lowercase codec name of the first non-attached-picture video stream, or None.
         video_codec_tag: Lowercase codec tag string (e.g., 'hvc1', 'hev1', 'avc1'), or None.
-        video_size: Width and height of that video stream in pixels, or None.
+        display_size: Width and height of that video stream as it is shown, in
+            square pixels: its sample aspect ratio applied to the width, and
+            its sides swapped when a display matrix turns it a quarter turn,
+            as ffmpeg's decoding does; or None.
         audio_codec: Lowercase codec name of the first audio stream, or None.
         has_attached_pic: True if an attached picture (embedded thumbnail) stream is present.
     """
 
     video_codec: str | None
     video_codec_tag: str | None
-    video_size: tuple[int, int] | None
+    display_size: tuple[int, int] | None
     audio_codec: str | None
     has_attached_pic: bool
+
+
+def _display_size(stream: dict[str, Any]) -> tuple[int, int] | None:
+    """Return the size a video stream is shown at, or None when it gives none."""
+    width, height = stream.get("width"), stream.get("height")
+    if not isinstance(width, int) or not isinstance(height, int):
+        return None
+    sar = stream.get("sample_aspect_ratio")
+    if isinstance(sar, str) and (ratio := re.fullmatch(r"(\d+):(\d+)", sar)):
+        across, down = int(ratio[1]), int(ratio[2])
+        if across and down:
+            width = round(width * across / down)
+    rotation = 0
+    for side_data in cast(list[Any], stream.get("side_data_list") or []):
+        if isinstance(side_data, dict) and "rotation" in side_data:
+            rotation = int(cast(dict[str, Any], side_data)["rotation"])
+    return (height, width) if rotation % 180 == 90 else (width, height)
 
 
 class FFProbe:
@@ -217,7 +238,7 @@ class FFProbe:
 
         video_codec: str | None = None
         video_codec_tag: str | None = None
-        video_size: tuple[int, int] | None = None
+        display_size: tuple[int, int] | None = None
         audio_codec: str | None = None
         has_attached_pic = False
 
@@ -248,16 +269,14 @@ class FFProbe:
                     video_codec_tag = (
                         raw_tag.lower() if isinstance(raw_tag, str) else None
                     )
-                    width, height = stream.get("width"), stream.get("height")
-                    if isinstance(width, int) and isinstance(height, int):
-                        video_size = (width, height)
+                    display_size = _display_size(stream)
             elif codec_type == "audio" and audio_codec is None:
                 audio_codec = codec_name
 
         return MediaStreamInfo(
             video_codec=video_codec,
             video_codec_tag=video_codec_tag,
-            video_size=video_size,
+            display_size=display_size,
             audio_codec=audio_codec,
             has_attached_pic=has_attached_pic,
         )

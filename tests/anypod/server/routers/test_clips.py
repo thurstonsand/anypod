@@ -235,7 +235,7 @@ async def test_a_clip_of_an_episode_without_a_picture_is_audio_and_needs_no_tran
     ffprobe.probe_media_streams.return_value = MediaStreamInfo(
         video_codec=None,
         video_codec_tag=None,
-        video_size=None,
+        display_size=None,
         audio_codec="aac",
         has_attached_pic=True,
     )
@@ -467,7 +467,7 @@ async def test_captions_on_an_episode_without_a_picture_make_a_video_of_the_artw
     ffprobe.probe_media_streams.return_value = MediaStreamInfo(
         video_codec=None,
         video_codec_tag=None,
-        video_size=None,
+        display_size=None,
         audio_codec="aac",
         has_attached_pic=False,
     )
