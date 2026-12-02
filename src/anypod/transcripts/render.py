@@ -2,11 +2,13 @@
 
 This is the one step from what the transcriber and diarizer wrote to what is
 read, searched and served: each word takes the voice that says it, voices
-are numbered ``Speaker 1``, ``Speaker 2`` in the order they first speak, and
-words are joined into sentences that end at a sentence's punctuation or where
-the speaker changes. Times are good to a tenth of a second.
+that say at least ``NUMBERED_SHARE`` of the words are numbered ``Speaker 1``,
+``Speaker 2`` in the order they first speak, and words are joined into
+sentences that end at a sentence's punctuation or where the diarizer's label
+changes. Times are good to a tenth of a second.
 """
 
+from collections import Counter
 from itertools import pairwise
 
 from .raw import RawTranscript, RawWord, speaker_labels
@@ -21,6 +23,14 @@ from .transcript import (
 
 MAX_SENTENCE_SECONDS = 30.0
 """How long a sentence runs without punctuation before it is cut."""
+
+NUMBERED_SHARE = 0.003
+"""The part of an episode's words a diarizer label must hold to be numbered.
+
+The diarizer leaves many labels that hold a handful of words each, short
+stretches it could not join to a voice; numbering them would put the episode's
+main voices at numbers such as ``Speaker 108``. Their words have no speaker.
+"""
 
 
 def _sentence(words: list[RawWord], speaker: str | None, end: float) -> Sentence:
@@ -43,33 +53,33 @@ def render(raw: RawTranscript) -> Transcript:
 
     Returns:
         The transcript, whose sentences each have one speaker, or none for
-        words the diarizer gave to nobody.
+        words the diarizer gave to nobody or to a label too small to number.
     """
+    labels = speaker_labels(raw.words, raw.turns)
+    counts = Counter(label for label in labels if label is not None)
+    least = NUMBERED_SHARE * len(raw.words)
     numbers: dict[str, str] = {}
+    for label in labels:
+        if label is not None and label not in numbers and counts[label] >= least:
+            numbers[label] = f"Speaker {len(numbers) + 1}"
+
     runs: list[tuple[list[RawWord], str | None]] = []
     current: list[RawWord] = []
-    current_speaker: str | None = None
-    for word, label in zip(
-        raw.words, speaker_labels(raw.words, raw.turns), strict=True
-    ):
-        speaker = (
-            None
-            if label is None
-            else numbers.setdefault(label, f"Speaker {len(numbers) + 1}")
-        )
+    current_label: str | None = None
+    for word, label in zip(raw.words, labels, strict=True):
         if current and (
-            speaker != current_speaker
+            label != current_label
             or word.start - current[0].start >= MAX_SENTENCE_SECONDS
         ):
-            runs.append((current, current_speaker))
+            runs.append((current, numbers.get(current_label or "")))
             current = []
         current.append(word)
-        current_speaker = speaker
+        current_label = label
         if closes_sentence(word.text):
-            runs.append((current, current_speaker))
+            runs.append((current, numbers.get(current_label or "")))
             current = []
     if current:
-        runs.append((current, current_speaker))
+        runs.append((current, numbers.get(current_label or "")))
 
     sentences = [
         _sentence(words, speaker, after[0][0].start)

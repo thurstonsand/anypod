@@ -179,7 +179,7 @@ rm -f "$INPUT"
 
 ### Transcription
 
-With `transcribe: true`, Anypod transcribes each episode itself, on the server's CPU, a while after it downloads: every word gets its own start and end, and every stretch of speech a numbered speaker (`Speaker 1`, `Speaker 2`, in the order they first speak). Turning it on also transcribes the feed's episodes already downloaded, newest first; turning it off stops the ones still waiting. The `transcription` field of `get_status` shows the queue, and each episode's `transcribed` or `transcript_failed` event says how it went.
+With `transcribe: true`, Anypod transcribes each episode itself, on the server's CPU, a while after it downloads: every word gets its own start and end, and every voice that says at least 0.3 % of the words a numbered speaker (`Speaker 1`, `Speaker 2`, in the order they first speak); shorter stretches the diarizer could not join to a voice have no speaker. Turning it on also transcribes the feed's episodes already downloaded, newest first; turning it off stops the ones still waiting. The `transcription` field of `get_status` shows the queue, and each episode's `transcribed` or `transcript_failed` event says how it went.
 
 - Episodes are transcribed one at a time, in the background, at low priority and without holding up syncs, with `TRANSCRIPTION_THREADS` CPU threads. On 8 threads of a busy machine an hour of audio takes about 9 minutes, and a 5-hour episode peaked at 4.6 GB; the diarizer hears an episode an hour at a time, so memory stays under 8 GB whatever its length.
 - The models, about 700 MB, are downloaded to `${DATA_DIR}/models` the first time an episode is transcribed. A server that never transcribes never fetches them.

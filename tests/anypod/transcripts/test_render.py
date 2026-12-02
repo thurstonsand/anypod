@@ -98,6 +98,27 @@ def test_render_leaves_words_the_diarizer_gave_nobody_without_a_speaker() -> Non
 
 
 @pytest.mark.unit
+def test_render_numbers_only_labels_with_a_share_of_the_words() -> None:
+    """Labels under 0.3 % of the words have no speaker, but still end sentences."""
+    words = [_w(i * 0.02, "w", end=i * 0.02 + 0.01) for i in range(1000)]
+    turns = [
+        _t(0.0, 0.015, "frag1"),
+        _t(0.02, 0.035, "frag2"),
+        _t(0.04, 19.975, "main"),
+        _t(19.975, 20.1, "frag1"),
+    ]
+
+    sentences = render(_raw(words, turns)).sentences
+
+    assert [(s.speaker, len(s.text.split())) for s in sentences] == [
+        (None, 1),
+        (None, 1),
+        ("Speaker 1", 997),
+        (None, 1),
+    ]
+
+
+@pytest.mark.unit
 def test_render_ends_a_sentence_at_its_punctuation_or_a_change_of_speaker() -> None:
     """Punctuation and a new speaker both end a sentence; an abbreviation does not."""
     raw = _raw(
