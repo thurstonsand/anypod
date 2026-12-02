@@ -42,12 +42,13 @@ _NO_AUDIO_MARKERS = (
 )
 
 
-def decode_audio(media: Path, pcm: Path) -> None:
+def decode_audio(media: Path, pcm: Path, threads: int) -> None:
     """Decode a media file's sound to 16 kHz mono 16-bit samples in a raw file.
 
     Args:
         media: The episode's media file.
         pcm: Where to write the samples.
+        threads: CPU threads ffmpeg may use.
 
     Raises:
         TranscriptionFailure: If the file has no sound, or ffmpeg cannot read it.
@@ -59,6 +60,8 @@ def decode_audio(media: Path, pcm: Path) -> None:
             "-v",
             "error",
             "-y",
+            "-threads",
+            str(threads),
             "-i",
             str(media),
             "-vn",
@@ -203,14 +206,35 @@ def diarize(
 
 
 def _decode(
-    recognizer: sherpa_onnx.OfflineRecognizer, audio: Audio, start: float, end: float
+    recognizer: sherpa_onnx.OfflineRecognizer,
+    audio: Audio,
+    start: float,
+    end: float,
+    log: Callable[[str], None],
 ) -> list[RawWord]:
-    """Decode one stretch of audio into words timed from the start of the episode."""
-    stream = recognizer.create_stream()
-    stream.accept_waveform(pipeline.SAMPLE_RATE, audio.read(start, end))
-    recognizer.decode_stream(stream)
-    result = stream.result
-    return pipeline.words_from_tokens(result.tokens, result.timestamps, start)
+    """Decode a stretch of audio into words timed from the start of the episode.
+
+    However long the stretch, it is decoded in overlapping chunks of
+    ``CHUNK_SECONDS``, so memory stays bounded; one no longer than a chunk
+    is decoded whole.
+    """
+    starts = [start + offset for offset in pipeline.chunk_starts(end - start)]
+    words: list[RawWord] = []
+    for index, chunk_start in enumerate(starts):
+        stream = recognizer.create_stream()
+        stream.accept_waveform(
+            pipeline.SAMPLE_RATE,
+            audio.read(chunk_start, min(end, chunk_start + pipeline.CHUNK_SECONDS)),
+        )
+        recognizer.decode_stream(stream)
+        result = stream.result
+        decoded = pipeline.words_from_tokens(
+            result.tokens, result.timestamps, chunk_start
+        )
+        words.extend(pipeline.chunk_words(decoded, index, len(starts), chunk_start))
+        if index % 60 == 59:
+            log(f"transcribed {index + 1} of {len(starts)} chunks")
+    return words
 
 
 def transcribe(
@@ -240,13 +264,7 @@ def transcribe(
         num_threads=threads,
         model_type="nemo_transducer",
     )
-    starts = pipeline.chunk_starts(audio.duration)
-    words: list[RawWord] = []
-    for index, start in enumerate(starts):
-        decoded = _decode(recognizer, audio, start, start + pipeline.CHUNK_SECONDS)
-        words.extend(pipeline.chunk_words(decoded, index, len(starts), start))
-        if index % 60 == 59:
-            log(f"transcribed {index + 1} of {len(starts)} chunks")
+    words = _decode(recognizer, audio, 0.0, audio.duration, log)
 
     gaps = pipeline.speech_gaps(words, turns)
     found = [
@@ -257,6 +275,7 @@ def transcribe(
                 audio,
                 max(0.0, low - pipeline.GAP_PAD_SECONDS),
                 min(audio.duration, high + pipeline.GAP_PAD_SECONDS),
+                log,
             ),
         )
         for low, high in gaps
@@ -331,7 +350,7 @@ def run(
     Raises:
         TranscriptionFailure: If the media cannot be decoded.
     """
-    decode_audio(media, pcm)
+    decode_audio(media, pcm, threads)
     audio = Audio(pcm)
     log(f"decoded {audio.duration:.0f} s of audio")
     diarization = diarize(audio, models, threads, log)
