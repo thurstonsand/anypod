@@ -9,6 +9,10 @@ under an hour, with tenths when the transcript has them.
 from dataclasses import dataclass
 from enum import StrEnum
 import math
+import re
+
+_SENTENCE_END = re.compile("[.?!\u2026][\"')\\]\u201d\u2019]*$")
+_ABBREVIATIONS = frozenset({"mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "jr.", "sr."})
 
 
 class TranscriptKind(StrEnum):
@@ -20,6 +24,21 @@ class TranscriptKind(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class Word:
+    """One word of a transcript that times every word.
+
+    Attributes:
+        start: When it starts, in seconds, as the transcriber measured it.
+        end: When it ends, in seconds.
+        text: The word, with the punctuation the transcriber gave it.
+    """
+
+    start: float
+    end: float
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class Sentence:
     """One sentence of a transcript.
 
@@ -28,12 +47,16 @@ class Sentence:
         end: When it ends, in seconds; never before ``start``.
         speaker: Who says it, or None when the transcript does not say.
         text: What is said.
+        words: Each word with its own times, whose texts joined by spaces are
+            ``text``; None when the transcript does not time its words, as the
+            source's captions do not.
     """
 
     start: float
     end: float
     speaker: str | None
     text: str
+    words: tuple[Word, ...] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +74,19 @@ class Transcript:
     kind: TranscriptKind
     tenths: bool
     sentences: tuple[Sentence, ...]
+
+
+def closes_sentence(word: str) -> bool:
+    """Whether a sentence ends with this word, as its punctuation shows.
+
+    Args:
+        word: A word as transcribed, with its punctuation.
+
+    Returns:
+        True when it ends in a full stop, question or exclamation mark or
+        ellipsis that is not part of a common abbreviation.
+    """
+    return bool(_SENTENCE_END.search(word)) and word.lower() not in _ABBREVIATIONS
 
 
 def quantize(seconds: float, tenths: bool) -> float:

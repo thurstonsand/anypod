@@ -83,7 +83,7 @@ def _transcript(*sentences: tuple[float, str, str]) -> Transcript:
         kind=TranscriptKind.ANYPOD,
         tenths=True,
         sentences=tuple(
-            Sentence(start, start + 4, speaker, text)
+            Sentence(start, start + 4, speaker, text, None)
             for start, speaker, text in sentences
         ),
     )

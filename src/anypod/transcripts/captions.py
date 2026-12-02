@@ -17,13 +17,11 @@ import html
 from itertools import pairwise
 import re
 
-from .transcript import Sentence, quantize
+from .transcript import Sentence, closes_sentence, quantize
 
 _CUE_TIMESTAMP = re.compile(r"(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})")
 _WORD_TIMESTAMP = re.compile(r"<((?:\d+:)?\d{2}:\d{2}[.,]\d{3})>")
 _TAG = re.compile(r"<[^>]*>")
-_SENTENCE_END = re.compile("[.?!\u2026][\"')\\]\u201d\u2019]*$")
-_ABBREVIATIONS = frozenset({"mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "jr.", "sr."})
 _TURN_MARKS = frozenset({"-", "\u2013", "\u2014"})
 MAX_SENTENCE_SECONDS = 15.0
 
@@ -76,11 +74,6 @@ def _cues(text: str) -> Iterator[tuple[float, float, list[str]]]:
             break
 
 
-def _closes_sentence(word: str) -> bool:
-    """Whether a sentence ends with this word."""
-    return bool(_SENTENCE_END.search(word)) and word.lower() not in _ABBREVIATIONS
-
-
 def _split(words: list[tuple[str, bool]], start: float, end: float) -> list[_Piece]:
     """Cut words spoken from ``start`` to ``end`` into pieces at sentence boundaries.
 
@@ -120,7 +113,7 @@ def _split(words: list[tuple[str, bool]], start: float, end: float) -> list[_Pie
             turn = starts_turn
         current.append(word)
         offset += len(word) + 1
-        if _closes_sentence(word):
+        if closes_sentence(word):
             close(True)
             current, piece_offset = [], offset
     if current:
@@ -216,6 +209,7 @@ def _sentence(pieces: list[_Piece]) -> Sentence:
         end=quantize(pieces[-1].end, tenths=False),
         speaker=None,
         text=" ".join(piece.text for piece in pieces),
+        words=None,
     )
 
 
