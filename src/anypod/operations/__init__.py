@@ -11,17 +11,20 @@ types.
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..clips import ClipLibrary
 from ..config import ConfigStore
 from ..config_applier import ConfigApplier
 from ..data_coordinator import DataCoordinator, Pruner
 from ..db import (
     CallDatabase,
+    ClipDatabase,
     ConfigRevisionDatabase,
     DownloadDatabase,
     EventDatabase,
     FeedDatabase,
     RunDatabase,
 )
+from ..ffprobe import FFProbe
 from ..file_manager import FileManager
 from ..manual_submission_service import ManualSubmissionService
 from ..path_manager import PathManager
@@ -37,6 +40,15 @@ from .calls import (
     ErrorCount,
     ListCalls,
     RecordCall,
+)
+from .clips import (
+    ClipCaptions,
+    ClipList,
+    ClipResult,
+    CreateClip,
+    ListClips,
+    RemoveClip,
+    RemovedClip,
 )
 from .config import (
     ConfigView,
@@ -151,6 +163,9 @@ class Operations:
         search_transcripts: Searches what was said in every episode that has
             a transcript.
         read_transcript: Reads one episode's transcript.
+        create_clip: Cuts a clip from an episode.
+        list_clips: Lists clips cut earlier.
+        remove_clip: Deletes a clip and its files.
     """
 
     get_status: GetStatus
@@ -178,6 +193,9 @@ class Operations:
     get_history: GetHistory
     search_transcripts: SearchTranscripts
     read_transcript: ReadTranscript
+    create_clip: CreateClip
+    list_clips: ListClips
+    remove_clip: RemoveClip
 
     @classmethod
     def create(
@@ -199,6 +217,9 @@ class Operations:
         ytdlp_wrapper: YtdlpWrapper,
         transcript_store: TranscriptStore,
         transcript_index: TranscriptIndex,
+        clip_db: ClipDatabase,
+        clip_library: ClipLibrary,
+        ffprobe: FFProbe,
         cookies_path: Path | None,
     ) -> Operations:
         """Build every service from the application's shared components.
@@ -222,6 +243,9 @@ class Operations:
                 and replays sources for previews.
             transcript_store: Loads downloads' transcripts.
             transcript_index: The search index over every transcript.
+            clip_db: Clip database.
+            clip_library: Renders clips and deletes their files.
+            ffprobe: Tells whether an episode has a picture.
             cookies_path: Optional cookies file for yt-dlp authentication.
 
         Returns:
@@ -299,6 +323,26 @@ class Operations:
             read_transcript=ReadTranscript(
                 config_store, feed_db, download_db, transcript_store
             ),
+            create_clip=CreateClip(
+                config_store,
+                feed_db,
+                download_db,
+                clip_db,
+                transcript_store,
+                clip_library,
+                path_manager,
+                ffprobe,
+            ),
+            list_clips=ListClips(
+                config_store,
+                feed_db,
+                download_db,
+                clip_db,
+                transcript_store,
+                clip_library,
+                path_manager,
+            ),
+            remove_clip=RemoveClip(clip_db, clip_library),
         )
 
 
@@ -311,9 +355,13 @@ __all__ = [
     "CallSummary",
     "CaptureErrorCount",
     "CaptureView",
+    "ClipCaptions",
+    "ClipList",
+    "ClipResult",
     "ConfigState",
     "ConfigView",
     "ConfigWriteResult",
+    "CreateClip",
     "CurrentDownload",
     "DownloadList",
     "DownloadRow",
@@ -340,6 +388,7 @@ __all__ = [
     "History",
     "LastRun",
     "ListCalls",
+    "ListClips",
     "ListConfigRevisions",
     "ListDownloads",
     "ListFeeds",
@@ -358,8 +407,10 @@ __all__ = [
     "ReadTranscript",
     "RecordCall",
     "RefreshMetadata",
+    "RemoveClip",
     "RemoveDownloads",
     "RemoveFeed",
+    "RemovedClip",
     "RemovedDownload",
     "RemovedDownloads",
     "ReplaceConfig",

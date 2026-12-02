@@ -32,11 +32,13 @@ import pytest
 import pytest_asyncio
 from starlette.routing import Route
 
+from anypod.clips import ClipLibrary
 from anypod.config import ConfigStore
 from anypod.config_applier import ConfigApplier
 from anypod.data_coordinator import DataCoordinator
 from anypod.db import (
     CallDatabase,
+    ClipDatabase,
     ConfigRevisionDatabase,
     DownloadDatabase,
     EventDatabase,
@@ -52,6 +54,8 @@ from anypod.db.types import (
     SourceType,
     TranscriptSource,
 )
+from anypod.ffmpeg import FFmpeg
+from anypod.ffprobe import FFProbe
 from anypod.file_manager import FileManager
 from anypod.manual_submission_service import ManualSubmissionService
 from anypod.operations import Operations
@@ -225,6 +229,11 @@ async def server(
             TranscriptStore(path_manager),
             download_db,
         ),
+        clip_db=ClipDatabase(core),
+        clip_library=ClipLibrary(
+            ClipDatabase(core), download_db, path_manager, FFmpeg()
+        ),
+        ffprobe=FFProbe(),
         cookies_path=None,
     )
     mcp = McpServer(app.state.operations)

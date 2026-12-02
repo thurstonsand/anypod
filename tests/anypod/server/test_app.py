@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from helpers.test_client import ClientProtocol, create_test_client
 import pytest
 
+from anypod.clips import ClipPages
 from anypod.db.download_db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
 from anypod.file_manager import FileManager
@@ -53,6 +54,7 @@ def app_with_mocks(
         feed_database=mock_feed_database,
         download_database=mock_download_database,
         operations=mock_operations,
+        clip_pages=Mock(spec=ClipPages),
     )
 
 
@@ -77,6 +79,7 @@ def test_create_app_basic_creation(
         feed_database=mock_feed_database,
         download_database=mock_download_database,
         operations=mock_operations,
+        clip_pages=Mock(spec=ClipPages),
     )
 
     assert app.title == "Anypod"
@@ -96,6 +99,7 @@ def test_create_app_dependencies_attached(
         feed_database=mock_feed_database,
         download_database=mock_download_database,
         operations=mock_operations,
+        clip_pages=Mock(spec=ClipPages),
     )
 
     assert app.state.file_manager is mock_file_manager
@@ -116,6 +120,7 @@ def test_create_app_middleware_configured(
         feed_database=mock_feed_database,
         download_database=mock_download_database,
         operations=mock_operations,
+        clip_pages=Mock(spec=ClipPages),
     )
 
     # Check that custom logging middleware is configured

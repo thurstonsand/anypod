@@ -33,6 +33,8 @@ from ...exceptions import InvalidArgumentsError
 from ...operations import (
     AddDownloadResult,
     CallList,
+    ClipList,
+    ClipResult,
     ConfigView,
     ConfigWriteResult,
     DownloadList,
@@ -47,6 +49,7 @@ from ...operations import (
     Preview,
     PreviewCapturing,
     PreviewShow,
+    RemovedClip,
     RemovedDownloads,
     RevisionList,
     RunList,
@@ -473,6 +476,79 @@ async def search_transcripts(
     return await operations.search_transcripts(
         q, feed_id, speaker, published_after, published_before, limit
     )
+
+
+class CreateClipRequest(_Request):
+    """Body of a request to cut a clip from an episode.
+
+    Attributes:
+        feed_id: The feed identifier.
+        download_id: The episode to cut from.
+        start: Such as `1:13:30`.
+        end: Where the clip ends.
+        title: Shown on the clip's page.
+        audio_only: `true` cuts the sound alone from an episode that has a picture.
+    """
+
+    feed_id: str
+    download_id: str
+    start: EpisodeTime
+    end: EpisodeTime
+    title: str
+    audio_only: bool = False
+
+
+@router.post("/clips")
+async def create_clip(
+    payload: CreateClipRequest,
+    operations: OperationsDep,
+    wait: Annotated[
+        int,
+        Query(
+            ge=0,
+            le=MAX_WAIT_SECONDS,
+            description="Seconds to hold for the clip to render before returning it.",
+        ),
+    ] = 0,
+) -> ClipResult:
+    """Cut a clip from an episode, or return the one cut from the same arguments."""
+    return await operations.create_clip(
+        payload.feed_id,
+        payload.download_id,
+        payload.start,
+        payload.end,
+        payload.title,
+        payload.audio_only,
+        wait,
+    )
+
+
+@router.get("/clips")
+async def list_clips(
+    operations: OperationsDep,
+    clip_id: Annotated[
+        str | None, Query(description="Returns that clip alone.")
+    ] = None,
+    feed_id: str | None = None,
+    download_id: str | None = None,
+    q: Annotated[
+        str | None,
+        Query(
+            description=(
+                "Words that must all appear in the clip's title or in what is "
+                "said in it."
+            )
+        ),
+    ] = None,
+) -> ClipList:
+    """List clips cut earlier, newest first, 20 at most."""
+    return await operations.list_clips(clip_id, feed_id, download_id, q)
+
+
+@router.delete("/clips/{clip_id}")
+async def remove_clip(clip_id: str, operations: OperationsDep) -> RemovedClip:
+    """Delete a clip and its media file."""
+    return await operations.remove_clip(clip_id)
 
 
 @router.get(

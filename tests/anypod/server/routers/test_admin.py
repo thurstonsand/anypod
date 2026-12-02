@@ -121,7 +121,7 @@ async def test_unknown_feed_lists_the_feed_ids(
             "GET",
             "/guide",
             {"params": {"topic": "history"}},
-            'topic is "history"; expected one of filters, patreon, sources or config.',
+            'topic is "history"; expected one of filters, patreon, sources, config or clips.',
         ),
         (
             "GET",

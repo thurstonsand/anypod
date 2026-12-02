@@ -605,6 +605,18 @@ class UnknownRunError(OperationRefusedError):
         self.run_id = run_id
 
 
+class UnknownClipError(OperationRefusedError):
+    """Raised when a request names a clip that does not exist.
+
+    Attributes:
+        clip_id: The clip identifier that was not found.
+    """
+
+    def __init__(self, message: str, clip_id: str):
+        super().__init__(message)
+        self.clip_id = clip_id
+
+
 class UnknownRevisionError(OperationRefusedError):
     """Raised when a request names a config revision that was never recorded.
 

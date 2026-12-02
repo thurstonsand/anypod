@@ -318,6 +318,8 @@ class AppSettings(BaseSettings):
         call_retention: How long recorded calls are kept; None keeps them forever.
         history_retention: How long finished runs and events are kept; None
             keeps them forever.
+        clip_retention: How long a clip is kept after it was last opened;
+            None keeps clips forever.
         feeds: Configuration for all podcast feeds.
     """
 
@@ -457,6 +459,14 @@ class AppSettings(BaseSettings):
         description=(
             "How long finished runs and the history of events are kept "
             "(e.g., '365d'), or null to keep them forever."
+        ),
+    )
+    clip_retention: timedelta | None = Field(
+        default=None,
+        validation_alias="CLIP_RETENTION",
+        description=(
+            "Delete a clip this long after it was last opened, such as `90d`. "
+            "Unset keeps clips forever."
         ),
     )
 
@@ -619,7 +629,9 @@ class AppSettings(BaseSettings):
             raise ValueError(f"yt_dlp_update_freq must be non-negative, got {v}")
         return v
 
-    @field_validator("call_retention", "history_retention", mode="before")
+    @field_validator(
+        "call_retention", "history_retention", "clip_retention", mode="before"
+    )
     @classmethod
     def parse_retention(cls, v: Any, info: ValidationInfo) -> timedelta | None:
         """Parse a retention setting from a duration string (e.g., '90d'), or null.

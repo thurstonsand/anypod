@@ -1,11 +1,12 @@
 """The admin app over a real database and run manager, shared by the REST and MCP tests.
 
 Only the work runs do on the network is faked: the DataCoordinator, the URL
-metadata fetch, the scheduler and yt-dlp's version.
+metadata fetch, the scheduler and yt-dlp's version; and ffmpeg and ffprobe,
+which clips use.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -25,11 +26,13 @@ from helpers.downloads import seed_download
 import pytest
 import pytest_asyncio
 
+from anypod.clips import ClipLibrary
 from anypod.config import FeedConfig
 from anypod.config_applier import ConfigApplier
 from anypod.data_coordinator import DataCoordinator
 from anypod.db import (
     CallDatabase,
+    ClipDatabase,
     ConfigRevisionDatabase,
     DownloadDatabase,
     EventDatabase,
@@ -38,6 +41,8 @@ from anypod.db import (
 )
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Feed, SourceType
+from anypod.ffmpeg import FFmpeg
+from anypod.ffprobe import FFProbe, MediaStreamInfo
 from anypod.file_manager import FileManager
 from anypod.manual_submission_service import ManualSubmissionService
 from anypod.operations import Operations
@@ -119,9 +124,65 @@ async def run_manager(
     await manager.shutdown()
 
 
+async def _write_clip(
+    source: Path,
+    output: Path,
+    start: float,
+    duration: float,
+    video: bool,
+    on_progress: Callable[[float], None],
+) -> None:
+    """Write a stand-in clip file, as ffmpeg would."""
+    on_progress(duration)
+    output.write_bytes(f"{source.name} {start} {duration} {video}".encode())
+
+
+async def _write_frame(source: Path, output: Path, at: float) -> None:
+    """Write a stand-in thumbnail, as ffmpeg would."""
+    output.write_bytes(b"jpg")
+
+
+@pytest.fixture
+def ffmpeg() -> MagicMock:
+    """Cuts clips at once into stand-in files; a test may make a cut wait or fail."""
+    fake = MagicMock(spec=FFmpeg)
+    fake.cut_clip = AsyncMock(side_effect=_write_clip)
+    fake.extract_frame = AsyncMock(side_effect=_write_frame)
+    return fake
+
+
+@pytest.fixture
+def ffprobe() -> MagicMock:
+    """Reports every episode's media as having a picture, unless a test says otherwise."""
+    fake = MagicMock(spec=FFProbe)
+    fake.probe_media_streams = AsyncMock(
+        return_value=MediaStreamInfo(
+            video_codec="h264",
+            video_codec_tag="avc1",
+            audio_codec="aac",
+            has_attached_pic=False,
+        )
+    )
+    return fake
+
+
+@pytest_asyncio.fixture
+async def clip_library(
+    core: SqlalchemyCore, path_manager: PathManager, ffmpeg: MagicMock
+) -> AsyncGenerator[ClipLibrary]:
+    """Renders clips, stopping every render at teardown."""
+    library = ClipLibrary(
+        ClipDatabase(core), DownloadDatabase(core), path_manager, ffmpeg
+    )
+    yield library
+    await library.shutdown()
+
+
 @pytest.fixture
 def admin_app(
     core: SqlalchemyCore,
+    clip_library: ClipLibrary,
+    ffprobe: MagicMock,
     coordinator: MagicMock,
     submissions: MagicMock,
     path_manager: PathManager,
@@ -160,6 +221,9 @@ def admin_app(
             transcript_index=TranscriptIndex(
                 path_manager.transcript_index_path, transcript_store, download_db
             ),
+            clip_db=ClipDatabase(core),
+            clip_library=clip_library,
+            ffprobe=ffprobe,
             cookies_path=None,
         ),
     )
