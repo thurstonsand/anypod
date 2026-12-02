@@ -562,3 +562,46 @@ async def test_cut_clip_of_artwork_fits_the_image_into_a_square_with_the_sound(
     assert abs(float(str(streams["video"]["duration"])) - 2.5) < 0.1
     assert frame[360, 360, 0] > 200 and frame[360, 360, 1] < 60
     assert frame[60, 360].max() < 30 and frame[660, 360].max() < 30
+
+
+@pytest.mark.asyncio
+async def test_cut_clip_draws_speakers_in_two_lines_at_most_under_the_name(
+    tmp_path: Path,
+) -> None:
+    """Words that fit two lines by their count of letters, but not by their width, never make a third.
+
+    libass breaks a line wider than the frame on its own. These words, from
+    a real clip, were once broken into two lines of 33 and 30 letters, and
+    the first, too wide, into two more.
+    """
+    source, clip = tmp_path / "source.mp4", tmp_path / "clip.mp4"
+    _lavfi_media(source, "color=black:s=1280x720:r=25", 3)
+    said = "You nodded. Do you know what it's a I think we both know because"
+    words = tuple(
+        Word(0.2 + i * 0.1, 0.3 + i * 0.1, text) for i, text in enumerate(said.split())
+    )
+    transcript = Transcript(
+        kind=TranscriptKind.ANYPOD,
+        tenths=True,
+        sentences=(Sentence(0.2, words[-1].end, "David Pierce", said, words),),
+    )
+    script = tmp_path / "captions.ass"
+    script.write_text(
+        caption_script(ClipCaptions.SPEAKERS, transcript, 0, 3, 1280, 720)
+    )
+
+    await FFmpeg().cut_clip(
+        source,
+        clip,
+        0,
+        3,
+        SourcePicture(1280, 720),
+        BurnedCaptions(script, FONTS_DIR),
+        lambda _: None,
+    )
+
+    for at in (0.25, 0.75, 1.25, 1.75):
+        lit = np.flatnonzero((_frame(clip, at) > 150).any(axis=(1, 2)))
+        # A gap of a few rows is within a line, as between an i and its dot.
+        rows = 1 + int(np.count_nonzero(np.diff(lit) > 15))
+        assert 2 <= rows <= 3, at
