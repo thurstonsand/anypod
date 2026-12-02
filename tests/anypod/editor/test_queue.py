@@ -628,9 +628,12 @@ async def test_a_run_stopped_at_the_request_limit_keeps_what_it_did(
     store: TranscriptStore,
     config_store: ConfigStore,
 ) -> None:
-    """A model that never stops calling tools is stopped at 25 requests; its fixes stand."""
+    """A model that never stops calling tools is stopped at 25 requests; its fixes stand, the last request's too."""
     ep = await _transcribe(core, paths)
-    script = Script([_fix(("Peace go", "Pisco", False))])
+    script = Script(
+        *[[_fix(("Peace go", "Pisco", False))]] * (REQUEST_LIMIT - 1),
+        [_fix(("Hassan", "Hasan", False))],
+    )
 
     with EDITOR.override(model=script.model):
         await _drain(_queue(core, edits, config_store))
@@ -638,12 +641,14 @@ async def test_a_run_stopped_at_the_request_limit_keeps_what_it_did(
     assert len(script.requests) == REQUEST_LIMIT == 25
     [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
     assert edited.summary == (
-        "Fixed 1 spelling and named no speakers. "
+        "Fixed 2 spellings and named no speakers. "
         "The editor was stopped after 25 requests."
     )
     assert (edited.detail["requests"], edited.detail["stopped"]) == (25, True)
     assert edited.detail["note"] is None
-    assert "My guest is Pisco." in await _text(store, ep)
+    text = await _text(store, ep)
+    assert "My guest is Pisco." in text
+    assert "Hasan says hello." in text
 
 
 @pytest.mark.asyncio
@@ -796,6 +801,7 @@ async def test_a_run_cancelled_midway_writes_nothing_and_the_next_start_edits_th
     assert "Peace go." in await _text(store, ep)
     assert [d.id for d in await DownloadDatabase(core).waiting_for_editor(10)] == ["ep"]
     assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
+    assert await _events(core, EventType.TRANSCRIPT_EDIT_FAILED) == []
 
     with EDITOR.override(
         model=Script([_fix(("Peace go", "Pisco", False))], [TextPart("Done.")]).model
