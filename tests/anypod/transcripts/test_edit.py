@@ -12,7 +12,7 @@ from helpers.voices import recognised_as, voiceprint
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete
-from sqlmodel import col
+from sqlmodel import col, select
 
 from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
 from anypod.db.layer_db import EpisodeVoice
@@ -24,6 +24,7 @@ from anypod.db.types import (
     RememberedSpelling,
     SourceType,
 )
+from anypod.exceptions import TranscriptChangedError
 from anypod.path_manager import PathManager
 from anypod.transcripts import TranscriptStore
 from anypod.transcripts.edit import (
@@ -478,6 +479,47 @@ async def test_a_new_edit_replaces_the_episodes_own_fixes(
     assert "Peace go" in seen and "Hasan " in seen
     assert "Peace go" in await _text(store, ep)
     assert "Hassan" not in await _text(store, ep)
+
+
+@pytest.mark.asyncio
+async def test_an_edit_opened_before_its_episode_is_transcribed_again_is_refused_whole(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """A redo between open and commit makes the commit write nothing of the edit."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    edit = await edits.open(ep)
+    edit.fix_spelling(
+        [
+            SpellingFix("Peace go", "Pisco", remember=False),
+            SpellingFix("Hassan", "Hasan", remember=True),
+        ]
+    )
+    edit.name_speaker("Speaker 1", "Nilay Patel")
+    download_db = DownloadDatabase(core)
+    await download_db.queue_transcriptions(TALK, ["ep"])
+    taken = await download_db.next_transcription()
+    assert taken is not None
+    await download_db.finish_transcription(
+        taken,
+        audio_seconds=60,
+        seconds=5,
+        words=100,
+        speakers=3,
+        recognise=recognised_as([]),
+        publish=AsyncMock(),
+    )
+
+    with pytest.raises(TranscriptChangedError):
+        await edit.commit()
+
+    text = await _text(store, ep)
+    assert "Peace go" in text and "Hassan" in text
+    assert await _speakers(store, ep) == ["Speaker 1", "Speaker 2", "Speaker 3"]
+    async with core.session() as session:
+        assert (await session.execute(select(RememberedSpelling))).all() == []
 
 
 @pytest.mark.asyncio
