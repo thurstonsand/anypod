@@ -20,6 +20,11 @@ class RememberedSpelling(SQLModel, table=True):
         wrong: The words as transcribed, unique within the feed ignoring case.
         right: What they read as.
         download_id: The episode whose edit added it.
+        batch: The batch of that edit it was made in. That episode applies it
+            there, among its own fixes, rather than first, so that it reads
+            the text the edit's earlier batches left; None once another edit
+            or transcript of the episode replaced that edit, and then the
+            episode applies it first like every other.
         created_at: When it was added (UTC).
     """
 
@@ -30,6 +35,7 @@ class RememberedSpelling(SQLModel, table=True):
     wrong: str = Field(sa_column=Column(String(collation="NOCASE"), nullable=False))
     right: str
     download_id: str
+    batch: int | None
     created_at: datetime = Field(
         sa_column=Column(TimezoneAwareDatetime, nullable=False)
     )
