@@ -334,6 +334,73 @@ def metadata_refreshed(
     )
 
 
+def _elapsed(seconds: float) -> str:
+    """Write a span of work as ``2h 5m``, ``4m 31s`` or ``45s``."""
+    whole = round(seconds)
+    hours, rest = divmod(whole, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n:,} {noun}" if n == 1 else f"{n:,} {noun}s"
+
+
+def transcribed(
+    download: Download, audio_seconds: float, seconds: float, words: int, speakers: int
+) -> Event:
+    """Build the event for anypod storing its own transcript of a download.
+
+    Args:
+        download: The download transcribed.
+        audio_seconds: How long its audio is.
+        seconds: How long transcribing it took.
+        words: How many words the transcript has.
+        speakers: How many speakers it numbers.
+
+    Returns:
+        The event.
+    """
+    audio_duration = _clock(round(audio_seconds))
+    return _download_event(
+        EventType.TRANSCRIBED,
+        download,
+        f"Transcribed {audio_duration} of audio in {_elapsed(seconds)}: "
+        f"{_count(words, 'word')}, {_count(speakers, 'speaker')}.",
+        None,
+        {
+            "audio_duration": audio_duration,
+            "seconds": round(seconds, 1),
+            "words": words,
+            "speakers": speakers,
+        },
+    )
+
+
+def transcript_failed(download: Download, error: str) -> Event:
+    """Build the event for a transcription that failed.
+
+    Args:
+        download: The download whose transcription failed.
+        error: Why, as a clause that ends the summary, such as ``the media
+            file has no audio stream.``
+
+    Returns:
+        The event.
+    """
+    return _download_event(
+        EventType.TRANSCRIPT_FAILED,
+        download,
+        f"Transcription failed: {error}",
+        None,
+        {"error": error},
+    )
+
+
 def _iso(day: date | None) -> str | None:
     return day.isoformat() if day else None
 

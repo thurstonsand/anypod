@@ -430,6 +430,7 @@ class StateReconciler:
             keep_last=feed_config.keep_last,
             transcript_lang=feed_config.transcript_lang,
             transcript_source_priority=feed_config.transcript_source_priority,
+            transcribe=feed_config.transcribe,
             **merged_metadata,
         )
 
@@ -1041,6 +1042,48 @@ class StateReconciler:
                     log_params,
                 )
 
+    async def _handle_transcribe_change(
+        self,
+        feed_id: str,
+        db_transcribe: bool,
+        config_transcribe: bool,
+        log_params: dict[str, Any],
+    ) -> None:
+        """Queue or dequeue a feed's episodes when ``transcribe`` turns on or off.
+
+        Turning it on queues every downloaded episode anypod has not
+        transcribed, newest first; turning it off empties the feed's part of
+        the queue. Transcripts already made stay.
+
+        Args:
+            feed_id: The feed identifier.
+            db_transcribe: Whether the feed transcribed before this change.
+            config_transcribe: Whether the config now says it does.
+            log_params: Logging context.
+
+        Raises:
+            StateReconciliationError: If the database operation fails.
+        """
+        if db_transcribe == config_transcribe:
+            return
+        try:
+            if config_transcribe:
+                count = await self._download_db.queue_untranscribed(feed_id)
+                logger.info(
+                    "Transcription turned on; queued the downloaded episodes.",
+                    extra={**log_params, "queued": count},
+                )
+            else:
+                count = await self._download_db.dequeue_transcriptions(feed_id)
+                logger.info(
+                    "Transcription turned off; emptied the feed's queue.",
+                    extra={**log_params, "dequeued": count},
+                )
+        except DatabaseOperationError as e:
+            raise StateReconciliationError(
+                "Failed to change the feed's transcription queue.", feed_id=feed_id
+            ) from e
+
     async def _handle_existing_feed(
         self,
         feed_id: str,
@@ -1082,6 +1125,7 @@ class StateReconciler:
                 "keep_last": feed_config.keep_last,
                 "transcript_lang": feed_config.transcript_lang,
                 "transcript_source_priority": feed_config.transcript_source_priority,
+                "transcribe": feed_config.transcribe,
             }
         )
 
@@ -1138,6 +1182,10 @@ class StateReconciler:
             db_feed.transcript_source_priority,
             cookies_path,
             log_params,
+        )
+
+        await self._handle_transcribe_change(
+            feed_id, db_feed.transcribe, feed_config.transcribe, log_params
         )
 
         if updated_feed != db_feed:

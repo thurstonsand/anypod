@@ -7,13 +7,20 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from ...db.types import DownloadStatus
-from ...exceptions import DatabaseOperationError, FileOperationError
+from ...exceptions import (
+    DatabaseOperationError,
+    DownloadNotFoundError,
+    FileOperationError,
+)
 from ...mimetypes import mimetypes
 from ...operations.feed_listing import list_feeds
+from ...transcripts import TranscriptKind, transcript_kind
+from ...transcripts.webvtt import to_webvtt
 from ..dependencies import (
     DownloadDatabaseDep,
     FeedDatabaseDep,
     FileManagerDep,
+    TranscriptStoreDep,
 )
 from ..validation import ValidatedExtension, ValidatedFeedId, ValidatedFilename
 
@@ -398,4 +405,45 @@ async def serve_download_transcript(
         path=file_path,
         media_type=media_type,
         headers={"Cache-Control": "public, max-age=86400"},  # 24 hours
+    )
+
+
+@router.api_route("/transcripts/{feed_id}/{filename}.vtt", methods=["GET", "HEAD"])
+async def serve_anypod_transcript(
+    feed_id: ValidatedFeedId,
+    filename: ValidatedFilename,
+    download_database: DownloadDatabaseDep,
+    transcript_store: TranscriptStoreDep,
+) -> Response:
+    """Serve anypod's own transcript of a download as WebVTT, with its speakers.
+
+    Registered after the route for a source's caption files, which have a
+    language in their name, so it only takes names without one.
+
+    Args:
+        feed_id: The unique identifier for the feed.
+        filename: The download identifier.
+        download_database: The download database dependency.
+        transcript_store: Loads the transcript.
+
+    Returns:
+        The transcript as WebVTT.
+
+    Raises:
+        HTTPException: If the download has no transcript of anypod's own.
+    """
+    try:
+        download = await download_database.get_download_by_id(feed_id, filename)
+    except DownloadNotFoundError as e:
+        raise HTTPException(status_code=404, detail="Transcript not found") from e
+    if transcript_kind(download) != TranscriptKind.ANYPOD:
+        raise HTTPException(status_code=404, detail="Transcript not found")
+    try:
+        transcript = await transcript_store.load(download)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail="Transcript not found") from e
+    return Response(
+        content=to_webvtt(transcript),
+        media_type="text/vtt",
+        headers={"Cache-Control": "public, max-age=3600"},
     )

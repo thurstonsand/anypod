@@ -16,6 +16,7 @@ from ..db.feed_db import FeedDatabase
 from ..file_manager import FileManager
 from ..logging_config import LOGGING_CONFIG
 from ..operations import Operations
+from ..transcripts import TranscriptStore
 from .app import create_admin_app, create_app
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,7 @@ def create_server(
     download_database: DownloadDatabase,
     operations: Operations,
     clip_pages: ClipPages,
+    transcript_store: TranscriptStore,
     shutdown_callback: Callable[[], Awaitable[None]] | None = None,
     include_admin: bool = False,
 ) -> uvicorn.Server:
@@ -40,6 +42,7 @@ def create_server(
         download_database: The download database instance.
         operations: Admin operation services served by the admin routes.
         clip_pages: Builds clips' public pages and finds their files.
+        transcript_store: Loads transcripts to serve as captions.
         shutdown_callback: Optional callback to execute during shutdown.
         include_admin: When true, mount admin routes on the main app (single-server mode).
 
@@ -53,6 +56,7 @@ def create_server(
         download_database=download_database,
         operations=operations,
         clip_pages=clip_pages,
+        transcript_store=transcript_store,
         shutdown_callback=shutdown_callback,
         include_admin=include_admin,
     )

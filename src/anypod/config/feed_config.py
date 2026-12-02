@@ -151,6 +151,15 @@ class FeedConfig(BaseModel):
             "creator), `auto` (machine-generated)."
         ),
     )
+    transcribe: bool = Field(
+        default=False,
+        description=(
+            "Transcribe each episode on this server, with a time for every word and "
+            "a name or number for every speaker. The result replaces the source's "
+            "captions in the RSS. Turning it on also transcribes the episodes "
+            "already downloaded, newest first."
+        ),
+    )
     download_delay: timedelta | None = Field(
         default=None,
         description=(
