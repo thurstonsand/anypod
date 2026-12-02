@@ -343,28 +343,35 @@ class TranscriptionQueue:
     async def _recognise_earlier_episodes(self) -> None:
         """Recognise the voices of every transcribed episode that has none stored.
 
-        The search index is asked to read them again afterwards, since a
-        voice recognised as a named speaker renders under that name.
+        The search index is asked to read them again once any is recorded,
+        even when a later one fails, since a voice recognised as a named
+        speaker renders under that name.
         """
-        earlier = await self._layer_db.transcribed_without_voices()
-        for download in earlier:
-            path = self._paths.raw_transcript_path(download.feed_id, download.id)
-            try:
-                raw = await asyncio.to_thread(read_raw, path)
-            except (FileNotFoundError, ValueError) as e:
-                logger.warning(
-                    "Could not read a transcript to recognise its voices.",
-                    extra={"feed_id": download.feed_id, "download_id": download.id},
-                    exc_info=e,
+        recorded = False
+        try:
+            for download in await self._layer_db.transcribed_without_voices():
+                path = self._paths.raw_transcript_path(download.feed_id, download.id)
+                try:
+                    raw = await asyncio.to_thread(read_raw, path)
+                except (FileNotFoundError, ValueError) as e:
+                    logger.warning(
+                        "Could not read a transcript to recognise its voices.",
+                        extra={
+                            "feed_id": download.feed_id,
+                            "download_id": download.id,
+                        },
+                        exc_info=e,
+                    )
+                    continue
+                if not raw.voices:
+                    continue
+                await self._layer_db.record_voices(
+                    download.feed_id, download.id, self._recogniser(download, raw)
                 )
-                continue
-            if not raw.voices:
-                continue
-            await self._layer_db.record_voices(
-                download.feed_id, download.id, self._recogniser(download, raw)
-            )
-        if earlier:
-            self._index.request_sync()
+                recorded = True
+        finally:
+            if recorded:
+                self._index.request_sync()
 
     @staticmethod
     async def _clear(scratch: Path) -> None:
