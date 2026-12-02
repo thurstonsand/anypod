@@ -25,6 +25,7 @@ import pytest_asyncio
 from anypod.config import FeedConfig
 from anypod.data_coordinator import DataCoordinator
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDatabase
+from anypod.db.events import transcript_edited
 from anypod.db.layer_db import EpisodeVoice, MergeSpeaker, NameSpeaker
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, EventType, Feed, SourceType
@@ -416,6 +417,7 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
             fixes=[],
             remembered=[],
             changes=[NameSpeaker(host, "Nilay Patel"), MergeSpeaker(merged, host)],
+            event=transcript_edited(again, "openai:test", 1, False, 0, 0, 1, 0, None),
         )
         return await finish(*args, **kwargs)
 

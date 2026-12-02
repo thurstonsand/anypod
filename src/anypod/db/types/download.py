@@ -51,6 +51,9 @@ class Download(SQLModel, table=True):
             transcription_queued_at: When it last joined the transcription
                 queue; set while it waits there or is being transcribed.
             transcribed_at: When anypod last stored its own transcript of it.
+            edited_at: When the editor last finished an edit of it; the
+                transcript stored at ``transcribed_at`` waits for the editor
+                while this is unset or earlier.
 
         Error Tracking:
             retries: Number of retry attempts.
@@ -122,6 +125,9 @@ class Download(SQLModel, table=True):
         default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
     )
     transcribed_at: datetime | None = Field(
+        default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
+    )
+    edited_at: datetime | None = Field(
         default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
     )
 

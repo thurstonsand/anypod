@@ -22,6 +22,7 @@ from .sqlalchemy_core import SqlalchemyCore
 from .types import (
     Download,
     EpisodeFix,
+    Event,
     Layers,
     RememberedSpelling,
     Speaker,
@@ -438,6 +439,7 @@ class LayerDatabase:
         fixes: Sequence[Sequence[Spelling]],
         remembered: Sequence[tuple[int, Spelling]],
         changes: Sequence[SpeakerChange],
+        event: Event,
     ) -> None:
         """Write one whole edit of an episode, in one transaction.
 
@@ -446,7 +448,8 @@ class LayerDatabase:
         its podcast's, replacing any with the same wrong side; this episode
         applies each in the batch it was made in, after that batch's fixes,
         and the ones an earlier edit of it remembered first. Speaker changes
-        are made in order.
+        are made in order. The episode is marked edited, and ``event``
+        recorded, in the same transaction.
 
         Args:
             feed_id: The episode's feed.
@@ -457,6 +460,7 @@ class LayerDatabase:
             remembered: Spellings its podcast now remembers, each with the
                 batch it was made in.
             changes: The speakers named, added and joined.
+            event: The event that records the edit.
 
         Raises:
             TranscriptChangedError: If the episode was transcribed again or
@@ -555,4 +559,12 @@ class LayerDatabase:
                         )
                 await session.flush()
             await _drop_speakers_without_voices(session)
+            await session.execute(
+                update(Download)
+                .where(
+                    col(Download.feed_id) == feed_id, col(Download.id) == download_id
+                )
+                .values(edited_at=now)
+            )
+            session.add(event)
             await session.commit()
