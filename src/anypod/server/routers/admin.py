@@ -52,8 +52,15 @@ from ...operations import (
     RunList,
     RunResult,
     Status,
+    TranscriptPage,
+    TranscriptSearch,
 )
-from ...operations.arguments import IsoDate, IsoDateOrDateTime, IsoDateOrDateTimeEnd
+from ...operations.arguments import (
+    EpisodeTime,
+    IsoDate,
+    IsoDateOrDateTime,
+    IsoDateOrDateTimeEnd,
+)
 from ..call_recording import note_run
 from ..dependencies import OperationsDep
 
@@ -392,6 +399,23 @@ class AddDownloadRequest(_Request):
     url: str = Field(min_length=1, json_schema_extra={"format": "uri"})
 
 
+@router.get("/feeds/{feed_id}/downloads/{download_id}/transcript")
+async def read_transcript(
+    feed_id: str,
+    download_id: str,
+    operations: OperationsDep,
+    start: Annotated[
+        EpisodeTime | None,
+        Query(description="Such as `1:13:30`. Omit for the beginning."),
+    ] = None,
+    end: Annotated[
+        EpisodeTime | None, Query(description="Omit to read 2,000 words.")
+    ] = None,
+) -> TranscriptPage:
+    """Return one episode's transcript from `start`, up to 2,000 words."""
+    return await operations.read_transcript(feed_id, download_id, start, end)
+
+
 @router.post("/feeds/{feed_id}/downloads")
 async def add_download(
     request: Request,
@@ -415,6 +439,34 @@ async def remove_download(
 ) -> RemovedDownloads:
     """Remove a download from its feed and RSS, delete its media, and keep it skipped."""
     return await operations.remove_downloads(feed_id, [download_id], reason)
+
+
+@router.get("/transcripts/search")
+async def search_transcripts(
+    operations: OperationsDep,
+    q: Annotated[
+        str,
+        Query(
+            min_length=1,
+            description=(
+                "Words that must all appear. A word also matches longer words "
+                'that start with it. `"an exact phrase"`, `OR` and `-word` narrow it.'
+            ),
+        ),
+    ],
+    feed_id: str | None = None,
+    speaker: Annotated[
+        str | None,
+        Query(description="Case-insensitive substring of the speaker's name."),
+    ] = None,
+    published_after: Annotated[IsoDate | None, Query(description="Inclusive.")] = None,
+    published_before: Annotated[IsoDate | None, Query(description="Inclusive.")] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 10,
+) -> TranscriptSearch:
+    """Search what was said in every episode that has a transcript, best first."""
+    return await operations.search_transcripts(
+        q, feed_id, speaker, published_after, published_before, limit
+    )
 
 
 @router.get(

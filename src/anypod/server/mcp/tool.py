@@ -132,6 +132,7 @@ def input_schema(arguments: type[Arguments]) -> dict[str, Any]:
 STRING: dict[str, Any] = {"type": "string"}
 NULLABLE_STRING: dict[str, Any] = {"type": ["string", "null"]}
 INTEGER: dict[str, Any] = {"type": "integer"}
+NUMBER: dict[str, Any] = {"type": "number"}
 NULLABLE_NUMBER: dict[str, Any] = {"type": ["number", "null"]}
 BOOLEAN: dict[str, Any] = {"type": "boolean"}
 

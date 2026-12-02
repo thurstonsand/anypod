@@ -42,6 +42,7 @@ from anypod.run_manager import RunManager
 from anypod.schedule import FeedScheduler
 from anypod.server.app import create_admin_app, create_app
 from anypod.state_reconciler import StateReconciler
+from anypod.transcripts import TranscriptIndex, TranscriptStore
 from anypod.ytdlp_wrapper.handlers import HandlerSelector
 from anypod.ytdlp_wrapper.ytdlp_wrapper import YtdlpWrapper
 
@@ -453,6 +454,12 @@ def operations(
         config_applier=config_applier,
         manual_submission_service=manual_submission_service,
         ytdlp_wrapper=ytdlp_wrapper,
+        transcript_store=TranscriptStore(path_manager),
+        transcript_index=TranscriptIndex(
+            path_manager.transcript_index_path,
+            TranscriptStore(path_manager),
+            download_db,
+        ),
         cookies_path=cookies_path,
     )
 

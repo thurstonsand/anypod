@@ -22,6 +22,7 @@ from helpers.admin_seed import (
     seeded_feed_configs,
 )
 from helpers.downloads import seed_download
+from helpers.transcripts import captions, store_captions
 import httpx
 import pytest
 import pytest_asyncio
@@ -33,7 +34,7 @@ from anypod.config.types import FeedMetadataOverrides
 from anypod.data_coordinator import RunTracker
 from anypod.db import DownloadDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import DownloadStatus, RunPhase
+from anypod.db.types import Download, DownloadStatus, RunPhase
 from anypod.exceptions import ManualSubmissionUnsupportedURLError
 from anypod.path_manager import PathManager
 
@@ -763,6 +764,285 @@ async def test_remove_download_requires_a_reason(client: httpx.AsyncClient) -> N
 
     assert response.status_code == 422
     assert response.json() == {"error": "reason is required."}
+
+
+# --- Transcripts ---
+
+
+def _episode(
+    download_id: str, published: datetime, source_url: str, feed_id: str = SCHEDULED
+) -> Download:
+    """Build a downloaded episode with its own source URL."""
+    return make_download(
+        download_id,
+        DownloadStatus.DOWNLOADED,
+        f"Episode {download_id}",
+        published,
+        feed_id,
+    ).model_copy(update={"source_url": source_url})
+
+
+@pytest_asyncio.fixture
+async def transcribed(core: SqlalchemyCore, path_manager: PathManager) -> None:
+    """Three episodes with captions: one says every word in one place.
+
+    ``ep1`` says dairy, quota, trade and deal a minute apart each; ``yt``
+    says them in one sentence, past the hour; ``x`` says dairy but no quota.
+    """
+    download_db = DownloadDatabase(core)
+    await store_captions(
+        download_db,
+        path_manager,
+        _episode("ep1", datetime(2026, 11, 1, tzinfo=UTC), "https://example.com/ep1"),
+        captions(
+            (0, 5, "We start with dairy."),
+            (60, 65, "Then quotas came up."),
+            (120, 125, "Finally the trade deal."),
+            (180, 185, "Thanks for listening."),
+        ),
+    )
+    await store_captions(
+        download_db,
+        path_manager,
+        _episode(
+            "yt",
+            datetime(2026, 11, 10, 12, tzinfo=UTC),
+            "https://www.youtube.com/watch?v=yt",
+        ),
+        captions(
+            (3900, 3905, "Let me set the scene."),
+            (3910, 3916, "The dairy quota was the sticking point of the trade deal."),
+            (3916, 3920, "Nobody expected it."),
+        ),
+    )
+    await store_captions(
+        download_db,
+        path_manager,
+        _episode(
+            "x1",
+            datetime(2026, 11, 12, tzinfo=UTC),
+            "https://x.com/dhh/status/1986415192780230665?s=46&t=Hx9ZqP2",
+            feed_id=MANUAL,
+        ),
+        captions(
+            (0, 6, "Tariffs on dairy imports went up again."),
+            (6, 10, "Farmers are angry."),
+        ),
+    )
+
+
+async def _found(client: httpx.AsyncClient, q: str, **params: Any) -> list[str]:
+    """Search and return the matching download IDs, best first."""
+    response = await client.get("/transcripts/search", params={"q": q, **params})
+    assert response.status_code == 200, response.text
+    return [e["download_id"] for e in response.json()["episodes"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("transcribed")
+async def test_search_returns_the_episodes_that_say_every_word_best_first(
+    client: httpx.AsyncClient,
+) -> None:
+    """An episode that says every word in one place outranks one that spreads them out."""
+    response = await client.get(
+        "/transcripts/search", params={"q": "dairy quota trade deal"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [e["download_id"] for e in body["episodes"]] == ["yt", "ep1"]
+    assert (body["total"], body["truncated"]) == (2, None)
+    best = body["episodes"][0]
+    assert (best["feed_id"], best["title"], best["published"]) == (
+        SCHEDULED,
+        "Episode yt",
+        "2026-11-10T12:00:00Z",
+    )
+    assert best["passages"] == [
+        {
+            "start": "1:05:00",
+            "end": "1:05:20",
+            "speaker": None,
+            "text": "Let me set the scene. The dairy quota was the sticking point "
+            "of the trade deal. Nobody expected it.",
+            "source_url_at_start": "https://www.youtube.com/watch?v=yt&t=3900s",
+        }
+    ]
+    assert sorted(p["text"] for p in body["episodes"][1]["passages"]) == [
+        "Finally the trade deal. Thanks for listening.",
+        "We start with dairy. Then quotas came up.",
+    ]
+    assert {p["source_url_at_start"] for p in body["episodes"][1]["passages"]} == {None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("transcribed")
+async def test_search_matches_word_starts_phrases_alternatives_and_exclusions(
+    client: httpx.AsyncClient,
+) -> None:
+    """A word matches longer words; a phrase keeps its order; OR and -word work."""
+    assert await _found(client, "tariff") == ["x1"]
+    assert await _found(client, "dairy -quota") == ["x1"]
+    assert await _found(client, '"deal trade"') == []
+    assert sorted(await _found(client, "quota OR imports")) == ["ep1", "x1", "yt"]
+    assert sorted(await _found(client, "dairy*: (quota)")) == ["ep1", "yt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("transcribed")
+async def test_search_narrows_by_feed_publish_day_and_speaker_and_says_how_many_match(
+    client: httpx.AsyncClient,
+) -> None:
+    """Publish days are inclusive; captions name no speaker, so a speaker matches none."""
+    capped = await client.get("/transcripts/search", params={"q": "dairy", "limit": 1})
+    passage = (
+        await client.get(
+            "/transcripts/search", params={"q": "dairy", "feed_id": MANUAL}
+        )
+    ).json()["episodes"][0]["passages"][0]
+
+    assert await _found(client, "dairy", feed_id=MANUAL) == ["x1"]
+    assert await _found(client, "dairy", published_after="2026-11-11") == ["x1"]
+    assert sorted(await _found(client, "dairy", published_before="2026-11-10")) == [
+        "ep1",
+        "yt",
+    ]
+    assert await _found(client, "dairy", speaker="nilay") == []
+    assert (capped.json()["total"], capped.json()["truncated"]) == (
+        3,
+        "3 episodes match.",
+    )
+    assert len(capped.json()["episodes"]) == 1
+    assert passage["source_url_at_start"] == (
+        "https://x.com/dhh/status/1986415192780230665?s=46&t=0"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("transcribed")
+async def test_search_follows_a_transcript_that_changed_or_was_removed(
+    client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
+) -> None:
+    """A rewritten transcript is searched as it is now, and a removed episode drops out."""
+    assert "ep1" in await _found(client, "quota")
+    ep1 = await DownloadDatabase(core).get_download_by_id(SCHEDULED, "ep1")
+    await store_captions(
+        DownloadDatabase(core),
+        path_manager,
+        ep1,
+        captions((0, 5, "Now we only talk about cheese.")),
+    )
+
+    assert await _found(client, "cheese") == ["ep1"]
+    assert await _found(client, "quota") == ["yt"]
+
+    await client.delete(f"/feeds/{SCHEDULED}/downloads/ep1", params={"reason": "Gone."})
+
+    assert await _found(client, "cheese") == []
+
+
+def _sentence(index: int, words: int) -> str:
+    """Write a sentence of distinct words, numbered by its position."""
+    return " ".join(f"s{index}w{i}" for i in range(words)) + "."
+
+
+@pytest.mark.asyncio
+async def test_read_transcript_returns_2000_words_and_reads_on_without_repeats(
+    client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
+) -> None:
+    """Sentences that start in the same second are never split between two reads."""
+    ep1 = await DownloadDatabase(core).get_download_by_id(SCHEDULED, "ep1")
+    cues = [(i * 10, i * 10 + 10, _sentence(i, 100)) for i in range(19)]
+    # Two sentences in second 190: 1,950 words fit, 2,010 do not.
+    cues += [(190, 190.4, _sentence(19, 50)), (190.4, 191, _sentence(20, 60))]
+    cues += [(200 + i * 10, 210 + i * 10, _sentence(21 + i, 100)) for i in range(5)]
+    await store_captions(DownloadDatabase(core), path_manager, ep1, captions(*cues))
+    path = f"/feeds/{SCHEDULED}/downloads/ep1/transcript"
+
+    first = (await client.get(path)).json()
+    rest = (await client.get(path, params={"start": first["next_start"]})).json()
+    window = (await client.get(path, params={"start": "0:15", "end": "0:30"})).json()
+
+    assert (first["title"], first["duration"], first["transcript"]) == (
+        "Episode One",
+        "1:00",
+        "source",
+    )
+    assert first["speakers"] == []
+    assert [s["start"] for s in first["sentences"]] == [
+        f"{i * 10 // 60}:{i * 10 % 60:02}" for i in range(19)
+    ]
+    assert first["next_start"] == "3:10"
+    assert [s["text"].split()[0] for s in rest["sentences"]] == [
+        f"s{i}w0" for i in range(19, 26)
+    ]
+    assert rest["sentences"][0] == {
+        "start": "3:10",
+        "end": "3:10",
+        "speaker": None,
+        "text": _sentence(19, 50),
+    }
+    assert rest["next_start"] is None
+    assert [(s["start"], s["end"]) for s in window["sentences"]] == [
+        ("0:10", "0:20"),
+        ("0:20", "0:30"),
+    ]
+    assert window["next_start"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("transcribed")
+@pytest.mark.parametrize(
+    ("download_id", "params", "status_code", "sentence"),
+    [
+        ("ep3", {}, 409, "This episode has no transcript."),
+        ("nope", {}, 404, f'No download "nope" in feed "{SCHEDULED}".'),
+        (
+            "ep1",
+            {"start": "75"},
+            422,
+            'start is "75"; expected a time such as 1:13:30 or 4:05.',
+        ),
+        (
+            "ep1",
+            {"start": "1:00", "end": "0:30.5"},
+            422,
+            "end (0:30.5) is not after start (1:00); give a later end, or omit it.",
+        ),
+    ],
+)
+async def test_read_transcript_refuses_in_one_sentence(
+    client: httpx.AsyncClient,
+    download_id: str,
+    params: dict[str, str],
+    status_code: int,
+    sentence: str,
+) -> None:
+    """An episode without a transcript, or a time in another form, is refused."""
+    response = await client.get(
+        f"/feeds/{SCHEDULED}/downloads/{download_id}/transcript", params=params
+    )
+
+    assert response.status_code == status_code
+    assert response.json() == {"error": sentence}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("transcribed")
+async def test_list_downloads_says_which_have_a_transcript(
+    client: httpx.AsyncClient,
+) -> None:
+    """A download with stored captions has the source's transcript; one without has none."""
+    response = await client.get(f"/feeds/{SCHEDULED}/downloads")
+
+    assert {
+        d["download_id"]: d["transcript"] for d in response.json()["downloads"]
+    } == {
+        "yt": "source",
+        "ep3": "none",
+        "ep2": "none",
+        "ep1": "source",
+    }
 
 
 # --- Listing runs ---

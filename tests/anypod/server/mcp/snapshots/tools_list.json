@@ -333,6 +333,14 @@
                 },
                 "published": {
                   "type": "string"
+                },
+                "transcript": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "source",
+                    "anypod"
+                  ]
                 }
               }
             }
@@ -341,6 +349,207 @@
             "type": "integer"
           },
           "truncated": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Searches what was said in every episode that has a transcript. Returns matching episodes, best first, each with up to three passages, their times and a link that opens the source at that moment. Use to find where something was said.",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "description": "Words that must all appear, such as `dairy quota trade deal`. A word also matches longer words that start with it. `\"an exact phrase\"`, `OR` and `-word` narrow it.",
+            "type": "string"
+          },
+          "feed_id": {
+            "type": "string"
+          },
+          "speaker": {
+            "description": "Case-insensitive substring of the speaker's name.",
+            "type": "string"
+          },
+          "published_after": {
+            "description": "Inclusive.",
+            "format": "date",
+            "type": "string"
+          },
+          "published_before": {
+            "description": "Inclusive.",
+            "format": "date",
+            "type": "string"
+          },
+          "limit": {
+            "default": 10,
+            "description": "Episodes to return.",
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "search_transcripts",
+      "outputSchema": {
+        "properties": {
+          "episodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "feed_id": {
+                  "type": "string"
+                },
+                "download_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "published": {
+                  "type": "string"
+                },
+                "passages": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "start": {
+                        "type": "string"
+                      },
+                      "end": {
+                        "type": "string"
+                      },
+                      "speaker": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "source_url_at_start": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Returns one episode's transcript from `start`, as sentences with their times and speakers, up to 2,000 words a call. Use to read around a search passage and to choose where a clip starts and ends.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "download_id": {
+            "type": "string"
+          },
+          "start": {
+            "description": "Such as `1:13:30`. Omit for the beginning.",
+            "type": "string"
+          },
+          "end": {
+            "description": "Omit to read 2,000 words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feed_id",
+          "download_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "read_transcript",
+      "outputSchema": {
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "duration": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "string",
+            "enum": [
+              "source",
+              "anypod"
+            ]
+          },
+          "speakers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "speaker": {
+                  "type": "string"
+                },
+                "share": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "sentences": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "start": {
+                  "type": "string"
+                },
+                "end": {
+                  "type": "string"
+                },
+                "speaker": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_start": {
             "type": [
               "string",
               "null"

@@ -61,6 +61,11 @@ class PathManager:
         return self._base_data_dir / "transcripts"
 
     @property
+    def transcript_index_path(self) -> Path:
+        """Return the file of the search index over every transcript."""
+        return self._base_data_dir / "transcript_index.db"
+
+    @property
     def base_feeds_dir(self) -> Path:
         """Return the directory used for persisted RSS XML files."""
         return self._base_data_dir / "feeds"
