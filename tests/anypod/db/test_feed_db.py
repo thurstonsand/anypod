@@ -13,9 +13,11 @@ import pytest
 import pytest_asyncio
 
 from anypod.config.types import PodcastCategories
-from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
+from anypod.db import ClipDatabase, DownloadDatabase, EventDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
+    Clip,
+    ClipStatus,
     CursorCause,
     Download,
     DownloadStatus,
@@ -51,6 +53,12 @@ async def feed_db(db_core: SqlalchemyCore) -> FeedDatabase:
 async def download_db(db_core: SqlalchemyCore) -> DownloadDatabase:
     """Provides a DownloadDatabase instance for testing."""
     return DownloadDatabase(db_core)
+
+
+@pytest_asyncio.fixture
+async def clip_db(db_core: SqlalchemyCore) -> ClipDatabase:
+    """Provides a ClipDatabase instance for testing."""
+    return ClipDatabase(db_core)
 
 
 @pytest_asyncio.fixture
@@ -318,11 +326,12 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     event_db: EventDatabase,
+    clip_db: ClipDatabase,
     sample_feed: Feed,
     minimal_feed: Feed,
     sample_downloads: list[Download],
 ):
-    """A purge deletes the feed's row, downloads and events; another feed's stay."""
+    """A purge deletes the feed's row, downloads, clips and events; another feed's stay."""
     await feed_db.upsert_feed(sample_feed)
     await feed_db.upsert_feed(minimal_feed)
     for download in sample_downloads:
@@ -331,6 +340,22 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
     await seed_download(download_db, kept)
     for feed in (sample_feed, minimal_feed):
         await event_db.record(EventType.SEEN, feed.id, "Seen in the source.")
+        await clip_db.add_clip(
+            Clip(
+                id=f"clip-{feed.id}",
+                feed_id=feed.id,
+                download_id=kept.id,
+                start=1,
+                end=2,
+                title="A clip",
+                audio_only=False,
+                video=True,
+                ext="mp4",
+                status=ClipStatus.READY,
+                created_at=datetime(2026, 12, 1, tzinfo=UTC),
+                last_opened_at=datetime(2026, 12, 1, tzinfo=UTC),
+            )
+        )
 
     deleted = await feed_db.purge_feed(sample_feed.id, 7, "run_purge")
     again = await feed_db.purge_feed(sample_feed.id, 0, "run_again")
@@ -354,6 +379,8 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
         (e.feed_id, e.type, e.run_id) for e in events if e.feed_id == sample_feed.id
     ) == [(sample_feed.id, EventType.FEED_PURGED, "run_again")]
     assert [e.type for e in events if e.feed_id == minimal_feed.id] == [EventType.SEEN]
+    assert await clip_db.get_clip(f"clip-{sample_feed.id}") is None
+    assert await clip_db.get_clip(f"clip-{minimal_feed.id}") is not None
 
 
 # --- Tests for FeedDatabase.get_feed_by_id ---
