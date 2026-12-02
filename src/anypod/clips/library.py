@@ -139,19 +139,6 @@ class ClipLibrary:
         """Return the path of a video clip's thumbnail."""
         return self._paths.clip_file_path(clip.feed_id, clip.id, THUMBNAIL_EXT)
 
-    async def frame_size(self, clip: Clip) -> tuple[int, int] | None:
-        """Read the size a ready clip's picture is shown at, from its file.
-
-        Returns:
-            Its width and height, or None for a clip of the sound alone.
-
-        Raises:
-            FFProbeError: If the file cannot be read.
-        """
-        return (
-            await self._ffprobe.probe_media_streams(self.media_path(clip))
-        ).display_size
-
     def _part_path(self, clip: Clip) -> Path:
         """Return the path a clip's media is written to before it is ready."""
         return self.media_path(clip).with_name(f".{clip.id}.part.{clip.ext}")
