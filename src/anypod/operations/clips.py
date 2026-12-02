@@ -135,10 +135,10 @@ def _on_words(
 ) -> tuple[float, float]:
     """Move a cut's start and end onto whole words, each when one is within a second.
 
-    The start moves to the start of the word that starts nearest it and the
-    end to the end of the word that ends nearest it, each with up to
-    ``WORD_LEAD_SECONDS`` of the silence around the word, short of the word
-    beside it.
+    Each word could start a cut up to ``WORD_LEAD_SECONDS`` before it, in the
+    silence short of the word before, and end one as far after it. The start
+    moves to the nearest of those starts and the end to the nearest of those
+    ends, so asking again at the times a cut reports cuts it the same.
 
     Args:
         transcript: The episode's transcript, timing every word.
@@ -153,19 +153,28 @@ def _on_words(
     words = [word for s in transcript.sentences for word in s.words or ()]
     if not words:
         return start, end
+    starts = [
+        max(
+            min(words[i - 1].end if i else 0.0, word.start),
+            word.start - WORD_LEAD_SECONDS,
+        )
+        for i, word in enumerate(words)
+    ]
+    ends = [
+        min(
+            max(words[i + 1].start if i + 1 < len(words) else duration, word.end),
+            word.end + WORD_LEAD_SECONDS,
+            duration,
+        )
+        for i, word in enumerate(words)
+    ]
     cut_start, cut_end = start, end
-    first = min(range(len(words)), key=lambda i: abs(words[i].start - start))
+    first = min(range(len(words)), key=lambda i: abs(starts[i] - start))
     if abs(words[first].start - start) <= SNAP_SECONDS:
-        before = words[first - 1].end if first else 0.0
-        cut_start = max(
-            min(before, words[first].start), words[first].start - WORD_LEAD_SECONDS
-        )
-    last = min(range(len(words)), key=lambda i: abs(words[i].end - end))
+        cut_start = starts[first]
+    last = min(range(len(words)), key=lambda i: abs(ends[i] - end))
     if abs(words[last].end - end) <= SNAP_SECONDS:
-        after = words[last + 1].start if last + 1 < len(words) else duration
-        cut_end = min(
-            max(after, words[last].end), words[last].end + WORD_LEAD_SECONDS, duration
-        )
+        cut_end = ends[last]
     cut_start, cut_end = round(cut_start, 3), round(cut_end, 3)
     return (cut_start, cut_end) if cut_end > cut_start else (start, end)
 
