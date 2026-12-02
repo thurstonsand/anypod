@@ -11,6 +11,7 @@ from pydantic import Field
 from ...config import ConfigSource, ConfigStatus, Section
 from ...db.types import (
     CallOutcome,
+    ClipCaptions,
     ClipStatus,
     DownloadStatus,
     EventType,
@@ -20,7 +21,6 @@ from ...db.types import (
     RunTrigger,
 )
 from ...operations import (
-    ClipCaptions,
     FeedEdit,
     FeedState,
     GuideTopic,
@@ -186,6 +186,17 @@ class CreateClipArguments(Arguments):
     audio_only: bool = Field(
         default=False,
         description="`true` cuts the sound alone from an episode that has a picture.",
+    )
+    captions: ClipCaptions | None = Field(
+        default=None,
+        description=(
+            "Captions burned into the picture: `highlight` (a few words, the "
+            "spoken one coloured), `speakers` (two lines with the speaker's "
+            "name), `pop` (one large word at a time). Omit for `highlight` when "
+            "the episode has a picture and anypod's own transcript, otherwise "
+            "`none`. On an episode without a picture, a style makes a video of "
+            "the artwork with the captions over it."
+        ),
     )
 
 
@@ -594,6 +605,7 @@ CREATE_CLIP = Tool(
         arguments.end,
         arguments.title,
         arguments.audio_only,
+        arguments.captions,
         HOLD_SECONDS,
     ),
 )

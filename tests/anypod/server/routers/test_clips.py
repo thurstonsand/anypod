@@ -17,22 +17,29 @@ from unittest.mock import MagicMock
 from fastapi import FastAPI
 from helpers.admin_seed import SCHEDULED, make_download
 from helpers.downloads import seed_download
-from helpers.transcripts import captions, store_captions
+from helpers.transcripts import captions, store_captions, store_raw_transcript
 import httpx
 import pytest
 import pytest_asyncio
 from pytest_mock import MockerFixture
 
 from anypod.clips import ClipLibrary, ClipPages
+from anypod.clips.captions import FONTS_DIR
 from anypod.db import ClipDatabase, DownloadDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Clip, ClipStatus, DownloadStatus
+from anypod.db.types import Clip, ClipCaptions, ClipStatus, DownloadStatus
 from anypod.exceptions import FFmpegError
-from anypod.ffmpeg import FFmpeg
+from anypod.ffmpeg import (
+    BurnedCaptions,
+    ClipPicture,
+    FFmpeg,
+    SourcePicture,
+    StillPicture,
+)
 from anypod.ffprobe import MediaStreamInfo
 from anypod.path_manager import PathManager
 from anypod.server.routers.clips import router
-from anypod.transcripts import TranscriptStore
+from anypod.transcripts import RawTurn, RawWord, TranscriptStore
 
 QUOTAS = {
     "feed_id": SCHEDULED,
@@ -76,7 +83,7 @@ async def public(
 
 @pytest_asyncio.fixture(autouse=True)
 async def talk(core: SqlalchemyCore, path_manager: PathManager) -> None:
-    """A ten-minute YouTube episode with captions, and one whose media is archived."""
+    """A ten-minute YouTube episode with captions, one without, and one whose media is archived."""
     download_db = DownloadDatabase(core)
     episode = make_download(
         "talk", DownloadStatus.DOWNLOADED, "The talk", datetime(2026, 11, 1, tzinfo=UTC)
@@ -99,6 +106,45 @@ async def talk(core: SqlalchemyCore, path_manager: PathManager) -> None:
         make_download(
             "gone", DownloadStatus.ARCHIVED, "Gone", datetime(2026, 10, 1, tzinfo=UTC)
         ),
+    )
+    await seed_download(
+        download_db,
+        make_download(
+            "bare", DownloadStatus.DOWNLOADED, "Bare", datetime(2026, 10, 2, tzinfo=UTC)
+        ).model_copy(update={"duration": 600}),
+    )
+
+
+@pytest_asyncio.fixture
+async def interview(core: SqlalchemyCore, path_manager: PathManager) -> None:
+    """A one-minute episode anypod transcribed: two speakers, then a silence."""
+    episode = make_download(
+        "interview",
+        DownloadStatus.DOWNLOADED,
+        "The interview",
+        datetime(2026, 11, 3, tzinfo=UTC),
+    ).model_copy(update={"duration": 60})
+    words = [
+        (10.0, 10.3, "So,"),
+        (10.4, 10.7, "tell"),
+        (10.7, 10.9, "me"),
+        (10.9, 11.3, "about"),
+        (11.3, 11.9, "dairy."),
+        (12.6, 13.1, "Quotas"),
+        (13.1, 13.4, "came"),
+        (13.4, 14.05, "first."),
+        (17.0, 17.3, "Then"),
+        (17.3, 17.9, "trade."),
+    ]
+    await store_raw_transcript(
+        DownloadDatabase(core),
+        path_manager,
+        episode,
+        [RawWord(start=start, end=end, text=text) for start, end, text in words],
+        [
+            RawTurn(start=9.9, end=12.0, label="a"),
+            RawTurn(start=12.5, end=18.0, label="b"),
+        ],
     )
 
 
@@ -124,13 +170,14 @@ def _held(gate: asyncio.Event, then: Callable[..., Any] | None) -> Callable[...,
         output: Path,
         start: float,
         duration: float,
-        video: bool,
+        picture: ClipPicture | None,
+        captions: BurnedCaptions | None,
         on_progress: Callable[[float], None],
     ) -> None:
         on_progress(duration / 4)
         await gate.wait()
         if then is not None:
-            await then(source, output, start, duration, video, on_progress)
+            await then(source, output, start, duration, picture, captions, on_progress)
 
     return cut
 
@@ -177,7 +224,11 @@ async def test_a_clip_of_an_episode_without_a_picture_is_audio_and_needs_no_tran
 ) -> None:
     """No picture makes an M4A; no transcript leaves the sentences null."""
     ffprobe.probe_media_streams.return_value = MediaStreamInfo(
-        video_codec=None, video_codec_tag=None, audio_codec="aac", has_attached_pic=True
+        video_codec=None,
+        video_codec_tag=None,
+        video_size=None,
+        audio_codec="aac",
+        has_attached_pic=True,
     )
     await seed_download(
         DownloadDatabase(core),
@@ -251,6 +302,29 @@ async def test_a_clip_still_rendering_says_how_long_is_left_until_listed_ready(
             "end (1:59.9) is not after start (2:00); give a later end.",
         ),
         ({"download_id": "nope"}, 404, f'No download "nope" in feed "{SCHEDULED}".'),
+        (
+            {"audio_only": True, "captions": "speakers"},
+            409,
+            "Captions need a picture. Leave out audio_only or captions.",
+        ),
+        (
+            {"captions": "highlight"},
+            409,
+            "highlight and pop need a time for every word, which the source's "
+            "captions do not have. Use speakers or none.",
+        ),
+        (
+            {"captions": "pop"},
+            409,
+            "highlight and pop need a time for every word, which the source's "
+            "captions do not have. Use speakers or none.",
+        ),
+        (
+            {"download_id": "bare", "captions": "speakers"},
+            409,
+            "This episode has no transcript, so it has no captions. "
+            "Leave out captions.",
+        ),
     ],
 )
 async def test_create_clip_refuses_in_one_sentence(
@@ -260,12 +334,90 @@ async def test_create_clip_refuses_in_one_sentence(
     status_code: int,
     sentence: str,
 ) -> None:
-    """Nothing is cut when the episode or the times cannot make a clip."""
+    """Nothing is cut when the episode, the times or the captions cannot make a clip."""
     response = await client.post("/clips", json=QUOTAS | changes)
 
     assert response.status_code == status_code
     assert response.json() == {"error": sentence}
     assert ffmpeg.cut_clip.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("interview")
+async def test_captions_are_highlight_by_default_on_anypods_transcript_and_part_of_the_clip(
+    client: httpx.AsyncClient,
+    clip_library: ClipLibrary,
+    core: SqlalchemyCore,
+    ffmpeg: MagicMock,
+) -> None:
+    """Omitted, captions are highlight on a transcribed video and none on captions or sound alone.
+
+    They are drawn from the words said in the clip, in the episode's frame,
+    and another style of the same arguments is another clip.
+    """
+    interview = {"download_id": "interview", "start": "0:12.6", "end": "0:14"}
+
+    default = await _cut(client, **interview)
+    named = await _cut(client, **interview, captions="highlight")
+    speakers = await _cut(client, **interview, captions="speakers")
+    plain = await _cut(client, **interview, captions="none")
+    sound = await _cut(client, **interview, audio_only=True)
+    source = await _cut(client)
+    source_speakers = await _cut(client, captions="speakers")
+
+    assert [default["captions"], named["clip_id"]] == ["highlight", default["clip_id"]]
+    assert len({default["clip_id"], speakers["clip_id"], plain["clip_id"]}) == 3
+    assert [sound["captions"], source["captions"]] == ["none", "none"]
+    assert (source_speakers["captions"], source_speakers["video"]) == ("speakers", True)
+    stored = await ClipDatabase(core).get_clip(default["clip_id"])
+    assert stored is not None
+    drawn = clip_library.media_path(stored).read_text()
+    assert "QUOTAS" in drawn and "FIRST." in drawn and "DAIRY" not in drawn
+    _, _, _, _, picture, captions, _ = ffmpeg.cut_clip.await_args_list[0].args
+    assert picture == SourcePicture(1280, 720)
+    assert captions is not None and captions.fonts == FONTS_DIR
+    assert not captions.script.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("interview")
+async def test_captions_on_an_episode_without_a_picture_make_a_video_of_the_artwork(
+    client: httpx.AsyncClient,
+    ffprobe: MagicMock,
+    ffmpeg: MagicMock,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+) -> None:
+    """A style makes an MP4 of the podcast's artwork under the captions; omitted, the sound alone."""
+    ffprobe.probe_media_streams.return_value = MediaStreamInfo(
+        video_codec=None,
+        video_codec_tag=None,
+        video_size=None,
+        audio_codec="aac",
+        has_attached_pic=False,
+    )
+    feed_db = FeedDatabase(core)
+    feed = await feed_db.get_feed_by_id(SCHEDULED)
+    await feed_db.upsert_feed(feed.model_copy(update={"image_ext": "jpg"}))
+    interview = {"download_id": "interview", "start": "0:12.6", "end": "0:14"}
+
+    sound = await _cut(client, **interview)
+    artwork = await _cut(client, **interview, captions="pop")
+
+    assert (sound["captions"], sound["video"], sound["file_url"][-4:]) == (
+        "none",
+        False,
+        ".m4a",
+    )
+    assert (artwork["captions"], artwork["video"], artwork["file_url"][-4:]) == (
+        "pop",
+        True,
+        ".mp4",
+    )
+    picture = ffmpeg.cut_clip.await_args_list[1].args[4]
+    assert picture == StillPicture(
+        image=await path_manager.image_path(SCHEDULED, None, "jpg"), side=720
+    )
 
 
 @pytest.mark.asyncio
@@ -311,6 +463,7 @@ async def test_a_cut_stopped_by_shutdown_is_cut_again_at_the_next_start(
     core: SqlalchemyCore,
     path_manager: PathManager,
     ffmpeg: MagicMock,
+    ffprobe: MagicMock,
     clip_library: ClipLibrary,
 ) -> None:
     """Shutdown leaves cuts rendering; the next start cuts them again, unless the media is gone."""
@@ -333,7 +486,15 @@ async def test_a_cut_stopped_by_shutdown_is_cut_again_at_the_next_start(
         download_db, other.model_copy(update={"status": DownloadStatus.ARCHIVED})
     )
     ffmpeg.cut_clip.side_effect = cut
-    restarted = ClipLibrary(ClipDatabase(core), download_db, path_manager, ffmpeg)
+    restarted = ClipLibrary(
+        ClipDatabase(core),
+        download_db,
+        FeedDatabase(core),
+        TranscriptStore(path_manager),
+        path_manager,
+        ffmpeg,
+        ffprobe,
+    )
 
     resumed = await restarted.resume()
     await restarted.wait(stopped["clip_id"], 5)
@@ -359,6 +520,7 @@ async def test_the_same_arguments_pick_up_a_clip_whose_render_was_lost(
         end=130,
         title="Quotas",
         audio_only=False,
+        captions=ClipCaptions.NONE,
         video=True,
         ext="mp4",
         status=ClipStatus.RENDERING,

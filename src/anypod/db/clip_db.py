@@ -8,7 +8,7 @@ from sqlmodel import col, select
 
 from .decorators import handle_db_errors
 from .sqlalchemy_core import SqlalchemyCore
-from .types import Clip, ClipStatus
+from .types import Clip, ClipCaptions, ClipStatus
 
 logger = logging.getLogger(__name__)
 
@@ -57,8 +57,9 @@ class ClipDatabase:
         end: float,
         audio_only: bool,
         title: str,
+        captions: ClipCaptions,
     ) -> Clip | None:
-        """Return the clip cut from exactly these arguments, if there is one.
+        """Return the clip cut exactly so, if there is one.
 
         Raises:
             DatabaseOperationError: If the query fails.
@@ -70,6 +71,7 @@ class ClipDatabase:
             col(Clip.end) == end,
             col(Clip.audio_only) == audio_only,
             col(Clip.title) == title,
+            col(Clip.captions) == captions,
         )
         async with self._db.session() as session:
             return (await session.execute(stmt)).scalars().first()

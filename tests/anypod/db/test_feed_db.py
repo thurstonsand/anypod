@@ -17,6 +17,7 @@ from anypod.db import ClipDatabase, DownloadDatabase, EventDatabase, FeedDatabas
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     Clip,
+    ClipCaptions,
     ClipStatus,
     CursorCause,
     Download,
@@ -349,6 +350,7 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
                 end=2,
                 title="A clip",
                 audio_only=False,
+                captions=ClipCaptions.NONE,
                 video=True,
                 ext="mp4",
                 status=ClipStatus.READY,

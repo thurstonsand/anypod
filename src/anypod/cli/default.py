@@ -399,7 +399,9 @@ async def _init(
     transcript_index = TranscriptIndex(
         path_manager.transcript_index_path, transcript_store, download_db
     )
-    clip_library = ClipLibrary(clip_db, download_db, path_manager, ffmpeg)
+    clip_library = ClipLibrary(
+        clip_db, download_db, feed_db, transcript_store, path_manager, ffmpeg, ffprobe
+    )
     if resumed := await clip_library.resume():
         logger.info(
             "Rendering clips left unfinished by the previous process again.",

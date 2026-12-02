@@ -2,8 +2,11 @@
 
 A clip is a row and its own files: the media, an MP4 with the picture or an
 M4A without, and for a video clip a JPG of one frame for link previews. The
-files outlive the episode's own media, so a pruned or removed episode keeps
-its clips; only purging the feed deletes them with the rest of its files.
+picture is the episode's, or, for captions on an episode without one, the
+podcast's artwork; captions are drawn from the episode's transcript as it is
+when the clip renders, and are part of the picture from then on. The files
+outlive the episode's own media, so a pruned or removed episode keeps its
+clips; only purging the feed deletes them with the rest of its files.
 
 Rendering is not a run. It takes no feed lock, so a clip never waits behind a
 sync; clips render one at a time, in the order they were cut, each with the
@@ -23,11 +26,20 @@ import time
 
 import aiofiles.os
 
-from ..db import ClipDatabase, DownloadDatabase
-from ..db.types import Clip, ClipStatus, DownloadStatus
-from ..exceptions import AnypodError, FileOperationError
-from ..ffmpeg import FFmpeg
+from ..db import ClipDatabase, DownloadDatabase, FeedDatabase
+from ..db.types import Clip, ClipCaptions, ClipStatus, Download, DownloadStatus
+from ..exceptions import AnypodError, FileOperationError, TranscriptReadError
+from ..ffmpeg import (
+    BurnedCaptions,
+    ClipPicture,
+    FFmpeg,
+    SourcePicture,
+    StillPicture,
+)
+from ..ffprobe import FFProbe
 from ..path_manager import PathManager
+from ..transcripts import TranscriptKind, TranscriptStore, transcript_kind
+from .captions import FONTS_DIR, caption_script
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +54,9 @@ THUMBNAIL_AT = 1.0
 
 OPEN_WRITE_INTERVAL = timedelta(hours=1)
 """How long after an open of a clip another open is not written down."""
+
+ARTWORK_SIDE = 720
+"""The width and height of a clip whose picture is the podcast's artwork."""
 
 THUMBNAIL_EXT = "jpg"
 
@@ -85,8 +100,11 @@ class ClipLibrary:
     Attributes:
         _clip_db: Clip database.
         _download_db: Download database, to find a resumed clip's episode.
+        _feed_db: Feed database, to find a podcast's artwork.
+        _store: Loads the transcripts captions are drawn from.
         _paths: Locates clips' and episodes' files.
         _ffmpeg: Cuts clips and takes their thumbnails.
+        _ffprobe: Reads the size of an episode's picture.
         _renders: Every clip waiting to render or rendering, in the order
             they render.
         _slot: Lets one clip render at a time.
@@ -96,13 +114,19 @@ class ClipLibrary:
         self,
         clip_db: ClipDatabase,
         download_db: DownloadDatabase,
+        feed_db: FeedDatabase,
+        store: TranscriptStore,
         paths: PathManager,
         ffmpeg: FFmpeg,
+        ffprobe: FFProbe,
     ) -> None:
         self._clip_db = clip_db
         self._download_db = download_db
+        self._feed_db = feed_db
+        self._store = store
         self._paths = paths
         self._ffmpeg = ffmpeg
+        self._ffprobe = ffprobe
         self._renders: dict[str, _Render] = {}
         self._slot = asyncio.Semaphore(1)
 
@@ -118,12 +142,17 @@ class ClipLibrary:
         """Return the path a clip's media is written to before it is ready."""
         return self.media_path(clip).with_name(f".{clip.id}.part.{clip.ext}")
 
+    def _script_path(self, clip: Clip) -> Path:
+        """Return the path of the caption script a clip renders with."""
+        return self.media_path(clip).with_name(f".{clip.id}.ass")
+
     async def _delete_files(self, clip: Clip) -> None:
         """Delete every file a clip has, finished or not."""
         for path in (
             self.media_path(clip),
             self.thumbnail_path(clip),
             self._part_path(clip),
+            self._script_path(clip),
         ):
             try:
                 await aiofiles.os.remove(path)
@@ -136,12 +165,74 @@ class ClipLibrary:
                     file_name=str(path),
                 ) from e
 
-    def render(self, clip: Clip, source: Path) -> None:
+    async def _picture(self, clip: Clip, source: Path) -> ClipPicture | None:
+        """Choose a clip's picture: the episode's, else the podcast's artwork.
+
+        Returns:
+            The picture, or None for a clip of the sound alone.
+        """
+        if not clip.video:
+            return None
+        size = (await self._ffprobe.probe_media_streams(source)).video_size
+        if size is not None:
+            return SourcePicture.fitting(*size)
+        feed = await self._feed_db.get_feed_by_id(clip.feed_id)
+        artwork = (
+            await self._paths.image_path(feed.id, None, feed.image_ext)
+            if feed.image_ext
+            else None
+        )
+        return StillPicture(image=artwork, side=ARTWORK_SIDE)
+
+    async def _captions(
+        self, clip: Clip, download: Download, picture: ClipPicture | None
+    ) -> BurnedCaptions | None:
+        """Write a clip's caption script from the episode's transcript as it is now.
+
+        Returns:
+            The captions to burn in, or None for a clip without.
+
+        Raises:
+            TranscriptReadError: If the transcript is gone or unreadable.
+        """
+        if clip.captions == ClipCaptions.NONE:
+            return None
+        if picture is None:
+            raise ValueError(f"Clip {clip.id} has captions and no picture.")
+        if transcript_kind(download) == TranscriptKind.NONE:
+            raise TranscriptReadError(
+                "The episode no longer has a transcript to draw captions from.",
+                feed_id=download.feed_id,
+                download_id=download.id,
+            )
+        try:
+            transcript = await self._store.load(download)
+        except FileNotFoundError as e:
+            raise TranscriptReadError(
+                "The episode's transcript is gone, so its captions cannot be drawn.",
+                feed_id=download.feed_id,
+                download_id=download.id,
+            ) from e
+        match picture:
+            case SourcePicture(width=width, height=height):
+                pass
+            case StillPicture(side=side):
+                width = height = side
+        script = self._script_path(clip)
+        async with aiofiles.open(script, "w", encoding="utf-8") as file:
+            await file.write(
+                caption_script(
+                    clip.captions, transcript, clip.start, clip.end, width, height
+                )
+            )
+        return BurnedCaptions(script=script, fonts=FONTS_DIR)
+
+    def render(self, clip: Clip, download: Download) -> None:
         """Start rendering a clip's files in the background, unless it already is.
 
         Args:
             clip: The clip, stored as ``rendering``.
-            source: The episode's media file.
+            download: The episode it is cut from, with its media downloaded.
         """
         if clip.id in self._renders:
             return
@@ -150,11 +241,11 @@ class ClipLibrary:
             duration=duration,
             rate=VIDEO_RENDER_RATE if clip.video else AUDIO_RENDER_RATE,
         )
-        render.task = asyncio.create_task(self._render(clip, source, render))
+        render.task = asyncio.create_task(self._render(clip, download, render))
         self._renders[clip.id] = render
 
     async def _render(
-        self, clip: Clip, source: Path, render: _Render
+        self, clip: Clip, download: Download, render: _Render
     ) -> AnypodError | None:
         """Cut a clip's media and thumbnail, then mark it ready.
 
@@ -176,9 +267,22 @@ class ClipLibrary:
                 render.started = time.monotonic()
                 try:
                     await aiofiles.os.makedirs(media.parent, exist_ok=True)
-                    await self._ffmpeg.cut_clip(
-                        source, part, clip.start, render.duration, clip.video, progress
+                    source = await self._paths.media_file_path(
+                        download.feed_id, download.id, download.ext
                     )
+                    picture = await self._picture(clip, source)
+                    captions = await self._captions(clip, download, picture)
+                    await self._ffmpeg.cut_clip(
+                        source,
+                        part,
+                        clip.start,
+                        render.duration,
+                        picture,
+                        captions,
+                        progress,
+                    )
+                    if captions is not None:
+                        await aiofiles.os.remove(captions.script)
                     if clip.video:
                         await self._ffmpeg.extract_frame(
                             part,
@@ -205,8 +309,9 @@ class ClipLibrary:
             )
             return None
         except asyncio.CancelledError:
-            with contextlib.suppress(OSError):
-                await aiofiles.os.remove(part)
+            for path in (part, self._script_path(clip)):
+                with contextlib.suppress(OSError):
+                    await aiofiles.os.remove(path)
             raise
         except AnypodError as e:
             logger.error("Rendering a clip failed.", extra=log_params, exc_info=e)
@@ -292,10 +397,7 @@ class ClipLibrary:
                 )
                 await self.remove(clip)
                 continue
-            source = await self._paths.media_file_path(
-                download.feed_id, download.id, download.ext
-            )
-            self.render(clip, source)
+            self.render(clip, download)
             resumed += 1
         return resumed
 

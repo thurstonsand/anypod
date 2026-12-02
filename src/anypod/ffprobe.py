@@ -24,12 +24,14 @@ class MediaStreamInfo:
     Attributes:
         video_codec: Lowercase codec name of the first non-attached-picture video stream, or None.
         video_codec_tag: Lowercase codec tag string (e.g., 'hvc1', 'hev1', 'avc1'), or None.
+        video_size: Width and height of that video stream in pixels, or None.
         audio_codec: Lowercase codec name of the first audio stream, or None.
         has_attached_pic: True if an attached picture (embedded thumbnail) stream is present.
     """
 
     video_codec: str | None
     video_codec_tag: str | None
+    video_size: tuple[int, int] | None
     audio_codec: str | None
     has_attached_pic: bool
 
@@ -215,6 +217,7 @@ class FFProbe:
 
         video_codec: str | None = None
         video_codec_tag: str | None = None
+        video_size: tuple[int, int] | None = None
         audio_codec: str | None = None
         has_attached_pic = False
 
@@ -245,12 +248,16 @@ class FFProbe:
                     video_codec_tag = (
                         raw_tag.lower() if isinstance(raw_tag, str) else None
                     )
+                    width, height = stream.get("width"), stream.get("height")
+                    if isinstance(width, int) and isinstance(height, int):
+                        video_size = (width, height)
             elif codec_type == "audio" and audio_codec is None:
                 audio_codec = codec_name
 
         return MediaStreamInfo(
             video_codec=video_codec,
             video_codec_tag=video_codec_tag,
+            video_size=video_size,
             audio_codec=audio_codec,
             has_attached_pic=has_attached_pic,
         )

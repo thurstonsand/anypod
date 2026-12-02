@@ -299,7 +299,13 @@ async def server(
         ),
         clip_db=ClipDatabase(core),
         clip_library=ClipLibrary(
-            ClipDatabase(core), download_db, path_manager, FFmpeg()
+            ClipDatabase(core),
+            download_db,
+            FeedDatabase(core),
+            TranscriptStore(path_manager),
+            path_manager,
+            FFmpeg(),
+            FFProbe(),
         ),
         ffprobe=FFProbe(),
         transcription_queue=idle_transcription_queue(download_db, store, path_manager),

@@ -268,7 +268,7 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `DELETE /admin/feeds/{feed_id}/downloads/{download_id}` – Remove a download from its feed and RSS, delete its media, and keep it skipped. Query: `reason`.
 - `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript` – Return one episode's transcript from `start`, up to 2,000 words. Query: `start`, `end`.
 - `GET /admin/transcripts/search` – Search what was said in every episode that has a transcript, best first. Query: `q`, `feed_id`, `speaker`, `published_after`, `published_before`, `limit`.
-- `POST /admin/clips` – Cut a clip from an episode, or return the one cut from the same arguments. Query: `wait`. Body: `feed_id`, `download_id`, `start`, `end`, `title`, `audio_only`.
+- `POST /admin/clips` – Cut a clip from an episode, or return the one cut from the same arguments. Query: `wait`. Body: `feed_id`, `download_id`, `start`, `end`, `title`, `audio_only`, `captions`.
 - `GET /admin/clips` – List clips cut earlier, newest first, 20 at most. Query: `clip_id`, `feed_id`, `download_id`, `q`.
 - `DELETE /admin/clips/{clip_id}` – Delete a clip and its media file.
 - `GET /admin/config` – Return feeds.yaml, the defaults every feed inherits, and the server settings. With `Accept: application/yaml`, return only the file's text, with its revision as the `ETag`. Query: `revision`.

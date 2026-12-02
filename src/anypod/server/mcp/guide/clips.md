@@ -8,6 +8,8 @@ When the user only asks where something was said, answer with the passage and it
 
 When the section the user asked for is not there, say so. A passage that shares the words and says something else is not a match.
 
+Burned-in captions show the transcript as it is. When the passage has a wrong word in it, cut the clip with `captions` set to `none`.
+
 ## Which transcript an episode has
 
 `transcript` on `list_downloads` and `read_transcript` is `source` for the source's captions and `anypod` for the server's own. A feed with `transcribe` on gets `anypod` for every episode, a while after each download; `transcription` in `get_status` shows the queue. A feed without it keeps `source`, if `transcript_lang` is set.

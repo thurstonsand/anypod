@@ -1,14 +1,15 @@
 """Clip operations: cut a clip from an episode, list clips, and remove one.
 
-A clip is identified by the arguments it was cut from, so cutting the same
-again returns the same clip. Cutting holds while the clip renders, up to the
-caller's wait; a clip still rendering after that keeps rendering, and its
-``note`` says about how long it has left.
+A clip is identified by what it was cut as: its episode, title and
+``audio_only``, where it was cut and its captions, omitted ones settled to the
+default. The same arguments come to the same clip, so cutting the same again
+returns it. Cutting holds while the clip renders, up to the caller's wait; a
+clip still rendering after that keeps rendering, and its ``note`` says about
+how long it has left.
 """
 
 import asyncio
 from datetime import UTC, datetime
-from enum import StrEnum
 import math
 import secrets
 
@@ -17,17 +18,19 @@ from pydantic import BaseModel
 from ..clips import ClipLibrary, media_ext, said_in
 from ..config import ConfigStore
 from ..db import ClipDatabase, DownloadDatabase, FeedDatabase
-from ..db.types import Clip, ClipStatus, Download, DownloadStatus
+from ..db.types import Clip, ClipCaptions, ClipStatus, Download, DownloadStatus
 from ..exceptions import InvalidArgumentsError, OperationRefusedError, UnknownClipError
 from ..ffprobe import FFProbe
 from ..path_manager import PathManager
 from ..transcripts import (
     SearchQuery,
+    TranscriptKind,
     TranscriptStore,
     format_time,
     parse_query,
     quantize,
     source_url_at,
+    transcript_kind,
 )
 from ..transcripts.query import words_of
 from .feed_checks import require_downloads, require_known_feed
@@ -35,14 +38,8 @@ from .feed_checks import require_downloads, require_known_feed
 LIST_LIMIT = 20
 """The most clips one listing returns."""
 
-
-class ClipCaptions(StrEnum):
-    """Captions burned into a clip's picture."""
-
-    HIGHLIGHT = "highlight"
-    SPEAKERS = "speakers"
-    POP = "pop"
-    NONE = "none"
+_WORD_TIMED = (ClipCaptions.HIGHLIGHT, ClipCaptions.POP)
+"""The caption styles that time each word, which a ``source`` transcript cannot."""
 
 
 class ClipResult(BaseModel):
@@ -161,7 +158,7 @@ async def _result(
         end=_shown(clip.end),
         duration=_shown(round(clip.end - clip.start, 1)),
         video=clip.video,
-        captions=ClipCaptions.NONE,
+        captions=clip.captions,
         status=clip.status,
         note=_note(library, clip),
         url=paths.clip_url(clip.id, None),
@@ -181,7 +178,7 @@ class CreateClip:
         _feed_db: Feed database.
         _download_db: Download database.
         _clip_db: Clip database.
-        _store: Loads transcripts.
+        _store: Loads transcripts, to say what is said in a clip.
         _library: Renders clips.
         _paths: Locates episodes' media and builds clips' URLs.
         _ffprobe: Tells whether an episode has a picture.
@@ -210,6 +207,53 @@ class CreateClip:
         self._ffprobe = ffprobe
         self._lock = asyncio.Lock()
 
+    async def _has_picture(self, download: Download) -> bool:
+        """Whether an episode's media has a picture."""
+        source = await self._paths.media_file_path(
+            download.feed_id, download.id, download.ext
+        )
+        return (await self._ffprobe.probe_media_streams(source)).video_size is not None
+
+    async def _choose_captions(
+        self, download: Download, audio_only: bool, captions: ClipCaptions | None
+    ) -> ClipCaptions:
+        """Settle a clip's captions, refusing a style the episode cannot have.
+
+        Omitted, they are ``highlight`` when the clip has a picture and the
+        episode anypod's own transcript, and none otherwise.
+
+        Raises:
+            OperationRefusedError: If captions are asked for with
+                ``audio_only``, on an episode without a transcript, or in a
+                style that times each word on a ``source`` transcript.
+        """
+        kind = transcript_kind(download)
+        if captions is None:
+            if (
+                not audio_only
+                and kind == TranscriptKind.ANYPOD
+                and await self._has_picture(download)
+            ):
+                return ClipCaptions.HIGHLIGHT
+            return ClipCaptions.NONE
+        if captions == ClipCaptions.NONE:
+            return captions
+        if audio_only:
+            raise OperationRefusedError(
+                "Captions need a picture. Leave out audio_only or captions."
+            )
+        if kind == TranscriptKind.NONE:
+            raise OperationRefusedError(
+                "This episode has no transcript, so it has no captions. "
+                "Leave out captions."
+            )
+        if kind == TranscriptKind.SOURCE and captions in _WORD_TIMED:
+            raise OperationRefusedError(
+                "highlight and pop need a time for every word, which the "
+                "source's captions do not have. Use speakers or none."
+            )
+        return captions
+
     async def _new_clip(
         self,
         download: Download,
@@ -217,30 +261,20 @@ class CreateClip:
         end: float,
         title: str,
         audio_only: bool,
+        captions: ClipCaptions,
     ) -> Clip:
         """Store a clip of an episode and start rendering it.
 
         Raises:
-            OperationRefusedError: If the episode's media is not stored, or
-                ``end`` is past its end.
+            OperationRefusedError: If the episode's media is not stored.
         """
         if download.status != DownloadStatus.DOWNLOADED:
             raise OperationRefusedError(
                 "This episode's media is not stored, so there is nothing to "
                 f"cut. Its status is {download.status}."
             )
-        if end > download.duration:
-            raise OperationRefusedError(
-                f"The episode is {format_time(download.duration, tenths=False)} "
-                f"long, and end is {_shown(end)}."
-            )
-        source = await self._paths.media_file_path(
-            download.feed_id, download.id, download.ext
-        )
-        video = (
-            not audio_only
-            and (await self._ffprobe.probe_media_streams(source)).video_codec
-            is not None
+        video = not audio_only and (
+            captions != ClipCaptions.NONE or await self._has_picture(download)
         )
         now = datetime.now(UTC)
         clip = Clip(
@@ -251,6 +285,7 @@ class CreateClip:
             end=end,
             title=title,
             audio_only=audio_only,
+            captions=captions,
             video=video,
             ext=media_ext(video),
             status=ClipStatus.RENDERING,
@@ -258,7 +293,7 @@ class CreateClip:
             last_opened_at=now,
         )
         await self._clip_db.add_clip(clip)
-        self._library.render(clip, source)
+        self._library.render(clip, download)
         return clip
 
     async def __call__(
@@ -269,6 +304,7 @@ class CreateClip:
         end: float,
         title: str,
         audio_only: bool,
+        captions: ClipCaptions | None,
         wait: float,
     ) -> ClipResult:
         """Return the clip cut from these arguments, cutting it when it is new.
@@ -280,6 +316,8 @@ class CreateClip:
             end: Where the clip ends, in seconds.
             title: Shown on the clip's page.
             audio_only: Cut the sound alone from an episode that has a picture.
+            captions: The captions to burn into the picture; None for the
+                default.
             wait: The longest to hold for the clip to render, in seconds.
 
         Returns:
@@ -289,8 +327,8 @@ class CreateClip:
             InvalidArgumentsError: If ``end`` is not after ``start``.
             UnknownFeedError: If the feed does not exist.
             UnknownDownloadError: If the download does not exist.
-            OperationRefusedError: If the episode's media is not stored, or
-                ``end`` is past its end.
+            OperationRefusedError: If the episode's media is not stored,
+                ``end`` is past its end, or it cannot have the captions.
             UnknownClipError: If the clip was removed during the hold.
             AnypodError: If rendering the clip failed within the hold.
             DatabaseOperationError: If a database query fails.
@@ -303,21 +341,27 @@ class CreateClip:
             )
         await require_known_feed(self._config_store, self._feed_db, feed_id)
         [download] = await require_downloads(self._download_db, feed_id, [download_id])
+        if download.status == DownloadStatus.DOWNLOADED:
+            if end > download.duration:
+                raise OperationRefusedError(
+                    "The episode is "
+                    f"{format_time(download.duration, tenths=False)} long, and "
+                    f"end is {_shown(end)}."
+                )
+            captions = await self._choose_captions(download, audio_only, captions)
+        settled = captions or ClipCaptions.NONE
         async with self._lock:
             clip = await self._clip_db.find_clip(
-                feed_id, download_id, start, end, audio_only, title
+                feed_id, download_id, start, end, audio_only, title, settled
             )
             if clip is None:
-                clip = await self._new_clip(download, start, end, title, audio_only)
+                clip = await self._new_clip(
+                    download, start, end, title, audio_only, settled
+                )
             elif clip.status == ClipStatus.RENDERING:
                 # Picks up a render that was lost, as when its request was
                 # cancelled after storing the clip; one still going goes on.
-                self._library.render(
-                    clip,
-                    await self._paths.media_file_path(
-                        download.feed_id, download.id, download.ext
-                    ),
-                )
+                self._library.render(clip, download)
         await self._library.wait(clip.id, wait)
         held = await self._clip_db.get_clip(clip.id)
         if held is None:

@@ -426,11 +426,21 @@ def manual_submission_service(
 def clip_library(
     db_core: SqlalchemyCore,
     download_db: DownloadDatabase,
+    feed_db: FeedDatabase,
     path_manager: PathManager,
     ffmpeg: FFmpeg,
+    ffprobe: FFProbe,
 ) -> ClipLibrary:
     """Provide the clip library backed by real dependencies."""
-    return ClipLibrary(ClipDatabase(db_core), download_db, path_manager, ffmpeg)
+    return ClipLibrary(
+        ClipDatabase(db_core),
+        download_db,
+        feed_db,
+        TranscriptStore(path_manager),
+        path_manager,
+        ffmpeg,
+        ffprobe,
+    )
 
 
 @pytest.fixture

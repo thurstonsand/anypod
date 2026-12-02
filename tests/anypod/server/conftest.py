@@ -42,7 +42,7 @@ from anypod.db import (
 )
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Feed, SourceType
-from anypod.ffmpeg import FFmpeg
+from anypod.ffmpeg import BurnedCaptions, ClipPicture, FFmpeg
 from anypod.ffprobe import FFProbe, MediaStreamInfo
 from anypod.file_manager import FileManager
 from anypod.manual_submission_service import ManualSubmissionService
@@ -130,12 +130,14 @@ async def _write_clip(
     output: Path,
     start: float,
     duration: float,
-    video: bool,
+    picture: ClipPicture | None,
+    captions: BurnedCaptions | None,
     on_progress: Callable[[float], None],
 ) -> None:
-    """Write a stand-in clip file, as ffmpeg would."""
+    """Write a stand-in clip file, as ffmpeg would, ending with its caption script."""
     on_progress(duration)
-    output.write_bytes(f"{source.name} {start} {duration} {video}".encode())
+    script = "" if captions is None else captions.script.read_text()
+    output.write_bytes(f"{source.name} {start} {duration} {picture}\n{script}".encode())
 
 
 async def _write_frame(source: Path, output: Path, at: float) -> None:
@@ -160,6 +162,7 @@ def ffprobe() -> MagicMock:
         return_value=MediaStreamInfo(
             video_codec="h264",
             video_codec_tag="avc1",
+            video_size=(1280, 720),
             audio_codec="aac",
             has_attached_pic=False,
         )
@@ -169,11 +172,20 @@ def ffprobe() -> MagicMock:
 
 @pytest_asyncio.fixture
 async def clip_library(
-    core: SqlalchemyCore, path_manager: PathManager, ffmpeg: MagicMock
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    ffmpeg: MagicMock,
+    ffprobe: MagicMock,
 ) -> AsyncGenerator[ClipLibrary]:
     """Renders clips, stopping every render at teardown."""
     library = ClipLibrary(
-        ClipDatabase(core), DownloadDatabase(core), path_manager, ffmpeg
+        ClipDatabase(core),
+        DownloadDatabase(core),
+        FeedDatabase(core),
+        TranscriptStore(path_manager),
+        path_manager,
+        ffmpeg,
+        ffprobe,
     )
     yield library
     await library.shutdown()

@@ -18,6 +18,15 @@ from .str_enum_column import str_enum_column
 from .timezone_aware_datetime import TimezoneAwareDatetime
 
 
+class ClipCaptions(StrEnum):
+    """Captions burned into a clip's picture."""
+
+    HIGHLIGHT = "highlight"
+    SPEAKERS = "speakers"
+    POP = "pop"
+    NONE = "none"
+
+
 class ClipStatus(StrEnum):
     """Whether a clip's file is ready to play."""
 
@@ -28,18 +37,21 @@ class ClipStatus(StrEnum):
 class Clip(SQLModel, table=True):
     """ORM model of one clip.
 
-    The arguments it was cut from (feed, download, start, end, title and
-    ``audio_only``) identify it: cutting the same again returns this clip.
+    What it was cut as (feed, download, start, end, title, ``audio_only`` and
+    its captions) identifies it: the same arguments cut it again only when
+    they come to the same, so cutting the same again returns this clip.
 
     Attributes:
         id: The clip's random, unguessable identifier.
         feed_id: The feed of the episode it was cut from.
         download_id: The episode it was cut from.
-        start: Where it starts in the episode, in seconds, to a tenth.
-        end: Where it ends in the episode, in seconds, to a tenth.
+        start: Where it was cut to start in the episode, in seconds, to a tenth.
+        end: Where it was cut to end in the episode, in seconds, to a tenth.
         title: Shown on its page.
         audio_only: Whether the sound alone was asked for.
-        video: Whether its file has the picture.
+        captions: The captions burned into its picture.
+        video: Whether its file has a picture: the episode's, or its podcast's
+            artwork under captions.
         ext: Its media file's extension: ``mp4`` or ``m4a``.
         status: Whether its file is ready.
         created_at: When it was cut (UTC).
@@ -54,6 +66,9 @@ class Clip(SQLModel, table=True):
     end: float
     title: str
     audio_only: bool
+    captions: ClipCaptions = Field(
+        sa_column=str_enum_column(ClipCaptions, nullable=False)
+    )
     video: bool
     ext: str
     status: ClipStatus = Field(sa_column=str_enum_column(ClipStatus, nullable=False))
@@ -73,6 +88,7 @@ class Clip(SQLModel, table=True):
             "end",
             "audio_only",
             "title",
+            "captions",
             unique=True,
         ),
         Index("idx_clip_created_at", "created_at"),
