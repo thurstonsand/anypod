@@ -367,14 +367,14 @@
       "inputSchema": {
         "properties": {
           "query": {
-            "description": "Words that must all appear, such as `dairy quota trade deal`. A word also matches longer words that start with it. `\"an exact phrase\"`, `OR` and `-word` narrow it.",
+            "description": "Words that must all appear in the episode, such as `dairy quota trade deal`. A word also matches longer words that start with it. `\"an exact phrase\"` and `-word` narrow it; `OR` widens it.",
             "type": "string"
           },
           "feed_id": {
             "type": "string"
           },
           "speaker": {
-            "description": "Case-insensitive substring of the speaker's name.",
+            "description": "Case-insensitive substring of the speaker's name. A `source` transcript names no speakers.",
             "type": "string"
           },
           "published_after": {

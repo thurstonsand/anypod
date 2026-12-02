@@ -449,15 +449,21 @@ async def search_transcripts(
         Query(
             min_length=1,
             description=(
-                "Words that must all appear. A word also matches longer words "
-                'that start with it. `"an exact phrase"`, `OR` and `-word` narrow it.'
+                "Words that must all appear in the episode. A word also matches "
+                'longer words that start with it. `"an exact phrase"` and `-word` '
+                "narrow it; `OR` widens it."
             ),
         ),
     ],
     feed_id: str | None = None,
     speaker: Annotated[
         str | None,
-        Query(description="Case-insensitive substring of the speaker's name."),
+        Query(
+            description=(
+                "Case-insensitive substring of the speaker's name. "
+                "A `source` transcript names no speakers."
+            )
+        ),
     ] = None,
     published_after: Annotated[IsoDate | None, Query(description="Inclusive.")] = None,
     published_before: Annotated[IsoDate | None, Query(description="Inclusive.")] = None,
