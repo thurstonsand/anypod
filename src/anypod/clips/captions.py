@@ -11,7 +11,9 @@ cut:
 
 Every size is a share of the frame's width, so a caption reads the same in any
 frame on a phone held upright, where a frame is about 360 px wide: there, a
-capital letter is at least 14 px tall.
+capital letter is at least 14 px tall. Every line is measured with its font's
+own widths to fit the frame less its side margins, since libass would break
+a wider line itself and give a caption more lines than its style allows.
 
 A caption appears when its first word starts and goes when the next one
 starts, but never stays more than ``HOLD_SECONDS`` after its last word ends
@@ -32,6 +34,7 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 import math
 from pathlib import Path
+import struct
 import unicodedata
 
 from ..db.types import ClipCaptions
@@ -80,21 +83,93 @@ class _Grouping(Enum):
 
 @dataclass(frozen=True, slots=True)
 class _Font:
-    """A font the captions use.
+    """A font the captions use, with the measures libass sets it by.
+
+    libass takes a font size as the font's Windows ascent and descent
+    together, so every measure here is a share of the font size.
 
     Attributes:
         family: Its family name, as libass finds it in ``FONTS_DIR``.
-        capital: A capital letter's height as a share of the font size, which
-            libass takes as the font's ascent and descent together.
+        capital: A capital letter's height.
+        advances: How far each character it has moves the pen.
+        missing: How far a character it lacks is taken to move the pen: an
+            em, as wide as most glyphs a fallback font draws.
     """
 
     family: str
     capital: float
+    advances: dict[str, float]
+    missing: float
+
+    @classmethod
+    def read(cls, family: str, file_name: str) -> _Font:
+        """Read a TrueType font's measures from its tables.
+
+        Args:
+            family: Its family name.
+            file_name: Its file in ``FONTS_DIR``, with a Windows Unicode
+                (format 4) character map.
+
+        Returns:
+            The font.
+        """
+        data = (FONTS_DIR / file_name).read_bytes()
+        (table_count,) = struct.unpack_from(">H", data, 4)
+        tables = {
+            data[at : at + 4].decode(): struct.unpack_from(">I", data, at + 8)[0]
+            for at in range(12, 12 + 16 * table_count, 16)
+        }
+        (units_per_em,) = struct.unpack_from(">H", data, tables["head"] + 18)
+        win_ascent, win_descent = struct.unpack_from(">HH", data, tables["OS/2"] + 74)
+        (cap_height,) = struct.unpack_from(">h", data, tables["OS/2"] + 88)
+        size = win_ascent + win_descent
+        (metric_count,) = struct.unpack_from(">H", data, tables["hhea"] + 34)
+        glyph_advances = [
+            struct.unpack_from(">H", data, tables["hmtx"] + 4 * i)[0]
+            for i in range(metric_count)
+        ]
+
+        cmap = tables["cmap"]
+        (map_count,) = struct.unpack_from(">H", data, cmap + 2)
+        [windows] = [
+            cmap + offset
+            for platform, encoding, offset in (
+                struct.unpack_from(">HHI", data, cmap + 4 + 8 * i)
+                for i in range(map_count)
+            )
+            if (platform, encoding) == (3, 1)
+        ]
+        (doubled,) = struct.unpack_from(">H", data, windows + 6)
+        ends_at = windows + 14
+        starts_at = ends_at + doubled + 2
+        deltas_at = starts_at + doubled
+        offsets_at = deltas_at + doubled
+        advances: dict[str, float] = {}
+        for segment in range(0, doubled, 2):
+            (last,) = struct.unpack_from(">H", data, ends_at + segment)
+            (first,) = struct.unpack_from(">H", data, starts_at + segment)
+            (delta,) = struct.unpack_from(">H", data, deltas_at + segment)
+            (offset,) = struct.unpack_from(">H", data, offsets_at + segment)
+            for code in range(first, min(last, 0xFFFE) + 1):
+                glyph = code
+                if offset:
+                    at = offsets_at + segment + offset + 2 * (code - first)
+                    (glyph,) = struct.unpack_from(">H", data, at)
+                glyph = (glyph + delta) & 0xFFFF if glyph else 0
+                if glyph:
+                    advances[chr(code)] = (
+                        glyph_advances[min(glyph, metric_count - 1)] / size
+                    )
+        return cls(family, cap_height / size, advances, units_per_em / size)
+
+    def width(self, text: str) -> float:
+        """Measure how far a line of text moves the pen, as a share of the font size."""
+        return sum(self.advances.get(char, self.missing) for char in text)
 
 
-_MONTSERRAT = _Font("Montserrat ExtraBold", 700 / 1562)
-_INTER = _Font("Inter 24pt SemiBold", 1490 / 2929)
-_ANTON = _Font("Anton", 1760 / 3550)
+_MONTSERRAT = _Font.read("Montserrat ExtraBold", "Montserrat-ExtraBold.ttf")
+_INTER = _Font.read("Inter 24pt SemiBold", "Inter-SemiBold.ttf")
+_ANTON = _Font.read("Anton", "Anton-Regular.ttf")
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +183,7 @@ class _Style:
         shadow: The shadow's offset as a share of the font size.
         spacing: Extra space between letters as a share of the font size.
         bottom: The space below the caption as a share of the frame's height.
+        capitals: Whether its words are shown in capitals.
         grouping: How words are put together on screen.
         line_chars: The most characters on one line of a caption.
         lines: The most lines of words in one caption.
@@ -126,6 +202,7 @@ class _Style:
     shadow: float
     spacing: float
     bottom: float
+    capitals: bool
     grouping: _Grouping
     line_chars: int
     lines: int
@@ -141,6 +218,7 @@ _STYLES = {
         shadow=2 / 54,
         spacing=0,
         bottom=96 / 720,
+        capitals=True,
         grouping=_Grouping.FILL,
         line_chars=20,
         lines=1,
@@ -156,6 +234,7 @@ _STYLES = {
         shadow=0,
         spacing=0,
         bottom=44 / 720,
+        capitals=False,
         grouping=_Grouping.FILL,
         line_chars=32,
         lines=2,
@@ -169,6 +248,7 @@ _STYLES = {
         shadow=3 / 104,
         spacing=1 / 104,
         bottom=120 / 720,
+        capitals=True,
         grouping=_Grouping.SINGLE,
         line_chars=14,
         lines=1,
@@ -320,9 +400,61 @@ def _smoothed(tokens: Sequence[_Token], least_seconds: float) -> list[_Token]:
     return [token for turn in turns for token in turn]
 
 
-def _length(tokens: Sequence[_Token]) -> int:
-    """Count the characters of words written on one line."""
-    return sum(len(token.text) for token in tokens) + len(tokens) - 1
+@dataclass(frozen=True, slots=True)
+class _Layout:
+    """How a style's words are laid out in lines across one frame.
+
+    libass breaks a line wider than the frame less its side margins on its
+    own, which would give a caption a line more than its style allows, so
+    every line is measured to fit before it is written.
+
+    Attributes:
+        style: The style.
+        size: Its font size, in the frame's pixels.
+        room: The widest a line may be, in the frame's pixels.
+    """
+
+    style: _Style
+    size: int
+    room: float
+
+    def _width(self, tokens: Sequence[_Token]) -> float:
+        """Measure the words written on one line, in the frame's pixels."""
+        text = " ".join(token.text for token in tokens)
+        if self.style.capitals:
+            text = text.upper()
+        return (
+            self.style.font.width(text) + self.style.spacing * len(text)
+        ) * self.size
+
+    def _fits(self, tokens: Sequence[_Token]) -> bool:
+        """Whether words fit on one line."""
+        chars = sum(len(token.text) for token in tokens) + len(tokens) - 1
+        return chars <= self.style.line_chars and self._width(tokens) <= self.room
+
+    def lines(self, caption: Sequence[_Token]) -> list[Sequence[_Token]] | None:
+        """Break a caption into lines: one when it fits, else the two that come out most even.
+
+        Returns:
+            The lines, or None when the caption needs more than its style allows.
+        """
+        if self._fits(caption):
+            return [caption]
+        if self.style.lines < 2:
+            return None
+        splits = [
+            (caption[:k], caption[k:])
+            for k in range(1, len(caption))
+            if self._fits(caption[:k]) and self._fits(caption[k:])
+        ]
+        if not splits:
+            return None
+        return list(
+            min(
+                splits,
+                key=lambda split: abs(self._width(split[0]) - self._width(split[1])),
+            )
+        )
 
 
 def _short(token: _Token) -> bool:
@@ -330,13 +462,14 @@ def _short(token: _Token) -> bool:
     return len(token.text.strip(".,?!")) < 4 and token.text[-1] not in ".,?!"
 
 
-def _joins(style: _Style, caption: list[_Token], token: _Token) -> bool:
+def _joins(layout: _Layout, caption: list[_Token], token: _Token) -> bool:
     """Whether a word joins the caption before it rather than starting one."""
+    style = layout.style
     last = caption[-1]
     if (
         (style.named and token.speaker != last.speaker)
         or token.start - last.end > HOLD_SECONDS
-        or _length([*caption, token]) > style.line_chars * style.lines
+        or layout.lines([*caption, token]) is None
     ):
         return False
     if token.start - caption[0].start < style.least_seconds:
@@ -350,11 +483,11 @@ def _joins(style: _Style, caption: list[_Token], token: _Token) -> bool:
             return len(caption) == 1 and _short(last)
 
 
-def _captions(style: _Style, tokens: Sequence[_Token]) -> list[list[_Token]]:
+def _captions(layout: _Layout, tokens: Sequence[_Token]) -> list[list[_Token]]:
     """Put the words together as the style shows them, in order."""
     captions: list[list[_Token]] = []
     for token in tokens:
-        if captions and _joins(style, captions[-1], token):
+        if captions and _joins(layout, captions[-1], token):
             captions[-1].append(token)
         else:
             captions.append([token])
@@ -400,21 +533,9 @@ def _highlight(captions: Sequence[Sequence[_Token]], length: float) -> list[str]
     return events
 
 
-def _two_lines(caption: Sequence[_Token], line_chars: int) -> str:
-    """Write a caption's words, broken where its two lines come out most even."""
-    words = [plain(token.text) for token in caption]
-    if len(caption) == 1 or _length(caption) <= line_chars:
-        return " ".join(words)
-    best = min(
-        range(1, len(caption)),
-        key=lambda k: abs(_length(caption[:k]) - _length(caption[k:])),
-    )
-    return " ".join(words[:best]) + r"\N" + " ".join(words[best:])
-
-
 def _speakers(
     captions: Sequence[Sequence[_Token]],
-    style: _Style,
+    layout: _Layout,
     colours: dict[str, str],
     label_size: int,
     length: float,
@@ -429,7 +550,10 @@ def _speakers(
             else rf"{{\fs{label_size}\c{colours[speaker]}}}{plain(speaker.upper())}"
             r"{\r}\N"
         )
-        text = label + _two_lines(caption, style.line_chars)
+        lines = layout.lines(caption) or [caption]
+        text = label + r"\N".join(
+            " ".join(plain(token.text) for token in line) for line in lines
+        )
         events.append(_event(caption[0].start, _until(captions, i, length), text))
     return events
 
@@ -485,7 +609,9 @@ def caption_script(
     tokens = _together(_tokens(transcript.sentences, start, end))
     if style.named:
         tokens = _smoothed(tokens, style.least_seconds)
-    groups = _captions(style, tokens)
+    side = round(SIDE_MARGIN * width)
+    layout = _Layout(style, size, width - 2 * side)
+    groups = _captions(layout, tokens)
     match captions:
         case ClipCaptions.HIGHLIGHT:
             events = _highlight(groups, end - start)
@@ -493,7 +619,7 @@ def caption_script(
             label_size = math.ceil(LEAST_CAPITAL * width / style.font.capital)
             events = _speakers(
                 groups,
-                style,
+                layout,
                 _speaker_colours(transcript),
                 min(label_size, size),
                 end - start,
@@ -502,7 +628,6 @@ def caption_script(
             events = _pop(groups, end - start)
         case ClipCaptions.NONE:
             raise ValueError("A clip without captions has no caption script.")
-    side = round(SIDE_MARGIN * width)
     return "\n".join(
         [
             "[Script Info]",
