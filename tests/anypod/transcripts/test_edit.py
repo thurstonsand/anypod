@@ -312,6 +312,30 @@ async def test_a_remembered_spelling_reaches_every_episode_of_its_podcast_alone(
 
 
 @pytest.mark.asyncio
+async def test_a_remembered_fix_reads_what_the_edits_earlier_fixes_wrote(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """Remembering a fix of an earlier fix's words keeps it in this episode, once."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    older = await _transcribed(core, paths, TALK, "older", (None, None))
+    edit = await edits.open(ep)
+
+    edit.fix_spelling([SpellingFix("Hassan", "Hasan", remember=False)])
+    (result,) = edit.fix_spelling([SpellingFix("Hasan", "Hasan Piker", remember=True)])
+    seen = " ".join(s.text for s in edit.view().transcript.sentences)
+    await edit.commit()
+    text = await _text(store, ep)
+
+    assert result.places == 7
+    assert seen == text
+    assert text.count("Hasan Piker") == 7 and "Piker Piker" not in text
+    assert "Hassan" in await _text(store, older)
+
+
+@pytest.mark.asyncio
 async def test_naming_a_voice_names_its_speaker_in_every_episode_with_that_voice(
     core: SqlalchemyCore,
     paths: PathManager,

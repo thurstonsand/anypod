@@ -104,6 +104,26 @@ def test_apply_spellings_prefers_the_earliest_then_longest_of_overlapping_matche
 
 
 @pytest.mark.unit
+def test_apply_spellings_rewrites_two_matches_in_one_word_together() -> None:
+    """``foo-bar`` with both halves fixed becomes one rewrite of that word, timed by length."""
+    words = _words((0.0, 6.0, "foo-bar"), (6.5, 7.0, "baz"))
+
+    out, replacements = apply_spellings(
+        words, [Spelling("bar", "BAR"), Spelling("foo", "F O")]
+    )
+
+    assert [(w.start, w.end, w.text) for w in out] == [
+        (0.0, 1.0, "F"),
+        (1.0, 6.0, "O-BAR"),
+        (6.5, 7.0, "baz"),
+    ]
+    assert replacements == [
+        Replacement(spelling=1, first=0, count=2),
+        Replacement(spelling=0, first=0, count=2),
+    ]
+
+
+@pytest.mark.unit
 def test_apply_spellings_refuses_a_fix_with_no_words() -> None:
     """A blank wrong side would match everywhere, so it is an error."""
     with pytest.raises(ValueError):

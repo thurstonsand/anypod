@@ -11,6 +11,7 @@ the pass; where two of them match overlapping words, the one that starts
 first wins, then the longer, then the one listed first.
 """
 
+from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 import re
@@ -41,8 +42,11 @@ class Replacement:
 
     Attributes:
         spelling: The index of the spelling in the pass.
-        first: The index of the first word it wrote, in the words after the pass.
-        count: How many words it wrote there.
+        first: The index of the first word written in its place, in the words
+            after the pass.
+        count: How many words were written there; a match that shares a word
+            with another is written together with it, and both count all of
+            them.
     """
 
     spelling: int
@@ -92,8 +96,9 @@ def apply_spellings(
     """Apply one pass of spellings to a transcript's words.
 
     Every spelling is matched against ``words`` as they are, so one spelling
-    never matches what another in the same pass wrote. A replacement takes
-    the label of the first word it replaces.
+    never matches what another in the same pass wrote. Matches that share a
+    word, such as two in ``foo-bar``, rewrite their words together, and the
+    words written take the label of the first word they replace.
 
     Args:
         words: The words, in order.
@@ -125,21 +130,35 @@ def apply_spellings(
         if not chosen or start >= chosen[-1][1]:
             chosen.append((start, end, i))
 
+    def word_at(char: int) -> int:
+        return bisect_right(offsets, char) - 1
+
+    # Matches that share a word are rewritten together, as one stretch of words.
+    groups: list[list[tuple[int, int, int]]] = []
+    for match in chosen:
+        if groups and word_at(match[0]) <= word_at(groups[-1][-1][1] - 1):
+            groups[-1].append(match)
+        else:
+            groups.append([match])
+
     out: list[SpokenWord] = []
     replacements: list[Replacement] = []
     w = 0
-    for start, end, i in chosen:
-        while offsets[w] + len(words[w].text) <= start:
-            out.append(words[w])
-            w += 1
-        last = w
-        while offsets[last] + len(words[last].text) < end:
-            last += 1
-        old = words[w : last + 1]
-        prefix = old[0].text[: start - offsets[w]]
-        suffix = old[-1].text[end - offsets[last] :]
-        new = (prefix + spellings[i].right + suffix).split()
-        replacements.append(Replacement(spelling=i, first=len(out), count=len(new)))
+    for group in groups:
+        first, last = word_at(group[0][0]), word_at(group[-1][1] - 1)
+        out.extend(words[w:first])
+        old = words[first : last + 1]
+        pieces: list[str] = []
+        cursor = offsets[first]
+        for start, end, i in group:
+            pieces.append(text[cursor:start])
+            pieces.append(spellings[i].right)
+            cursor = end
+        pieces.append(text[cursor : offsets[last] + len(words[last].text)])
+        new = "".join(pieces).split()
+        replacements.extend(
+            Replacement(spelling=i, first=len(out), count=len(new)) for _, _, i in group
+        )
         out.extend(
             SpokenWord(start=s, end=e, text=t, label=old[0].label)
             for t, (s, e) in zip(new, _times(old, new), strict=True)
