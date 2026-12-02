@@ -7,8 +7,10 @@ Removing a layer's row puts every episode it touched back as heard.
 
 A spelling replaces whole words, ignoring case, everywhere they appear. The
 spellings of one pass are all matched against the text as it stood before
-the pass; where two of them match overlapping words, the one that starts
-first wins, then the longer, then the one listed first.
+the pass, in one scan from its start: at each place the longest spelling
+that matches there wins, and the scan goes on after the words it matched.
+Spellings whose wrong sides differ only in case are one, the one listed
+first.
 """
 
 from bisect import bisect_right
@@ -54,14 +56,61 @@ class Replacement:
     count: int
 
 
-def _pattern(wrong: str) -> re.Pattern[str]:
-    """Match ``wrong`` as whole words, ignoring case and the spaces between them."""
-    words = wrong.split()
-    if not words:
-        raise ValueError("A spelling's wrong side has no words.")
-    return re.compile(
-        r"(?<!\w)" + r"\s+".join(map(re.escape, words)) + r"(?!\w)", re.IGNORECASE
-    )
+@dataclass(slots=True)
+class _Node:
+    """One character of the wrong sides of a pass, as a trie.
+
+    Attributes:
+        char: The character as the first spelling through here wrote it.
+        children: The characters that follow, by their lowercase.
+        spelling: The index of the spelling that ends here, if any.
+    """
+
+    char: str
+    children: dict[str, _Node]
+    spelling: int | None
+
+
+def _pattern(spellings: Sequence[Spelling]) -> tuple[re.Pattern[str], list[int]]:
+    """Match any of the spellings' wrong sides as whole words, ignoring case and spaces.
+
+    The wrong sides are woven into one trie, so the text is scanned once
+    however many spellings a pass has. Each node tries the longer wrong sides
+    through it before the one that ends there, so a match is the longest one
+    at its place.
+
+    Returns:
+        The pattern, and the index of the spelling each of its groups
+        stands for: a match's ``lastindex`` is the group of its spelling.
+
+    Raises:
+        ValueError: If a spelling's wrong side has no words.
+    """
+    root = _Node("", {}, None)
+    for i, spelling in enumerate(spellings):
+        words = spelling.wrong.split()
+        if not words:
+            raise ValueError("A spelling's wrong side has no words.")
+        node = root
+        for char in " ".join(words):
+            lower = char.lower()
+            key = lower if len(lower) == 1 else char
+            node = node.children.setdefault(key, _Node(char, {}, None))
+        if node.spelling is None:
+            node.spelling = i
+    owners: list[int] = []
+
+    def emit(node: _Node) -> str:
+        branches = [
+            (r"\s+" if child.char == " " else re.escape(child.char)) + emit(child)
+            for child in node.children.values()
+        ]
+        if node.spelling is not None:
+            owners.append(node.spelling)
+            branches.append(r"()(?!\w)")
+        return branches[0] if len(branches) == 1 else f"(?:{'|'.join(branches)})"
+
+    return re.compile(r"(?<!\w)" + emit(root), re.IGNORECASE), owners
 
 
 def _times(old: Sequence[SpokenWord], new: Sequence[str]) -> list[tuple[float, float]]:
@@ -119,16 +168,11 @@ def apply_spellings(
         offsets.append(at)
         at += len(word.text) + 1
     text = " ".join(word.text for word in words)
-    found = [
-        (m.start(), m.end(), i)
-        for i, spelling in enumerate(spellings)
-        for m in _pattern(spelling.wrong).finditer(text)
-    ]
-    found.sort(key=lambda f: (f[0], f[0] - f[1], f[2]))
+    pattern, owners = _pattern(spellings)
     chosen: list[tuple[int, int, int]] = []
-    for start, end, i in found:
-        if not chosen or start >= chosen[-1][1]:
-            chosen.append((start, end, i))
+    for m in pattern.finditer(text):
+        assert m.lastindex is not None
+        chosen.append((m.start(), m.end(), owners[m.lastindex - 1]))
 
     def word_at(char: int) -> int:
         return bisect_right(offsets, char) - 1

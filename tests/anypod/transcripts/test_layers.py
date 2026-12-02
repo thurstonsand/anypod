@@ -1,5 +1,8 @@
 """Tests for spelling corrections over a transcript's words."""
 
+import random
+import re
+
 import pytest
 
 from anypod.db.types import Spelling
@@ -101,6 +104,84 @@ def test_apply_spellings_prefers_the_earliest_then_longest_of_overlapping_matche
 
     assert _texts(out) == ["Ezra", "Levant", "Levant"]
     assert [r.spelling for r in replacements] == [1, 0]
+
+
+@pytest.mark.unit
+def test_apply_spellings_scans_on_after_each_match_and_takes_the_first_of_same_words() -> (
+    None
+):
+    """``a a`` is found after ``x a`` took the first ``a``; of two cases of one wrong side, the first listed wins."""
+    words = _words(
+        *((float(i), i + 0.5, t) for i, t in enumerate(["x", "a", "a", "a"]))
+    )
+    vosh = _words((0.0, 0.5, "vosh"))
+
+    out, replacements = apply_spellings(
+        words, [Spelling("a a", "AA"), Spelling("x a", "XA")]
+    )
+    vaush, _ = apply_spellings(vosh, [Spelling("Vosh", "Vaush"), Spelling("VOSH", "V")])
+
+    assert _texts(out) == ["XA", "AA"]
+    assert [r.spelling for r in replacements] == [1, 0]
+    assert _texts(vaush) == ["Vaush"]
+
+
+def _expected(text: str, spellings: list[Spelling]) -> str:
+    """Apply a pass the slow way its contract reads, position by position.
+
+    From the start of the text, the longest wrong side matching as whole
+    words at a position, the first listed among equals, is replaced, and
+    the search goes on after it.
+    """
+    patterns = [
+        re.compile(
+            r"(?<!\w)" + r"\s+".join(map(re.escape, s.wrong.split())) + r"(?!\w)",
+            re.IGNORECASE,
+        )
+        for s in spellings
+    ]
+    pieces: list[str] = []
+    done = at = 0
+    while at < len(text):
+        found = [
+            (m.end(), -i)
+            for i, pattern in enumerate(patterns)
+            if (m := pattern.match(text, at))
+        ]
+        if not found:
+            at += 1
+            continue
+        end, i = max(found)
+        pieces += [text[done:at], spellings[-i].right]
+        done = at = end
+    return " ".join("".join([*pieces, text[done:]]).split())
+
+
+@pytest.mark.unit
+def test_apply_spellings_matches_its_contract_on_random_passes() -> None:
+    """Random words with clashing, overlapping, repeated and punctuated wrong sides read as the contract says."""
+    rng = random.Random(4)
+    vocabulary = ["a", "A", "ab", "b", "B.", "a-b", "b,", "Ba", "c", "a'b"]
+    for _ in range(3000):
+        texts = rng.choices(vocabulary, k=rng.randint(1, 12))
+        words = _words(*((float(i), i + 0.5, t) for i, t in enumerate(texts)))
+        spellings = [
+            Spelling(
+                " ".join(
+                    rng.choice(["a", "A", "b", "ab", "ba", "c"])
+                    for _ in range(rng.randint(1, 3))
+                ),
+                f"R{i}",
+            )
+            for i in range(rng.randint(1, 6))
+        ]
+
+        out, _ = apply_spellings(words, spellings)
+
+        assert " ".join(_texts(out)) == _expected(" ".join(texts), spellings), (
+            texts,
+            spellings,
+        )
 
 
 @pytest.mark.unit
