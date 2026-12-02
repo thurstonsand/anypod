@@ -43,7 +43,6 @@ from .calls import (
     RecordCall,
 )
 from .clips import (
-    ClipCaptions,
     ClipList,
     ClipResult,
     CreateClip,
@@ -360,7 +359,6 @@ __all__ = [
     "CallSummary",
     "CaptureErrorCount",
     "CaptureView",
-    "ClipCaptions",
     "ClipList",
     "ClipResult",
     "ConfigState",

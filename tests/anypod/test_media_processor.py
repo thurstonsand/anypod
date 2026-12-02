@@ -61,6 +61,7 @@ def test_build_ffmpeg_args_light_copies_h264_transcodes_opus_and_embeds_thumb(
         streams=MediaStreamInfo(
             video_codec="h264",
             video_codec_tag="avc1",
+            video_size=(1280, 720),
             audio_codec="opus",
             has_attached_pic=False,
         ),
@@ -90,6 +91,7 @@ def test_build_ffmpeg_args_optimized_encodes_hevc_hvc1_and_128k_aac(
         streams=MediaStreamInfo(
             video_codec="h264",
             video_codec_tag="avc1",
+            video_size=(1280, 720),
             audio_codec="opus",
             has_attached_pic=False,
         ),
@@ -120,6 +122,7 @@ def test_build_ffmpeg_args_audio_only_preserves_existing_attached_pic(
         streams=MediaStreamInfo(
             video_codec=None,
             video_codec_tag=None,
+            video_size=None,
             audio_codec="mp3",
             has_attached_pic=True,
         ),
@@ -144,6 +147,7 @@ def test_build_ffmpeg_args_noop_when_already_compliant(tmp_path: Path) -> None:
         streams=MediaStreamInfo(
             video_codec="hevc",
             video_codec_tag="hvc1",
+            video_size=(1280, 720),
             audio_codec="aac",
             has_attached_pic=True,
         ),
@@ -277,6 +281,7 @@ async def test_custom_hook_invokes_thumbnail_embed_when_enabled(
         return_value=MediaStreamInfo(
             video_codec="h264",
             video_codec_tag="avc1",
+            video_size=(1280, 720),
             audio_codec="aac",
             has_attached_pic=False,
         )
