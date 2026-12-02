@@ -136,9 +136,13 @@ def _on_words(
     """Move a cut's start and end onto whole words, each when one is within a second.
 
     Each word could start a cut up to ``WORD_LEAD_SECONDS`` before it, in the
-    silence short of the word before, and end one as far after it. The start
-    moves to the nearest of those starts and the end to the nearest of those
-    ends, so asking again at the times a cut reports cuts it the same.
+    silence short of the word before, and end one as far after it. A word
+    whose start is within ``SNAP_SECONDS`` of ``start`` offers its start, and
+    one whose end is within it of ``end`` offers its end, unless that place
+    falls inside another word. The cut takes the nearest pair of a start and
+    an end that holds whole words, its start's word no later than its end's,
+    so asking again at the times a cut reports cuts it the same. A side with
+    no word near it stays as asked.
 
     Args:
         transcript: The episode's transcript, timing every word.
@@ -147,36 +151,50 @@ def _on_words(
         duration: How long the episode is, in seconds.
 
     Returns:
-        Where to cut, start and end, to the millisecond; as asked when moving
-        them would leave nothing to cut.
+        Where to cut, start and end, to the millisecond; as asked when no
+        pair of places holds a word.
     """
     words = [word for s in transcript.sentences for word in s.words or ()]
-    if not words:
+
+    def inside(at: float) -> bool:
+        return any(word.start < at < word.end for word in words)
+
+    starts: list[tuple[int | None, float]] = [
+        (i, at)
+        for i, word in enumerate(words)
+        if abs(word.start - start) <= SNAP_SECONDS
+        and not inside(
+            at := max(
+                min(words[i - 1].end if i else 0.0, word.start),
+                word.start - WORD_LEAD_SECONDS,
+            )
+        )
+    ]
+    ends: list[tuple[int | None, float]] = [
+        (i, at)
+        for i, word in enumerate(words)
+        if abs(word.end - end) <= SNAP_SECONDS
+        and not inside(
+            at := min(
+                max(words[i + 1].start if i + 1 < len(words) else duration, word.end),
+                word.end + WORD_LEAD_SECONDS,
+                duration,
+            )
+        )
+    ]
+    pairs = [
+        (first, last)
+        for first in starts or [(None, start)]
+        for last in ends or [(None, end)]
+        if first[1] < last[1]
+        and (first[0] is None or last[0] is None or first[0] <= last[0])
+    ]
+    if not pairs:
         return start, end
-    starts = [
-        max(
-            min(words[i - 1].end if i else 0.0, word.start),
-            word.start - WORD_LEAD_SECONDS,
-        )
-        for i, word in enumerate(words)
-    ]
-    ends = [
-        min(
-            max(words[i + 1].start if i + 1 < len(words) else duration, word.end),
-            word.end + WORD_LEAD_SECONDS,
-            duration,
-        )
-        for i, word in enumerate(words)
-    ]
-    cut_start, cut_end = start, end
-    first = min(range(len(words)), key=lambda i: abs(starts[i] - start))
-    if abs(words[first].start - start) <= SNAP_SECONDS:
-        cut_start = starts[first]
-    last = min(range(len(words)), key=lambda i: abs(ends[i] - end))
-    if abs(words[last].end - end) <= SNAP_SECONDS:
-        cut_end = ends[last]
-    cut_start, cut_end = round(cut_start, 3), round(cut_end, 3)
-    return (cut_start, cut_end) if cut_end > cut_start else (start, end)
+    (_, cut_start), (_, cut_end) = min(
+        pairs, key=lambda pair: abs(pair[0][1] - start) + abs(pair[1][1] - end)
+    )
+    return round(cut_start, 3), round(cut_end, 3)
 
 
 def _wait_phrase(seconds: float) -> str:
