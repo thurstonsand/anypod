@@ -27,7 +27,13 @@ from anypod.clips import ClipLibrary, ClipPages
 from anypod.clips.captions import FONTS_DIR
 from anypod.db import ClipDatabase, DownloadDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Clip, ClipCaptions, ClipStatus, DownloadStatus
+from anypod.db.types import (
+    ArchiveRule,
+    Clip,
+    ClipCaptions,
+    ClipStatus,
+    DownloadStatus,
+)
 from anypod.exceptions import FFmpegError
 from anypod.ffmpeg import (
     BurnedCaptions,
@@ -354,10 +360,10 @@ async def test_a_cut_on_anypods_transcript_starts_and_ends_on_whole_words(
 
     Asked from inside "tell" to inside "first.", it starts where "tell" ends
     and "me" starts, and ends a tenth after "first." ends, short of "Then".
-    The same arguments, or the times it reports, return the same clip, even
-    where a start reported a tenth before "word" is nearer the start of the
-    short "a" before it; a start in a silence more than a second from any
-    word stays as asked.
+    The same arguments return the same clip. Asked at the times it reports,
+    it is cut at the same times, even where a start reported a tenth before
+    "word" is nearer the start of the short "a" before it. A start in a
+    silence more than a second from any word stays as asked.
     """
     asked = {"download_id": "interview", "start": "0:10.6", "end": "0:13.9"}
 
@@ -374,10 +380,38 @@ async def test_a_cut_on_anypods_transcript_starts_and_ends_on_whole_words(
 
     assert (clip["start"], clip["end"]) == ("0:10.7", "0:14.2")
     assert ffmpeg.cut_clip.await_args_list[0].args[2:4] == (10.7, pytest.approx(3.45))
-    assert again["clip_id"] == reported["clip_id"] == clip["clip_id"]
+    assert again["clip_id"] == clip["clip_id"]
+    assert (reported["start"], reported["end"]) == (clip["start"], clip["end"])
     assert (silence["start"], silence["end"]) == ("0:15.5", "0:18")
     assert (short["start"], short["end"]) == ("0:21", "0:22.5")
-    assert short_reported["clip_id"] == short["clip_id"]
+    assert (short_reported["start"], short_reported["end"]) == ("0:21", "0:22.5")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("interview")
+async def test_the_same_arguments_return_the_clip_after_its_episode_is_pruned(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    ffmpeg: MagicMock,
+) -> None:
+    """A clip is found from what was asked, without the media or transcript that settled its cut and captions."""
+    asked = {"download_id": "interview", "start": "0:10.6", "end": "0:13.9"}
+    clip = await _cut(client, **asked)
+    await DownloadDatabase(core).archive_download(
+        SCHEDULED, "interview", DownloadStatus.DOWNLOADED, ArchiveRule.KEEP_LAST, None
+    )
+    path_manager.raw_transcript_path(SCHEDULED, "interview").unlink()
+
+    again = await _cut(client, **asked)
+
+    assert (clip["start"], clip["end"], clip["captions"]) == (
+        "0:10.7",
+        "0:14.2",
+        "highlight",
+    )
+    assert again["clip_id"] == clip["clip_id"]
+    assert ffmpeg.cut_clip.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -390,8 +424,9 @@ async def test_captions_are_highlight_by_default_on_anypods_transcript_and_part_
 ) -> None:
     """Omitted, captions are highlight on a transcribed video and none on captions or sound alone.
 
-    They are drawn from the words said in the clip, in the episode's frame,
-    and another style of the same arguments is another clip.
+    They are drawn from the words said in the clip, in the episode's frame.
+    A clip is what was asked, so naming a style, even the one the default
+    gave, cuts another clip.
     """
     interview = {"download_id": "interview", "start": "0:12.6", "end": "0:14"}
 
@@ -403,8 +438,10 @@ async def test_captions_are_highlight_by_default_on_anypods_transcript_and_part_
     source = await _cut(client)
     source_speakers = await _cut(client, captions="speakers")
 
-    assert [default["captions"], named["clip_id"]] == ["highlight", default["clip_id"]]
-    assert len({default["clip_id"], speakers["clip_id"], plain["clip_id"]}) == 3
+    assert (default["captions"], named["captions"]) == ("highlight", "highlight")
+    assert (named["start"], named["end"]) == (default["start"], default["end"])
+    ids = {default["clip_id"], named["clip_id"], speakers["clip_id"], plain["clip_id"]}
+    assert len(ids) == 4
     assert [sound["captions"], source["captions"]] == ["none", "none"]
     assert (source_speakers["captions"], source_speakers["video"]) == ("speakers", True)
     stored = await ClipDatabase(core).get_clip(default["clip_id"])
@@ -554,6 +591,9 @@ async def test_the_same_arguments_pick_up_a_clip_whose_render_was_lost(
         id="lostclip0001",
         feed_id=SCHEDULED,
         download_id="talk",
+        asked_start=58,
+        asked_end=130,
+        asked_captions=None,
         start=58,
         end=130,
         title="Quotas",
