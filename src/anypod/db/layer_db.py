@@ -16,6 +16,7 @@ from sqlalchemy import delete, exists, func, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from ..exceptions import TranscriptChangedError
 from .decorators import handle_db_errors
 from .sqlalchemy_core import SqlalchemyCore
 from .types import (
@@ -433,6 +434,7 @@ class LayerDatabase:
         self,
         feed_id: str,
         download_id: str,
+        transcribed_at: datetime,
         fixes: Sequence[Sequence[Spelling]],
         remembered: Sequence[tuple[int, Spelling]],
         changes: Sequence[SpeakerChange],
@@ -449,23 +451,40 @@ class LayerDatabase:
         Args:
             feed_id: The episode's feed.
             download_id: The episode.
+            transcribed_at: When the transcript the edit was made on was
+                published; the edit is refused if the episode no longer has it.
             fixes: The episode's fixes, batch by batch.
             remembered: Spellings its podcast now remembers, each with the
                 batch it was made in.
             changes: The speakers named, added and joined.
 
         Raises:
+            TranscriptChangedError: If the episode was transcribed again or
+                removed since the edit was opened; nothing is written.
             DatabaseOperationError: If the write fails, such as for a name
                 another speaker took since the edit started.
         """
         now = datetime.now(UTC)
         async with self._db.session() as session:
+            # Writing first takes the database's write lock, so the episode
+            # cannot change between the check below and the commit.
             await session.execute(
                 delete(EpisodeFix).where(
                     col(EpisodeFix.feed_id) == feed_id,
                     col(EpisodeFix.download_id) == download_id,
                 )
             )
+            current = await session.scalar(
+                select(col(Download.transcribed_at)).where(
+                    col(Download.feed_id) == feed_id, col(Download.id) == download_id
+                )
+            )
+            if current != transcribed_at:
+                raise TranscriptChangedError(
+                    "The episode's transcript changed while it was being edited.",
+                    feed_id=feed_id,
+                    download_id=download_id,
+                )
             for batch, spellings in enumerate(fixes):
                 session.add_all(
                     EpisodeFix(

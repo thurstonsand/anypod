@@ -393,11 +393,13 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
     await _transcribed_with(
         core, "host", 2, EpisodeVoice("v1", encode(voiceprint(1.0)), None, None)
     )
-    await _transcribed_with(
+    again = await _transcribed_with(
         core, "again", 3, EpisodeVoice("v1", encode(voiceprint(0.6, 0.8)), None, None)
     )
     host = (await layer_db.episode_speakers(FEED, "host")).printed["v1"][0]
     merged = (await layer_db.episode_speakers(FEED, "again")).printed["v1"][0]
+    transcribed_at = again.transcribed_at
+    assert transcribed_at is not None
     await _write_media(paths, "ep", "speech")
     await DownloadDatabase(core).queue_transcriptions(FEED, ["ep"])
     queue = _queue(core, paths, transcribe=True)
@@ -407,6 +409,7 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
         await layer_db.commit_edit(
             FEED,
             "again",
+            transcribed_at,
             fixes=[],
             remembered=[],
             changes=[NameSpeaker(host, "Nilay Patel"), MergeSpeaker(merged, host)],

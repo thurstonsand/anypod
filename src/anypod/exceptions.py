@@ -46,6 +46,24 @@ class TranscriptReadError(AnypodError):
         self.download_id = download_id
 
 
+class TranscriptChangedError(AnypodError):
+    """Raised when an edit of a transcript is committed after the transcript changed under it.
+
+    The episode was transcribed again, or removed, while the edit was open,
+    so its fixes and names belong to words and labels that are gone; nothing
+    of the edit is written.
+
+    Attributes:
+        feed_id: The feed identifier.
+        download_id: The download identifier.
+    """
+
+    def __init__(self, message: str, feed_id: str, download_id: str):
+        super().__init__(message)
+        self.feed_id = feed_id
+        self.download_id = download_id
+
+
 class ConfigLoadError(AnypodError):
     """Raised when a configuration file fails to load.
 
