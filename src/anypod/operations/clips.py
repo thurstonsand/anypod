@@ -3,9 +3,9 @@
 A clip is identified by what it was cut as: its episode, title and
 ``audio_only``, where it was cut and its captions, omitted ones settled to the
 default. On an episode anypod transcribed, a cut starts and ends on whole
-words: at the start of the word that starts nearest ``start`` and the end of
-the word that ends nearest ``end``, each when there is one within
-``SNAP_SECONDS``. The same arguments come to the same cut, so cutting the same
+words, each when there is one within ``SNAP_SECONDS``: a sentence's reported
+start or end starts or ends it on that sentence's first or last word, and any
+other time on the word it lies nearest. The same arguments come to the same cut, so cutting the same
 again returns the same clip. Cutting holds while the clip renders, up to the
 caller's wait; a clip still rendering after that keeps rendering, and its
 ``note`` says about how long it has left.
@@ -15,6 +15,7 @@ import asyncio
 from datetime import UTC, datetime
 import math
 import secrets
+from typing import NamedTuple
 
 from pydantic import BaseModel
 
@@ -30,6 +31,7 @@ from ..transcripts import (
     Transcript,
     TranscriptKind,
     TranscriptStore,
+    Word,
     format_time,
     parse_query,
     quantize,
@@ -50,6 +52,27 @@ WORD_LEAD_SECONDS = 0.1
 
 _WORD_TIMED = (ClipCaptions.HIGHLIGHT, ClipCaptions.POP)
 """The caption styles that time each word, which a ``source`` transcript cannot."""
+
+
+class _Place(NamedTuple):
+    """A place a cut could start or end, and how far it lies from the time asked.
+
+    Attributes:
+        word: The index of the word it starts or ends on; None for the time
+            asked, when no word is near it.
+        at: Where it is, in seconds.
+        tenths_off: How many tenths the time asked lies outside the tenths
+            the place is reported at, from its word's edge to the cut.
+        unnamed: 1 when the time asked is not the one its word's sentence is
+            reported to start or end at, else 0.
+        seconds_off: How far it lies from the time asked, in seconds.
+    """
+
+    word: int | None
+    at: float
+    tenths_off: int
+    unnamed: int
+    seconds_off: float
 
 
 class ClipResult(BaseModel):
@@ -137,12 +160,21 @@ def _on_words(
 
     Each word could start a cut up to ``WORD_LEAD_SECONDS`` before it, in the
     silence short of the word before, and end one as far after it. A word
-    whose start is within ``SNAP_SECONDS`` of ``start`` offers its start, and
-    one whose end is within it of ``end`` offers its end, unless that place
-    falls inside another word. The cut takes the nearest pair of a start and
-    an end that holds whole words, its start's word no later than its end's,
-    so asking again at the times a cut reports cuts it the same. A side with
-    no word near it stays as asked.
+    whose start is within ``SNAP_SECONDS`` of ``start`` offers that place,
+    and one whose end is within it of ``end`` offers its, unless the place
+    falls inside another word.
+
+    Times are asked to a tenth, as the tools report them, and where words
+    are short one tenth can name two places: a sentence's reported start can
+    lie nearer the place after its first word than the place before it. So
+    the cut takes the pair of a start and an end, its start's word no later
+    than its end's, that comes first by, in turn: the tenths the times asked
+    lie outside the tenths each place is reported at; how many of them are
+    not the start or end its sentence is reported at; and the seconds
+    between. A sentence's reported start and end then cut all of it, and
+    asking again at the times a cut reports cuts it the same, but where two
+    places a tenth names lie equally near. A side with no word near it stays
+    as asked.
 
     Args:
         transcript: The episode's transcript, timing every word.
@@ -154,13 +186,36 @@ def _on_words(
         Where to cut, start and end, to the millisecond; as asked when no
         pair of places holds a word.
     """
-    words = [word for s in transcript.sentences for word in s.words or ()]
+    words: list[Word] = []
+    opening: dict[int, float] = {}
+    closing: dict[int, float] = {}
+    for sentence in transcript.sentences:
+        if sentence.words:
+            opening[len(words)] = sentence.start
+            words.extend(sentence.words)
+            closing[len(words) - 1] = sentence.end
 
     def inside(at: float) -> bool:
         return any(word.start < at < word.end for word in words)
 
-    starts: list[tuple[int | None, float]] = [
-        (i, at)
+    def tenths(at: float) -> int:
+        return round(quantize(at, tenths=True) * 10)
+
+    def place(
+        i: int, at: float, asked: float, edge: float, sentence: float | None
+    ) -> _Place:
+        named = tenths(asked)
+        low, high = sorted((tenths(at), tenths(edge)))
+        return _Place(
+            word=i,
+            at=at,
+            tenths_off=max(low - named, named - high, 0),
+            unnamed=int(sentence is None or tenths(sentence) != named),
+            seconds_off=abs(at - asked),
+        )
+
+    starts = [
+        place(i, at, start, word.start, opening.get(i))
         for i, word in enumerate(words)
         if abs(word.start - start) <= SNAP_SECONDS
         and not inside(
@@ -170,8 +225,8 @@ def _on_words(
             )
         )
     ]
-    ends: list[tuple[int | None, float]] = [
-        (i, at)
+    ends = [
+        place(i, at, end, word.end, closing.get(i))
         for i, word in enumerate(words)
         if abs(word.end - end) <= SNAP_SECONDS
         and not inside(
@@ -184,17 +239,22 @@ def _on_words(
     ]
     pairs = [
         (first, last)
-        for first in starts or [(None, start)]
-        for last in ends or [(None, end)]
-        if first[1] < last[1]
-        and (first[0] is None or last[0] is None or first[0] <= last[0])
+        for first in starts or [_Place(None, start, 0, 0, 0.0)]
+        for last in ends or [_Place(None, end, 0, 0, 0.0)]
+        if first.at < last.at
+        and (first.word is None or last.word is None or first.word <= last.word)
     ]
     if not pairs:
         return start, end
-    (_, cut_start), (_, cut_end) = min(
-        pairs, key=lambda pair: abs(pair[0][1] - start) + abs(pair[1][1] - end)
+    first, last = min(
+        pairs,
+        key=lambda pair: (
+            pair[0].tenths_off + pair[1].tenths_off,
+            pair[0].unnamed + pair[1].unnamed,
+            pair[0].seconds_off + pair[1].seconds_off,
+        ),
     )
-    return round(cut_start, 3), round(cut_end, 3)
+    return round(first.at, 3), round(last.at, 3)
 
 
 def _wait_phrase(seconds: float) -> str:

@@ -163,6 +163,7 @@ async def interview(core: SqlalchemyCore, path_manager: PathManager) -> None:
         (13.4, 14.05, "first."),
         (17.0, 17.3, "Then"),
         (17.3, 17.9, "trade."),
+        (20.4, 20.7, "Just"),
         (20.95, 20.97, "a"),
         (21.1, 21.4, "word"),
         (22.0, 22.4, "here."),
@@ -442,6 +443,46 @@ async def test_a_cut_never_starts_after_its_last_word(
     start, duration = ffmpeg.cut_clip.await_args_list[0].args[2:4]
     assert (start, start + duration) == (hello_ends, pytest.approx(10.9))
     assert clip["end"] == "0:10.9"
+
+
+QUICK_WORDS = [
+    (33.76, 34.48, "attention."),
+    (34.56, 34.64, "The"),
+    (34.64, 34.96, "deal"),
+    (35.04, 35.36, "holds"),
+    (35.44, 35.52, "up."),
+    (35.64, 35.92, "Well"),
+    (36.0, 36.4, "then."),
+]
+"""Three sentences whose words are timed in 80 ms steps, as the transcriber times them.
+
+"The deal holds up." is reported from 0:34.6 to 0:35.5: its first and last
+words are 80 ms long, and each rounded time lands inside one of them. The
+sentences around it are reported to end and start a few hundredths into the
+silences beside it.
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_cut_at_a_sentences_reported_times_holds_its_first_and_last_words(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    ffmpeg: MagicMock,
+) -> None:
+    """Asked at the start and end a transcript reports for a sentence, the cut holds all of it.
+
+    0:34.6 is nearer the place to cut after "The" than before it, and 0:35.5
+    nearer the place before "up." than after it, but each is the time the
+    sentence is reported at, so neither word is lost.
+    """
+    await _transcribed(core, path_manager, "quick", QUICK_WORDS)
+
+    clip = await _cut(client, download_id="quick", start="0:34.6", end="0:35.5")
+
+    start, duration = ffmpeg.cut_clip.await_args_list[0].args[2:4]
+    assert (start, start + duration) == (34.48, pytest.approx(35.62))
+    assert (clip["start"], clip["end"]) == ("0:34.5", "0:35.6")
 
 
 @pytest.mark.asyncio
