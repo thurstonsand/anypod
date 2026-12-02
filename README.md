@@ -206,6 +206,8 @@ Add `transcript_lang` to a feed (or `defaults:`) to fetch subtitles/transcripts 
 
 Control preference with `transcript_source_priority` (defaults to `['creator', 'auto']`).
 
+Set `transcribe: true` on a feed to have Anypod transcribe each episode itself, on the server's CPU, with a time for every word and a numbered speaker for every stretch. Its transcript, served from `/transcripts/{feed_id}/{download_id}.vtt` with each cue's speaker, replaces the source's captions in the RSS once it exists. The models (about 700 MB) are downloaded the first time an episode is transcribed. See [docs/configuration.md](docs/configuration.md#transcription).
+
 Stored transcripts are searchable: the `search_transcripts` and `read_transcript` MCP tools, and `GET /admin/transcripts/search` and `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript`, find what was said in every episode and read it as sentences with their times.
 
 For full configuration details including `defaults:`, manual feeds, metadata overrides, and reserved `yt-dlp` options, see [docs/configuration.md](docs/configuration.md).
@@ -501,4 +503,6 @@ Tracked in [GitHub Issues](https://github.com/thurstonsand/anypod/issues). Plann
   - Media: `${DATA_DIR}/media/<feed_id>/<download_id>.<ext>`
   - Feed XML: `${DATA_DIR}/feeds/<feed_id>.xml`
   - Transcripts: `${DATA_DIR}/transcripts/<feed_id>/<download_id>.<lang>.vtt`
+  - Anypod's own transcripts: `${DATA_DIR}/raw_transcripts/<feed_id>/<download_id>.json`
+  - Speech models: `${DATA_DIR}/models`, downloaded the first time an episode is transcribed
   - Transcript search index: `${DATA_DIR}/transcript_index.db`, rebuilt from the transcripts when it is missing
