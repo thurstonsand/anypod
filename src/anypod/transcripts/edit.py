@@ -1,0 +1,426 @@
+"""Edit one episode's transcript: fix its spellings and name its speakers.
+
+An edit is what the transcript editor does to one episode in one run. It
+opens on the episode as transcribed, with its podcast's remembered spellings
+applied and its voices' known names, holds every fix and name in memory, and
+writes them all in one transaction when it is committed. An edit that is
+never committed, such as one whose run was killed, leaves no trace.
+
+A committed edit replaces the episode's own layer, the fixes and the names of
+labels without a voice print that an earlier edit made; what it adds to the
+podcast's remembered spellings and to the server's speakers stays.
+
+Spelling fixes come in batches. Every fix of a batch is matched against the
+text as it stood before the batch, so one fix never matches what another of
+the same batch wrote. A fix marked ``remember`` joins the podcast's
+remembered spellings, which every episode of the podcast applies before its
+own fixes; the others are this episode's alone.
+
+Naming a label names its speaker. A label with a voice print belongs to a
+speaker other episodes may share, so its name reaches all of them; a label
+without one, under 5 % of the words, is named in this episode alone. A name
+already a speaker's joins the label to that speaker. A label whose voice was
+recognised under a name before the edit keeps it.
+"""
+
+import asyncio
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+import re
+
+from ..db import LayerDatabase
+from ..db.layer_db import (
+    MergeSpeaker,
+    NameLabel,
+    NameSpeaker,
+    NewSpeaker,
+    SpeakerChange,
+)
+from ..db.types import Download, Layers, Spelling
+from ..path_manager import PathManager
+from .layers import SpokenWord, apply_spellings, correct
+from .raw import RawTranscript
+from .render import label_numbers, render, spoken_words
+from .store import read_raw, transcript_kind
+from .transcript import Transcript, TranscriptKind
+
+CONTEXT_WORDS = 4
+"""How many words on each side of a fix ``FixResult.first`` shows."""
+
+_LABEL = re.compile(r"speaker\s*(\d+|\?)", re.IGNORECASE)
+
+
+@dataclass(frozen=True, slots=True)
+class SpellingFix:
+    """One misspelling to replace in an episode.
+
+    Attributes:
+        wrong: The words as the transcript has them, matched whole and
+            ignoring case.
+        right: What they should read.
+        remember: Whether the podcast remembers it, so that it applies to
+            every episode of the podcast.
+    """
+
+    wrong: str
+    right: str
+    remember: bool
+
+
+@dataclass(frozen=True, slots=True)
+class FixResult:
+    """What one fix of a batch changed.
+
+    Attributes:
+        fix: The fix.
+        places: How many places it changed; 0 when its words are not in the
+            transcript, and then nothing is kept of it.
+        first: The first place it changed, as the words around it read after
+            the batch; None when it changed nothing.
+    """
+
+    fix: SpellingFix
+    places: int
+    first: str | None
+
+
+class NameOutcome(StrEnum):
+    """What naming a label did."""
+
+    NAMED = "named"
+    """The label has the name now."""
+    NOT_A_NAME = "not_a_name"
+    """The name was empty or a label, such as ``Speaker 6``; nothing changed."""
+    UNKNOWN_LABEL = "unknown_label"
+    """The episode has no such label; nothing changed."""
+    RECOGNISED = "recognised"
+    """The label's voice was recognised under another name before the edit; nothing changed."""
+    ALREADY_NAMED = "already_named"
+    """The label was given another name earlier in this edit; nothing changed."""
+
+
+@dataclass(frozen=True, slots=True)
+class NameResult:
+    """What naming a label did.
+
+    Attributes:
+        outcome: What happened.
+        label: The label, as given.
+        name: For ``NAMED``, the name; for ``RECOGNISED`` and
+            ``ALREADY_NAMED``, the name the label keeps; otherwise the name
+            given.
+        known: For ``NAMED``, whether the name was already a speaker's, so the
+            label joined that speaker.
+        same_as: The episode's other labels that have the same name now.
+    """
+
+    outcome: NameOutcome
+    label: str
+    name: str
+    known: bool
+    same_as: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class LabelView:
+    """One numbered label of an episode, as the editor sees it.
+
+    Attributes:
+        label: Such as ``Speaker 2``.
+        share: Its part of the episode's words, from 0 to 1.
+        name: The name it has, recognised by voice or given in this edit;
+            None for none.
+    """
+
+    label: str
+    share: float
+    name: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class EditorView:
+    """An episode as an edit shows it.
+
+    Attributes:
+        labels: Its numbered labels, in order.
+        names_used: The names its podcast has used before: its named
+            speakers and the right sides of its remembered spellings, most
+            used first, at most 300.
+        transcript: Its sentences with every spelling of the edit so far
+            applied, each spoken by its label rather than its name.
+    """
+
+    labels: tuple[LabelView, ...]
+    names_used: tuple[str, ...]
+    transcript: Transcript
+
+
+class EpisodeEdit:
+    """One edit of one episode, held in memory until it is committed.
+
+    Attributes:
+        _layer_db: Where the edit is written.
+        _download: The episode.
+        _raw: Its raw transcript.
+        _heard: Its words as transcribed, with their labels.
+        _numbers: ``Speaker N`` by label, for its numbered labels.
+        _labels: Each numbered label by its ``Speaker N`` folded to lower case.
+        _shares: Each numbered label's share of the words.
+        _names_used: The names its podcast has used before.
+        _remembered: The podcast's remembered spellings when the edit opened.
+        _new_remembered: Spellings the edit adds to them, by wrong side
+            folded to lower case.
+        _batches: The edit's own fixes, batch by batch.
+        _words: The words with every spelling of the edit so far applied.
+        _printed: The speaker of each label with a voice print.
+        _recognised: Labels whose speaker had a name when the edit opened.
+        _printless: The speaker of each label without a print named in this edit.
+        _speaker_names: The name of each named speaker the edit knows of.
+        _owners: Every named speaker, by name folded to lower case.
+        _changes: The speaker changes to write, in order.
+        _next_ref: The reference of the next speaker the edit adds.
+        _committed: Whether the edit was written.
+    """
+
+    def __init__(
+        self,
+        layer_db: LayerDatabase,
+        download: Download,
+        raw: RawTranscript,
+        layers: Layers,
+        printed: dict[str, tuple[int, str | None]],
+        names: dict[int, str],
+        names_used: list[str],
+    ) -> None:
+        self._layer_db = layer_db
+        self._download = download
+        self._raw = raw
+        self._heard = spoken_words(raw)
+        self._numbers = label_numbers(self._heard)
+        self._labels = {n.casefold(): label for label, n in self._numbers.items()}
+        counts = Counter(w.label for w in self._heard)
+        self._shares = {
+            label: counts[label] / len(self._heard) for label in self._numbers
+        }
+        self._names_used = tuple(names_used)
+        self._remembered = layers.remembered
+        self._new_remembered: dict[str, Spelling] = {}
+        self._batches: list[tuple[Spelling, ...]] = []
+        self._words: list[SpokenWord] = correct(self._heard, self._spellings())
+        self._printed = {label: speaker for label, (speaker, _) in printed.items()}
+        self._recognised = {label for label, (_, name) in printed.items() if name}
+        self._printless: dict[str, int] = {}
+        self._speaker_names = dict(names)
+        self._owners = {name.casefold(): speaker for speaker, name in names.items()}
+        self._changes: list[SpeakerChange] = []
+        self._next_ref = -1
+        self._committed = False
+
+    def _spellings(self) -> Layers:
+        """The edit's spelling layers so far, without names."""
+        new = self._new_remembered
+        remembered = tuple(
+            s for s in self._remembered if s.wrong.lower() not in new
+        ) + tuple(new.values())
+        return Layers(remembered=remembered, fixes=tuple(self._batches), names={})
+
+    def _name_of(self, label: str) -> str | None:
+        """The name a label has now."""
+        speaker = self._printless.get(label, self._printed.get(label))
+        return None if speaker is None else self._speaker_names.get(speaker)
+
+    def view(self) -> EditorView:
+        """Show the episode as it stands in this edit.
+
+        Returns:
+            Its labels, the names its podcast has used, and its transcript.
+        """
+        return EditorView(
+            labels=tuple(
+                LabelView(label=n, share=self._shares[label], name=self._name_of(label))
+                for label, n in self._numbers.items()
+            ),
+            names_used=self._names_used,
+            transcript=render(self._raw, self._spellings()),
+        )
+
+    def fix_spelling(self, fixes: Sequence[SpellingFix]) -> list[FixResult]:
+        """Fix one batch of misspellings, everywhere they appear.
+
+        Args:
+            fixes: The batch, each matched against the text as it stood
+                before the batch.
+
+        Returns:
+            What each fix changed, in the order given.
+
+        Raises:
+            ValueError: If a fix's wrong side has no words.
+        """
+        assert not self._committed
+        spellings = [Spelling(f.wrong, f.right) for f in fixes]
+        after, replacements = apply_spellings(self._words, spellings)
+        places = Counter(r.spelling for r in replacements)
+        first: dict[int, str] = {}
+        for r in replacements:
+            if r.spelling not in first:
+                around = after[
+                    max(0, r.first - CONTEXT_WORDS) : r.first + r.count + CONTEXT_WORDS
+                ]
+                first[r.spelling] = " ".join(w.text for w in around)
+        batch: list[Spelling] = []
+        for i, fix in enumerate(fixes):
+            if not places[i]:
+                continue
+            if fix.remember:
+                self._new_remembered.pop(fix.wrong.lower(), None)
+                self._new_remembered[fix.wrong.lower()] = spellings[i]
+            else:
+                batch.append(spellings[i])
+        if batch:
+            self._batches.append(tuple(batch))
+        self._words = correct(self._heard, self._spellings())
+        return [
+            FixResult(fix=fix, places=places[i], first=first.get(i))
+            for i, fix in enumerate(fixes)
+        ]
+
+    def name_speaker(self, label: str, name: str) -> NameResult:
+        """Name one numbered label of the episode.
+
+        Args:
+            label: Such as ``Speaker 2``.
+            name: Who it is.
+
+        Returns:
+            What naming it did.
+        """
+        assert not self._committed
+        name = " ".join(name.split())
+        raw_label = self._labels.get(" ".join(label.split()).casefold())
+        if not name or _LABEL.fullmatch(name):
+            return NameResult(NameOutcome.NOT_A_NAME, label, name, False, ())
+        if raw_label is None:
+            return NameResult(NameOutcome.UNKNOWN_LABEL, label, name, False, ())
+        current = self._name_of(raw_label)
+        if current is not None and current.casefold() != name.casefold():
+            outcome = (
+                NameOutcome.RECOGNISED
+                if raw_label in self._recognised
+                else NameOutcome.ALREADY_NAMED
+            )
+            return NameResult(outcome, label, current, False, ())
+        owner = self._owners.get(name.casefold())
+        if current is None:
+            self._name(raw_label, name, owner)
+        else:
+            name = current
+        same_as = tuple(
+            n
+            for other, n in self._numbers.items()
+            if other != raw_label
+            and (other_name := self._name_of(other)) is not None
+            and other_name.casefold() == name.casefold()
+        )
+        return NameResult(
+            NameOutcome.NAMED,
+            label,
+            self._speaker_names[self._owners[name.casefold()]],
+            owner is not None,
+            same_as,
+        )
+
+    def _name(self, label: str, name: str, owner: int | None) -> None:
+        """Give a label without a name a name, as ``name_speaker`` describes."""
+        speaker = self._printed.get(label)
+        if speaker is not None:
+            if owner is None:
+                self._changes.append(NameSpeaker(speaker=speaker, name=name))
+                self._speaker_names[speaker] = name
+                self._owners[name.casefold()] = speaker
+                return
+            self._changes.append(MergeSpeaker(speaker=speaker, into=owner))
+            for other, other_speaker in self._printed.items():
+                if other_speaker == speaker:
+                    self._printed[other] = owner
+            return
+        if owner is None:
+            owner = self._next_ref
+            self._next_ref -= 1
+            self._changes.append(NewSpeaker(ref=owner, name=name))
+            self._speaker_names[owner] = name
+            self._owners[name.casefold()] = owner
+        self._changes.append(NameLabel(label=label, speaker=owner))
+        self._printless[label] = owner
+
+    async def commit(self) -> None:
+        """Write the whole edit, in one transaction.
+
+        Raises:
+            DatabaseOperationError: If the write fails; nothing of the edit
+                is written then.
+        """
+        assert not self._committed
+        await self._layer_db.commit_edit(
+            self._download.feed_id,
+            self._download.id,
+            fixes=self._batches,
+            remembered=list(self._new_remembered.values()),
+            changes=self._changes,
+        )
+        self._committed = True
+
+
+class TranscriptEdits:
+    """Open edits of episodes' transcripts.
+
+    Attributes:
+        _layer_db: Reads and writes the layers.
+        _paths: Locates raw transcripts.
+    """
+
+    def __init__(self, layer_db: LayerDatabase, paths: PathManager) -> None:
+        self._layer_db = layer_db
+        self._paths = paths
+
+    async def open(self, download: Download) -> EpisodeEdit:
+        """Start an edit of an episode anypod transcribed and recognised the voices of.
+
+        Args:
+            download: The episode.
+
+        Returns:
+            The edit, holding nothing yet.
+
+        Raises:
+            ValueError: If the episode has no transcript of anypod's, or its
+                voices have not been recognised yet.
+            FileNotFoundError: If its raw transcript is gone.
+        """
+        if transcript_kind(download) != TranscriptKind.ANYPOD:
+            raise ValueError(
+                f"{download.feed_id}/{download.id} has no anypod transcript."
+            )
+        raw = await asyncio.to_thread(
+            read_raw, self._paths.raw_transcript_path(download.feed_id, download.id)
+        )
+        key = (download.feed_id, download.id)
+        layers = (await self._layer_db.layers([key]))[key]
+        speakers = await self._layer_db.episode_speakers(download.feed_id, download.id)
+        if missing := {v.label for v in raw.voices} - speakers.printed.keys():
+            raise ValueError(
+                f"The voices {sorted(missing)} of {download.feed_id}/{download.id} "
+                "have not been recognised yet."
+            )
+        return await asyncio.to_thread(
+            EpisodeEdit,
+            self._layer_db,
+            download,
+            raw,
+            layers,
+            speakers.printed,
+            speakers.names,
+            speakers.used,
+        )
