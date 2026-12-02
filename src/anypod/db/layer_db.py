@@ -102,10 +102,12 @@ class MergeSpeaker:
     Attributes:
         speaker: The speaker whose voices move.
         into: The speaker they move to, or a ``NewSpeaker.ref``.
+        name: The name ``into`` has.
     """
 
     speaker: int
     into: int
+    name: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,16 +117,37 @@ class NameLabel:
     Attributes:
         label: The label.
         speaker: The speaker, or a ``NewSpeaker.ref``.
+        name: The name the speaker has.
     """
 
     label: str
     speaker: int
+    name: str
 
 
 type SpeakerChange = NewSpeaker | NameSpeaker | MergeSpeaker | NameLabel
 
 type Recogniser = Callable[[list[tuple[int, bytes]]], Awaitable[Sequence[EpisodeVoice]]]
 """Match an episode's voices against every stored print, given with its speaker."""
+
+
+async def _require_name(
+    session: AsyncSession, speaker_id: int, name: str, feed_id: str, download_id: str
+) -> None:
+    """Refuse an edit whose speaker no longer has the name the edit knew it by.
+
+    Raises:
+        TranscriptChangedError: If it does not.
+    """
+    stored = await session.scalar(
+        select(col(Speaker.name)).where(col(Speaker.id) == speaker_id)
+    )
+    if stored != name:
+        raise TranscriptChangedError(
+            "A speaker the edit names was removed while it was being edited.",
+            feed_id=feed_id,
+            download_id=download_id,
+        )
 
 
 async def _drop_speakers_without_voices(session: AsyncSession) -> None:
@@ -465,7 +488,10 @@ class LayerDatabase:
 
         Raises:
             TranscriptChangedError: If the episode was transcribed again or
-                removed since the edit was opened; nothing is written.
+                removed since the edit was opened, or a speaker it joins a
+                label to no longer has the name the edit knew it by, as
+                when another episode's redo deleted it and a new speaker
+                took its ID; nothing is written.
             DatabaseOperationError: If the write fails, such as for a name
                 another speaker took since the edit started.
         """
@@ -543,19 +569,25 @@ class LayerDatabase:
                             .where(col(Speaker.id) == speaker_id)
                             .values(name=name)
                         )
-                    case MergeSpeaker(speaker=speaker_id, into=into):
+                    case MergeSpeaker(speaker=speaker_id, into=into, name=name):
+                        into = refs.get(into, into)
+                        await _require_name(session, into, name, feed_id, download_id)
                         await session.execute(
                             update(Voice)
                             .where(col(Voice.speaker_id) == speaker_id)
-                            .values(speaker_id=refs.get(into, into))
+                            .values(speaker_id=into)
                         )
-                    case NameLabel(label=label, speaker=speaker_id):
+                    case NameLabel(label=label, speaker=speaker_id, name=name):
+                        speaker_id = refs.get(speaker_id, speaker_id)
+                        await _require_name(
+                            session, speaker_id, name, feed_id, download_id
+                        )
                         session.add(
                             Voice(
                                 feed_id=feed_id,
                                 download_id=download_id,
                                 label=label,
-                                speaker_id=refs.get(speaker_id, speaker_id),
+                                speaker_id=speaker_id,
                             )
                         )
                 await session.flush()

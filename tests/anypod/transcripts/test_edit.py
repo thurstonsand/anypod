@@ -566,6 +566,49 @@ async def test_an_edit_opened_before_its_episode_is_transcribed_again_is_refused
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["Speaker 2", "Speaker 3"], ids=["print", "no print"])
+async def test_an_edit_joining_a_label_to_a_speaker_another_redo_removed_is_refused(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+    label: str,
+) -> None:
+    """A redo of another episode that deletes the named speaker an open edit joins a label to, and gives its ID to a new voice, refuses the edit."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    guest = await _transcribed(core, paths, TALK, "guest", (None, None))
+    naming = await edits.open(guest)
+    naming.name_speaker("Speaker 2", "Doug")
+    await naming.commit(_edited(guest))
+    edit = await edits.open(ep)
+    edit.name_speaker(label, "Doug")
+    download_db = DownloadDatabase(core)
+    await download_db.queue_transcriptions(TALK, ["guest"])
+    taken = await download_db.next_transcription()
+    assert taken is not None
+    await download_db.finish_transcription(
+        taken,
+        audio_seconds=60,
+        seconds=5,
+        words=100,
+        speakers=3,
+        recognise=recognised_as(
+            [
+                EpisodeVoice(v.label, encode(v.voiceprint), None, None)
+                for v in _raw().voices
+            ]
+        ),
+        publish=AsyncMock(),
+    )
+
+    with pytest.raises(TranscriptChangedError):
+        await edit.commit(_edited(ep))
+
+    assert await _speakers(store, ep) == ["Speaker 1", "Speaker 2", "Speaker 3"]
+    assert await _speakers(store, guest) == ["Speaker 1", "Speaker 2", "Speaker 3"]
+
+
+@pytest.mark.asyncio
 async def test_the_view_shows_labels_their_names_and_the_names_the_podcast_used(
     core: SqlalchemyCore, paths: PathManager, edits: TranscriptEdits
 ) -> None:
