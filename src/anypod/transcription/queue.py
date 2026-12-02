@@ -305,8 +305,8 @@ class TranscriptionQueue:
     def _recogniser(download: Download, raw: RawTranscript) -> Recogniser:
         """Recognise an episode's voices among the prints the database gives it.
 
-        Its own earlier voices, from a transcript it is replacing, are among
-        them, so its speakers keep their names through a redo.
+        Those are other episodes' prints: its own earlier voices, from a
+        transcript it is replacing, are forgotten first.
 
         Returns:
             What matches each voice with a print to the known speaker it is,

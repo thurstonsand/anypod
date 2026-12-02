@@ -3,10 +3,10 @@
 Each known speaker is the mean of its voice prints. A new voice takes the
 known speaker whose mean it is most alike, by cosine similarity, when that
 similarity is at least ``MATCH_SIMILARITY``; otherwise it starts a speaker of
-its own. Voices of one episode are compared with the speakers known before
-it, never with each other: the diarizer already heard them as different
-people, and two of them may still take the same known speaker, since it
-splits one person into several labels more often than it joins two.
+its own. Voices of one episode are compared with the speakers known from
+other episodes, never with each other: the diarizer already heard them as
+different people, and two of them may still take the same known speaker,
+since it splits one person into several labels more often than it joins two.
 
 This module uses no NumPy, so the server never loads it: there are a few
 thousand prints of 512 values at most, and ``math.sumprod`` is fast enough.
@@ -118,7 +118,7 @@ def match(known: Sequence[KnownSpeaker], voices: Sequence[RawVoice]) -> list[Mat
     """Recognise each voice of an episode among the known speakers.
 
     Args:
-        known: The speakers known before this episode.
+        known: The speakers known from other episodes.
         voices: The episode's voices with prints.
 
     Returns:

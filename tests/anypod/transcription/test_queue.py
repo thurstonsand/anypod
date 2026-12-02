@@ -435,6 +435,106 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
     }
 
 
+async def _recognised(
+    core: SqlalchemyCore, download_id: str, prints: dict[str, list[float]]
+) -> Download:
+    """Publish a transcript of ``download_id`` with these voice prints, recognised as the queue does."""
+    download_db = DownloadDatabase(core)
+    await download_db.queue_transcriptions(FEED, [download_id])
+    taken = await download_db.next_transcription()
+    assert taken is not None and taken.id == download_id
+    raw = RawTranscript(
+        version=1,
+        duration=2.0,
+        models={},
+        words=[],
+        turns=[],
+        voices=[
+            RawVoice(label=label, words=1, voiceprint=p) for label, p in prints.items()
+        ],
+    )
+    await download_db.finish_transcription(
+        taken,
+        audio_seconds=2,
+        seconds=1,
+        words=1,
+        speakers=len(prints),
+        recognise=TranscriptionQueue._recogniser(taken, raw),
+        publish=AsyncMock(),
+    )
+    return await download_db.get_download_by_id(FEED, download_id)
+
+
+async def _name(core: SqlalchemyCore, episode: Download, label: str, name: str) -> int:
+    """Name the speaker of an episode's label, as the editor does, and return its ID."""
+    layer_db = LayerDatabase(core)
+    speaker = (await layer_db.episode_speakers(FEED, episode.id)).printed[label][0]
+    assert episode.transcribed_at is not None
+    await layer_db.commit_edit(
+        FEED,
+        episode.id,
+        episode.transcribed_at,
+        fixes=[],
+        remembered=[],
+        changes=[NameSpeaker(speaker, name)],
+        event=transcript_edited(episode, "openai:test", 1, False, 0, 0, 1, 0, None),
+    )
+    return speaker
+
+
+# Two people's prints, 0.2 alike, and the print of a voice that holds both,
+# which each of them is 0.77 like: above the 0.73 that recognises a speaker.
+_DOUG = voiceprint(1.0)
+_ATRIOC = voiceprint(0.2, 0.98)
+_BOTH = voiceprint(1.2, 0.98)
+
+
+@pytest.mark.asyncio
+async def test_a_redo_that_hears_two_people_apart_gives_them_two_speakers(
+    core: SqlalchemyCore,
+) -> None:
+    """A voice the first transcript gave two people is forgotten, name and all, when a redo tells them apart."""
+    first = await _recognised(core, "ep", {"v1": _BOTH})
+    await _name(core, first, "v1", "DougDoug")
+
+    await _recognised(core, "ep", {"v2": _DOUG, "v3": _ATRIOC})
+
+    speakers = await LayerDatabase(core).episode_speakers(FEED, "ep")
+    assert speakers.printed["v2"][0] != speakers.printed["v3"][0]
+    assert {name for _, name in speakers.printed.values()} == {None}
+    assert speakers.names == {}
+
+
+@pytest.mark.asyncio
+async def test_a_redo_keeps_a_speaker_it_named_that_other_episodes_joined(
+    core: SqlalchemyCore,
+) -> None:
+    """The episode's own voice is forgotten, but its speaker keeps a later episode's voice, its name, and recognises the redo by it."""
+    first = await _recognised(core, "ep", {"v1": _BOTH})
+    host = await _name(core, first, "v1", "DougDoug")
+    await seed_download(
+        DownloadDatabase(core),
+        make_download(
+            "later",
+            DownloadStatus.DOWNLOADED,
+            "Later",
+            datetime(2026, 11, 2, tzinfo=UTC),
+            FEED,
+        ),
+    )
+    await _recognised(core, "later", {"v1": _DOUG})
+
+    await _recognised(core, "ep", {"v2": _DOUG, "v3": _ATRIOC})
+
+    layer_db = LayerDatabase(core)
+    assert (await layer_db.episode_speakers(FEED, "later")).printed == {
+        "v1": (host, "DougDoug")
+    }
+    printed = (await layer_db.episode_speakers(FEED, "ep")).printed
+    assert printed["v2"] == (host, "DougDoug")
+    assert printed["v3"][0] != host and printed["v3"][1] is None
+
+
 async def _transcribed_before_speakers(
     core: SqlalchemyCore, paths: PathManager
 ) -> Download:
