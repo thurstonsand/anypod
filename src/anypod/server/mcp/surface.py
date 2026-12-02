@@ -140,14 +140,18 @@ class SearchTranscriptsArguments(Arguments):
 
     query: str = Field(
         description=(
-            "Words that must all appear, such as `dairy quota trade deal`. A word "
-            'also matches longer words that start with it. `"an exact phrase"`, '
-            "`OR` and `-word` narrow it."
+            "Words that must all appear in the episode, such as `dairy quota "
+            "trade deal`. A word also matches longer words that start with it. "
+            '`"an exact phrase"` and `-word` narrow it; `OR` widens it.'
         )
     )
     feed_id: str | None = None
     speaker: str | None = Field(
-        default=None, description="Case-insensitive substring of the speaker's name."
+        default=None,
+        description=(
+            "Case-insensitive substring of the speaker's name. "
+            "A `source` transcript names no speakers."
+        ),
     )
     published_after: IsoDate | None = Field(default=None, description="Inclusive.")
     published_before: IsoDate | None = Field(default=None, description="Inclusive.")
