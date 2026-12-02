@@ -1,0 +1,67 @@
+"""Write a transcript as WebVTT captions, naming the speaker of each cue.
+
+A sentence whose words are timed becomes cues of at most ``CUE_WORDS``
+words, each timed by its own words; one that is not becomes one cue. The
+speaker is a WebVTT voice span, ``<v Speaker 1>``.
+"""
+
+from html import escape
+import math
+
+from .transcript import Sentence, Transcript
+
+CUE_WORDS = 16
+"""The most words a cue shows at once."""
+
+
+def _timestamp(seconds: float) -> str:
+    """Write a time as WebVTT's ``hh:mm:ss.ttt``."""
+    millis = round(seconds * 1000)
+    hours, rest = divmod(millis, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    secs, millis = divmod(rest, 1000)
+    return f"{hours:02}:{minutes:02}:{secs:02}.{millis:03}"
+
+
+def _cues(sentence: Sentence) -> list[tuple[float, float, str]]:
+    """Cut one sentence into cues of a few words each."""
+    if not sentence.words:
+        return [(sentence.start, sentence.end, sentence.text)]
+    words = sentence.words
+    parts = math.ceil(len(words) / CUE_WORDS)
+    size = math.ceil(len(words) / parts)
+    groups = [words[i : i + size] for i in range(0, len(words), size)]
+    cues = [
+        (group[0].start, group[-1].end, " ".join(w.text for w in group))
+        for group in groups
+    ]
+    cues[0] = (sentence.start, *cues[0][1:])
+    cues[-1] = (cues[-1][0], sentence.end, cues[-1][2])
+    return cues
+
+
+def to_webvtt(transcript: Transcript) -> str:
+    """Write a transcript as WebVTT.
+
+    Args:
+        transcript: The transcript.
+
+    Returns:
+        The WebVTT text. Cues follow one another without overlapping, and a
+        cue with a speaker carries it as a voice span.
+    """
+    cues = [
+        (start, end, sentence.speaker, text)
+        for sentence in transcript.sentences
+        for start, end, text in _cues(sentence)
+    ]
+    blocks = ["WEBVTT"]
+    for i, (start, end, speaker, text) in enumerate(cues):
+        if i + 1 < len(cues):
+            end = min(end, cues[i + 1][0])
+        end = max(start, end)
+        body = escape(text, quote=False)
+        if speaker is not None:
+            body = f"<v {escape(speaker, quote=False)}>{body}"
+        blocks.append(f"{_timestamp(start)} --> {_timestamp(end)}\n{body}")
+    return "\n\n".join(blocks) + "\n"
