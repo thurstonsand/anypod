@@ -1,11 +1,16 @@
+# pyright: reportPrivateUsage=false
+
 """Tests for the background transcription queue, up to the models it cannot load here."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
+import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from helpers.admin_seed import make_download
@@ -16,11 +21,11 @@ import pytest
 import pytest_asyncio
 
 from anypod.config import FeedConfig
+from anypod.data_coordinator import DataCoordinator
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import DownloadStatus, EventType, Feed, SourceType
 from anypod.path_manager import PathManager
-from anypod.rss import RSSFeedGenerator
 from anypod.transcription.queue import TranscriptionQueue
 
 FEED = "talk"
@@ -72,10 +77,9 @@ def _queue(
     )
     return TranscriptionQueue(
         DownloadDatabase(core),
-        FeedDatabase(core),
         config_store_with_feeds({FEED: config}),
         paths,
-        MagicMock(spec=RSSFeedGenerator),
+        MagicMock(spec=DataCoordinator),
         threads=1,
         poll_interval=timedelta(milliseconds=20),
         model_retry=timedelta(seconds=1),
@@ -96,13 +100,19 @@ async def _run_until(
         await asyncio.gather(task, return_exceptions=True)
 
 
-async def _failures(core: SqlalchemyCore) -> list[str]:
+async def _failures(core: SqlalchemyCore, download_id: str = "ep") -> list[str]:
+    return await _events(core, EventType.TRANSCRIPT_FAILED, download_id)
+
+
+async def _events(
+    core: SqlalchemyCore, event_type: EventType, download_id: str = "ep"
+) -> list[str]:
     events, _ = await EventDatabase(core).list_events(
         feed_id=FEED,
-        download_id="ep",
+        download_id=download_id,
         run_id=None,
         query=None,
-        types=[EventType.TRANSCRIPT_FAILED],
+        types=[event_type],
         since=None,
         until=None,
         limit=10,
@@ -120,7 +130,7 @@ async def test_the_queue_drops_episodes_of_a_feed_that_no_longer_transcribes(
     queue = _queue(core, paths, transcribe=False)
 
     async def emptied() -> bool:
-        return await download_db.count_queued_transcriptions() == 0
+        return await download_db.count_queued_transcriptions(excluding=None) == 0
 
     await _run_until(queue, emptied)
 
@@ -207,5 +217,200 @@ async def test_a_worker_that_cannot_decode_the_media_reports_why(
     [failure] = await _failures(core)
     assert failure.startswith(summary)
     assert await download_db.next_transcription() is None
-    assert list(paths.transcription_tmp_dir.iterdir()) == []
+    assert not paths.transcription_tmp_dir.exists()
     assert not paths.raw_transcript_path(FEED, "ep").exists()
+
+
+# --- A worker that loads no models ---
+#
+# It stands in for ``python -m anypod.transcription.worker`` with the same
+# arguments. Told to hang, it starts a child in its process group, as the real
+# worker starts ffmpeg, leaves a file in its scratch space, writes both PIDs
+# where the test can read them, and waits. Otherwise it writes a small raw
+# transcript and exits.
+
+_STAND_IN = """
+import json, os, pathlib, subprocess, sys, time
+media, out, models, threads, scratch = sys.argv[1:6]
+scratch = pathlib.Path(scratch)
+if pathlib.Path(media).read_text() == "hang":
+    child = subprocess.Popen(["sleep", "300"])
+    (scratch / "audio.pcm").write_bytes(b"0" * 1000)
+    (scratch.parent / "pids").write_text(f"{os.getpid()} {child.pid}")
+    time.sleep(300)
+pathlib.Path(out).write_text(json.dumps({
+    "version": 1, "duration": 2.0, "models": {"transcriber": "stand-in"},
+    "words": [{"start": 0.5, "end": 0.9, "text": "Hello."}],
+    "turns": [{"start": 0.0, "end": 1.0, "label": "v1"}],
+    "voices": [],
+}))
+"""
+
+
+@pytest.fixture
+def stand_in(tmp_path: Path) -> Iterator[None]:
+    """Run the stand-in worker in place of the real one."""
+    script = tmp_path / "stand_in_worker.py"
+    script.write_text(_STAND_IN)
+    with (
+        patch("anypod.transcription.queue._WORKER", (sys.executable, str(script))),
+        patch("anypod.transcription.queue.ensure_models", new=AsyncMock()),
+    ):
+        yield
+
+
+async def _write_media(paths: PathManager, download_id: str, content: str) -> None:
+    media = await paths.media_file_path(FEED, download_id, "mp4")
+    media.parent.mkdir(parents=True, exist_ok=True)
+    media.write_text(content)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+async def _hung_worker(paths: PathManager) -> tuple[int, int]:
+    """Wait for the stand-in to hang, and return its PID and its child's."""
+    pids = paths.transcription_tmp_dir.parent / "pids"
+    async with asyncio.timeout(30):
+        while not pids.exists() or not pids.read_text():
+            await asyncio.sleep(0.05)
+    worker, child = pids.read_text().split()
+    return int(worker), int(child)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("stand_in")
+async def test_a_transcribed_episode_is_published_and_its_feed_rewritten(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """The worker's transcript is put in place, recorded, and the feed's RSS written again."""
+    download_db = DownloadDatabase(core)
+    await _write_media(paths, "ep", "speech")
+    await download_db.queue_untranscribed(FEED)
+    queue = _queue(core, paths, transcribe=True)
+
+    async def transcribed() -> bool:
+        return bool(await _events(core, EventType.TRANSCRIBED))
+
+    await _run_until(queue, transcribed)
+
+    stored = await download_db.get_download_by_id(FEED, "ep")
+    assert stored.transcribed_at is not None
+    assert paths.raw_transcript_path(FEED, "ep").exists()
+    assert not paths.transcription_tmp_dir.exists()
+    coordinator = queue._data_coordinator
+    assert isinstance(coordinator, MagicMock)
+    coordinator.regenerate_rss.assert_awaited_once_with(FEED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("stand_in")
+async def test_an_episode_that_cannot_be_published_fails_and_the_queue_moves_on(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """A transcript with nowhere to go fails its episode once; the next is still taken."""
+    download_db = DownloadDatabase(core)
+    await seed_download(
+        download_db,
+        make_download(
+            "ep2",
+            DownloadStatus.DOWNLOADED,
+            "Ep 2",
+            datetime(2026, 11, 2, tzinfo=UTC),
+            FEED,
+        ),
+    )
+    for download_id in ("ep", "ep2"):
+        await _write_media(paths, download_id, "speech")
+    blocked = paths.raw_transcript_path(FEED, "ep").parent
+    blocked.parent.mkdir(parents=True)
+    blocked.write_text("a file where the feed's folder goes")
+    await download_db.queue_untranscribed(FEED)
+    queue = _queue(core, paths, transcribe=True)
+
+    async def both_failed() -> bool:
+        return bool(await _failures(core, "ep")) and bool(await _failures(core, "ep2"))
+
+    await _run_until(queue, both_failed)
+
+    assert len(await _failures(core, "ep")) == 1
+    assert len(await _failures(core, "ep2")) == 1
+    assert await download_db.next_transcription() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("stand_in")
+async def test_stopping_the_queue_mid_episode_stops_the_worker_and_keeps_it_queued(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """Cancelling kills the worker's whole process group and empties its scratch space."""
+    download_db = DownloadDatabase(core)
+    await _write_media(paths, "ep", "hang")
+    await download_db.queue_untranscribed(FEED)
+    queue = _queue(core, paths, transcribe=True)
+    task = asyncio.create_task(queue.run())
+    worker, child = await _hung_worker(paths)
+
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+    queued = await download_db.next_transcription()
+    assert queued is not None and queued.id == "ep"
+    assert not _alive(worker) and not _alive(child)
+    assert not paths.transcription_tmp_dir.exists()
+    assert await _failures(core) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("stand_in")
+async def test_a_killed_worker_fails_its_episode_and_leaves_nothing_behind(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """A worker killed from outside, as the kernel does on running out of memory, fails the episode."""
+    download_db = DownloadDatabase(core)
+    await _write_media(paths, "ep", "hang")
+    await download_db.queue_untranscribed(FEED)
+    queue = _queue(core, paths, transcribe=True)
+
+    async def failed() -> bool:
+        return bool(await _failures(core))
+
+    task = asyncio.create_task(queue.run())
+    try:
+        worker, child = await _hung_worker(paths)
+        os.kill(worker, signal.SIGKILL)
+        async with asyncio.timeout(30):
+            while not await failed():
+                await asyncio.sleep(0.05)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert await _failures(core) == [
+        "Transcription failed: the transcriber was killed, most likely for "
+        "running out of memory."
+    ]
+    assert not _alive(child)
+    assert not paths.transcription_tmp_dir.exists()
+
+
+def test_the_server_does_not_import_the_speech_stack() -> None:
+    """Importing the server and its queue leaves NumPy and sherpa-onnx unloaded."""
+    loaded = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, anypod.cli.default, anypod.transcription.queue; "
+            "print(sorted({'numpy', 'sherpa_onnx'} & set(sys.modules)))",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    assert loaded == "[]"

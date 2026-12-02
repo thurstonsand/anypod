@@ -225,6 +225,18 @@ class Downloader:
                 download_id=download.id,
             ) from e
 
+        # anypod's transcript of earlier media, if any, no longer fits.
+        try:
+            await self.file_manager.delete_raw_transcript(download.feed_id, download.id)
+        except FileNotFoundError:
+            pass
+        except FileOperationError as e:
+            logger.warning(
+                "Failed to delete the raw transcript of the replaced media.",
+                extra=log_params,
+                exc_info=e,
+            )
+
         superseded_ext = download.ext if download.ext != ext else None
         download.status = DownloadStatus.DOWNLOADED
         download.ext = ext

@@ -277,7 +277,7 @@ class GetDownload:
         )
 
 
-type DownloadFile = Literal["media", "thumbnail", "transcript"]
+type DownloadFile = Literal["media", "thumbnail", "transcript", "raw transcript"]
 
 
 class RemovedDownload(BaseModel):
@@ -346,7 +346,7 @@ class RemoveDownloads:
         self._data_coordinator = data_coordinator
 
     async def _delete_files(self, download: Download) -> list[DownloadFile]:
-        """Delete the download's media, thumbnail and transcript where they exist.
+        """Delete the download's media, thumbnail, captions and raw transcript where they exist.
 
         Args:
             download: The download whose files to delete.
@@ -393,6 +393,17 @@ class RemoveDownloads:
                     ),
                 )
             )
+
+        deletions.append(
+            (
+                "raw transcript",
+                partial(
+                    self._file_manager.delete_raw_transcript,
+                    download.feed_id,
+                    download.id,
+                ),
+            )
+        )
 
         deleted: list[DownloadFile] = []
         for name, delete in deletions:

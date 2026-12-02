@@ -410,10 +410,9 @@ async def _init(
     )
     transcription_queue = TranscriptionQueue(
         download_db=download_db,
-        feed_db=feed_db,
         config_store=config_store,
         paths=path_manager,
-        rss_generator=rss_generator,
+        data_coordinator=data_coordinator,
         threads=settings.transcription_threads,
         poll_interval=TRANSCRIPTION_POLL_INTERVAL,
         model_retry=MODEL_DOWNLOAD_RETRY,

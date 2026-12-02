@@ -711,10 +711,13 @@ async def test_get_download_returns_the_requested_columns(
 async def test_remove_download_keeps_it_skipped_and_deletes_its_media(
     client: httpx.AsyncClient, coordinator: MagicMock, path_manager: PathManager
 ) -> None:
-    """The row stays as SKIPPED, the media is deleted, and the RSS is rewritten."""
+    """The row stays as SKIPPED, its media and transcript are deleted, and the RSS is rewritten."""
     media = await path_manager.media_file_path(SCHEDULED, "ep1", "mp4")
     media.parent.mkdir(parents=True, exist_ok=True)
     media.write_bytes(b"media")
+    raw = path_manager.raw_transcript_path(SCHEDULED, "ep1")
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_text("{}")
 
     response = await client.delete(
         f"/feeds/{SCHEDULED}/downloads/ep1", params={"reason": "Duplicate of ep3."}
@@ -732,10 +735,11 @@ async def test_remove_download_keeps_it_skipped_and_deletes_its_media(
             "title": "Episode One",
             "status": "SKIPPED",
             "previous_status": "DOWNLOADED",
-            "deleted_files": ["media"],
+            "deleted_files": ["media", "raw transcript"],
         }
     ]
     assert not media.exists()
+    assert not raw.exists()
     assert row.json()["download"] == {"status": "SKIPPED"}
     coordinator.regenerate_rss.assert_awaited_once_with(SCHEDULED)
 

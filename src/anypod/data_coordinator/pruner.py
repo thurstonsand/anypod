@@ -344,6 +344,16 @@ class Pruner:
                 extra=log_params,
             )
 
+        try:
+            await self._file_manager.delete_raw_transcript(feed_id, download.id)
+        except FileNotFoundError:
+            pass
+        except FileOperationError:
+            logger.warning(
+                "Raw transcript deletion failed while pruning an archived download.",
+                extra=log_params,
+            )
+
         return file_deleted
 
     async def prune_feed_downloads(
