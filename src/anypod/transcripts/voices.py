@@ -5,8 +5,14 @@ known speaker whose mean it is most alike, by cosine similarity, when that
 similarity is at least ``MATCH_SIMILARITY``; otherwise it starts a speaker of
 its own. Voices of one episode are compared with the speakers known from
 other episodes, never with each other: the diarizer already heard them as
-different people, and two of them may still take the same known speaker,
-since it splits one person into several labels more often than it joins two.
+different people. A known speaker is taken by at most one voice of an
+episode, the one most alike it; another voice whose best match is the same
+speaker starts a speaker of its own rather than falling to its second best.
+The diarizer keeps two main voices of an episode apart only when their
+fragments are under 0.55 alike on average on its own model, so two voices
+that both resemble one known person are more often two people, or their
+cross-talk, than one; a person it did split is joined again by the editor
+naming both labels alike.
 
 This module uses no NumPy, so the server never loads it: there are a few
 thousand prints of 512 values at most, and ``math.sumprod`` is fast enough.
@@ -49,7 +55,9 @@ class Match:
 
     Attributes:
         label: The voice's label.
-        speaker_id: The known speaker it is; None when it is nobody known.
+        speaker_id: The known speaker it is; None when it is nobody known,
+            or when another voice of the same episode took that speaker,
+            being more alike it or, equally alike, heard first.
         similarity: How alike it was to that speaker; None when nobody.
         best: The highest similarity it had to any known speaker, None when
             none was known; kept to report how near the threshold it came.
@@ -124,16 +132,28 @@ def match(known: Sequence[KnownSpeaker], voices: Sequence[RawVoice]) -> list[Mat
     Returns:
         What each voice is, in the order given.
     """
-    matches: list[Match] = []
+    bests: list[tuple[float, int] | None] = []
     for voice in voices:
         print_ = _unit(voice.voiceprint)
-        scored = [(math.sumprod(s.mean, print_), s.id) for s in known]
-        if not scored:
+        bests.append(
+            max(((math.sumprod(s.mean, print_), s.id) for s in known), default=None)
+        )
+    takers: dict[int, tuple[float, int]] = {}
+    for index, best in enumerate(bests):
+        if best is not None and best[0] >= MATCH_SIMILARITY:
+            similarity, speaker_id = best
+            taker = takers.get(speaker_id)
+            if taker is None or similarity > taker[0]:
+                takers[speaker_id] = (similarity, index)
+    matches: list[Match] = []
+    for index, (voice, best) in enumerate(zip(voices, bests, strict=True)):
+        if best is None:
             matches.append(Match(voice.label, None, None, None))
             continue
-        best, speaker_id = max(scored)
-        if best >= MATCH_SIMILARITY:
-            matches.append(Match(voice.label, speaker_id, best, best))
+        similarity, speaker_id = best
+        taker = takers.get(speaker_id)
+        if taker is not None and taker[1] == index:
+            matches.append(Match(voice.label, speaker_id, similarity, similarity))
         else:
-            matches.append(Match(voice.label, None, None, best))
+            matches.append(Match(voice.label, None, None, similarity))
     return matches
