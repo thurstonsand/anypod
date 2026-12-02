@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 _OUTPUT_LINES = 20
 """How many of the worker's last lines are kept to explain a failure."""
 
+_EXIT_POLL_SECONDS = 0.2
+"""How often a running worker is checked for having exited."""
+
 _WORKER = (sys.executable, "-m", "anypod.transcription.worker")
 """The command that starts a worker, before its arguments."""
 
@@ -320,11 +323,15 @@ class TranscriptionQueue:
                         "Transcriber: %s", line, extra={**log_params, "worker": line}
                     )
 
-        # Read beside waiting: a process the worker left behind can hold its
-        # output open after the worker itself has died.
         reader = asyncio.create_task(read())
         try:
-            returncode = await process.wait()
+            # Watch the exit code rather than await wait(): on some Python
+            # versions wait() also waits for the output to close, which a
+            # process the worker left behind can hold open after the worker
+            # itself has died.
+            while process.returncode is None:
+                await asyncio.sleep(_EXIT_POLL_SECONDS)
+            returncode = process.returncode
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
