@@ -444,6 +444,32 @@ async def test_a_name_already_taken_joins_the_label_to_that_speaker(
 
 
 @pytest.mark.asyncio
+async def test_naming_a_split_voice_after_the_speaker_its_other_label_took_joins_them(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """One label recognised as a known person and the other on a new speaker end as one speaker once the editor names it alike."""
+    known = await _transcribed(core, paths, TALK, "known", (None, None))
+    naming = await edits.open(known)
+    naming.name_speaker("Speaker 1", "Destiny")
+    await naming.commit(_edited(known))
+    destiny = await _speaker_of(core, known, "v1")
+    split = await _transcribed(core, paths, TALK, "split", (destiny, None))
+
+    edit = await edits.open(split)
+    result = edit.name_speaker("Speaker 2", "Destiny")
+    await edit.commit(_edited(split))
+
+    assert result == NameResult(
+        NameOutcome.NAMED, "Speaker 2", "Destiny", True, ("Speaker 1",)
+    )
+    assert await _speaker_of(core, split, "v2") == destiny
+    assert await _speakers(store, split) == ["Destiny", "Speaker 3"]
+
+
+@pytest.mark.asyncio
 async def test_name_speaker_refuses_a_recognised_voice_a_label_as_a_name_and_an_unknown_label(
     core: SqlalchemyCore, paths: PathManager, edits: TranscriptEdits
 ) -> None:
