@@ -35,9 +35,6 @@ class ClipPage:
         duration: How long the clip is, in seconds.
         video: Whether the clip has the picture.
         ready: Whether the clip's file is ready to play.
-        frame: The width and height of a ready video clip's picture, read
-            from its file; None while the clip is cut or for one without a
-            picture.
         page_url: The page's own URL.
         file_url: The clip's media file.
         thumbnail_url: A frame of a video clip; None for an audio clip.
@@ -55,7 +52,6 @@ class ClipPage:
     duration: float
     video: bool
     ready: bool
-    frame: tuple[int, int] | None
     page_url: str
     file_url: str
     thumbnail_url: str | None
@@ -132,9 +128,9 @@ h1 {
 .player.pinned { box-shadow: 0 1px 0 var(--border); }
 video {
   display: block;
-  width: min(100%, calc(40vh * var(--ratio)));
+  max-width: 100%;
+  max-height: 40vh;
   margin: 0 auto;
-  aspect-ratio: var(--ratio);
   border-radius: 8px;
   background: #000;
 }
@@ -397,12 +393,10 @@ def _player(page: ClipPage) -> str:
     """Write the player, or a note while the clip is still being cut."""
     if not page.ready:
         return '<p class="wait">This clip is still being cut. Reload in a minute.</p>'
-    if page.frame is not None:
-        width, height = page.frame
+    if page.video:
         poster = f' poster="{_e(page.thumbnail_url)}"' if page.thumbnail_url else ""
         return (
-            f'<video id="media" src="{_e(page.file_url)}"{poster} '
-            f'style="--ratio: {width / height:.4f}" controls '
+            f'<video id="media" src="{_e(page.file_url)}"{poster} controls '
             'playsinline preload="metadata"></video>'
         )
     art = f'<img src="{_e(page.artwork_url)}" alt="">' if page.artwork_url else ""
