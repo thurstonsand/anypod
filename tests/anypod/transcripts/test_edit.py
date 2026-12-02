@@ -1,0 +1,488 @@
+"""Tests for editing an episode's transcript: spellings, names, and what readers see after."""
+
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from helpers.admin_seed import make_download
+from helpers.alembic import run_migrations
+from helpers.downloads import seed_download
+import pytest
+import pytest_asyncio
+from sqlalchemy import delete
+from sqlmodel import col
+
+from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
+from anypod.db.layer_db import EpisodeVoice
+from anypod.db.sqlalchemy_core import SqlalchemyCore
+from anypod.db.types import (
+    Download,
+    DownloadStatus,
+    Feed,
+    RememberedSpelling,
+    SourceType,
+)
+from anypod.path_manager import PathManager
+from anypod.transcripts import TranscriptStore
+from anypod.transcripts.edit import (
+    FixResult,
+    LabelView,
+    NameOutcome,
+    NameResult,
+    SpellingFix,
+    TranscriptEdits,
+)
+from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
+from anypod.transcripts.voices import encode
+
+TALK = "talk"
+OTHER = "other"
+
+# Each episode: v1 says 60 words, v2 38, v3 2, each label in one stretch.
+_V1 = [
+    "Welcome",
+    "back",
+    "I",
+    "am",
+    "Nilay",
+    "and",
+    "Peace",
+    "go",
+    "is",
+    "here",
+    "with",
+    "Hassan",
+    "today",
+]
+_V2 = [
+    "Thanks",
+    "Nilay",
+    "it",
+    "is",
+    "good",
+    "to",
+    "be",
+    "here",
+    "with",
+    "Hassan",
+    "again",
+]
+_V3 = ["Producer", "note."]
+
+
+def _raw() -> RawTranscript:
+    texts = (_V1 * 6)[:60] + (_V2 * 4)[:38] + _V3
+    labels = ["v1"] * 60 + ["v2"] * 38 + ["v3"] * 2
+    words = [
+        RawWord(start=i * 0.5, end=i * 0.5 + 0.4, text=text)
+        for i, text in enumerate(texts)
+    ]
+    turns: list[RawTurn] = []
+    for i, label in enumerate(labels):
+        if turns and turns[-1].label == label:
+            turns[-1] = RawTurn(start=turns[-1].start, end=i * 0.5 + 0.45, label=label)
+        else:
+            turns.append(RawTurn(start=i * 0.5, end=i * 0.5 + 0.45, label=label))
+    return RawTranscript(
+        version=1,
+        duration=60.0,
+        models={"transcriber": "test"},
+        words=words,
+        turns=turns,
+        voices=[
+            RawVoice(label="v1", words=60, voiceprint=[1.0, 0.0]),
+            RawVoice(label="v2", words=38, voiceprint=[0.0, 1.0]),
+        ],
+    )
+
+
+@pytest_asyncio.fixture
+async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
+    """A migrated database with two feeds."""
+    run_migrations(tmp_path / "anypod.db")
+    core = SqlalchemyCore(db_dir=tmp_path)
+    for feed_id in (TALK, OTHER):
+        await FeedDatabase(core).upsert_feed(
+            Feed(
+                id=feed_id,
+                is_enabled=True,
+                source_type=SourceType.PLAYLIST,
+                source_url=f"https://example.com/{feed_id}",
+                last_successful_sync=datetime(2026, 10, 1, tzinfo=UTC),
+            )
+        )
+    yield core
+    await core.close()
+
+
+@pytest.fixture
+def paths(tmp_path: Path) -> PathManager:
+    """Paths under the test directory."""
+    return PathManager(tmp_path / "data", "http://anypod.test")
+
+
+@pytest.fixture
+def layer_db(core: SqlalchemyCore) -> LayerDatabase:
+    """The speakers and spellings of the test database."""
+    return LayerDatabase(core)
+
+
+@pytest.fixture
+def store(paths: PathManager, layer_db: LayerDatabase) -> TranscriptStore:
+    """Renders episodes with their layers."""
+    return TranscriptStore(paths, layer_db)
+
+
+@pytest.fixture
+def edits(paths: PathManager, layer_db: LayerDatabase) -> TranscriptEdits:
+    """Opens edits."""
+    return TranscriptEdits(layer_db, paths)
+
+
+async def _transcribed(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    feed_id: str,
+    download_id: str,
+    speakers: tuple[int | None, int | None],
+) -> Download:
+    """Store a transcribed episode whose v1 and v2 are the given known speakers, or new ones."""
+    download_db = DownloadDatabase(core)
+    await seed_download(
+        download_db,
+        make_download(
+            download_id,
+            DownloadStatus.DOWNLOADED,
+            download_id,
+            datetime(2026, 11, 1, tzinfo=UTC),
+            feed_id,
+        ),
+    )
+    raw = _raw()
+    path = paths.raw_transcript_path(feed_id, download_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(raw.model_dump_json())
+    await download_db.queue_transcriptions(feed_id, [download_id])
+    taken = await download_db.next_transcription()
+    assert taken is not None
+    await download_db.finish_transcription(
+        taken,
+        audio_seconds=60,
+        seconds=5,
+        words=100,
+        speakers=3,
+        voices=[
+            EpisodeVoice(v.label, encode(v.voiceprint), speaker, None)
+            for v, speaker in zip(raw.voices, speakers, strict=True)
+        ],
+        publish=AsyncMock(),
+    )
+    return await download_db.get_download_by_id(feed_id, download_id)
+
+
+async def _speaker_of(core: SqlalchemyCore, download: Download, label: str) -> int:
+    speakers = await LayerDatabase(core).episode_speakers(download.feed_id, download.id)
+    return speakers.printed[label][0]
+
+
+async def _speakers(store: TranscriptStore, download: Download) -> list[str | None]:
+    """Each sentence's speaker, collapsed where one runs on."""
+    out: list[str | None] = []
+    for s in (await store.load(download)).sentences:
+        if not out or out[-1] != s.speaker:
+            out.append(s.speaker)
+    return out
+
+
+async def _text(store: TranscriptStore, download: Download) -> str:
+    return " ".join(s.text for s in (await store.load(download)).sentences)
+
+
+@pytest.mark.asyncio
+async def test_an_edit_leaves_no_trace_until_it_is_committed(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """Fixes and names show in the edit at once and reach readers only on commit."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    original = await _text(store, ep)
+    before = await store.fingerprints([ep])
+    edit = await edits.open(ep)
+
+    edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=False)])
+    edit.name_speaker("Speaker 1", "Nilay Patel")
+    uncommitted = (await _text(store, ep), await store.fingerprints([ep]))
+    await edit.commit()
+
+    assert "Pisco" in " ".join(s.text for s in edit.view().transcript.sentences)
+    assert uncommitted == (original, before)
+    assert "Pisco" in await _text(store, ep)
+    assert await _speakers(store, ep) == ["Nilay Patel", "Speaker 2", "Speaker 3"]
+    assert await store.fingerprints([ep]) != before
+
+
+@pytest.mark.asyncio
+async def test_fix_spelling_says_how_many_places_changed_and_where_the_first_is(
+    core: SqlalchemyCore, paths: PathManager, edits: TranscriptEdits
+) -> None:
+    """Each fix of a batch reports its places and the first one in context, or nothing."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    edit = await edits.open(ep)
+
+    results = edit.fix_spelling(
+        [
+            SpellingFix("Hassan", "Hasan", remember=False),
+            SpellingFix("Buddijic", "Budzik", remember=True),
+        ]
+    )
+
+    assert results == [
+        FixResult(
+            SpellingFix("Hassan", "Hasan", remember=False),
+            places=7,
+            first="go is here with Hasan today Welcome back I",
+        ),
+        FixResult(
+            SpellingFix("Buddijic", "Budzik", remember=True), places=0, first=None
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_later_batch_reads_the_text_the_earlier_one_left(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """A second call matches what the first wrote, and so does the published transcript."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    edit = await edits.open(ep)
+
+    edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=False)])
+    (second,) = edit.fix_spelling([SpellingFix("Pisco is", "Pisco's", remember=False)])
+    await edit.commit()
+
+    assert second.places == 4
+    assert "Pisco's here" in await _text(store, ep)
+    assert "Peace" not in await _text(store, ep)
+
+
+@pytest.mark.asyncio
+async def test_a_remembered_spelling_reaches_every_episode_of_its_podcast_alone(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """Remembering a spelling changes the podcast's older episodes, and removing its row undoes it."""
+    older = await _transcribed(core, paths, TALK, "older", (None, None))
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    elsewhere = await _transcribed(core, paths, OTHER, "elsewhere", (None, None))
+    before = await store.fingerprints([older, ep, elsewhere])
+
+    edit = await edits.open(ep)
+    edit.fix_spelling(
+        [
+            SpellingFix("Hassan", "Hasan", remember=True),
+            SpellingFix("Peace go", "Pisco", remember=False),
+        ]
+    )
+    await edit.commit()
+    after = await store.fingerprints([older, ep, elsewhere])
+    remembered_text = await _text(store, older)
+    async with core.session() as session:
+        await session.execute(
+            delete(RememberedSpelling).where(col(RememberedSpelling.feed_id) == TALK)
+        )
+        await session.commit()
+
+    assert "Hasan " in remembered_text and "Hassan" not in remembered_text
+    assert "Peace go" in remembered_text
+    assert "Hassan" in await _text(store, elsewhere)
+    assert [k for k in before if before[k] != after[k]] == [
+        (TALK, "older"),
+        (TALK, "ep"),
+    ]
+    assert "Hassan" in await _text(store, older)
+    assert await store.fingerprints([older]) == {(TALK, "older"): before[TALK, "older"]}
+
+
+@pytest.mark.asyncio
+async def test_naming_a_voice_names_its_speaker_in_every_episode_with_that_voice(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """A speaker heard on two podcasts is named on both, and nowhere else changes."""
+    first = await _transcribed(core, paths, TALK, "first", (None, None))
+    host = await _speaker_of(core, first, "v1")
+    unrelated = await _transcribed(core, paths, TALK, "unrelated", (None, None))
+    guesting = await _transcribed(core, paths, OTHER, "guesting", (None, host))
+    before = await store.fingerprints([first, unrelated, guesting])
+
+    edit = await edits.open(first)
+    result = edit.name_speaker("Speaker 1", "Nilay Patel")
+    await edit.commit()
+    after = await store.fingerprints([first, unrelated, guesting])
+
+    assert result == NameResult(
+        NameOutcome.NAMED, "Speaker 1", "Nilay Patel", False, ()
+    )
+    assert await _speakers(store, guesting) == ["Speaker 1", "Nilay Patel", "Speaker 3"]
+    assert await _speakers(store, unrelated) == ["Speaker 1", "Speaker 2", "Speaker 3"]
+    assert [k for k in before if before[k] != after[k]] == [
+        (TALK, "first"),
+        (OTHER, "guesting"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_name_already_taken_joins_the_label_to_that_speaker(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """Naming an unrecognised voice with a known name makes it that person everywhere it is."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    edit = await edits.open(ep)
+    edit.name_speaker("Speaker 1", "Destiny")
+    await edit.commit()
+    split = await _transcribed(core, paths, TALK, "split", (None, None))
+    split_v2 = await _speaker_of(core, split, "v2")
+    later = await _transcribed(core, paths, OTHER, "later", (split_v2, None))
+
+    edit = await edits.open(split)
+    joined_first = edit.name_speaker("speaker 2", "destiny")
+    joined_second = edit.name_speaker("Speaker 1", "Destiny")
+    await edit.commit()
+
+    assert joined_first == NameResult(
+        NameOutcome.NAMED, "speaker 2", "Destiny", True, ()
+    )
+    assert joined_second == NameResult(
+        NameOutcome.NAMED, "Speaker 1", "Destiny", True, ("Speaker 2",)
+    )
+    assert await _speakers(store, split) == ["Destiny", "Speaker 3"]
+    assert await _speakers(store, later) == ["Destiny", "Speaker 2", "Speaker 3"]
+
+
+@pytest.mark.asyncio
+async def test_name_speaker_refuses_a_recognised_voice_a_label_as_a_name_and_an_unknown_label(
+    core: SqlalchemyCore, paths: PathManager, edits: TranscriptEdits
+) -> None:
+    """A voice recognised under a name keeps it, and nothing is named by a label."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    edit = await edits.open(ep)
+    edit.name_speaker("Speaker 2", "Destiny")
+    await edit.commit()
+    edit = await edits.open(ep)
+
+    recognised = edit.name_speaker("Speaker 2", "Pisco")
+    same = edit.name_speaker("Speaker 2", "DESTINY")
+    label = edit.name_speaker("Speaker 1", "Speaker 6")
+    unknown = edit.name_speaker("Speaker 9", "Pisco")
+    edit.name_speaker("Speaker 1", "Pisco")
+    renamed = edit.name_speaker("Speaker 1", "Avi")
+
+    assert recognised == NameResult(
+        NameOutcome.RECOGNISED, "Speaker 2", "Destiny", False, ()
+    )
+    assert same.outcome == NameOutcome.NAMED
+    assert same.name == "Destiny"
+    assert label.outcome == NameOutcome.NOT_A_NAME
+    assert unknown.outcome == NameOutcome.UNKNOWN_LABEL
+    assert renamed == NameResult(
+        NameOutcome.ALREADY_NAMED, "Speaker 1", "Pisco", False, ()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_label_without_a_print_is_named_in_its_episode_alone(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """A voice under 5 % has no print to recognise, so its name stays in its episode."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    other = await _transcribed(core, paths, TALK, "other-ep", (None, None))
+    before = await store.fingerprints([other])
+
+    edit = await edits.open(ep)
+    edit.name_speaker("Speaker 3", "Dan")
+    await edit.commit()
+    again = await edits.open(ep)
+    again_view = again.view()
+
+    assert await _speakers(store, ep) == ["Speaker 1", "Speaker 2", "Dan"]
+    assert await store.fingerprints([other]) == before
+    assert again_view.labels[2] == LabelView("Speaker 3", 0.02, None)
+    assert "Dan" in again_view.names_used
+
+
+@pytest.mark.asyncio
+async def test_a_new_edit_replaces_the_episodes_own_fixes(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """Editing an episode again starts from it as transcribed, keeping what the podcast remembers."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    edit = await edits.open(ep)
+    edit.fix_spelling(
+        [
+            SpellingFix("Peace go", "Pisco", remember=False),
+            SpellingFix("Hassan", "Hasan", remember=True),
+        ]
+    )
+    await edit.commit()
+
+    again = await edits.open(ep)
+    seen = " ".join(s.text for s in again.view().transcript.sentences)
+    await again.commit()
+
+    assert "Peace go" in seen and "Hasan " in seen
+    assert "Peace go" in await _text(store, ep)
+    assert "Hassan" not in await _text(store, ep)
+
+
+@pytest.mark.asyncio
+async def test_the_view_shows_labels_their_names_and_the_names_the_podcast_used(
+    core: SqlalchemyCore, paths: PathManager, edits: TranscriptEdits
+) -> None:
+    """Labels come with their share and recognised name; used names, most used first."""
+    first = await _transcribed(core, paths, TALK, "first", (None, None))
+    edit = await edits.open(first)
+    edit.name_speaker("Speaker 1", "Nilay Patel")
+    edit.fix_spelling(
+        [
+            SpellingFix("Hassan", "Hasan Piker", remember=True),
+            SpellingFix("Peace go", "Hasan Piker", remember=True),
+        ]
+    )
+    await edit.commit()
+    host = await _speaker_of(core, first, "v1")
+    await _transcribed(core, paths, TALK, "second", (host, None))
+    ep = await _transcribed(core, paths, TALK, "ep", (host, None))
+
+    view = (await edits.open(ep)).view()
+
+    assert view.labels == (
+        LabelView("Speaker 1", 0.6, "Nilay Patel"),
+        LabelView("Speaker 2", 0.38, None),
+        LabelView("Speaker 3", 0.02, None),
+    )
+    assert view.names_used == ("Nilay Patel", "Hasan Piker")
+    assert {s.speaker for s in view.transcript.sentences} == {
+        "Speaker 1",
+        "Speaker 2",
+        "Speaker 3",
+    }
+    assert "Hasan Piker" in " ".join(s.text for s in view.transcript.sentences)
