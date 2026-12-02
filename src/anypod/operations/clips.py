@@ -291,6 +291,7 @@ class CreateClip:
             UnknownDownloadError: If the download does not exist.
             OperationRefusedError: If the episode's media is not stored, or
                 ``end`` is past its end.
+            UnknownClipError: If the clip was removed during the hold.
             AnypodError: If rendering the clip failed within the hold.
             DatabaseOperationError: If a database query fails.
         """
@@ -318,7 +319,10 @@ class CreateClip:
                     ),
                 )
         await self._library.wait(clip.id, wait)
-        clip = await self._clip_db.get_clip(clip.id) or clip
+        held = await self._clip_db.get_clip(clip.id)
+        if held is None:
+            raise UnknownClipError(f'No clip "{clip.id}".', clip_id=clip.id)
+        clip = held
         return await _result(clip, download, self._store, self._library, self._paths)
 
 

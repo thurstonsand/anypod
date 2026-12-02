@@ -14,15 +14,10 @@ import uuid
 import aiofiles.os
 import pycountry
 
-from .exceptions import FFmpegError, FFmpegInterruptedError
+from .exceptions import FFmpegError
 
 CLIP_THREADS = 2
 """Threads cutting a clip may use to decode, and as many again to encode."""
-
-
-def _stopped(returncode: int) -> bool:
-    """Whether ffmpeg was stopped by a signal: it exits 255 on SIGINT or SIGTERM."""
-    return returncode < 0 or returncode == 255
 
 
 def _to_iso639_2(lang: str) -> str | None:
@@ -195,7 +190,6 @@ class FFmpeg:
                 written, as ffmpeg reports them.
 
         Raises:
-            FFmpegInterruptedError: If a signal stopped ffmpeg.
             FFmpegError: If ffmpeg is unavailable or fails.
         """
         streams = (
@@ -259,11 +253,14 @@ class FFmpeg:
             str(output),
         ]
         try:
+            # Its own session keeps a terminal's Ctrl-C to the server from
+            # reaching ffmpeg; the server's shutdown stops it instead.
             process = await asyncio.create_subprocess_exec(
                 "ffmpeg",
                 *args,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
             )
         except FileNotFoundError as e:
             raise FFmpegError("ffmpeg executable not found") from e
@@ -284,9 +281,6 @@ class FFmpeg:
             await process.wait()
             stderr.cancel()
             raise
-        if _stopped(rc):
-            stderr.cancel()
-            raise FFmpegInterruptedError(f"Cutting the clip was stopped ({rc})")
         if rc != 0:
             raise FFmpegError(
                 f"Cutting the clip failed with exit code {rc}",
@@ -303,7 +297,6 @@ class FFmpeg:
             at: Which moment of the video, in seconds.
 
         Raises:
-            FFmpegInterruptedError: If a signal stopped ffmpeg.
             FFmpegError: If ffmpeg is unavailable or fails.
         """
         rc, _, stderr = await self._run(
@@ -325,8 +318,6 @@ class FFmpeg:
             "-y",
             str(output),
         )
-        if _stopped(rc):
-            raise FFmpegInterruptedError(f"Extracting a frame was stopped ({rc})")
         if rc != 0:
             raise FFmpegError(
                 "Extracting a frame failed",
