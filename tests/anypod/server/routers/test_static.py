@@ -24,6 +24,8 @@ from anypod.exceptions import (
 from anypod.file_manager import FileManager
 from anypod.path_manager import PathManager
 from anypod.server.routers.static import router
+from anypod.transcripts import TranscriptStore
+from anypod.transcripts.raw import RawTranscript, RawTurn, RawWord
 
 
 class DirectoryListingParser(HTMLParser):
@@ -1230,3 +1232,65 @@ def test_serve_transcript_security_validation(
     response = client.get("/transcripts/valid_feed/...en.vtt")
     assert response.status_code == 400
     mock_file_manager.get_transcript_path.assert_not_called()
+
+
+# --- Tests for anypod's own transcript endpoint ---
+
+
+def _transcribed_download(transcribed: bool) -> Download:
+    return Download(
+        feed_id="test_feed",
+        id="ep",
+        source_url="https://example.com/ep",
+        title="Ep",
+        published=datetime(2026, 11, 1, tzinfo=UTC),
+        ext="mp4",
+        mime_type="video/mp4",
+        filesize=1000,
+        duration=60,
+        status=DownloadStatus.DOWNLOADED,
+        transcribed_at=datetime(2026, 12, 1, tzinfo=UTC) if transcribed else None,
+    )
+
+
+def test_serve_anypod_transcript_as_webvtt_with_speakers(
+    app: FastAPI, client: TestClient, mock_download_database: Mock, tmp_path: Path
+) -> None:
+    """A transcribed episode's transcript is served as WebVTT with voice spans."""
+    paths = PathManager(tmp_path, "http://localhost")
+    app.state.transcript_store = TranscriptStore(paths)
+    raw = paths.raw_transcript_path("test_feed", "ep")
+    raw.parent.mkdir(parents=True)
+    raw.write_text(
+        RawTranscript(
+            version=1,
+            duration=10.0,
+            models={},
+            words=[RawWord(start=1.0, end=1.5, text="Hello.")],
+            turns=[RawTurn(start=0.5, end=2.0, label="v1")],
+            voices=[],
+        ).model_dump_json()
+    )
+    mock_download_database.get_download_by_id.return_value = _transcribed_download(True)
+
+    response = client.get("/transcripts/test_feed/ep.vtt")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/vtt; charset=utf-8"
+    assert response.text == (
+        "WEBVTT\n\n00:00:01.000 --> 00:00:01.500\n<v Speaker 1>Hello.\n"
+    )
+
+
+def test_serve_anypod_transcript_of_an_untranscribed_episode_is_not_found(
+    app: FastAPI, client: TestClient, mock_download_database: Mock, tmp_path: Path
+) -> None:
+    """An episode anypod has not transcribed has no such transcript."""
+    app.state.transcript_store = TranscriptStore(PathManager(tmp_path, "http://x"))
+    mock_download_database.get_download_by_id.return_value = _transcribed_download(
+        False
+    )
+
+    response = client.get("/transcripts/test_feed/ep.vtt")
+
+    assert response.status_code == 404

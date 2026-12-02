@@ -15,6 +15,7 @@ from anypod.db.feed_db import FeedDatabase
 from anypod.file_manager import FileManager
 from anypod.operations import Operations
 from anypod.server.app import create_app
+from anypod.transcripts import TranscriptStore
 
 
 @pytest.fixture
@@ -55,6 +56,7 @@ def app_with_mocks(
         download_database=mock_download_database,
         operations=mock_operations,
         clip_pages=Mock(spec=ClipPages),
+        transcript_store=Mock(spec=TranscriptStore),
     )
 
 
@@ -80,6 +82,7 @@ def test_create_app_basic_creation(
         download_database=mock_download_database,
         operations=mock_operations,
         clip_pages=Mock(spec=ClipPages),
+        transcript_store=Mock(spec=TranscriptStore),
     )
 
     assert app.title == "Anypod"
@@ -100,6 +103,7 @@ def test_create_app_dependencies_attached(
         download_database=mock_download_database,
         operations=mock_operations,
         clip_pages=Mock(spec=ClipPages),
+        transcript_store=Mock(spec=TranscriptStore),
     )
 
     assert app.state.file_manager is mock_file_manager
@@ -121,6 +125,7 @@ def test_create_app_middleware_configured(
         download_database=mock_download_database,
         operations=mock_operations,
         clip_pages=Mock(spec=ClipPages),
+        transcript_store=Mock(spec=TranscriptStore),
     )
 
     # Check that custom logging middleware is configured

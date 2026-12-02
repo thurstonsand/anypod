@@ -402,6 +402,8 @@ class DataCoordinator:
 
         A changed thumbnail URL fetches the thumbnail again, and changed
         transcript metadata, or ``include_transcript``, fetches the transcript.
+        ``include_transcript`` on a feed that transcribes also queues the
+        episode to be transcribed again.
         The downloads keep their status and media files; one whose status
         changes during its refresh, such as by being removed, is left as it is.
 
@@ -410,7 +412,8 @@ class DataCoordinator:
             feed_config: The feed's configuration.
             run: The run to record progress on.
             download_ids: The downloads to refresh.
-            include_transcript: Fetch each transcript even if its metadata is unchanged.
+            include_transcript: Fetch each transcript even if its metadata is
+                unchanged, and transcribe it again on a feed that transcribes.
         """
         await run.enter_phase(RunPhase.DOWNLOAD)
         for download_id in download_ids:
@@ -424,6 +427,10 @@ class DataCoordinator:
                 await run.count(failed=1)
                 continue
 
+            # Transcribing again needs only the media, so it is queued even
+            # when the source can no longer be read.
+            if include_transcript and feed_config.transcribe:
+                await self._download_db.queue_transcriptions(feed_id, [download_id])
             await run.start_download(download)
             try:
                 (

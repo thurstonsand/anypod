@@ -32,6 +32,8 @@ class EventType(StrEnum):
     ARCHIVED = "archived"
     SKIPPED = "skipped"
     METADATA_REFRESHED = "metadata_refreshed"
+    TRANSCRIBED = "transcribed"
+    TRANSCRIPT_FAILED = "transcript_failed"
     CURSOR_MOVED = "cursor_moved"
     CONFIG_APPLIED = "config_applied"
     FEED_RETIRED = "feed_retired"

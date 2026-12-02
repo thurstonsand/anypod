@@ -758,6 +758,41 @@ async def test_transcript_element_included_when_metadata_present(
 
 
 @pytest.mark.asyncio
+async def test_anypods_transcript_replaces_the_captions_in_the_feed(
+    rss_generator: RSSFeedGenerator,
+    mock_download_db: MagicMock,
+    test_feed: Feed,
+    sample_downloads: list[Download],
+    capture_rss_write: dict[str, bytes],
+):
+    """A transcribed episode links anypod's WebVTT, not the source's captions."""
+    sample_downloads[0].transcript_ext = "vtt"
+    sample_downloads[0].transcript_lang = "en"
+    sample_downloads[0].transcribed_at = datetime(2026, 12, 1, tzinfo=UTC)
+    mock_download_db.get_downloads_by_status.return_value = sample_downloads
+
+    await rss_generator.update_feed(TEST_FEED_ID, test_feed)
+
+    root = ET.fromstring(capture_rss_write["data"])
+    podcast_ns = {"podcast": "https://podcastindex.org/namespace/1.0"}
+    transcripts = [
+        item.findall("podcast:transcript", podcast_ns)
+        for item in root.findall("channel/item")
+    ]
+    assert [[dict(t.attrib) for t in found] for found in transcripts] == [
+        [
+            {
+                "url": f"{TEST_BASE_URL}/transcripts/{TEST_FEED_ID}/video1.vtt",
+                "type": "text/vtt",
+                "language": "en",
+                "rel": "captions",
+            }
+        ],
+        [],
+    ]
+
+
+@pytest.mark.asyncio
 async def test_transcript_mime_type_for_srt_format(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,

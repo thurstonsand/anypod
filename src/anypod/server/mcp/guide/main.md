@@ -16,7 +16,7 @@ A feed is one block in `feeds.yaml`. An episode is a download. This guide covers
 
 A new feed's first sync reads its source back to `since`, or takes the newest `keep_last` entries. With neither set it takes the whole source.
 
-Skip the preview for keys that cannot change which entries are taken: `metadata`, `schedule`, `transcript_lang`, `media_conversion`, `embed_thumbnail`.
+Skip the preview for keys that cannot change which entries are taken: `metadata`, `schedule`, `transcript_lang`, `transcribe`, `media_conversion`, `embed_thumbnail`.
 
 When a filter needs explaining to the next reader, send the block as `yaml` with a comment above the key.
 

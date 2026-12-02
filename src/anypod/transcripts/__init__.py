@@ -3,11 +3,14 @@
 from .index import EpisodeMatch, Passage, SearchResult, TranscriptIndex
 from .links import source_url_at
 from .query import SearchQuery, parse_query
+from .raw import RawTranscript, RawTurn, RawVoice, RawWord
+from .render import render
 from .store import TranscriptStore, transcript_kind
 from .transcript import (
     Sentence,
     Transcript,
     TranscriptKind,
+    Word,
     format_time,
     quantize,
 )
@@ -15,6 +18,10 @@ from .transcript import (
 __all__ = [
     "EpisodeMatch",
     "Passage",
+    "RawTranscript",
+    "RawTurn",
+    "RawVoice",
+    "RawWord",
     "SearchQuery",
     "SearchResult",
     "Sentence",
@@ -22,9 +29,11 @@ __all__ = [
     "TranscriptIndex",
     "TranscriptKind",
     "TranscriptStore",
+    "Word",
     "format_time",
     "parse_query",
     "quantize",
+    "render",
     "source_url_at",
     "transcript_kind",
 ]

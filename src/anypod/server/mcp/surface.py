@@ -351,7 +351,14 @@ class RefreshMetadataArguments(Arguments):
 
     feed_id: str
     download_ids: list[str]
-    include_transcript: bool = False
+    include_transcript: bool = Field(
+        default=False,
+        description=(
+            "`true` also redoes the transcript: fetches the source's captions again "
+            "and, on a feed with `transcribe` on, transcribes and edits the episode "
+            "again."
+        ),
+    )
 
 
 class RemoveDownloadsArguments(Arguments):
@@ -402,6 +409,11 @@ GET_STATUS = Tool(
         nullable=False,
         config=object_of(nullable=False, status=enum_of(ConfigStatus, nullable=False)),
         running=object_of(nullable=True, **_RUN),
+        transcription=object_of(
+            nullable=False,
+            queued=INTEGER,
+            current=object_of(nullable=True, feed_id=STRING, download_id=STRING),
+        ),
         feeds=array_of(
             object_of(
                 nullable=False,
@@ -666,8 +678,8 @@ GET_RUN = Tool(
     name="get_run",
     description=(
         "Returns one run's status, progress and errors, waiting up to 20 seconds "
-        "for a run still going. A run that downloads or transcribes can take "
-        "hours; check back later instead of calling in a loop."
+        "for a run still going. A run that downloads or converts media can take "
+        "hours."
     ),
     annotations=READ_ONLY,
     arguments=GetRunArguments,

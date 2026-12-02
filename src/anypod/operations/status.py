@@ -12,6 +12,7 @@ from ..db.types import DownloadStatus, RunStatus
 from ..path_manager import PathManager
 from ..run_manager import RunManager
 from ..schedule import FeedScheduler
+from ..transcription.queue import TranscriptionQueue
 from ..ytdlp_grammar import PARSER_VERSION
 from ..ytdlp_wrapper import YtdlpWrapper
 from .feed_listing import FeedDownloadCounts
@@ -212,6 +213,30 @@ class ConfigState(BaseModel):
     restart_required: list[str]
 
 
+class TranscribingEpisode(BaseModel):
+    """The episode being transcribed.
+
+    Attributes:
+        feed_id: Its feed.
+        download_id: Its download.
+    """
+
+    feed_id: str
+    download_id: str
+
+
+class TranscriptionState(BaseModel):
+    """What the transcription queue is doing.
+
+    Attributes:
+        queued: How many episodes wait to be transcribed.
+        current: The episode being transcribed, if any.
+    """
+
+    queued: int
+    current: TranscribingEpisode | None
+
+
 class Status(BaseModel):
     """The state of the server and of every feed.
 
@@ -223,6 +248,7 @@ class Status(BaseModel):
         config: The state of ``feeds.yaml``.
         running: The run holding the feed lock, if any.
         queued_runs: How many runs wait for the feed lock.
+        transcription: What the transcription queue is doing.
         feeds: Each feed's state.
     """
 
@@ -233,6 +259,7 @@ class Status(BaseModel):
     config: ConfigState
     running: RunResult | None
     queued_runs: int
+    transcription: TranscriptionState
     feeds: list[FeedStatus]
 
 
@@ -244,6 +271,7 @@ class GetStatus:
         _list_feeds: Reports every feed's state.
         _run_db: Run database.
         _ytdlp_wrapper: Reports the installed yt-dlp version.
+        _transcription_queue: Reports what transcription is doing.
     """
 
     def __init__(
@@ -252,18 +280,20 @@ class GetStatus:
         list_feeds: ListFeeds,
         run_db: RunDatabase,
         ytdlp_wrapper: YtdlpWrapper,
+        transcription_queue: TranscriptionQueue,
     ) -> None:
         self._config_store = config_store
         self._list_feeds = list_feeds
         self._run_db = run_db
         self._ytdlp_wrapper = ytdlp_wrapper
+        self._transcription_queue = transcription_queue
 
     async def __call__(self) -> Status:
         """Return the server's state.
 
         Returns:
             Versions, the config's state, the running run, the queue length,
-            and every feed's state.
+            what transcription is doing, and every feed's state.
 
         Raises:
             DatabaseOperationError: If a database query fails.
@@ -273,6 +303,8 @@ class GetStatus:
             feed_id=None, kind=None, status=RunStatus.RUNNING, since=None, limit=1
         )
         store = self._config_store
+        transcription = await self._transcription_queue.status()
+        current = transcription.current
         return Status(
             version=anypod_version(),
             yt_dlp_version=await self._ytdlp_wrapper.yt_dlp_version(),
@@ -287,5 +319,13 @@ class GetStatus:
             ),
             running=RunResult.from_run(running[0], None) if running else None,
             queued_runs=await self._run_db.count_runs(RunStatus.QUEUED),
+            transcription=TranscriptionState(
+                queued=transcription.queued,
+                current=(
+                    TranscribingEpisode(feed_id=current.feed_id, download_id=current.id)
+                    if current is not None
+                    else None
+                ),
+            ),
             feeds=(await self._list_feeds()).feeds,
         )

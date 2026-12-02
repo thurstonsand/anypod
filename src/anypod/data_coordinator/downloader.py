@@ -129,6 +129,7 @@ class Downloader:
         staged_file: Path,
         logs: str,
         seconds_taken: int,
+        transcribe: bool,
         run_id: str | None,
     ) -> str | None:
         """Serve a finished media file and mark the download DOWNLOADED.
@@ -142,6 +143,8 @@ class Downloader:
             staged_file: The finished media file in the download's staging directory.
             logs: yt-dlp execution logs.
             seconds_taken: How long the attempt took, conversion included.
+            transcribe: Whether its feed transcribes, so the new media joins
+                the transcription queue.
             run_id: The run downloading it, if any.
 
         Returns:
@@ -201,6 +204,7 @@ class Downloader:
                 thumbnail_ext="jpg" if has_thumb else None,
                 from_status=download.status,
                 seconds_taken=seconds_taken,
+                queue_transcription=transcribe,
                 run_id=run_id,
             )
         except DownloadStatusChangedError:
@@ -813,6 +817,7 @@ class Downloader:
                     final_media_path,
                     combined_logs,
                     round(time.monotonic() - started),
+                    feed_config.transcribe,
                     run_id,
                 )
                 logger.debug(

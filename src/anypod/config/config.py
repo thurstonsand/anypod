@@ -320,6 +320,7 @@ class AppSettings(BaseSettings):
             keeps them forever.
         clip_retention: How long a clip is kept after it was last opened;
             None keeps clips forever.
+        transcription_threads: CPU threads transcription may use.
         feeds: Configuration for all podcast feeds.
     """
 
@@ -468,6 +469,13 @@ class AppSettings(BaseSettings):
             "Delete a clip this long after it was last opened, such as `90d`. "
             "Unset keeps clips forever."
         ),
+    )
+
+    transcription_threads: int = Field(
+        default=4,
+        ge=1,
+        validation_alias="TRANSCRIPTION_THREADS",
+        description="CPU threads transcription may use.",
     )
 
     feeds: dict[str, FeedConfig] = Field(

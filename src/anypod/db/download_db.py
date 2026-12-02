@@ -7,7 +7,7 @@ class for all database interactions.
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 import logging
 from typing import Any
 
@@ -199,6 +199,10 @@ class DownloadDatabase:
         data = download.model_dump_for_insert()
         data.pop("feed_id", None)
         data.pop("id", None)
+        # Transcription runs beside syncs, so a row read before it finished
+        # must not write its transcription state back.
+        data.pop("transcription_queued_at", None)
+        data.pop("transcribed_at", None)
         return await self._guarded_update(
             session, download.feed_id, download.id, from_status, data
         )
@@ -448,6 +452,7 @@ class DownloadDatabase:
         thumbnail_ext: str | None,
         from_status: DownloadStatus,
         seconds_taken: int,
+        queue_transcription: bool,
         run_id: str | None,
     ) -> None:
         """Mark a download as DOWNLOADED with its media's metadata.
@@ -466,6 +471,8 @@ class DownloadDatabase:
             thumbnail_ext: The thumbnail's extension, or None without a thumbnail.
             from_status: The status the caller read the download in before fetching it.
             seconds_taken: How long the attempt took, conversion included.
+            queue_transcription: Whether its feed transcribes, so the new
+                media joins the transcription queue.
             run_id: The run that downloaded it, if any.
 
         Raises:
@@ -475,23 +482,22 @@ class DownloadDatabase:
         """
         log_params = {"feed_id": feed_id, "download_id": download_id}
         logger.debug("Attempting to mark as DOWNLOADED.", extra=log_params)
+        values: dict[str, object] = {
+            "status": DownloadStatus.DOWNLOADED,
+            "retries": 0,
+            "last_error": None,
+            "ext": ext,
+            "mime_type": mime_type,
+            "filesize": filesize,
+            "duration": duration,
+            "download_logs": download_logs,
+            "thumbnail_ext": thumbnail_ext,
+        }
+        if queue_transcription:
+            values["transcription_queued_at"] = datetime.now(UTC)
         async with self._db.session() as session:
             updated = await self._guarded_update(
-                session,
-                feed_id,
-                download_id,
-                from_status,
-                {
-                    "status": DownloadStatus.DOWNLOADED,
-                    "retries": 0,
-                    "last_error": None,
-                    "ext": ext,
-                    "mime_type": mime_type,
-                    "filesize": filesize,
-                    "duration": duration,
-                    "download_logs": download_logs,
-                    "thumbnail_ext": thumbnail_ext,
-                },
+                session, feed_id, download_id, from_status, values
             )
             session.add(events.downloaded(updated, seconds_taken, run_id))
             await session.commit()
@@ -1004,6 +1010,223 @@ class DownloadDatabase:
 
         logger.debug("Download deleted successfully.", extra=log_params)
         return deleted
+
+    # --- Transcription queue ---
+    #
+    # An episode is in the queue while its transcription_queued_at is set and
+    # it is DOWNLOADED. The newest request goes first; episodes queued
+    # together go newest published first.
+
+    @handle_feed_db_errors("queue untranscribed downloads")
+    async def queue_untranscribed(self, feed_id: str) -> int:
+        """Queue every downloaded episode of a feed that anypod has not transcribed.
+
+        Args:
+            feed_id: The feed identifier.
+
+        Returns:
+            How many episodes joined the queue.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                update(Download)
+                .where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.status) == DownloadStatus.DOWNLOADED,
+                    col(Download.transcribed_at).is_(None),
+                    col(Download.transcription_queued_at).is_(None),
+                )
+                .values(transcription_queued_at=datetime.now(UTC))
+            )
+            await session.commit()
+        return self._db.as_cursor_result(result).rowcount
+
+    @handle_feed_db_errors("queue transcriptions")
+    async def queue_transcriptions(self, feed_id: str, download_ids: list[str]) -> int:
+        """Queue downloaded episodes to be transcribed, again if they were before.
+
+        Args:
+            feed_id: The feed identifier.
+            download_ids: The episodes; those not DOWNLOADED are left alone.
+
+        Returns:
+            How many episodes joined the queue.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                update(Download)
+                .where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.id).in_(download_ids),
+                    col(Download.status) == DownloadStatus.DOWNLOADED,
+                )
+                .values(transcription_queued_at=datetime.now(UTC))
+            )
+            await session.commit()
+        return self._db.as_cursor_result(result).rowcount
+
+    @handle_feed_db_errors("dequeue transcriptions")
+    async def dequeue_transcriptions(self, feed_id: str) -> int:
+        """Take every episode of a feed out of the transcription queue.
+
+        Args:
+            feed_id: The feed identifier.
+
+        Returns:
+            How many episodes left the queue.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                update(Download)
+                .where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.transcription_queued_at).is_not(None),
+                )
+                .values(transcription_queued_at=None)
+            )
+            await session.commit()
+        return self._db.as_cursor_result(result).rowcount
+
+    def _queued_for_transcription(self) -> list[ColumnElement[bool]]:
+        return [
+            col(Download.status) == DownloadStatus.DOWNLOADED,
+            col(Download.transcription_queued_at).is_not(None),
+        ]
+
+    @handle_db_errors("read the transcription queue")
+    async def next_transcription(self) -> Download | None:
+        """Return the episode the transcription queue takes next.
+
+        Returns:
+            The episode, or None when the queue is empty.
+
+        Raises:
+            DatabaseOperationError: If the database query fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(Download)
+                .where(*self._queued_for_transcription())
+                .order_by(
+                    col(Download.transcription_queued_at).desc(),
+                    col(Download.published).desc(),
+                )
+                .limit(1)
+            )
+            return result.scalars().first()
+
+    @handle_db_errors("count the transcription queue")
+    async def count_queued_transcriptions(self) -> int:
+        """Count the episodes in the transcription queue, the one in progress included.
+
+        Returns:
+            How many episodes are queued.
+
+        Raises:
+            DatabaseOperationError: If the database query fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(func.count(col(Download.id))).where(
+                    *self._queued_for_transcription()
+                )
+            )
+            return result.scalar_one()
+
+    async def _end_transcription(
+        self, session: AsyncSession, download: Download, values: dict[str, object]
+    ) -> bool:
+        """Store how a transcription ended, and take the episode out of the queue.
+
+        An episode queued again while it was transcribed stays queued, so it
+        is transcribed again.
+
+        Returns:
+            False if the download no longer exists.
+        """
+        if await session.get(Download, (download.feed_id, download.id)) is None:
+            return False
+        key = (
+            col(Download.feed_id) == download.feed_id,
+            col(Download.id) == download.id,
+        )
+        if values:
+            await session.execute(update(Download).where(*key).values(**values))
+        await session.execute(
+            update(Download)
+            .where(
+                *key,
+                col(Download.transcription_queued_at)
+                == download.transcription_queued_at,
+            )
+            .values(transcription_queued_at=None)
+        )
+        return True
+
+    @handle_download_db_errors(
+        "record a transcription",
+        feed_id_from="download.feed_id",
+        download_id_from="download.id",
+    )
+    async def finish_transcription(
+        self,
+        download: Download,
+        audio_seconds: float,
+        seconds: float,
+        words: int,
+        speakers: int,
+    ) -> None:
+        """Record that anypod stored its own transcript of an episode.
+
+        Args:
+            download: The episode, as read when its transcription started.
+            audio_seconds: How long its audio is.
+            seconds: How long transcribing it took.
+            words: How many words the transcript has.
+            speakers: How many speakers it numbers.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            if await self._end_transcription(
+                session, download, {"transcribed_at": datetime.now(UTC)}
+            ):
+                session.add(
+                    events.transcribed(
+                        download, audio_seconds, seconds, words, speakers
+                    )
+                )
+            await session.commit()
+
+    @handle_download_db_errors(
+        "record a failed transcription",
+        feed_id_from="download.feed_id",
+        download_id_from="download.id",
+    )
+    async def fail_transcription(self, download: Download, error: str) -> None:
+        """Record that an episode's transcription failed; it is not retried.
+
+        Args:
+            download: The episode, as read when its transcription started.
+            error: Why, as a clause ending in a full stop.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            if await self._end_transcription(session, download, {}):
+                session.add(events.transcript_failed(download, error))
+            await session.commit()
 
     @handle_feed_db_errors("get downloads by status")
     async def get_downloads_by_status(

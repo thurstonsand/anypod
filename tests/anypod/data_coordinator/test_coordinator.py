@@ -30,7 +30,7 @@ from anypod.db.types import (
     RunTrigger,
     SourceType,
 )
-from anypod.exceptions import MediaProcessingError, YtdlpApiError
+from anypod.exceptions import EnqueueError, MediaProcessingError, YtdlpApiError
 from anypod.ffmpeg import FFmpeg
 from anypod.ffprobe import FFProbe
 from anypod.file_manager import FileManager
@@ -430,6 +430,40 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
     assert (stored.status, stored.title) == (DownloadStatus.SKIPPED, "ep")
     assert tracker.run.failed_count == 0
     assert not downloader.refresh_artifacts.called
+
+
+@pytest.mark.asyncio
+async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_source_fails(
+    core: SqlalchemyCore,
+) -> None:
+    """``include_transcript`` on a transcribing feed retries transcription from the media."""
+    download_db = DownloadDatabase(core)
+    await seed_download(download_db, _download("ep", DownloadStatus.DOWNLOADED))
+    enqueuer = MagicMock(spec=Enqueuer)
+    enqueuer.refresh_metadata = AsyncMock(
+        side_effect=EnqueueError("Video unavailable.", FEED_ID, None, "ep")
+    )
+    coordinator = DataCoordinator(
+        enqueuer,
+        MagicMock(spec=Downloader),
+        MagicMock(spec=Pruner),
+        MagicMock(spec=RSSFeedGenerator),
+        download_db,
+        FeedDatabase(core),
+    )
+    tracker = await _started_run(core, RunKind.REFRESH_METADATA)
+
+    await coordinator.refresh_metadata(
+        FEED_ID,
+        FEED_CONFIG.model_copy(update={"transcribe": True}),
+        tracker,
+        download_ids=["ep"],
+        include_transcript=True,
+    )
+
+    queued = await download_db.next_transcription()
+    assert tracker.run.failed_count == 1
+    assert queued is not None and queued.id == "ep"
 
 
 @pytest.mark.asyncio

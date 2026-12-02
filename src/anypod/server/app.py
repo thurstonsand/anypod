@@ -22,6 +22,7 @@ from ..db.feed_db import FeedDatabase
 from ..file_manager import FileManager
 from ..operations import Operations
 from ..operations.status import anypod_version
+from ..transcripts import TranscriptStore
 from .call_recording import AdminCallRecorder
 from .errors import register_admin_error_handlers
 from .mcp import MCP_PATH, McpServer
@@ -122,6 +123,7 @@ def create_app(
     download_database: DownloadDatabase,
     operations: Operations,
     clip_pages: ClipPages,
+    transcript_store: TranscriptStore,
     shutdown_callback: Callable[[], Awaitable[None]] | None = None,
     include_admin: bool = False,
 ) -> FastAPI:
@@ -136,6 +138,7 @@ def create_app(
         download_database: The download database instance.
         operations: Admin operation services served by the admin routes.
         clip_pages: Builds clips' public pages and finds their files.
+        transcript_store: Loads transcripts to serve as captions.
         shutdown_callback: Optional callback function for graceful shutdown.
         include_admin: When true, mount admin routes on this app (single-server mode).
 
@@ -185,6 +188,7 @@ def create_app(
     app.state.download_database = download_database
     app.state.operations = operations
     app.state.clip_pages = clip_pages
+    app.state.transcript_store = transcript_store
 
     # Include public routers
     app.include_router(static.router, tags=["static"])

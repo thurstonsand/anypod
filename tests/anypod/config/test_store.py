@@ -152,6 +152,7 @@ def test_feed_returns_block_effective_config_and_keys_from_defaults(
         "since",
         "max_errors",
         "transcript_source_priority",
+        "transcribe",
         "download_delay",
         "media_conversion",
         "embed_thumbnail",

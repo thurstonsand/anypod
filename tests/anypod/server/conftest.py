@@ -23,6 +23,7 @@ from helpers.admin_seed import (
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
+from helpers.transcription import idle_transcription_queue
 import pytest
 import pytest_asyncio
 
@@ -224,6 +225,12 @@ def admin_app(
             clip_db=ClipDatabase(core),
             clip_library=clip_library,
             ffprobe=ffprobe,
+            transcription_queue=idle_transcription_queue(
+                download_db,
+                feed_db,
+                config_store_with_feeds(feed_configs),
+                path_manager,
+            ),
             cookies_path=None,
         ),
     )

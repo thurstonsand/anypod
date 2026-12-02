@@ -13,6 +13,7 @@ from anypod.db.download_db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
 from anypod.file_manager import FileManager
 from anypod.operations import Operations
+from anypod.transcripts import TranscriptStore
 
 
 def get_file_manager(request: Request) -> FileManager:
@@ -75,9 +76,22 @@ def get_clip_pages(request: Request) -> ClipPages:
     return request.app.state.clip_pages
 
 
+def get_transcript_store(request: Request) -> TranscriptStore:
+    """Return the :class:`TranscriptStore` stored on ``app.state``.
+
+    Args:
+        request: Incoming FastAPI request.
+
+    Returns:
+        The transcript store.
+    """
+    return request.app.state.transcript_store
+
+
 FileManagerDep = Annotated[FileManager, Depends(get_file_manager)]
 # RSS feed serving no longer depends on RSSFeedGenerator; feeds are served from disk
 FeedDatabaseDep = Annotated[FeedDatabase, Depends(get_feed_database)]
 DownloadDatabaseDep = Annotated[DownloadDatabase, Depends(get_download_database)]
 OperationsDep = Annotated[Operations, Depends(get_operations)]
 ClipPagesDep = Annotated[ClipPages, Depends(get_clip_pages)]
+TranscriptStoreDep = Annotated[TranscriptStore, Depends(get_transcript_store)]

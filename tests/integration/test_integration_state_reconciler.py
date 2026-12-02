@@ -265,6 +265,7 @@ async def test_feed_removal_retires_feed_and_keeps_its_downloads(
         thumbnail_ext=None,
         from_status=DownloadStatus.QUEUED,
         seconds_taken=1,
+        queue_transcription=False,
         run_id=None,
     )
 

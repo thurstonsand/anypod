@@ -47,6 +47,11 @@ class Download(SQLModel, table=True):
             transcript_lang: Language code of the transcript (e.g., "en").
             transcript_source: Origin of transcript (creator or auto-generated).
 
+        Transcription:
+            transcription_queued_at: When it last joined the transcription
+                queue; set while it waits there or is being transcribed.
+            transcribed_at: When anypod last stored its own transcript of it.
+
         Error Tracking:
             retries: Number of retry attempts.
             last_error: Last error message if any.
@@ -112,6 +117,14 @@ class Download(SQLModel, table=True):
         sa_column=Column(Enum(TranscriptSource), nullable=True),
     )
 
+    # anypod's own transcription
+    transcription_queued_at: datetime | None = Field(
+        default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
+    )
+    transcribed_at: datetime | None = Field(
+        default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
+    )
+
     # Error tracking
     retries: int = Field(
         default=0, sa_column=Column(Integer, nullable=False, server_default="0")
@@ -136,6 +149,7 @@ class Download(SQLModel, table=True):
     __table_args__ = (
         Index("idx_feed_status", "feed_id", "status"),
         Index("idx_feed_published", "feed_id", "published"),
+        Index("idx_download_transcription_queued_at", "transcription_queued_at"),
     )
 
     # --- Class Helpers -----------------------------------------------------
