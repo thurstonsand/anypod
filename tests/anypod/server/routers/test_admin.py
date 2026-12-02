@@ -39,6 +39,7 @@ from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, RunPhase
 from anypod.exceptions import ManualSubmissionUnsupportedURLError
 from anypod.path_manager import PathManager
+from anypod.transcripts import TranscriptIndex
 
 
 @pytest_asyncio.fixture
@@ -965,9 +966,12 @@ async def test_search_narrows_by_feed_publish_day_and_speaker_and_says_how_many_
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("transcribed")
 async def test_search_follows_a_transcript_that_changed_or_was_removed(
-    client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    transcript_index: TranscriptIndex,
 ) -> None:
-    """A rewritten transcript is searched as it is now, and a removed episode drops out."""
+    """A rewritten transcript is searched as it is now once synced, and a removed episode drops out at once."""
     assert "ep1" in await _found(client, "quota")
     ep1 = await DownloadDatabase(core).get_download_by_id(SCHEDULED, "ep1")
     await store_captions(
@@ -976,6 +980,7 @@ async def test_search_follows_a_transcript_that_changed_or_was_removed(
         ep1,
         captions((0, 5, "Now we only talk about cheese.")),
     )
+    await transcript_index.sync()
 
     assert await _found(client, "cheese") == ["ep1"]
     assert await _found(client, "quota") == ["yt"]
@@ -983,6 +988,7 @@ async def test_search_follows_a_transcript_that_changed_or_was_removed(
     await client.delete(f"/feeds/{SCHEDULED}/downloads/ep1", params={"reason": "Gone."})
 
     assert await _found(client, "cheese") == []
+    await transcript_index.sync()
     with closing(sqlite3.connect(path_manager.transcript_index_path)) as index:
         indexed = {row[0] for row in index.execute("SELECT download_id FROM episode")}
         orphans = [

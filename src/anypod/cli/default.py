@@ -150,7 +150,7 @@ async def graceful_shutdown(
     db_core: SqlalchemyCore | None,
     reconcile_task: asyncio.Task[None] | None,
     watch_task: asyncio.Task[None] | None,
-    index_task: asyncio.Task[None] | None,
+    transcript_index: TranscriptIndex | None,
     clip_library: ClipLibrary | None,
     transcription_task: asyncio.Task[None] | None,
 ) -> None:
@@ -162,18 +162,17 @@ async def graceful_shutdown(
         db_core: The database core instance to close.
         reconcile_task: The background boot apply task, cancelled if still running.
         watch_task: The task applying hand edits of the config file.
-        index_task: The task bringing the transcript search index up to date.
+        transcript_index: The transcript search index, whose sync in progress
+            is stopped; the next start syncs again.
         clip_library: Renders clips; a render it stops resumes at the next start.
         transcription_task: The transcription queue; the episode in progress
             stays queued and is transcribed again at the next start.
     """
     logger.info("Shutdown signal received.")
 
-    # Step 0: Stop taking hand edits, and cancel the boot apply and the
-    # transcript indexing if still running
+    # Step 0: Stop taking hand edits, and cancel the boot apply if still running
     await _cancel(watch_task, "Config file watch")
     await _cancel(reconcile_task, "Background boot apply")
-    await _cancel(index_task, "Transcript indexing")
     if clip_library:
         await clip_library.shutdown()
     await _cancel(transcription_task, "Transcription queue")
@@ -194,7 +193,10 @@ async def graceful_shutdown(
         except Exception as e:
             logger.error("Error shutting down run manager.", exc_info=e)
 
-    # Step 3: Close database connections
+    # Step 3: Stop indexing transcripts, now that nothing asks for it, and
+    # close database connections
+    if transcript_index:
+        await transcript_index.shutdown()
     if db_core:
         try:
             await db_core.close()
@@ -340,6 +342,10 @@ async def _init(
     )
     pruner = Pruner(feed_db=feed_db, download_db=download_db, file_manager=file_manager)
 
+    transcript_store = TranscriptStore(path_manager, layer_db)
+    transcript_index = TranscriptIndex(
+        path_manager.transcript_index_path, transcript_store, download_db
+    )
     data_coordinator = DataCoordinator(
         enqueuer=enqueuer,
         downloader=downloader,
@@ -347,6 +353,7 @@ async def _init(
         rss_generator=rss_generator,
         download_db=download_db,
         feed_db=feed_db,
+        transcript_index=transcript_index,
         cookies_path=settings.cookies_path,
     )
 
@@ -397,10 +404,6 @@ async def _init(
         data_coordinator=data_coordinator,
     )
     await config_applier.record_boot()
-    transcript_store = TranscriptStore(path_manager, layer_db)
-    transcript_index = TranscriptIndex(
-        path_manager.transcript_index_path, transcript_store, download_db
-    )
     clip_library = ClipLibrary(
         clip_db, download_db, feed_db, transcript_store, path_manager, ffmpeg, ffprobe
     )
@@ -418,6 +421,7 @@ async def _init(
         config_store=config_store,
         paths=path_manager,
         data_coordinator=data_coordinator,
+        index=transcript_index,
         threads=settings.transcription_threads,
         poll_interval=TRANSCRIPTION_POLL_INTERVAL,
         model_retry=MODEL_DOWNLOAD_RETRY,
@@ -535,7 +539,7 @@ async def default(config_store: ConfigStore) -> None:
     run_manager: RunManager | None = None
     reconcile_task: asyncio.Task[None] | None = None
     watch_task: asyncio.Task[None] | None = None
-    index_task: asyncio.Task[None] | None = None
+    transcript_index: TranscriptIndex | None = None
     clip_library: ClipLibrary | None = None
     transcription_task: asyncio.Task[None] | None = None
     try:
@@ -570,7 +574,7 @@ async def default(config_store: ConfigStore) -> None:
                 db_core,
                 reconcile_task,
                 watch_task,
-                index_task,
+                transcript_index,
                 clip_library,
                 transcription_task,
             ),
@@ -647,19 +651,9 @@ async def default(config_store: ConfigStore) -> None:
 
         watch_task.add_done_callback(stop_if_watch_failed)
 
-        # Index every transcript now, so the first search does not wait for it.
-        index_task = asyncio.create_task(transcript_index.sync())
-
-        def log_if_indexing_failed(task: asyncio.Task[None]) -> None:
-            # Each search brings the index up to date again, so a failure
-            # here only costs the first search the wait.
-            if not task.cancelled() and task.exception() is not None:
-                logger.error(
-                    "Indexing transcripts for search failed.",
-                    exc_info=task.exception(),
-                )
-
-        index_task.add_done_callback(log_if_indexing_failed)
+        # Index every transcript now; the first search waits for this sync
+        # only, and runs one itself if this one failed.
+        transcript_index.request_sync()
 
         # Transcribe queued episodes in the background, beside syncs.
         transcription_task = asyncio.create_task(transcription_queue.run())
@@ -674,7 +668,7 @@ async def default(config_store: ConfigStore) -> None:
             db_core,
             reconcile_task,
             watch_task,
-            index_task,
+            transcript_index,
             clip_library,
             transcription_task,
         )
