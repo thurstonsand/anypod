@@ -486,6 +486,29 @@ async def test_a_cut_at_a_sentences_reported_times_holds_its_first_and_last_word
 
 
 @pytest.mark.asyncio
+async def test_what_is_said_in_a_clip_leaves_out_sentences_that_only_touch_it(
+    client: httpx.AsyncClient,
+    public: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+) -> None:
+    """A sentence reported to end after the cut starts, or start before it ends, with no word in it, is not said in it.
+
+    The cut runs from the end of "attention." to just short of "Well", inside
+    the times those sentences are reported at.
+    """
+    await _transcribed(core, path_manager, "quick", QUICK_WORDS)
+
+    clip = await _cut(client, download_id="quick", start="0:34.5", end="0:35.6")
+    page = (await public.get(f"/clips/{clip['clip_id']}")).text
+
+    assert (clip["start"], clip["end"]) == ("0:34.5", "0:35.6")
+    assert clip["first_sentence"] == clip["last_sentence"] == "The deal holds up."
+    assert "The deal holds up." in page
+    assert "attention." not in page and "Well then." not in page
+
+
+@pytest.mark.asyncio
 async def test_a_word_too_far_away_does_not_hide_a_near_one(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
