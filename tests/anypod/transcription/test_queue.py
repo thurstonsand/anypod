@@ -482,6 +482,7 @@ async def test_the_queue_first_recognises_the_voices_of_earlier_transcriptions(
     await _run_until(queue, recognised)
 
     assert await layer_db.transcribed_without_voices() == []
+    assert queue.voices_recognised.is_set()
 
 
 @pytest.mark.asyncio
