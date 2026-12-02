@@ -7,9 +7,10 @@ changed, by its fingerprint, is indexed again, and one whose transcript is
 gone is dropped. A missing file, or one written by an older version of this
 module, is rebuilt from scratch.
 
-Each episode is indexed twice: whole, to decide which episodes have every
-word, and in chunks of about 40 seconds of sentences, to rank them and find
-the passages. A chunk never spans two speakers.
+Each episode is indexed whole, to decide which episodes have every word;
+once per speaker, to decide which have every word in what one speaker said;
+and in chunks of about 40 seconds of sentences, to rank them and find the
+passages. A chunk never spans two speakers.
 """
 
 import asyncio
@@ -23,13 +24,13 @@ import sqlite3
 
 from ..db import DownloadDatabase
 from ..db.types import Download, DownloadStatus
-from .query import SearchQuery
+from .query import SearchQuery, words_of
 from .store import TranscriptStore, transcript_kind
 from .transcript import Sentence, Transcript, TranscriptKind
 
 logger = logging.getLogger(__name__)
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 """Bump when the schema, the tokenizer or how transcripts are chunked changes."""
 
 CHUNK_SECONDS = 40.0
@@ -69,6 +70,15 @@ CREATE VIRTUAL TABLE chunk_text USING fts5(
     text, content='', contentless_delete=1, tokenize='{_TOKENIZER}'
 );
 CREATE VIRTUAL TABLE episode_text USING fts5(
+    text, content='', contentless_delete=1, tokenize='{_TOKENIZER}'
+);
+CREATE TABLE episode_speaker (
+    id INTEGER PRIMARY KEY,
+    episode_id INTEGER NOT NULL,
+    speaker TEXT NOT NULL
+);
+CREATE INDEX episode_speaker_episode ON episode_speaker (episode_id);
+CREATE VIRTUAL TABLE speaker_text USING fts5(
     text, content='', contentless_delete=1, tokenize='{_TOKENIZER}'
 );
 PRAGMA user_version = {INDEX_VERSION};
@@ -146,32 +156,47 @@ def _like_pattern(text: str) -> str:
     return f"%{escaped}%"
 
 
-def _passage(
-    sentences: Sequence[tuple[float, float, str]],
-    speaker: str | None,
-    query: SearchQuery,
-) -> Passage:
-    """Cut the passage out of a chunk: the sentence that meets the most of the search.
+type _SentenceRow = tuple[float, float, str | None, str]
+"""A stored sentence's start, end, speaker and text."""
 
-    That sentence is joined by its neighbours, after it first, until the
-    passage holds about 30 words.
+
+def _passage(sentences: Sequence[_SentenceRow], query: SearchQuery) -> Passage | None:
+    """Cut a passage out of consecutive sentences, where they meet the search best.
+
+    The sentence that meets the most requirements is its centre. The passage
+    holds every match that touches that sentence, including a phrase that
+    runs on into the next one, and is filled out with neighbours, after it
+    first, until it holds about 30 words.
+
+    Returns:
+        The passage, or None when the sentences meet no requirement.
     """
-    scores = [query.requirements_met(text) for _, _, text in sentences]
-    best = scores.index(max(scores))
-    first = last = best
-    words = len(sentences[best][2].split())
-    while words < PASSAGE_WORDS and (first > 0 or last < len(sentences) - 1):
+    owner: list[int] = []
+    words: list[str] = []
+    for i, (_, _, _, text) in enumerate(sentences):
+        found = words_of(text)
+        words += found
+        owner += [i] * len(found)
+    spans = [(r, owner[a], owner[b]) for r, a, b in query.matches(words)]
+    if not spans:
+        return None
+    met = [{r for r, a, b in spans if a <= i <= b} for i in range(len(sentences))]
+    best = max(range(len(sentences)), key=lambda i: len(met[i]))
+    first = min(a for _, a, b in spans if a <= best <= b)
+    last = max(b for _, a, b in spans if a <= best <= b)
+    count = sum(len(sentences[i][3].split()) for i in range(first, last + 1))
+    while count < PASSAGE_WORDS and (first > 0 or last < len(sentences) - 1):
         if last < len(sentences) - 1:
             last += 1
-            words += len(sentences[last][2].split())
-        if words < PASSAGE_WORDS and first > 0:
+            count += len(sentences[last][3].split())
+        if count < PASSAGE_WORDS and first > 0:
             first -= 1
-            words += len(sentences[first][2].split())
+            count += len(sentences[first][3].split())
     return Passage(
         start=sentences[first][0],
         end=sentences[last][1],
-        speaker=speaker,
-        text=" ".join(text for _, _, text in sentences[first : last + 1]),
+        speaker=sentences[best][2],
+        text=" ".join(text for _, _, _, text in sentences[first : last + 1]),
     )
 
 
@@ -231,32 +256,49 @@ class TranscriptIndex:
                 )
             }
 
+    @staticmethod
+    def _delete(connection: sqlite3.Connection, episode_id: int) -> None:
+        """Delete one episode's rows, inside the caller's transaction."""
+        connection.execute(
+            "DELETE FROM chunk_text WHERE rowid IN "
+            "(SELECT id FROM chunk WHERE episode_id = ?)",
+            (episode_id,),
+        )
+        connection.execute("DELETE FROM chunk WHERE episode_id = ?", (episode_id,))
+        connection.execute(
+            "DELETE FROM speaker_text WHERE rowid IN "
+            "(SELECT id FROM episode_speaker WHERE episode_id = ?)",
+            (episode_id,),
+        )
+        connection.execute(
+            "DELETE FROM episode_speaker WHERE episode_id = ?", (episode_id,)
+        )
+        connection.execute("DELETE FROM sentence WHERE episode_id = ?", (episode_id,))
+        connection.execute("DELETE FROM episode_text WHERE rowid = ?", (episode_id,))
+        connection.execute("DELETE FROM episode WHERE id = ?", (episode_id,))
+
     def _remove(self, episode_ids: list[int]) -> None:
         """Drop episodes from the index."""
         with self._connect() as connection, connection:
             for episode_id in episode_ids:
-                connection.execute(
-                    "DELETE FROM chunk_text WHERE rowid IN "
-                    "(SELECT id FROM chunk WHERE episode_id = ?)",
-                    (episode_id,),
-                )
-                connection.execute(
-                    "DELETE FROM chunk WHERE episode_id = ?", (episode_id,)
-                )
-                connection.execute(
-                    "DELETE FROM sentence WHERE episode_id = ?", (episode_id,)
-                )
-                connection.execute(
-                    "DELETE FROM episode_text WHERE rowid = ?", (episode_id,)
-                )
-                connection.execute("DELETE FROM episode WHERE id = ?", (episode_id,))
+                self._delete(connection, episode_id)
 
     def _add(
         self, key: tuple[str, str], fingerprint: str, transcript: Transcript
     ) -> None:
-        """Index one episode's transcript."""
+        """Index one episode's transcript, replacing whatever is indexed for it.
+
+        A search cancelled while this runs on its worker thread lets the next
+        search start before this commits, so that search can find the episode
+        missing and index it as well; the later of the two replaces the other.
+        """
         sentences = transcript.sentences
         with self._connect() as connection, connection:
+            existing = connection.execute(
+                "SELECT id FROM episode WHERE feed_id = ? AND download_id = ?", key
+            ).fetchone()
+            if existing is not None:
+                self._delete(connection, existing[0])
             cursor = connection.execute(
                 "INSERT INTO episode (feed_id, download_id, fingerprint, tenths) "
                 "VALUES (?, ?, ?, ?)",
@@ -299,6 +341,19 @@ class TranscriptIndex:
                 "INSERT INTO episode_text (rowid, text) VALUES (?, ?)",
                 (episode_id, " ".join(s.text for s in sentences)),
             )
+            said: dict[str, list[str]] = {}
+            for sentence in sentences:
+                if sentence.speaker is not None:
+                    said.setdefault(sentence.speaker, []).append(sentence.text)
+            for speaker, texts in said.items():
+                cursor = connection.execute(
+                    "INSERT INTO episode_speaker (episode_id, speaker) VALUES (?, ?)",
+                    (episode_id, speaker),
+                )
+                connection.execute(
+                    "INSERT INTO speaker_text (rowid, text) VALUES (?, ?)",
+                    (cursor.lastrowid, " ".join(texts)),
+                )
 
     async def sync(self) -> None:
         """Bring the index up to date with every download's transcript.
@@ -382,22 +437,8 @@ class TranscriptIndex:
             )
             if (feed_id, download_id) in allowed
         }
-        speaker_filter = ""
-        speaker_args: tuple[str, ...] = ()
-        if speaker is not None:
-            speaker_filter = " AND chunk.speaker LIKE ? ESCAPE '\\'"
-            speaker_args = (_like_pattern(speaker),)
-            spoken = {
-                episode_id
-                for (episode_id,) in connection.execute(
-                    "SELECT DISTINCT episode_id FROM chunk WHERE speaker LIKE ? "
-                    "ESCAPE '\\'",
-                    speaker_args,
-                )
-            }
-            episodes = {k: v for k, v in episodes.items() if k in spoken}
-
-        # An episode matches when it says every word somewhere.
+        # An episode matches when it says every word somewhere, or, with a
+        # speaker, when that speaker says every word.
         matching = {
             episode_id: score
             for episode_id, score in connection.execute(
@@ -407,6 +448,22 @@ class TranscriptIndex:
             )
             if episode_id in episodes
         }
+        speaker_filter = ""
+        speaker_args: tuple[str, ...] = ()
+        if speaker is not None:
+            speaker_filter = " AND chunk.speaker LIKE ? ESCAPE '\\'"
+            speaker_args = (_like_pattern(speaker),)
+            said: dict[int, float] = {}
+            for episode_id, score in connection.execute(
+                "SELECT episode_speaker.episode_id, bm25(speaker_text) "
+                "FROM speaker_text JOIN episode_speaker "
+                "ON episode_speaker.id = speaker_text.rowid "
+                "WHERE speaker_text MATCH ? AND episode_speaker.speaker LIKE ? "
+                "ESCAPE '\\'",
+                (query.all_of(), *speaker_args),
+            ):
+                said[episode_id] = min(score, said.get(episode_id, score))
+            matching = {e: said[e] for e in matching if e in said}
 
         # Episodes that say every word within one chunk rank first, by their
         # best chunk; the rest follow, by how well the whole episode matches.
@@ -446,28 +503,62 @@ class TranscriptIndex:
                     if chunk_id not in chunk_ids
                 ]
             passages = [
-                self._chunk_passage(connection, chunk_id, query)
-                for chunk_id in chunk_ids[:PASSAGES_PER_EPISODE]
-            ]
+                passage
+                for chunk_id in chunk_ids
+                if (passage := self._chunk_passage(connection, chunk_id, query))
+            ][:PASSAGES_PER_EPISODE]
+            if not passages:
+                # Only a phrase that runs across two chunks leaves no chunk
+                # with any of the words; it is found in the whole episode.
+                passages = self._episode_passages(
+                    connection, episode_id, query, speaker_args
+                )
             results.append((key, tenths, passages))
         return results, len(matching)
 
     @staticmethod
     def _chunk_passage(
         connection: sqlite3.Connection, chunk_id: int, query: SearchQuery
-    ) -> Passage:
+    ) -> Passage | None:
         """Read one chunk's sentences and cut its passage."""
-        episode_id, first, last, speaker = connection.execute(
-            "SELECT episode_id, first_sentence, last_sentence, speaker FROM chunk "
-            "WHERE id = ?",
+        episode_id, first, last = connection.execute(
+            "SELECT episode_id, first_sentence, last_sentence FROM chunk WHERE id = ?",
             (chunk_id,),
         ).fetchone()
         sentences = connection.execute(
-            'SELECT start, "end", text FROM sentence WHERE episode_id = ? '
+            'SELECT start, "end", speaker, text FROM sentence WHERE episode_id = ? '
             "AND position BETWEEN ? AND ? ORDER BY position",
             (episode_id, first, last),
         ).fetchall()
-        return _passage(sentences, speaker, query)
+        return _passage(sentences, query)
+
+    @staticmethod
+    def _episode_passages(
+        connection: sqlite3.Connection,
+        episode_id: int,
+        query: SearchQuery,
+        speaker_args: tuple[str, ...],
+    ) -> list[Passage]:
+        """Cut one passage from the whole episode, or from what a speaker said."""
+        if not speaker_args:
+            sentences = connection.execute(
+                'SELECT start, "end", speaker, text FROM sentence '
+                "WHERE episode_id = ? ORDER BY position",
+                (episode_id,),
+            ).fetchall()
+            passage = _passage(sentences, query)
+            return [passage] if passage else []
+        by_speaker: dict[str, list[_SentenceRow]] = {}
+        for row in connection.execute(
+            'SELECT start, "end", speaker, text FROM sentence WHERE episode_id = ? '
+            "AND speaker LIKE ? ESCAPE '\\' ORDER BY position",
+            (episode_id, *speaker_args),
+        ):
+            by_speaker.setdefault(row[2], []).append(row)
+        for sentences in by_speaker.values():
+            if passage := _passage(sentences, query):
+                return [passage]
+        return []
 
     async def search(
         self,
