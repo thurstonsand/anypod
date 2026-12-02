@@ -163,7 +163,6 @@ async def interview(core: SqlalchemyCore, path_manager: PathManager) -> None:
         (13.4, 14.05, "first."),
         (17.0, 17.3, "Then"),
         (17.3, 17.9, "trade."),
-        (20.4, 20.7, "Just"),
         (20.95, 20.97, "a"),
         (21.1, 21.4, "word"),
         (22.0, 22.4, "here."),
@@ -384,9 +383,8 @@ async def test_a_cut_on_anypods_transcript_starts_and_ends_on_whole_words(
     Asked from inside "tell" to inside "first.", it starts where "tell" ends
     and "me" starts, and ends a tenth after "first." ends, short of "Then".
     The same arguments return the same clip. Asked at the times it reports,
-    it is cut at the same times, even where a start reported a tenth before
-    "word" is nearer the start of the short "a" before it. A start in a
-    silence more than a second from any word stays as asked.
+    it is cut at the same times. A start in a silence more than a second from
+    any word stays as asked.
     """
     asked = {"download_id": "interview", "start": "0:10.6", "end": "0:13.9"}
 
@@ -396,18 +394,79 @@ async def test_a_cut_on_anypods_transcript_starts_and_ends_on_whole_words(
         client, download_id="interview", start=clip["start"], end=clip["end"]
     )
     silence = await _cut(client, download_id="interview", start="0:15.5", end="0:17.8")
-    short = await _cut(client, download_id="interview", start="0:21.1", end="0:22.4")
-    short_reported = await _cut(
-        client, download_id="interview", start=short["start"], end=short["end"]
-    )
 
     assert (clip["start"], clip["end"]) == ("0:10.7", "0:14.2")
     assert ffmpeg.cut_clip.await_args_list[0].args[2:4] == (10.7, pytest.approx(3.45))
     assert again["clip_id"] == clip["clip_id"]
     assert (reported["start"], reported["end"]) == (clip["start"], clip["end"])
     assert (silence["start"], silence["end"]) == ("0:15.5", "0:18")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("interview")
+async def test_asked_again_at_a_reported_start_that_is_also_a_sentences_the_cut_takes_its_first_word(
+    client: httpx.AsyncClient, ffmpeg: MagicMock
+) -> None:
+    """The one place asking again at a clip's reported times cuts it differently.
+
+    Asked from 0:21.1, the cut starts on "word", a tenth before it, and
+    reports 0:21. "a word here." is also reported to start at 0:21, a few
+    hundredths into its short first word "a", so asked again from 0:21 the
+    cut takes that sentence from "a".
+    """
+    short = await _cut(client, download_id="interview", start="0:21.1", end="0:22.4")
+    again = await _cut(
+        client, download_id="interview", start=short["start"], end=short["end"]
+    )
+
     assert (short["start"], short["end"]) == ("0:21", "0:22.5")
-    assert (short_reported["start"], short_reported["end"]) == ("0:21", "0:22.5")
+    assert ffmpeg.cut_clip.await_args_list[0].args[2] == 21.0
+    assert ffmpeg.cut_clip.await_args_list[1].args[2] == 20.85
+    assert again["first_sentence"] == "a word here."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("words", "start", "end", "cut"),
+    [
+        (
+            [(9.0, 10.06, "Hello"), (10.06, 11.07, "there.")],
+            "0:10",
+            "0:10.1",
+            (10.06, 11.17),
+        ),
+        (
+            [(8.0, 9.5, "Well"), (9.73, 10.3, "tell"), (10.46, 11.5, "me.")],
+            "0:10",
+            "0:11.6",
+            (10.36, 11.6),
+        ),
+    ],
+    ids=["adjacent words", "nearer of two leads"],
+)
+async def test_a_time_that_names_no_sentence_cuts_at_the_nearest_place(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    ffmpeg: MagicMock,
+    words: list[tuple[float, float, str]],
+    start: str,
+    end: str,
+    cut: tuple[float, float],
+) -> None:
+    """Whole seconds, or any time no sentence is reported at, cut at the places nearest them.
+
+    Asked from 0:10 to 0:10.1 across "Hello" and "there.", the cut is all of
+    "there.", 0.06 s from the start asked, not all of "Hello", 1.1 s from it.
+    Asked from 0:10, a cut 0.36 s after it, a tenth before "me.", is nearer
+    than one 0.37 s before it, a tenth before "tell".
+    """
+    await _transcribed(core, path_manager, "near", words)
+
+    await _cut(client, download_id="near", start=start, end=end)
+
+    at, duration = ffmpeg.cut_clip.await_args_list[0].args[2:4]
+    assert (at, at + duration) == (cut[0], pytest.approx(cut[1]))
 
 
 @pytest.mark.asyncio
