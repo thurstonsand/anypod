@@ -205,3 +205,16 @@ def test_to_webvtt_escapes_text_and_leaves_unattributed_cues_bare() -> None:
     vtt = to_webvtt(render(raw))
 
     assert vtt == "WEBVTT\n\n00:00:00.000 --> 00:00:00.700\n&lt;b&gt;&amp; co.\n"
+
+
+@pytest.mark.unit
+def test_to_webvtt_times_cues_from_their_words_to_the_millisecond() -> None:
+    """A one-word sentence shorter than a tenth still lasts as long as its word."""
+    raw = _raw(
+        [RawWord(start=0.16, end=0.24, text="Hi."), _w(1.0, "Bye.")],
+        [_t(0.0, 2.0, "a")],
+    )
+
+    vtt = to_webvtt(render(raw))
+
+    assert "00:00:00.160 --> 00:00:00.240\n<v Speaker 1>Hi." in vtt
