@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 from helpers.alembic import run_migrations
 from helpers.downloads import seed_download
+from helpers.voices import recognised_as
 import pytest
 import pytest_asyncio
 from sqlalchemy import update
@@ -1434,7 +1435,7 @@ async def test_an_episode_stays_next_until_its_transcription_is_recorded(
         seconds=271.4,
         words=9812,
         speakers=3,
-        voices=[],
+        recognise=recognised_as([]),
         publish=publish,
     )
 
@@ -1499,7 +1500,7 @@ async def test_an_episode_queued_again_while_it_is_transcribed_stays_queued(
         seconds=10,
         words=100,
         speakers=1,
-        voices=[],
+        recognise=recognised_as([]),
         publish=publish,
     )
 
@@ -1582,7 +1583,7 @@ async def test_replacing_or_removing_media_forgets_anypods_transcript(
         seconds=10,
         words=100,
         speakers=1,
-        voices=[],
+        recognise=recognised_as([]),
         publish=AsyncMock(),
     )
     await download_db.queue_transcriptions(download.feed_id, [download.id])
@@ -1608,7 +1609,7 @@ async def test_media_downloaded_again_on_a_transcribing_feed_is_queued_again(
         seconds=10,
         words=100,
         speakers=1,
-        voices=[],
+        recognise=recognised_as([]),
         publish=AsyncMock(),
     )
 
@@ -1641,7 +1642,7 @@ async def test_a_transcription_of_media_since_replaced_or_removed_is_not_recorde
         seconds=10,
         words=100,
         speakers=1,
-        voices=[],
+        recognise=recognised_as([]),
         publish=publish,
     )
     failed = await download_db.fail_transcription(taken, "the media file is gone.")

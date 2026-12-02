@@ -8,7 +8,7 @@ once by ``commit_edit``.
 """
 
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -121,6 +121,9 @@ class NameLabel:
 
 type SpeakerChange = NewSpeaker | NameSpeaker | MergeSpeaker | NameLabel
 
+type Recogniser = Callable[[list[tuple[int, bytes]]], Awaitable[Sequence[EpisodeVoice]]]
+"""Match an episode's voices against every stored print, given with its speaker."""
+
 
 async def _drop_speakers_without_voices(session: AsyncSession) -> None:
     """Delete every speaker no voice belongs to any more."""
@@ -147,25 +150,24 @@ async def replace_voices(
     session: AsyncSession,
     feed_id: str,
     download_id: str,
-    voices: Sequence[EpisodeVoice],
+    recognise: Recogniser,
 ) -> None:
-    """Store a newly transcribed episode's voices, in place of anything its last transcript had.
+    """Recognise a newly transcribed episode's voices and store them in place of its last transcript's.
 
     The episode's earlier voices and fixes are deleted, since its labels and
     words are new; speakers left with no voice go with them, and the
-    spellings it remembered apply to it first, like any other episode's.
+    spellings it remembered apply to it first, like any other episode's. Its
+    earlier voices are among the prints it is recognised against, so a
+    redo keeps their speakers.
 
     Args:
         session: The open transaction, which the caller commits.
         feed_id: The episode's feed.
         download_id: The episode.
-        voices: Each label with a voice print and the speaker it matched.
+        recognise: Matches its voices against the prints stored now.
     """
-    await session.execute(
-        delete(Voice).where(
-            col(Voice.feed_id) == feed_id, col(Voice.download_id) == download_id
-        )
-    )
+    # Writing first takes the database's write lock, so no edit can merge or
+    # delete a speaker between reading the prints and storing the matches.
     await session.execute(
         delete(EpisodeFix).where(
             col(EpisodeFix.feed_id) == feed_id,
@@ -173,6 +175,23 @@ async def replace_voices(
         )
     )
     await _release_remembered(session, feed_id, download_id)
+    prints = [
+        (speaker_id, voiceprint)
+        for speaker_id, voiceprint in (
+            await session.execute(
+                select(col(Voice.speaker_id), col(Voice.voiceprint)).where(
+                    col(Voice.voiceprint).is_not(None)
+                )
+            )
+        ).all()
+        if voiceprint is not None
+    ]
+    voices = await recognise(prints)
+    await session.execute(
+        delete(Voice).where(
+            col(Voice.feed_id) == feed_id, col(Voice.download_id) == download_id
+        )
+    )
     now = datetime.now(UTC)
     for voice in voices:
         speaker_id = voice.speaker_id
@@ -218,34 +237,17 @@ class LayerDatabase:
     def __init__(self, db_core: SqlalchemyCore):
         self._db = db_core
 
-    @handle_db_errors("read voice prints")
-    async def voiceprints(self) -> list[tuple[int, bytes]]:
-        """Return every stored voice print with the speaker it belongs to.
-
-        Raises:
-            DatabaseOperationError: If the query fails.
-        """
-        async with self._db.session() as session:
-            voices = await session.execute(
-                select(Voice).where(col(Voice.voiceprint).is_not(None))
-            )
-            return [
-                (voice.speaker_id, voice.voiceprint)
-                for voice in voices.scalars()
-                if voice.voiceprint is not None
-            ]
-
     @handle_db_errors("record voices")
     async def record_voices(
-        self, feed_id: str, download_id: str, voices: Sequence[EpisodeVoice]
+        self, feed_id: str, download_id: str, recognise: Recogniser
     ) -> None:
-        """Store an episode's voices; see ``replace_voices``.
+        """Recognise and store an episode's voices; see ``replace_voices``.
 
         Raises:
             DatabaseOperationError: If the write fails.
         """
         async with self._db.session() as session:
-            await replace_voices(session, feed_id, download_id, voices)
+            await replace_voices(session, feed_id, download_id, recognise)
             await session.commit()
 
     @handle_db_errors("list episodes without voices")
