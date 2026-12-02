@@ -14,6 +14,7 @@ import pytest_asyncio
 from anypod.db import DownloadDatabase, FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, Feed, SourceType
+from anypod.exceptions import TranscriptReadError
 from anypod.path_manager import PathManager
 from anypod.transcripts import (
     TranscriptIndex,
@@ -140,3 +141,28 @@ async def test_the_index_reads_an_episode_again_once_anypod_transcribes_it(
         ("Speaker 1", "The dairy quota.")
     ]
 
+
+@pytest.mark.asyncio
+async def test_an_unreadable_transcript_is_left_out_of_search_but_fails_a_direct_read(
+    tmp_path: Path, download_db: DownloadDatabase, paths: PathManager
+) -> None:
+    """One raw transcript cut short does not stop search; reading it names the episode."""
+    store = TranscriptStore(paths)
+    index = TranscriptIndex(tmp_path / "index.db", store, download_db)
+    good = await _transcribe(download_db, paths, await _captioned(download_db, paths))
+    other = make_download(
+        "cut", DownloadStatus.DOWNLOADED, "Cut", datetime(2026, 11, 2, tzinfo=UTC), FEED
+    )
+    cut = await store_captions(
+        download_db, paths, other, captions((0, 4, "the dairy quota again."))
+    )
+    cut = await _transcribe(download_db, paths, cut)
+    raw = paths.raw_transcript_path(FEED, cut.id)
+    raw.write_text(raw.read_text()[:40])
+
+    found = await index.search(parse_query("dairy"), None, None, None, None, 10)
+
+    assert [m.download.id for m in found.episodes] == [good.id]
+    with pytest.raises(TranscriptReadError) as raised:
+        await store.load(cut)
+    assert (raised.value.feed_id, raised.value.download_id) == (FEED, "cut")

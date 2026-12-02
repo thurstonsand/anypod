@@ -13,6 +13,7 @@ import asyncio
 from pathlib import Path
 
 from ..db.types import Download, DownloadStatus
+from ..exceptions import TranscriptReadError, describe_error
 from ..path_manager import PathManager
 from .captions import parse_captions
 from .raw import RawTranscript
@@ -115,9 +116,19 @@ class TranscriptStore:
         Raises:
             FileNotFoundError: If its file is gone, such as when a run pruned
                 the download after its row was read.
+            TranscriptReadError: If its file cannot be read as a transcript,
+                such as a raw transcript cut short or of another version.
         """
         kind, path = await self._path(download)
-        return await asyncio.to_thread(_read, kind, path)
+        try:
+            return await asyncio.to_thread(_read, kind, path)
+        except ValueError as e:
+            raise TranscriptReadError(
+                f"The {kind} transcript of {download.feed_id}/{download.id} "
+                f"cannot be read: {describe_error(e)}",
+                feed_id=download.feed_id,
+                download_id=download.id,
+            ) from e
 
     async def fingerprints(
         self, downloads: list[Download]
