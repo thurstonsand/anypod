@@ -474,6 +474,50 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
 
 
 @pytest.mark.asyncio
+async def test_a_fix_with_an_empty_right_is_refused_and_the_rest_of_its_batch_applied(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """An empty right side would delete every match; that fix alone is refused."""
+    ep = await _transcribe(core, paths)
+    script = Script(
+        [
+            _fix(
+                ("Hassan", "", True),
+                ("Peace go", "Pisco", False),
+                ("Nilay", "  ", False),
+            )
+        ],
+        [TextPart("Done.")],
+    )
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    assert script.replies() == [
+        '"Hassan": right is empty, nothing changed.\n'
+        '"Peace go" -> "Pisco": 1 place, in "...Nilay. My guest is Pisco. Thanks '
+        'Nilay. Glad to..."\n'
+        '"Nilay": right is empty, nothing changed.'
+    ]
+    assert await _text(store, ep) == (
+        "Welcome back to Decoder. I am Nilay. My guest is Pisco. Thanks Nilay. "
+        "Glad to be here with Hassan. Hassan says hello. Ad break."
+    )
+    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
+    assert (
+        edited.detail["spellings_fixed"],
+        edited.detail["spellings_remembered"],
+    ) == (
+        1,
+        0,
+    )
+
+
+@pytest.mark.asyncio
 async def test_the_next_episode_opens_with_the_names_and_spellings_the_last_one_taught(
     core: SqlalchemyCore,
     paths: PathManager,

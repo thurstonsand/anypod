@@ -100,12 +100,18 @@ def fix_spelling(ctx: RunContext[_Run], fixes: list[SpellingFix]) -> str:
         One line per fix, as ``fix_reply`` writes it.
     """
     run = ctx.deps
-    # A fix whose wrong side has no words matches nothing, and is not applied.
-    changed = iter(run.edit.fix_spelling([fix for fix in fixes if fix.wrong.split()]))
+    # A fix whose wrong side has no words matches nothing, and one whose right
+    # side is empty would delete its matches; neither is applied.
+    applies = [bool(fix.wrong.split() and fix.right.strip()) for fix in fixes]
+    changed = iter(
+        run.edit.fix_spelling(
+            [fix for fix, ok in zip(fixes, applies, strict=True) if ok]
+        )
+    )
     reply = fix_reply(
         [
-            next(changed) if fix.wrong.split() else FixResult(fix, 0, None)
-            for fix in fixes
+            next(changed) if ok else FixResult(fix, 0, None)
+            for fix, ok in zip(fixes, applies, strict=True)
         ]
     )
     _log_call(run, FIX_SPELLING, [asdict(fix) for fix in fixes], reply)

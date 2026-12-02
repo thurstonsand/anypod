@@ -223,7 +223,9 @@ def fix_reply(results: Sequence[FixResult]) -> str:
     lines: list[str] = []
     for result in results:
         fix = result.fix
-        if result.first is None:
+        if not fix.right.strip():
+            lines.append(f'"{fix.wrong}": right is empty, nothing changed.')
+        elif result.first is None:
             lines.append(f'"{fix.wrong}": not in the transcript, nothing changed.')
         elif result.places == 1:
             lines.append(
