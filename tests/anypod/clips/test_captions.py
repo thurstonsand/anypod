@@ -237,3 +237,28 @@ def test_words_that_start_together_show_together(captions: ClipCaptions) -> None
     assert all(start < end for start, end, _ in events), events
     shown = " ".join(text.upper() for _, _, text in events)
     assert "EXTRAORDINARILY" in shown and "UNFORGETTABLE" in shown
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "captions", [ClipCaptions.HIGHLIGHT, ClipCaptions.SPEAKERS, ClipCaptions.POP]
+)
+def test_captions_over_artwork_differ_from_those_over_a_picture_by_the_shade_alone(
+    captions: ClipCaptions,
+) -> None:
+    """In a frame of one size, the shade is one drawing added before the captions; every caption is drawn as over a picture."""
+    said = "So the quota system was never really about dairy at all, was it?"
+    words = [
+        _w(0.2 + i * 0.3, 0.45 + i * 0.3, text) for i, text in enumerate(said.split())
+    ]
+    transcript = _anypod(("Speaker 1", words[:6]), ("Speaker 2", words[6:]))
+
+    over_picture = caption_script(captions, transcript, 0, 5, 720, 720, shaded=False)
+    over_artwork = caption_script(captions, transcript, 0, 5, 720, 720, shaded=True)
+
+    lines = over_artwork.splitlines()
+    [shade] = [line for line in lines if "\\p1" in line]
+    lines.remove(shade)
+    assert lines == over_picture.splitlines()
+    assert shade.startswith("Dialogue: 0,0:00:00.00,0:00:05.00,")
+    assert lines.index("[Events]") + 2 == over_artwork.splitlines().index(shade)
