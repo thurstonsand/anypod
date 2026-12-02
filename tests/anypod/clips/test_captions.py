@@ -176,7 +176,10 @@ MISHEARD_TURN = _anypod(
 
 @pytest.mark.unit
 def test_a_fleeting_turn_does_not_flash_by_under_its_own_name() -> None:
-    """A turn too short to read joins the speaker around it; a longer one keeps its name."""
+    """A turn too short to read joins the speaker around it; a longer one keeps its name.
+
+    The last caption leaves with the clip, at 3 s, not 0.6 s after its word.
+    """
     script = caption_script(ClipCaptions.SPEAKERS, MISHEARD_TURN, 0, 3, 1280, 720)
 
     assert [
@@ -185,7 +188,7 @@ def test_a_fleeting_turn_does_not_flash_by_under_its_own_name() -> None:
     ] == [
         ("0:00:00.00", "0:00:01.20", "SPEAKER 2\\NI was thinking about this."),
         ("0:00:01.20", "0:00:02.40", "SPEAKER 1\\NSure, go ahead."),
-        ("0:00:02.40", "0:00:03.40", "SPEAKER 2\\NRight."),
+        ("0:00:02.40", "0:00:03.00", "SPEAKER 2\\NRight."),
     ]
 
 
@@ -198,3 +201,27 @@ def test_pop_does_not_flash_a_word_by_where_the_speaker_changes() -> None:
         ("0:00:00.00", "0:00:00.60", "I WAS THINKING"),
         ("0:00:00.60", "0:00:01.20", "ABOUT THIS."),
     ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "captions", [ClipCaptions.HIGHLIGHT, ClipCaptions.SPEAKERS, ClipCaptions.POP]
+)
+def test_words_that_start_together_show_together(captions: ClipCaptions) -> None:
+    """Two words with one start time, too long to share a line, are both on screen for a time."""
+    transcript = _anypod(
+        (
+            "Speaker 1",
+            [
+                _w(1.0, 1.5, "Extraordinarily"),
+                _w(1.0, 1.5, "unforgettable"),
+                _w(1.5, 2.0, "words."),
+            ],
+        )
+    )
+
+    events = _events(caption_script(captions, transcript, 0, 3, 1280, 720))
+
+    assert all(start < end for start, end, _ in events), events
+    shown = " ".join(text.upper() for _, _, text in events)
+    assert "EXTRAORDINARILY" in shown and "UNFORGETTABLE" in shown

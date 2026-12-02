@@ -14,8 +14,9 @@ frame on a phone held upright, where a frame is about 360 px wide: there, a
 capital letter is at least 14 px tall.
 
 A caption appears when its first word starts and goes when the next one
-starts, but never stays more than ``HOLD_SECONDS`` after its last word ends:
-a longer silence starts a new caption, so words never hang over it. Where
+starts, but never stays more than ``HOLD_SECONDS`` after its last word ends
+or past the clip's end: a longer silence starts a new caption, so words
+never hang over it. Words that start at the same time are shown as one. Where
 speech is fast, a caption takes in the next words while it would be on
 screen for less than its style's ``least_seconds`` and they still fit, so no
 caption flashes by faster than it can be read. ``speakers`` never puts two
@@ -265,6 +266,27 @@ def _tokens(sentences: Sequence[Sentence], start: float, end: float) -> list[_To
     return tokens
 
 
+def _together(tokens: Sequence[_Token]) -> list[_Token]:
+    """Join words that start at the same time into one, so no caption of theirs is given no time.
+
+    Two such words that did not fit one caption would each start one at the
+    same moment, leaving the first on screen for none.
+    """
+    joined: list[_Token] = []
+    for token in tokens:
+        if joined and joined[-1].start == token.start:
+            last = joined[-1]
+            joined[-1] = replace(
+                last,
+                end=max(last.end, token.end),
+                text=f"{last.text} {token.text}",
+                closes=token.closes,
+            )
+        else:
+            joined.append(token)
+    return joined
+
+
 def _smoothed(tokens: Sequence[_Token], least_seconds: float) -> list[_Token]:
     """Give a fleeting turn to the speaker on both sides of it.
 
@@ -339,9 +361,9 @@ def _captions(style: _Style, tokens: Sequence[_Token]) -> list[list[_Token]]:
     return captions
 
 
-def _until(captions: Sequence[Sequence[_Token]], i: int) -> float:
-    """When caption ``i`` leaves the screen."""
-    leave = captions[i][-1].end + HOLD_SECONDS
+def _until(captions: Sequence[Sequence[_Token]], i: int, length: float) -> float:
+    """When caption ``i`` leaves the screen, no later than the clip's ``length``."""
+    leave = min(captions[i][-1].end + HOLD_SECONDS, length)
     if i + 1 < len(captions):
         leave = min(leave, captions[i + 1][0].start)
     return leave
@@ -361,11 +383,11 @@ def _event(start: float, end: float, text: str) -> str:
     return f"Dialogue: 0,{_stamp(start)},{_stamp(end)},Caption,,0,0,0,,{text}"
 
 
-def _highlight(captions: Sequence[Sequence[_Token]]) -> list[str]:
+def _highlight(captions: Sequence[Sequence[_Token]], length: float) -> list[str]:
     """Show each caption once per word, that word in yellow until the next starts."""
     events: list[str] = []
     for i, caption in enumerate(captions):
-        leave = _until(captions, i)
+        leave = _until(captions, i, length)
         words = [plain(token.text.upper()) for token in caption]
         for j, token in enumerate(caption):
             until = caption[j + 1].start if j + 1 < len(caption) else leave
@@ -395,6 +417,7 @@ def _speakers(
     style: _Style,
     colours: dict[str, str],
     label_size: int,
+    length: float,
 ) -> list[str]:
     """Show each caption under its speaker's name, in the speaker's colour."""
     events: list[str] = []
@@ -407,16 +430,16 @@ def _speakers(
             r"{\r}\N"
         )
         text = label + _two_lines(caption, style.line_chars)
-        events.append(_event(caption[0].start, _until(captions, i), text))
+        events.append(_event(caption[0].start, _until(captions, i, length), text))
     return events
 
 
-def _pop(captions: Sequence[Sequence[_Token]]) -> list[str]:
+def _pop(captions: Sequence[Sequence[_Token]], length: float) -> list[str]:
     """Show each word, or a short word with the next, scaling in as it starts."""
     return [
         _event(
             caption[0].start,
-            _until(captions, i),
+            _until(captions, i, length),
             POP_IN
             + " ".join(plain(token.text.upper().strip(",")) for token in caption),
         )
@@ -459,20 +482,24 @@ def caption_script(
     """
     style = _STYLES[captions]
     size = math.ceil(style.capital * width / style.font.capital)
-    tokens = _tokens(transcript.sentences, start, end)
+    tokens = _together(_tokens(transcript.sentences, start, end))
     if style.named:
         tokens = _smoothed(tokens, style.least_seconds)
     groups = _captions(style, tokens)
     match captions:
         case ClipCaptions.HIGHLIGHT:
-            events = _highlight(groups)
+            events = _highlight(groups, end - start)
         case ClipCaptions.SPEAKERS:
             label_size = math.ceil(LEAST_CAPITAL * width / style.font.capital)
             events = _speakers(
-                groups, style, _speaker_colours(transcript), min(label_size, size)
+                groups,
+                style,
+                _speaker_colours(transcript),
+                min(label_size, size),
+                end - start,
             )
         case ClipCaptions.POP:
-            events = _pop(groups)
+            events = _pop(groups, end - start)
         case ClipCaptions.NONE:
             raise ValueError("A clip without captions has no caption script.")
     side = round(SIDE_MARGIN * width)
