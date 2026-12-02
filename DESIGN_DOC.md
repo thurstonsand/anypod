@@ -131,7 +131,8 @@ graph TD
 | **HTTP (FastAPI)**           | Serve RSS feeds, media files, and API endpoints.                                                                                                                                                 | Delegates look-ups to underlying components; zero business logic. The admin router parses requests, calls an operations service, and maps its exceptions to HTTP responses.   |
 | **MCP server (server/mcp/)** | Serve the operations services as MCP tools at `/admin/mcp`, beside the admin router.                                                                                                             | A second thin adapter returning the same result models. Stateless Streamable HTTP; one declaration per tool in `surface.py`, which holds every word a client sees.           |
 | **Preview (preview/)**       | Show what a feed config would select, without changing anything.                                                                                                                                 | `SourceCapturer` captures a source's listing once into `CaptureStore`; `replay` runs a config against the capture offline. Writes nothing a sync reads. See [Preview](#preview). |
-| **Transcripts (transcripts/)** | Read each episode's transcript as sentences with times and speakers, and search them.                                                                                                        | `TranscriptStore` is the one place that knows where a transcript comes from (today the source's captions, as WebVTT files) and what it is now (a fingerprint). The tools and `TranscriptIndex` read only its sentences. See [Transcript search](#transcript-search). |
+| **Transcripts (transcripts/)** | Read each episode's transcript as sentences with times and speakers, and search them.                                                                                                        | `TranscriptStore` is the one place that knows where a transcript comes from (the source's captions, as WebVTT files, or anypod's own raw transcript) and what it is now (a fingerprint). The tools, `TranscriptIndex`, clips and the RSS read only its sentences. See [Transcript search](#transcript-search). |
+| **Transcription (transcription/)** | Transcribe episodes on the server's CPU: a time for every word and a numbered voice for every stretch.                                                                                      | `TranscriptionQueue` runs beside syncs, one episode at a time, each in a worker process. See [Transcription](#transcription). |
 | **Call recording**           | Record every MCP tool call and `/admin` request in the `call` table.                                                                                                                             | Sits outside argument validation, so calls refused before any service runs are recorded too; `list_calls` and `GET /admin/calls` read them.                                    |
 
 ---
@@ -204,6 +205,7 @@ YT_DLP_UPDATE_FREQ=12h                 # Minimum interval between yt-dlp --updat
 HISTORY_RETENTION=365d                 # How long to keep finished runs and events; null keeps them forever (default: 365d)
 CALL_RETENTION=90d                     # How long to keep recorded admin and MCP calls; null keeps them forever (default: 90d)
 CLIP_RETENTION=90d                     # Delete a clip this long after it was last opened; unset keeps clips forever (default: unset)
+TRANSCRIPTION_THREADS=4                # CPU threads transcription may use (default: 4)
 PUID=1000                             # User ID for non-root execution (Docker only)
 PGID=1000                             # Group ID for non-root execution (Docker only)
 ```
@@ -276,11 +278,14 @@ CREATE TABLE download (
   transcript_ext       TEXT,                    -- Transcript file extension (e.g., vtt)
   transcript_lang      TEXT,                    -- Transcript language code (ISO 639-1)
   transcript_source    TEXT,                    -- creator | auto | not_available
+  transcription_queued_at DATETIME,             -- set while the episode waits to be transcribed
+  transcribed_at       DATETIME,                -- when anypod last stored its own transcript
   downloaded_at        DATETIME,
   PRIMARY KEY (feed_id, id)
 );
 CREATE INDEX idx_feed_status ON download (feed_id, status);
 CREATE INDEX idx_feed_published ON download (feed_id, published);
+CREATE INDEX idx_download_transcription_queued_at ON download (transcription_queued_at);
 ```
 
 ### Feeds Table
@@ -311,6 +316,7 @@ CREATE TABLE feed (
   keep_last                 INTEGER,
   transcript_lang           TEXT,                    -- Preferred transcript language (ISO 639-1)
   transcript_source_priority TEXT,                   -- Comma-separated priority list (creator,auto)
+  transcribe                BOOLEAN NOT NULL DEFAULT 0, -- anypod transcribes the feed's episodes
 
   -- Feed metadata overrides
   title                     TEXT,
@@ -674,6 +680,17 @@ A preview (`operations/preview.py`, `preview/`) tests what a config, or an edit 
 - **Keeping.** A clip's files live under `clips/<feed_id>/`. Removing the episode or retiring the feed keeps them; a purge deletes them with the feed. Opening the page or one of its files records `last_opened_at`, written only when the stored time is over an hour old and never for a request that finds no file, and a daily job deletes clips not opened within `clip_retention`.
 - **The page.** One server-rendered HTML document with its styles and script inline: the podcast's artwork and title, the episode's title and date, the clip's title, the player pinned to the top, links to the full episode at the clip's start and to the file, and the transcript, whose spoken sentence is marked and kept in view until the reader scrolls. Open Graph tags give a link a card with the clip's title, the podcast and the clip's length, and the thumbnail or the artwork.
 
+### Transcription
+
+A feed with `transcribe` on gets anypod's own transcript of each episode, made on the server's CPU by the pipeline the speech-recognition bake-off chose. It replaces the source's captions everywhere a transcript is read: `TranscriptStore` reports `anypod` once `transcribed_at` is set and renders the raw transcript to sentences, the search index re-reads the episode when its fingerprint changes, and the RSS links `/transcripts/{feed}/{download_id}.vtt`, written from those sentences with a `<v Speaker N>` voice on each cue. The source's captions stay on disk and are served until then.
+
+- **Queue.** The queue is the `download` table: an episode waits while `transcription_queued_at` is set and it is DOWNLOADED, and the newest request goes first, then the newest published. The Downloader queues an episode as it marks it DOWNLOADED; turning `transcribe` on queues every downloaded episode not yet transcribed, and turning it off empties the feed's part of the queue; `refresh_metadata` with `include_transcript` queues the episode again, even when its source can no longer be read. `TranscriptionQueue` takes one episode at a time, beside syncs and without the feed lock, and clears `transcription_queued_at` only when it records the outcome, so an episode in progress when the server stops is taken again at the next start. An episode queued again while it was transcribed stays queued. Syncs never write these columns back.
+- **Worker.** Each episode runs in `python -m anypod.transcription.worker`, at `nice` 10 with `transcription_threads` threads, in its own session, and dies with the server. ffmpeg decodes the audio to 16 kHz mono samples in `tmp/.transcription/`, read through a memory map; each stage loads its model, runs, and frees it before the next. A crash or an out-of-memory kill ends only that process, and the server records it. The worker writes the raw transcript to a `.part` file and renames it.
+- **Pipeline.** The diarizer (pyannote segmentation 3.0 with the TitaNet small speaker embedding, through sherpa-onnx) hears the audio in one-hour windows, which keeps the worker near 5 GB however long the episode (2.3 GB for 46 minutes, 5.1 GB for 3.8 hours, 4.6 GB for 5.3 hours); the windows' voices are linked by average-link clustering on their mean embeddings, joining while two groups are at least 0.4 alike in cosine similarity. Parakeet TDT 0.6B v3 (int8 ONNX, greedy) decodes 60-second chunks that overlap by 10 seconds, each word kept by the chunk whose middle it is nearest. A blank of 2.5 seconds or more between words, of which the diarizer hears at least a second as speech, is decoded again from 10 seconds before it to 10 seconds after, and the words that start inside it are added. Every voice with at least 5 % of the words gets a voice print, the mean ERes2Net base embedding of the middle 10 seconds of its 40 longest stretches. ERes2Net can also cluster, but on the bake-off's episodes it found speaker changes at 4.4 points lower precision than TitaNet, so the diarizer keeps TitaNet.
+- **Raw transcript.** `raw_transcripts/<feed>/<download_id>.json` holds every word with its start and end, the diarizer's stretches of speech under labels `v1`, `v2` in order of first speech, the voice prints, the audio's duration and each model pinned to its revision. Rendering it (`transcripts/render.py`) gives each word the stretch that overlaps it most, or the nearest within a second, numbers voices `Speaker 1`, `Speaker 2` in order of first appearance, leaves words nobody said without a speaker, and ends sentences at their punctuation, at a change of speaker or after 30 seconds, timed to tenths. Each sentence keeps its words' own times.
+- **Models.** About 700 MB, fetched into `models/` in the data directory the first time an episode is transcribed, from pinned Hugging Face revisions, each checked against its SHA-256. A fetch that fails leaves the queue waiting 15 minutes before it tries again; the image does not carry them.
+- **Outcome.** A finished episode sets `transcribed_at`, writes a `transcribed` event and rewrites the feed's RSS. A failure writes `transcript_failed` with the reason and is not retried until `refresh_metadata` with `include_transcript` queues it again.
+
 ---
 
 ## YouTube URL Handling by `YtdlpWrapper`
@@ -720,6 +737,7 @@ The `RSSFeedGenerator` module **persists RSS XML files to disk** under the data 
 | `/images/{feed}.jpg`                             | Feed artwork/thumbnail                                                 |
 | `/images/{feed}/{download_id}.jpg`               | Episode thumbnail                                                      |
 | `/transcripts/{feed}/{download_id}.{lang}.{ext}` | Episode transcript file                                                |
+| `/transcripts/{feed}/{download_id}.vtt`          | anypod's own transcript, as WebVTT with each cue's speaker             |
 | `/clips/{clip_id}`                               | A clip's page: player and transcript; found only by its random ID      |
 | `/clips/{clip_id}.{mp4,m4a}`                     | A clip's media file, served in ranges                                  |
 | `/clips/{clip_id}.jpg`                           | A video clip's thumbnail, for link previews                            |
@@ -861,7 +879,6 @@ yt-dlp compares upload dates at day precision (`YYYYMMDD`). A sync lists its sou
 - OAuth device-flow
 - Prometheus `/metrics`
 - Consider restricting feed_id and download_id in `PathManager` to alphanumeric characters only (plus maybe hyphens/underscores) to avoid potential filesystem and URL encoding issues
-- AI transcription fallback (Whisper) when source doesn't provide transcripts
 - include global size limit such that entire app doesnt exeed certain size
   - need to explore options around how to evict downloads if exceeded; some ideas below
   - | Policy                                     | What it does                                                                                                                                                                     | Strengths                                                               | Watch‑outs                                                                                                              |

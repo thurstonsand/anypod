@@ -119,6 +119,7 @@ feeds:
 | `max_errors`                 | No       | `3`                              | Consecutive failure attempts before transitioning a download to `ERROR`            |
 | `transcript_lang`            | No       | unset                            | ISO 639-1 language code for subtitles/transcripts (e.g., `en`)                     |
 | `transcript_source_priority` | No       | `['creator', 'auto']` (when `transcript_lang` set) | Ordered list of transcript sources to try (`creator`, `auto`)                      |
+| `transcribe`                 | No       | `false`                          | Transcribe each episode on this server, with a time for every word and a number for every speaker (see [Transcription](#transcription)) |
 | `metadata`                   | No       | unset                            | Override feed metadata (see below)                                                 |
 
 \* `url` is optional for manual feeds (`schedule: "manual"`).
@@ -175,6 +176,15 @@ rm -f "$INPUT"
 
 - `transcript_lang` accepts ISO 639-1 two-letter codes (e.g., `en`, `es`). When set, Anypod downloads subtitles in VTT format, stores them under `/transcripts/{feed_id}`, emits `<podcast:transcript>` tags so podcast players surface captions, and soft-embeds a `mov_text` subtitle track into MP4-family video files (`.mp4`, `.m4v`, `.mov`).
 - `transcript_source_priority` is an ordered list containing `creator` and/or `auto`. The first available source wins. When omitted but `transcript_lang` is set, Anypod defaults to `['creator', 'auto']`.
+
+### Transcription
+
+With `transcribe: true`, Anypod transcribes each episode itself, on the server's CPU, a while after it downloads: every word gets its own start and end, and every stretch of speech a numbered speaker (`Speaker 1`, `Speaker 2`, in the order they first speak). Turning it on also transcribes the feed's episodes already downloaded, newest first; turning it off stops the ones still waiting. The `transcription` field of `get_status` shows the queue, and each episode's `transcribed` or `transcript_failed` event says how it went.
+
+- Episodes are transcribed one at a time, in the background, at low priority and without holding up syncs, with `TRANSCRIPTION_THREADS` CPU threads. On 8 threads of a busy machine an hour of audio takes about 9 minutes, and a 5-hour episode peaked at 4.6 GB; the diarizer hears an episode an hour at a time, so memory stays under 8 GB whatever its length.
+- The models, about 700 MB, are downloaded to `${DATA_DIR}/models` the first time an episode is transcribed. A server that never transcribes never fetches them.
+- Once an episode is transcribed, its RSS entry links Anypod's transcript, `/transcripts/{feed_id}/{download_id}.vtt`, with each cue's speaker, in place of the source's captions; `search_transcripts` and `read_transcript` read it too. The source's captions stay on disk.
+- A failed transcription is not retried by itself. `refresh_metadata` with `include_transcript` transcribes the episode again.
 
 ### Metadata Overrides
 
@@ -248,6 +258,7 @@ Configure global application settings via environment variables. All can also be
 | `MEDIA_CONVERSION_SCRIPT` | `<config_dir>/post_process.sh` | Executable hook script used by `media_conversion: custom`      |
 | `HISTORY_RETENTION`       | `365d`                         | How long to keep finished runs and the history of events; `null` keeps them forever |
 | `CLIP_RETENTION`          | unset                          | Delete a clip this long after its page or file was last opened, such as `90d`; unset keeps clips forever |
+| `TRANSCRIPTION_THREADS`   | `4`                            | CPU threads transcription may use                              |
 
 ### Server Settings
 
