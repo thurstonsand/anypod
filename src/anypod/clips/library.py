@@ -3,8 +3,9 @@
 A clip is a row and its own files: the media, an MP4 with the picture or an
 M4A without, and for a video clip a JPG of one frame for link previews. The
 picture is the episode's, or, for captions on an episode without one, the
-podcast's artwork; captions are drawn from the episode's transcript as it is
-when the clip renders, and are part of the picture from then on. The files
+podcast's artwork, under captions on a shade; captions are drawn from the
+episode's transcript as it is when the clip renders, and are part of the
+picture from then on. The files
 outlive the episode's own media, so a pruned or removed episode keeps its
 clips; only purging the feed deletes them with the rest of its files.
 
@@ -228,14 +229,21 @@ class ClipLibrary:
             ) from e
         match picture:
             case SourcePicture(width=width, height=height):
-                pass
+                shaded = False
             case StillPicture(side=side):
                 width = height = side
+                shaded = True
         script = self._script_path(clip)
         async with aiofiles.open(script, "w", encoding="utf-8") as file:
             await file.write(
                 caption_script(
-                    clip.captions, transcript, clip.start, clip.end, width, height
+                    clip.captions,
+                    transcript,
+                    clip.start,
+                    clip.end,
+                    width,
+                    height,
+                    shaded,
                 )
             )
         return BurnedCaptions(script=script, fonts=FONTS_DIR)

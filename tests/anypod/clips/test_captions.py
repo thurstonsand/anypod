@@ -71,7 +71,7 @@ def test_transcript_text_reaches_libass_as_plain_text(captions: ClipCaptions) ->
     words = [Word(i * 0.4, i * 0.4 + 0.3, text) for i, text in enumerate(HOSTILE)]
     transcript = _anypod(("Speaker {\\b1}\n2", words))
 
-    script = caption_script(captions, transcript, 0, 10, 1280, 720)
+    script = caption_script(captions, transcript, 0, 10, 1280, 720, shaded=False)
 
     breaks = 2 if captions == ClipCaptions.SPEAKERS else 0
     shown: list[str] = []
@@ -115,7 +115,9 @@ PAUSE_THEN_FAST = _anypod(
 @pytest.mark.unit
 def test_a_caption_leaves_soon_after_its_last_word_and_does_not_flash_by() -> None:
     """``pop`` clears 0.6 s into a silence, and takes in words spoken too fast to show alone."""
-    script = caption_script(ClipCaptions.POP, PAUSE_THEN_FAST, 0, 5, 1280, 720)
+    script = caption_script(
+        ClipCaptions.POP, PAUSE_THEN_FAST, 0, 5, 1280, 720, shaded=False
+    )
 
     assert [(s, e, t.removeprefix(POP_IN)) for s, e, t in _events(script)] == [
         ("0:00:00.00", "0:00:00.50", "WELL THAT'S"),
@@ -128,7 +130,9 @@ def test_a_caption_leaves_soon_after_its_last_word_and_does_not_flash_by() -> No
 @pytest.mark.unit
 def test_highlight_colours_each_word_from_its_own_start() -> None:
     """The spoken word is yellow from its start until the next word's; the line goes in the silence."""
-    script = caption_script(ClipCaptions.HIGHLIGHT, PAUSE_THEN_FAST, 0.3, 5, 1280, 720)
+    script = caption_script(
+        ClipCaptions.HIGHLIGHT, PAUSE_THEN_FAST, 0.3, 5, 1280, 720, shaded=False
+    )
 
     assert _events(script)[:3] == [
         ("0:00:00.00", "0:00:00.20", "{\\c&H00E6FF&}THAT'S{\\c&HFFFFFF&} IT."),
@@ -151,7 +155,9 @@ def test_speakers_times_a_source_transcript_by_its_sentences_and_names_who_speak
         ),
     )
 
-    script = caption_script(ClipCaptions.SPEAKERS, transcript, 0, 4, 1280, 720)
+    script = caption_script(
+        ClipCaptions.SPEAKERS, transcript, 0, 4, 1280, 720, shaded=False
+    )
 
     [(first_start, _, named), (second_start, _, unnamed)] = _events(script)
     assert (first_start, second_start) == ("0:00:00.00", "0:00:02.00")
@@ -180,7 +186,9 @@ def test_a_fleeting_turn_does_not_flash_by_under_its_own_name() -> None:
 
     The last caption leaves with the clip, at 3 s, not 0.6 s after its word.
     """
-    script = caption_script(ClipCaptions.SPEAKERS, MISHEARD_TURN, 0, 3, 1280, 720)
+    script = caption_script(
+        ClipCaptions.SPEAKERS, MISHEARD_TURN, 0, 3, 1280, 720, shaded=False
+    )
 
     assert [
         (start, end, re.sub(r"\{[^}]*\}", "", text))
@@ -195,7 +203,9 @@ def test_a_fleeting_turn_does_not_flash_by_under_its_own_name() -> None:
 @pytest.mark.unit
 def test_pop_does_not_flash_a_word_by_where_the_speaker_changes() -> None:
     """A style that shows no names lets a short caption take in the other speaker's word."""
-    script = caption_script(ClipCaptions.POP, MISHEARD_TURN, 0, 3, 1280, 720)
+    script = caption_script(
+        ClipCaptions.POP, MISHEARD_TURN, 0, 3, 1280, 720, shaded=False
+    )
 
     assert [(s, e, t.removeprefix(POP_IN)) for s, e, t in _events(script)][:2] == [
         ("0:00:00.00", "0:00:00.60", "I WAS THINKING"),
@@ -220,7 +230,9 @@ def test_words_that_start_together_show_together(captions: ClipCaptions) -> None
         )
     )
 
-    events = _events(caption_script(captions, transcript, 0, 3, 1280, 720))
+    events = _events(
+        caption_script(captions, transcript, 0, 3, 1280, 720, shaded=False)
+    )
 
     assert all(start < end for start, end, _ in events), events
     shown = " ".join(text.upper() for _, _, text in events)

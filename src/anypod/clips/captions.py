@@ -13,7 +13,9 @@ Every size is a share of the frame's width, so a caption reads the same in any
 frame on a phone held upright, where a frame is about 360 px wide: there, a
 capital letter is at least 14 px tall. Every line is measured with its font's
 own widths to fit the frame less its side margins, since libass would break
-a wider line itself and give a caption more lines than its style allows.
+a wider line itself and give a caption more lines than its style allows. Over
+a picture whose colours nothing controls, such as a podcast's artwork, the
+bottom of the frame is shaded under the captions for the whole clip.
 
 A caption appears when its first word starts and goes when the next one
 starts, but never stays more than ``HOLD_SECONDS`` after its last word ends
@@ -259,6 +261,14 @@ _STYLES = {
 
 SIDE_MARGIN = 60 / 1280
 """The space left and right of a caption, as a share of the frame's width."""
+
+SHADE_ALPHA = "&H33&"
+"""How see-through the shade under captions on artwork is, as ASS writes it: a fifth."""
+
+SHADE_REACH = 1.0
+"""How far the shade reaches above a caption's highest line, as a share of the font size.
+
+Its top half fades into the picture, so the caption is on the shade at full strength."""
 
 POP_IN = r"{\fscx82\fscy82\t(0,70,\fscx100\fscy100)}"
 """Scales a ``pop`` word in from 82 % over its first 70 ms."""
@@ -571,6 +581,24 @@ def _pop(captions: Sequence[Sequence[_Token]], length: float) -> list[str]:
     ]
 
 
+def _shade(style: _Style, size: int, width: int, height: int, length: float) -> str:
+    """Darken the bottom of the frame, under the highest caption the style can show, for the whole clip.
+
+    Its top edge is blurred, so the picture fades into it.
+    """
+    rows = style.lines + style.named
+    top = height - round(style.bottom * height + (rows + SHADE_REACH) * size)
+    soft = round(SHADE_REACH * size / 2)
+    below = height - top + soft
+    return _event(
+        0,
+        length,
+        rf"{{\an7\pos(0,{top})\bord0\shad0\blur{soft}\c&H000000&"
+        rf"\alpha{SHADE_ALPHA}\p1}}m {-soft} 0 l {width + soft} 0 "
+        rf"{width + soft} {below} {-soft} {below}",
+    )
+
+
 def _speaker_colours(transcript: Transcript) -> dict[str, str]:
     """Give each speaker a colour, in the order they first speak in the episode."""
     colours: dict[str, str] = {}
@@ -589,6 +617,7 @@ def caption_script(
     end: float,
     width: int,
     height: int,
+    shaded: bool,
 ) -> str:
     """Write the captions of a clip as an ASS script, timed from the clip's start.
 
@@ -600,6 +629,9 @@ def caption_script(
         end: Where the clip ends in the episode, in seconds.
         width: The clip's frame width, in pixels.
         height: The clip's frame height, in pixels.
+        shaded: Whether to darken the bottom of the frame under the captions
+            for the whole clip, for a picture they cannot be relied on to
+            stand out from, such as a podcast's artwork.
 
     Returns:
         The script, whose sizes are in the frame's pixels.
@@ -628,6 +660,8 @@ def caption_script(
             events = _pop(groups, end - start)
         case ClipCaptions.NONE:
             raise ValueError("A clip without captions has no caption script.")
+    if shaded:
+        events.insert(0, _shade(style, size, width, height, end - start))
     return "\n".join(
         [
             "[Script Info]",
