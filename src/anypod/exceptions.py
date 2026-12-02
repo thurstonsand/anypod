@@ -499,6 +499,10 @@ class FFmpegError(AnypodError):
         self.stderr = stderr
 
 
+class FFmpegInterruptedError(FFmpegError):
+    """Raised when ffmpeg was stopped by a signal, such as at shutdown, rather than failing."""
+
+
 class MediaProcessingError(DataCoordinatorError):
     """Raised when post-download media conversion or custom hook execution fails.
 
