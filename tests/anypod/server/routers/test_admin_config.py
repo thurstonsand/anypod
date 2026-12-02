@@ -52,6 +52,7 @@ from anypod.server.errors import register_admin_error_handlers
 from anypod.server.mcp import MCP_PATH, McpServer
 from anypod.server.routers import admin, static
 from anypod.state_reconciler import StateReconciler
+from anypod.transcripts import TranscriptIndex, TranscriptStore
 from anypod.ytdlp_wrapper import YtdlpWrapper
 
 CONFIG = """\
@@ -285,6 +286,12 @@ async def server(
         config_applier=applier,
         manual_submission_service=MagicMock(spec=ManualSubmissionService),
         ytdlp_wrapper=ytdlp_wrapper,
+        transcript_store=TranscriptStore(path_manager),
+        transcript_index=TranscriptIndex(
+            path_manager.transcript_index_path,
+            TranscriptStore(path_manager),
+            download_db,
+        ),
         cookies_path=None,
     )
     mcp = McpServer(app.state.operations)

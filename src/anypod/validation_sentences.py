@@ -88,6 +88,8 @@ def _describe_invalid_value(error: Mapping[str, Any]) -> str:
                 f"{name} is {value}; expected a date such as {_DATE_EXAMPLE} "
                 f"or a date-time such as {_DATE_TIME_EXAMPLE}."
             )
+        case "episode_time":
+            return f"{name} is {value}; expected a time such as 1:13:30 or 4:05."
         case "json_invalid":
             return "The request body is not valid JSON."
         case _:

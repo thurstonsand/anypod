@@ -14,6 +14,7 @@ from ..db import DownloadDatabase, EventDatabase, FeedDatabase
 from ..db.types import Download, DownloadStatus
 from ..exceptions import InvalidArgumentsError
 from ..file_manager import FileManager
+from ..transcripts import TranscriptKind, transcript_kind
 from .feed_checks import refusals_recorded, require_downloads, require_known_feed
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ class DownloadSummary(BaseModel):
         retries: Consecutive failed attempts.
         last_error: The most recent failure, if any.
         source_url: The download's URL at its source.
+        transcript: Which transcript it has: none, the source's, or anypod's.
     """
 
     download_id: str
@@ -49,6 +51,7 @@ class DownloadSummary(BaseModel):
     retries: int
     last_error: str | None
     source_url: str
+    transcript: TranscriptKind
 
     @classmethod
     def from_download(cls, download: Download) -> DownloadSummary:
@@ -73,6 +76,7 @@ class DownloadSummary(BaseModel):
             retries=download.retries,
             last_error=download.last_error,
             source_url=download.source_url,
+            transcript=transcript_kind(download),
         )
 
 
@@ -92,9 +96,30 @@ class DownloadList(BaseModel):
     truncated: str | None
 
 
-def _start_of_day(day: date) -> datetime:
-    """Return midnight UTC at the start of ``day``."""
-    return datetime.combine(day, time.min, tzinfo=UTC)
+def published_range(
+    published_after: date | None, published_before: date | None
+) -> tuple[datetime | None, datetime | None]:
+    """Turn inclusive publish days into the instants a publish time falls between.
+
+    Args:
+        published_after: The first day included (UTC), or None.
+        published_before: The last day included (UTC), or None.
+
+    Returns:
+        Midnight UTC at the start of ``published_after``, and midnight UTC
+        after ``published_before``, the end being exclusive; None for a bound
+        not given or past the last representable day.
+    """
+
+    def start_of(day: date) -> datetime:
+        return datetime.combine(day, time.min, tzinfo=UTC)
+
+    return (
+        start_of(published_after) if published_after else None,
+        start_of(published_before + timedelta(days=1))
+        if published_before and published_before < date.max
+        else None,
+    )
 
 
 class ListDownloads:
@@ -145,18 +170,13 @@ class ListDownloads:
             DatabaseOperationError: If a database query fails.
         """
         await require_known_feed(self._config_store, self._feed_db, feed_id)
+        after, before = published_range(published_after, published_before)
         downloads, total = await self._download_db.list_downloads(
             feed_id,
             status=status,
             title_query=query,
-            published_after=(
-                _start_of_day(published_after) if published_after else None
-            ),
-            published_before=(
-                _start_of_day(published_before + timedelta(days=1))
-                if published_before and published_before < date.max
-                else None
-            ),
+            published_after=after,
+            published_before=before,
             limit=limit,
             offset=offset,
         )

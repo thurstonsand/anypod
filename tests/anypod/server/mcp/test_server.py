@@ -8,6 +8,7 @@ after an intended change to the agent surface.
 
 import asyncio
 from collections.abc import AsyncGenerator, Callable
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from helpers.admin_seed import CURSOR, MANUAL, SCHEDULED, make_download, running_note
+from helpers.transcripts import captions, store_captions
 import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
@@ -25,6 +27,8 @@ import pytest_asyncio
 
 from anypod.config import FeedConfig
 from anypod.data_coordinator import RunTracker
+from anypod.db import DownloadDatabase
+from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import DownloadStatus
 from anypod.exceptions import RSSGenerationError
 from anypod.path_manager import PathManager
@@ -144,6 +148,62 @@ async def test_read_guide_returns_the_packaged_guide_as_markdown_text(
     assert main.structured_content == {"guide": GUIDE_FILE.read_text()}
     assert config.content == [types.TextContent(text=rest.text)]
     assert unknown.is_error
+
+
+@pytest.mark.asyncio
+async def test_search_finds_a_passage_and_read_continues_from_it(
+    connect: Connect, core: SqlalchemyCore, path_manager: PathManager
+) -> None:
+    """A passage's start is a time read_transcript takes; a time in another form is refused."""
+    episode = make_download(
+        "ep1",
+        DownloadStatus.DOWNLOADED,
+        "Episode One",
+        datetime(2026, 11, 1, tzinfo=UTC),
+    ).model_copy(update={"source_url": "https://youtu.be/ep1"})
+    await store_captions(
+        DownloadDatabase(core),
+        path_manager,
+        episode,
+        captions(
+            (3600, 3640, "We open with the news."),
+            (3700, 3705, "Under a budget cap you invest a certain amount."),
+            (3705, 3710, "And the wind tunnel time is shared."),
+        ),
+    )
+
+    async with connect() as client:
+        found = await client.call_tool("search_transcripts", {"query": "budget cap"})
+        passage = found.structured_content["episodes"][0]["passages"][0]
+        read = await client.call_tool(
+            "read_transcript",
+            {"feed_id": SCHEDULED, "download_id": "ep1", "start": passage["start"]},
+        )
+        refused = await client.call_tool(
+            "read_transcript",
+            {"feed_id": SCHEDULED, "download_id": "ep1", "start": "3700"},
+        )
+
+    assert passage == {
+        "start": "1:01:40",
+        "end": "1:01:50",
+        "speaker": None,
+        "text": "Under a budget cap you invest a certain amount. And the wind "
+        "tunnel time is shared.",
+        "source_url_at_start": "https://youtu.be/ep1?t=3700",
+    }
+    assert read.content == [types.TextContent(text=json.dumps(read.structured_content))]
+    assert [s["start"] for s in read.structured_content["sentences"]] == [
+        "1:01:40",
+        "1:01:45",
+    ]
+    assert read.structured_content["next_start"] is None
+    assert refused.is_error
+    assert refused.content == [
+        types.TextContent(
+            text='start is "3700"; expected a time such as 1:13:30 or 4:05.'
+        )
+    ]
 
 
 @pytest.mark.asyncio
@@ -332,8 +392,8 @@ async def test_add_download_starts_an_import_by_mcp(
             {},
             "invalid_arguments",
             'No tool "get_statuss". Tools: read_guide, get_status, get_feed, '
-            "list_downloads, get_history, get_config, get_run, preview_feed, set_feed, "
-            "set_config, remove_feed, "
+            "list_downloads, search_transcripts, read_transcript, get_history, "
+            "get_config, get_run, preview_feed, set_feed, set_config, remove_feed, "
             "sync_feed, add_download, retry_downloads, refresh_metadata, "
             "remove_downloads, list_calls.",
         ),

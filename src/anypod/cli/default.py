@@ -42,6 +42,7 @@ from ..run_manager import RunManager
 from ..schedule import FeedScheduler
 from ..server import create_admin_server, create_server
 from ..state_reconciler import StateReconciler
+from ..transcripts import TranscriptIndex, TranscriptStore
 from ..ytdlp_wrapper import YtdlpWrapper
 from ..ytdlp_wrapper.handlers import HandlerSelector
 
@@ -143,6 +144,7 @@ async def graceful_shutdown(
     db_core: SqlalchemyCore | None,
     reconcile_task: asyncio.Task[None] | None,
     watch_task: asyncio.Task[None] | None,
+    index_task: asyncio.Task[None] | None,
 ) -> None:
     """Perform graceful shutdown of all components in correct order.
 
@@ -152,12 +154,15 @@ async def graceful_shutdown(
         db_core: The database core instance to close.
         reconcile_task: The background boot apply task, cancelled if still running.
         watch_task: The task applying hand edits of the config file.
+        index_task: The task bringing the transcript search index up to date.
     """
     logger.info("Shutdown signal received.")
 
-    # Step 0: Stop taking hand edits and cancel the boot apply if still running
+    # Step 0: Stop taking hand edits, and cancel the boot apply and the
+    # transcript indexing if still running
     await _cancel(watch_task, "Config file watch")
     await _cancel(reconcile_task, "Background boot apply")
+    await _cancel(index_task, "Transcript indexing")
 
     # Step 1: Stop scheduler (finish current jobs, no new ones)
     if scheduler:
@@ -226,6 +231,7 @@ async def _init(
     RunManager,
     Operations,
     ConfigApplier,
+    TranscriptIndex,
 ]:
     settings = config_store.settings
     _validate_runtime_paths(settings)
@@ -371,6 +377,10 @@ async def _init(
         data_coordinator=data_coordinator,
     )
     await config_applier.record_boot()
+    transcript_store = TranscriptStore(path_manager)
+    transcript_index = TranscriptIndex(
+        path_manager.transcript_index_path, transcript_store, download_db
+    )
     operations = Operations.create(
         config_store=config_store,
         feed_db=feed_db,
@@ -387,6 +397,8 @@ async def _init(
         config_applier=config_applier,
         manual_submission_service=ManualSubmissionService(ytdlp_wrapper),
         ytdlp_wrapper=ytdlp_wrapper,
+        transcript_store=transcript_store,
+        transcript_index=transcript_index,
         cookies_path=settings.cookies_path,
     )
     scheduler.schedule_maintenance_job(
@@ -438,6 +450,7 @@ async def _init(
         run_manager,
         operations,
         config_applier,
+        transcript_index,
     )
 
 
@@ -462,6 +475,7 @@ async def default(config_store: ConfigStore) -> None:
     run_manager: RunManager | None = None
     reconcile_task: asyncio.Task[None] | None = None
     watch_task: asyncio.Task[None] | None = None
+    index_task: asyncio.Task[None] | None = None
     try:
         (
             db_core,
@@ -472,6 +486,7 @@ async def default(config_store: ConfigStore) -> None:
             run_manager,
             operations,
             config_applier,
+            transcript_index,
         ) = await _init(config_store)
 
         # Create HTTP server with shutdown callback
@@ -482,7 +497,12 @@ async def default(config_store: ConfigStore) -> None:
             download_database=download_db,
             operations=operations,
             shutdown_callback=lambda: graceful_shutdown(
-                scheduler, run_manager, db_core, reconcile_task, watch_task
+                scheduler,
+                run_manager,
+                db_core,
+                reconcile_task,
+                watch_task,
+                index_task,
             ),
             include_admin=settings.single_server_mode,
         )
@@ -557,10 +577,24 @@ async def default(config_store: ConfigStore) -> None:
 
         watch_task.add_done_callback(stop_if_watch_failed)
 
+        # Index every transcript now, so the first search does not wait for it.
+        index_task = asyncio.create_task(transcript_index.sync())
+
+        def log_if_indexing_failed(task: asyncio.Task[None]) -> None:
+            # Each search brings the index up to date again, so a failure
+            # here only costs the first search the wait.
+            if not task.cancelled() and task.exception() is not None:
+                logger.error(
+                    "Indexing transcripts for search failed.",
+                    exc_info=task.exception(),
+                )
+
+        index_task.add_done_callback(log_if_indexing_failed)
+
         # Will gracefully shutdown on SIGINT/SIGTERM
         await asyncio.gather(*(s.serve() for s in servers))
     except Exception as e:
         logger.error("Unexpected error during execution.", exc_info=e)
         await graceful_shutdown(
-            scheduler, run_manager, db_core, reconcile_task, watch_task
+            scheduler, run_manager, db_core, reconcile_task, watch_task, index_task
         )

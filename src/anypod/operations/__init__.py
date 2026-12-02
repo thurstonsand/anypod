@@ -28,6 +28,7 @@ from ..path_manager import PathManager
 from ..preview import CaptureStore, SourceCapturer
 from ..run_manager import RunManager
 from ..schedule import FeedScheduler
+from ..transcripts import TranscriptIndex, TranscriptStore
 from ..ytdlp_wrapper import YtdlpWrapper
 from .calls import (
     CallList,
@@ -105,6 +106,16 @@ from .status import (
     ListFeeds,
     Status,
 )
+from .transcripts import (
+    ReadTranscript,
+    SearchTranscripts,
+    SpeakerShare,
+    TranscriptMatch,
+    TranscriptPage,
+    TranscriptPassage,
+    TranscriptSearch,
+    TranscriptSentence,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +148,9 @@ class Operations:
         list_calls: Lists recorded calls.
         read_guide: Reads the operating guide for the tools.
         get_history: Reads the recorded timeline of events.
+        search_transcripts: Searches what was said in every episode that has
+            a transcript.
+        read_transcript: Reads one episode's transcript.
     """
 
     get_status: GetStatus
@@ -162,6 +176,8 @@ class Operations:
     list_calls: ListCalls
     read_guide: ReadGuide
     get_history: GetHistory
+    search_transcripts: SearchTranscripts
+    read_transcript: ReadTranscript
 
     @classmethod
     def create(
@@ -181,6 +197,8 @@ class Operations:
         config_applier: ConfigApplier,
         manual_submission_service: ManualSubmissionService,
         ytdlp_wrapper: YtdlpWrapper,
+        transcript_store: TranscriptStore,
+        transcript_index: TranscriptIndex,
         cookies_path: Path | None,
     ) -> Operations:
         """Build every service from the application's shared components.
@@ -202,6 +220,8 @@ class Operations:
             manual_submission_service: Fetches the metadata of URLs added to feeds.
             ytdlp_wrapper: Reports the installed yt-dlp version, and captures
                 and replays sources for previews.
+            transcript_store: Loads downloads' transcripts.
+            transcript_index: The search index over every transcript.
             cookies_path: Optional cookies file for yt-dlp authentication.
 
         Returns:
@@ -273,6 +293,12 @@ class Operations:
             record_call=RecordCall(call_db),
             list_calls=ListCalls(call_db),
             read_guide=ReadGuide(),
+            search_transcripts=SearchTranscripts(
+                config_store, feed_db, transcript_index
+            ),
+            read_transcript=ReadTranscript(
+                config_store, feed_db, download_db, transcript_store
+            ),
         )
 
 
@@ -329,6 +355,7 @@ __all__ = [
     "PreviewSummary",
     "PurgeCounts",
     "ReadGuide",
+    "ReadTranscript",
     "RecordCall",
     "RefreshMetadata",
     "RemoveDownloads",
@@ -342,11 +369,18 @@ __all__ = [
     "RunCounts",
     "RunList",
     "RunResult",
+    "SearchTranscripts",
     "SetConfig",
     "SetFeed",
     "SettingView",
+    "SpeakerShare",
     "Status",
     "SyncCursor",
     "SyncFeed",
+    "TranscriptMatch",
+    "TranscriptPage",
+    "TranscriptPassage",
+    "TranscriptSearch",
+    "TranscriptSentence",
     "list_feeds",
 ]
