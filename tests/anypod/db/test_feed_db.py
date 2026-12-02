@@ -612,15 +612,24 @@ async def test_mark_rss_generated_not_found(feed_db: FeedDatabase):
 async def test_retire_feed_disables_it_and_records_feed_retired(
     feed_db: FeedDatabase, event_db: EventDatabase, sample_feed: Feed
 ):
-    """Retiring disables the feed, keeps its artwork, and writes feed_retired."""
+    """Retiring disables the feed and its transcription, keeps its artwork, and writes feed_retired.
+
+    With ``transcribe`` off, a config that restores the feed with it on turns
+    it on, which queues the feed's episodes.
+    """
     sample_feed.is_enabled = True
     sample_feed.image_ext = "jpg"
+    sample_feed.transcribe = True
     await feed_db.upsert_feed(sample_feed)
 
     await feed_db.retire_feed(sample_feed.id, "run_apply")
 
     retired = await feed_db.get_feed_by_id(sample_feed.id)
-    assert (retired.is_enabled, retired.image_ext) == (False, "jpg")
+    assert (retired.is_enabled, retired.transcribe, retired.image_ext) == (
+        False,
+        False,
+        "jpg",
+    )
     events, _ = await event_db.list_events(
         feed_id=sample_feed.id,
         download_id=None,
