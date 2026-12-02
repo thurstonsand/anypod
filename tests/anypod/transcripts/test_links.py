@@ -24,6 +24,13 @@ from anypod.transcripts import source_url_at
         ),
         ("https://www.patreon.com/posts/ep-25-premium-i-140013644", None),
         ("https://example.com/ep1", None),
+        # A link that would not open the source in a browser is not one.
+        ("javascript://www.youtube.com/%0Aalert(1)", None),
+        ("data://youtu.be/x", None),
+        (
+            "http://www.youtube.com/watch?v=4LX0tFQ-_9I",
+            "http://www.youtube.com/watch?v=4LX0tFQ-_9I&t=1620s",
+        ),
     ],
 )
 def test_youtube_and_x_links_carry_the_time_and_others_cannot(
