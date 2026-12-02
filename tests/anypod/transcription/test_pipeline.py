@@ -134,6 +134,17 @@ def test_fill_gaps_adds_only_words_that_start_inside_the_blank() -> None:
     assert [w.text for w in filled] == ["before", "first", "last", "after"]
 
 
+@pytest.mark.unit
+def test_fill_gaps_drops_a_word_already_there_a_frame_apart() -> None:
+    """The word after a blank, timed a frame early by the second decode, is not added twice."""
+    words = [_word(9.0, 10.0, "before"), _word(13.0, 13.5, "After,")]
+    decoded = [_word(11.0, 11.4, "said"), _word(12.96, 13.4, "after")]
+
+    filled = fill_gaps(words, [((10.0, 13.0), decoded)])
+
+    assert [w.text for w in filled] == ["before", "said", "After,"]
+
+
 # --- merge_voices ---
 
 
