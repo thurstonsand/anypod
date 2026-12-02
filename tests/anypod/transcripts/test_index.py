@@ -34,18 +34,20 @@ class _Transcribed(TranscriptStore):
     """A second producer behind the seam: transcripts held in memory, with speakers.
 
     Each transcript's fingerprint is its object's identity, so replacing one
-    changes it. A load waits for ``loads`` to be set, so a test can hold a
-    sync in the middle.
+    changes it. A load sets ``loading``, then waits for ``loads`` to be set,
+    so a test can hold a sync in the middle and know it is there.
     """
 
     def __init__(self, paths: PathManager, transcripts: dict[str, Transcript]) -> None:
         super().__init__(paths, Mock(spec=LayerDatabase))
         self.transcripts = transcripts
+        self.loading = asyncio.Event()
         self.loads = asyncio.Event()
         self.loads.set()
         self.syncs = 0
 
     async def load_with_fingerprint(self, download: Download) -> tuple[Transcript, str]:
+        self.loading.set()
         await self.loads.wait()
         transcript = self.transcripts[download.id]
         return transcript, str(id(transcript))
@@ -164,39 +166,37 @@ async def test_a_speaker_matches_only_where_they_say_every_word(
 async def test_indexing_an_episode_already_indexed_replaces_it(
     index: TranscriptIndex,
 ) -> None:
-    """A search cancelled mid-write leaves the next one to index the episode again.
+    """A sync cancelled mid-write leaves the next one to index the episode again.
 
-    The cancelled search's worker thread commits the episode after the next
-    search read the index, so that search writes the same episode a second
-    time; it must replace it, not fail.
+    The cancelled sync's worker thread commits the episode after the next
+    sync read the index, so that sync writes the episode a second time; it
+    must replace what is there, not fail or add to it.
     """
     await index.sync()
-    store = index._store
-    assert isinstance(store, _Transcribed)
 
-    index._add((FEED, "alice"), "v1", store.transcripts["alice"])
-    found, total = await _search(index, "dairy quota", "alice")
+    index._add((FEED, "alice"), "v2", _transcript((0, "Alice", "The cheese quota.")))
+    dairy, dairy_total = await _search(index, "dairy quota", "alice")
+    cheese, cheese_total = await _search(index, "cheese quota", "alice")
 
-    assert (list(found), total) == (["alice"], 1)
+    assert (dairy, dairy_total) == ({}, 0)
+    assert (list(cheese), cheese_total) == (["alice"], 1)
 
 
 @pytest.mark.asyncio
 async def test_the_first_search_waits_for_the_first_sync(
     index: TranscriptIndex,
 ) -> None:
-    """A search asked while the start's sync runs answers once it is done, from all of it."""
+    """A search asked while the start's sync holds its first load answers from all of it."""
     store = index._store
     assert isinstance(store, _Transcribed)
     store.loads.clear()
     index.request_sync()
+    await store.loading.wait()
 
     search = asyncio.create_task(_search(index, "dairy quota", None))
-    await asyncio.sleep(0.2)
-    waited = not search.done()
     store.loads.set()
     found, total = await search
 
-    assert waited
     assert (set(found), total) == ({"split", "alice", "bob"}, 3)
     assert store.syncs == 1
 
@@ -209,10 +209,11 @@ async def test_a_later_search_answers_from_the_index_while_a_sync_runs(
     await index.sync()
     store = index._store
     assert isinstance(store, _Transcribed)
+    store.loading.clear()
     store.loads.clear()
     store.transcripts["alice"] = _transcript((0, "Alice", "The cheese quota."))
     index.request_sync()
-    await asyncio.sleep(0.1)
+    await store.loading.wait()
 
     async with asyncio.timeout(1):
         during, _ = await _search(index, "dairy quota", "alice")
@@ -234,7 +235,7 @@ async def test_requests_during_a_sync_make_one_more_sync_that_reads_what_they_ch
     assert isinstance(store, _Transcribed)
     store.loads.clear()
     index.request_sync()
-    await asyncio.sleep(0.1)
+    await store.loading.wait()
 
     store.transcripts["bob"] = _transcript((0, "Bob", "The butter quota."))
     index.request_sync()
