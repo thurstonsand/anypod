@@ -57,6 +57,7 @@ class ClipPages:
         Raises:
             UnknownClipError: If there is no such clip.
             DatabaseOperationError: If a database query fails.
+            FFProbeError: If a ready clip's file cannot be read.
         """
         clip = await self._clip(clip_id)
         await self._library.opened(clip)
@@ -64,6 +65,7 @@ class ClipPages:
             clip.feed_id, clip.download_id
         )
         feed = await self._feed_db.get_feed_by_id(clip.feed_id)
+        ready = clip.status == ClipStatus.READY
         artwork_url = (
             self._paths.image_url(feed.id, None, feed.image_ext)
             if feed.image_ext
@@ -79,7 +81,8 @@ class ClipPages:
                 start=clip.start,
                 duration=clip.end - clip.start,
                 video=clip.video,
-                ready=clip.status == ClipStatus.READY,
+                ready=ready,
+                frame=await self._library.frame_size(clip) if ready else None,
                 page_url=self._paths.clip_url(clip.id, None),
                 file_url=self._paths.clip_url(clip.id, clip.ext),
                 thumbnail_url=(
