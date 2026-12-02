@@ -890,6 +890,29 @@ async def test_clip_page_reads_the_transcript_when_opened_and_escapes_the_title(
 
 
 @pytest.mark.asyncio
+async def test_clip_page_plays_a_video_clip_in_the_shape_of_its_own_picture(
+    client: httpx.AsyncClient,
+    public: httpx.AsyncClient,
+    ffprobe: MagicMock,
+) -> None:
+    """The player takes the shape read from the clip's file: wide for a wide clip, square for a square one."""
+    clip = await _cut(client)
+    wide = (await public.get(f"/clips/{clip['clip_id']}")).text
+    ffprobe.probe_media_streams.return_value = MediaStreamInfo(
+        video_codec="h264",
+        video_codec_tag="avc1",
+        display_size=(720, 720),
+        audio_codec="aac",
+        has_attached_pic=False,
+    )
+
+    square = (await public.get(f"/clips/{clip['clip_id']}")).text
+
+    assert 'style="--ratio: 1.7778"' in wide
+    assert 'style="--ratio: 1.0000"' in square
+
+
+@pytest.mark.asyncio
 async def test_opening_a_clip_writes_only_a_real_open_over_an_hour_after_the_last(
     client: httpx.AsyncClient,
     public: httpx.AsyncClient,
