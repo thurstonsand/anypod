@@ -36,8 +36,8 @@ class _Transcribed(TranscriptStore):
         super().__init__(paths, Mock(spec=LayerDatabase))
         self.transcripts = transcripts
 
-    async def load(self, download: Download) -> Transcript:
-        return self.transcripts[download.id]
+    async def load_with_fingerprint(self, download: Download) -> tuple[Transcript, str]:
+        return self.transcripts[download.id], "v1"
 
     async def fingerprints(
         self, downloads: list[Download]

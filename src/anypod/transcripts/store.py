@@ -66,10 +66,11 @@ def _read_captions(path: Path) -> Transcript:
     )
 
 
-def _fingerprint(kind: TranscriptKind, path: Path) -> str:
-    """Identify one version of a transcript by its file's modification time and size."""
+def _fingerprint(kind: TranscriptKind, path: Path, layers: Layers | None) -> str:
+    """Identify one version of a transcript by its file's modification time and size, and its layers."""
     stat = path.stat()
-    return f"{kind} {path.name} {stat.st_mtime_ns} {stat.st_size}"
+    found = f"{kind} {path.name} {stat.st_mtime_ns} {stat.st_size}"
+    return found if layers is None else f"{found} {layers.digest()}"
 
 
 class TranscriptStore:
@@ -118,6 +119,26 @@ class TranscriptStore:
             TranscriptReadError: If its file cannot be read as a transcript,
                 such as a raw transcript cut short or of another version.
         """
+        transcript, _ = await self.load_with_fingerprint(download)
+        return transcript
+
+    async def load_with_fingerprint(self, download: Download) -> tuple[Transcript, str]:
+        """Load a download's transcript with the fingerprint of what was loaded.
+
+        The fingerprint is of the file and layers this load read, so a reader
+        that stores it with the transcript, such as the search index, is
+        never left holding one version under another's fingerprint.
+
+        Args:
+            download: A download whose ``transcript_kind`` is not NONE.
+
+        Returns:
+            The transcript and its fingerprint.
+
+        Raises:
+            FileNotFoundError: If its file is gone.
+            TranscriptReadError: If its file cannot be read as a transcript.
+        """
         kind, path = await self._path(download)
         key = (download.feed_id, download.id)
         layers = (
@@ -125,11 +146,17 @@ class TranscriptStore:
             if kind == TranscriptKind.ANYPOD
             else None
         )
-        try:
+
+        def read() -> tuple[Transcript, str]:
+            # The file is fingerprinted before it is read: one replaced in
+            # between is newer than its fingerprint says, and is read again.
+            fingerprint = _fingerprint(kind, path, layers)
             if layers is not None:
-                raw = await asyncio.to_thread(read_raw, path)
-                return await asyncio.to_thread(render, raw, layers)
-            return await asyncio.to_thread(_read_captions, path)
+                return render(read_raw(path), layers), fingerprint
+            return _read_captions(path), fingerprint
+
+        try:
+            return await asyncio.to_thread(read)
         except ValueError as e:
             raise TranscriptReadError(
                 f"The {kind} transcript of {download.feed_id}/{download.id} "
@@ -166,11 +193,9 @@ class TranscriptStore:
             found: dict[tuple[str, str], str] = {}
             for key, (kind, path) in paths.items():
                 try:
-                    found[key] = _fingerprint(kind, path)
+                    found[key] = _fingerprint(kind, path, layers.get(key))
                 except FileNotFoundError:
                     continue
-                if key in layers:
-                    found[key] += f" {layers[key].digest()}"
             return found
 
         return await asyncio.to_thread(read)
