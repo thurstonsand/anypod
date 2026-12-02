@@ -1,17 +1,19 @@
-"""Turn anypod's raw transcript into the sentences every reader sees.
+"""Turn anypod's raw transcript and its layers into the sentences every reader sees.
 
 This is the one step from what the transcriber and diarizer wrote to what is
-read, searched and served: each word takes the voice that says it, voices
-that say at least ``NUMBERED_SHARE`` of the words are numbered ``Speaker 1``,
-``Speaker 2`` in the order they first speak, and words are joined into
-sentences that end at a sentence's punctuation or where the diarizer's label
-changes. Times are good to a tenth of a second.
+read, searched and served: each word takes the voice that says it, the
+spelling layers correct the words, voices that say at least
+``NUMBERED_SHARE`` of the words are numbered ``Speaker 1``, ``Speaker 2`` in
+the order they first speak unless their voice has a name, and words are
+joined into sentences that end at a sentence's punctuation or where the
+diarizer's label changes. Times are good to a tenth of a second.
 """
 
 from collections import Counter
 from itertools import pairwise
 
-from .raw import RawTranscript, RawWord, speaker_labels
+from .layers import Layers, SpokenWord, correct
+from .raw import RawTranscript, speaker_labels
 from .transcript import (
     Sentence,
     Transcript,
@@ -33,7 +35,42 @@ main voices at numbers such as ``Speaker 108``. Their words have no speaker.
 """
 
 
-def _sentence(words: list[RawWord], speaker: str | None, end: float) -> Sentence:
+def spoken_words(raw: RawTranscript) -> list[SpokenWord]:
+    """Give each word of a raw transcript the label of the voice that says it.
+
+    Args:
+        raw: The raw transcript.
+
+    Returns:
+        Its words as transcribed, each with its label or None.
+    """
+    labels = speaker_labels(raw.words, raw.turns)
+    return [
+        SpokenWord(start=word.start, end=word.end, text=word.text, label=label)
+        for word, label in zip(raw.words, labels, strict=True)
+    ]
+
+
+def label_numbers(words: list[SpokenWord]) -> dict[str, str]:
+    """Number the labels that say at least ``NUMBERED_SHARE`` of the words.
+
+    Args:
+        words: The words as transcribed, with their labels.
+
+    Returns:
+        ``Speaker 1``, ``Speaker 2`` by label, in the order each first speaks.
+    """
+    counts = Counter(word.label for word in words if word.label is not None)
+    least = NUMBERED_SHARE * len(words)
+    numbers: dict[str, str] = {}
+    for word in words:
+        label = word.label
+        if label is not None and label not in numbers and counts[label] >= least:
+            numbers[label] = f"Speaker {len(numbers) + 1}"
+    return numbers
+
+
+def _sentence(words: list[SpokenWord], speaker: str | None, end: float) -> Sentence:
     """Join one sentence's words, ending it no later than ``end``."""
     start = quantize(words[0].start, tenths=True)
     return Sentence(
@@ -45,41 +82,41 @@ def _sentence(words: list[RawWord], speaker: str | None, end: float) -> Sentence
     )
 
 
-def render(raw: RawTranscript) -> Transcript:
-    """Render a raw transcript as sentences with numbered speakers.
+def render(raw: RawTranscript, layers: Layers) -> Transcript:
+    """Render a raw transcript, with its layers, as sentences with named or numbered speakers.
+
+    Numbers come from the words as transcribed, so a voice keeps its number
+    whatever the spellings change and whichever other voices have names.
 
     Args:
         raw: The raw transcript.
+        layers: The corrections that apply to it.
 
     Returns:
         The transcript, whose sentences each have one speaker, or none for
         words the diarizer gave to nobody or to a label too small to number.
     """
-    labels = speaker_labels(raw.words, raw.turns)
-    counts = Counter(label for label in labels if label is not None)
-    least = NUMBERED_SHARE * len(raw.words)
-    numbers: dict[str, str] = {}
-    for label in labels:
-        if label is not None and label not in numbers and counts[label] >= least:
-            numbers[label] = f"Speaker {len(numbers) + 1}"
+    heard = spoken_words(raw)
+    numbers = label_numbers(heard)
+    speakers = {
+        label: layers.names.get(label, number) for label, number in numbers.items()
+    }
 
-    runs: list[tuple[list[RawWord], str | None]] = []
-    current: list[RawWord] = []
-    current_label: str | None = None
-    for word, label in zip(raw.words, labels, strict=True):
+    runs: list[tuple[list[SpokenWord], str | None]] = []
+    current: list[SpokenWord] = []
+    for word in correct(heard, layers):
         if current and (
-            label != current_label
+            word.label != current[0].label
             or word.start - current[0].start >= MAX_SENTENCE_SECONDS
         ):
-            runs.append((current, numbers.get(current_label or "")))
+            runs.append((current, speakers.get(current[0].label or "")))
             current = []
         current.append(word)
-        current_label = label
         if closes_sentence(word.text):
-            runs.append((current, numbers.get(current_label or "")))
+            runs.append((current, speakers.get(current[0].label or "")))
             current = []
     if current:
-        runs.append((current, numbers.get(current_label or "")))
+        runs.append((current, speakers.get(current[0].label or "")))
 
     sentences = [
         _sentence(words, speaker, after[0][0].start)

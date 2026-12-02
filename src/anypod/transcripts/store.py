@@ -5,14 +5,17 @@ reads one, the tools, the search index and the RSS, asks here which
 transcript a download has, loads it as sentences, and reads its fingerprint:
 a value that changes whenever the transcript does, so the index knows to read
 it again. A transcript is the source's captions, stored as a WebVTT file, or
-anypod's own, stored as a raw transcript and rendered on each load. Once
-anypod has transcribed an episode, its own transcript is the one it has.
+anypod's own, stored as a raw transcript and rendered on each load with the
+layers that apply to it: its podcast's remembered spellings, its own fixes
+and its voices' names. Once anypod has transcribed an episode, its own
+transcript is the one it has.
 """
 
 import asyncio
 from pathlib import Path
 
-from ..db.types import Download, DownloadStatus
+from ..db import LayerDatabase
+from ..db.types import Download, DownloadStatus, Layers
 from ..exceptions import TranscriptReadError, describe_error
 from ..path_manager import PathManager
 from .captions import parse_captions
@@ -55,18 +58,12 @@ def read_raw(path: Path) -> RawTranscript:
     return RawTranscript.model_validate_json(path.read_bytes())
 
 
-def _read(kind: TranscriptKind, path: Path) -> Transcript:
-    """Read a transcript file of either kind as sentences."""
-    match kind:
-        case TranscriptKind.ANYPOD:
-            return render(read_raw(path))
-        case _:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            return Transcript(
-                kind=TranscriptKind.SOURCE,
-                tenths=False,
-                sentences=parse_captions(text),
-            )
+def _read_captions(path: Path) -> Transcript:
+    """Read the source's captions as sentences."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return Transcript(
+        kind=TranscriptKind.SOURCE, tenths=False, sentences=parse_captions(text)
+    )
 
 
 def _fingerprint(kind: TranscriptKind, path: Path) -> str:
@@ -80,10 +77,12 @@ class TranscriptStore:
 
     Attributes:
         _paths: Locates transcript files.
+        _layers: Reads the layers over anypod's transcripts.
     """
 
-    def __init__(self, paths: PathManager) -> None:
+    def __init__(self, paths: PathManager, layers: LayerDatabase) -> None:
         self._paths = paths
+        self._layers = layers
 
     async def _path(self, download: Download) -> tuple[TranscriptKind, Path]:
         """Return the kind of a download's transcript and its file."""
@@ -120,8 +119,17 @@ class TranscriptStore:
                 such as a raw transcript cut short or of another version.
         """
         kind, path = await self._path(download)
+        key = (download.feed_id, download.id)
+        layers = (
+            (await self._layers.layers([key]))[key]
+            if kind == TranscriptKind.ANYPOD
+            else None
+        )
         try:
-            return await asyncio.to_thread(_read, kind, path)
+            if layers is not None:
+                raw = await asyncio.to_thread(read_raw, path)
+                return await asyncio.to_thread(render, raw, layers)
+            return await asyncio.to_thread(_read_captions, path)
         except ValueError as e:
             raise TranscriptReadError(
                 f"The {kind} transcript of {download.feed_id}/{download.id} "
@@ -135,6 +143,10 @@ class TranscriptStore:
     ) -> dict[tuple[str, str], str]:
         """Read the fingerprint of each download's transcript.
 
+        Anypod's transcript changes when its raw file does or when any layer
+        over it does, such as a name given to one of its voices or a
+        spelling its podcast remembers.
+
         Args:
             downloads: Downloads whose ``transcript_kind`` is not NONE.
 
@@ -146,6 +158,9 @@ class TranscriptStore:
             (download.feed_id, download.id): await self._path(download)
             for download in downloads
         }
+        layers: dict[tuple[str, str], Layers] = await self._layers.layers(
+            [key for key, (kind, _) in paths.items() if kind == TranscriptKind.ANYPOD]
+        )
 
         def read() -> dict[tuple[str, str], str]:
             found: dict[tuple[str, str], str] = {}
@@ -154,6 +169,8 @@ class TranscriptStore:
                     found[key] = _fingerprint(kind, path)
                 except FileNotFoundError:
                     continue
+                if key in layers:
+                    found[key] += f" {layers[key].digest()}"
             return found
 
         return await asyncio.to_thread(read)

@@ -11,7 +11,7 @@ from helpers.transcripts import captions, store_captions
 import pytest
 import pytest_asyncio
 
-from anypod.db import DownloadDatabase, FeedDatabase
+from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, Feed, SourceType
 from anypod.exceptions import TranscriptReadError
@@ -30,7 +30,7 @@ FEED = "talk"
 
 
 @pytest_asyncio.fixture
-async def download_db(tmp_path: Path) -> AsyncGenerator[DownloadDatabase]:
+async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
     """A migrated database with one feed."""
     run_migrations(tmp_path / "anypod.db")
     core = SqlalchemyCore(db_dir=tmp_path)
@@ -43,8 +43,20 @@ async def download_db(tmp_path: Path) -> AsyncGenerator[DownloadDatabase]:
             last_successful_sync=datetime(2026, 10, 1, tzinfo=UTC),
         )
     )
-    yield DownloadDatabase(core)
+    yield core
     await core.close()
+
+
+@pytest.fixture
+def download_db(core: SqlalchemyCore) -> DownloadDatabase:
+    """The downloads of the test database."""
+    return DownloadDatabase(core)
+
+
+@pytest.fixture
+def layer_db(core: SqlalchemyCore) -> LayerDatabase:
+    """The speakers and spellings of the test database."""
+    return LayerDatabase(core)
 
 
 @pytest.fixture
@@ -93,17 +105,23 @@ async def _transcribe(
     taken = await download_db.next_transcription()
     assert taken is not None
     await download_db.finish_transcription(
-        taken, audio_seconds=60, seconds=5, words=4, speakers=2, publish=AsyncMock()
+        taken,
+        audio_seconds=60,
+        seconds=5,
+        words=4,
+        speakers=2,
+        voices=[],
+        publish=AsyncMock(),
     )
     return await download_db.get_download_by_id(download.feed_id, download.id)
 
 
 @pytest.mark.asyncio
 async def test_anypods_transcript_replaces_the_captions_once_it_exists(
-    download_db: DownloadDatabase, paths: PathManager
+    download_db: DownloadDatabase, paths: PathManager, layer_db: LayerDatabase
 ) -> None:
     """A transcribed episode loads anypod's sentences, with speakers and word times."""
-    store = TranscriptStore(paths)
+    store = TranscriptStore(paths, layer_db)
     captioned = await _captioned(download_db, paths)
     before = await store.fingerprints([captioned])
 
@@ -125,10 +143,13 @@ async def test_anypods_transcript_replaces_the_captions_once_it_exists(
 
 @pytest.mark.asyncio
 async def test_the_index_reads_an_episode_again_once_anypod_transcribes_it(
-    tmp_path: Path, download_db: DownloadDatabase, paths: PathManager
+    tmp_path: Path,
+    download_db: DownloadDatabase,
+    paths: PathManager,
+    layer_db: LayerDatabase,
 ) -> None:
     """Search finds the numbered speaker after transcription, through the fingerprint."""
-    store = TranscriptStore(paths)
+    store = TranscriptStore(paths, layer_db)
     index = TranscriptIndex(tmp_path / "index.db", store, download_db)
     captioned = await _captioned(download_db, paths)
     before = await index.search(parse_query("dairy"), None, None, None, None, 10)
@@ -144,10 +165,13 @@ async def test_the_index_reads_an_episode_again_once_anypod_transcribes_it(
 
 @pytest.mark.asyncio
 async def test_an_unreadable_transcript_is_left_out_of_search_but_fails_a_direct_read(
-    tmp_path: Path, download_db: DownloadDatabase, paths: PathManager
+    tmp_path: Path,
+    download_db: DownloadDatabase,
+    paths: PathManager,
+    layer_db: LayerDatabase,
 ) -> None:
     """One raw transcript cut short does not stop search; reading it names the episode."""
-    store = TranscriptStore(paths)
+    store = TranscriptStore(paths, layer_db)
     index = TranscriptIndex(tmp_path / "index.db", store, download_db)
     good = await _transcribe(download_db, paths, await _captioned(download_db, paths))
     other = make_download(

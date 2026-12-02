@@ -39,6 +39,7 @@ from anypod.db import (
     DownloadDatabase,
     EventDatabase,
     FeedDatabase,
+    LayerDatabase,
     RunDatabase,
 )
 from anypod.db.sqlalchemy_core import SqlalchemyCore
@@ -291,10 +292,10 @@ async def server(
         config_applier=applier,
         manual_submission_service=MagicMock(spec=ManualSubmissionService),
         ytdlp_wrapper=ytdlp_wrapper,
-        transcript_store=TranscriptStore(path_manager),
+        transcript_store=TranscriptStore(path_manager, LayerDatabase(core)),
         transcript_index=TranscriptIndex(
             path_manager.transcript_index_path,
-            TranscriptStore(path_manager),
+            TranscriptStore(path_manager, LayerDatabase(core)),
             download_db,
         ),
         clip_db=ClipDatabase(core),
@@ -302,13 +303,15 @@ async def server(
             ClipDatabase(core),
             download_db,
             FeedDatabase(core),
-            TranscriptStore(path_manager),
+            TranscriptStore(path_manager, LayerDatabase(core)),
             path_manager,
             FFmpeg(),
             FFProbe(),
         ),
         ffprobe=FFProbe(),
-        transcription_queue=idle_transcription_queue(download_db, store, path_manager),
+        transcription_queue=idle_transcription_queue(
+            download_db, LayerDatabase(core), store, path_manager
+        ),
         cookies_path=None,
     )
     mcp = McpServer(app.state.operations)

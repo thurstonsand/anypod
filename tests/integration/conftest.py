@@ -27,6 +27,7 @@ from anypod.db import (
     ClipDatabase,
     ConfigRevisionDatabase,
     EventDatabase,
+    LayerDatabase,
     RunDatabase,
 )
 from anypod.db.download_db import DownloadDatabase
@@ -436,7 +437,7 @@ def clip_library(
         ClipDatabase(db_core),
         download_db,
         feed_db,
-        TranscriptStore(path_manager),
+        TranscriptStore(path_manager, LayerDatabase(db_core)),
         path_manager,
         ffmpeg,
         ffprobe,
@@ -480,17 +481,17 @@ def operations(
         config_applier=config_applier,
         manual_submission_service=manual_submission_service,
         ytdlp_wrapper=ytdlp_wrapper,
-        transcript_store=TranscriptStore(path_manager),
+        transcript_store=TranscriptStore(path_manager, LayerDatabase(db_core)),
         transcript_index=TranscriptIndex(
             path_manager.transcript_index_path,
-            TranscriptStore(path_manager),
+            TranscriptStore(path_manager, LayerDatabase(db_core)),
             download_db,
         ),
         clip_db=ClipDatabase(db_core),
         clip_library=clip_library,
         ffprobe=ffprobe,
         transcription_queue=idle_transcription_queue(
-            download_db, config_store, path_manager
+            download_db, LayerDatabase(db_core), config_store, path_manager
         ),
         cookies_path=cookies_path,
     )
@@ -520,11 +521,11 @@ def test_app(
             ClipDatabase(db_core),
             download_db,
             feed_db,
-            TranscriptStore(path_manager),
+            TranscriptStore(path_manager, LayerDatabase(db_core)),
             clip_library,
             path_manager,
         ),
-        transcript_store=TranscriptStore(path_manager),
+        transcript_store=TranscriptStore(path_manager, LayerDatabase(db_core)),
     )
     client = create_test_client(app)
     try:

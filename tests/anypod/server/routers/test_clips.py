@@ -25,7 +25,7 @@ from pytest_mock import MockerFixture
 
 from anypod.clips import ClipLibrary, ClipPages
 from anypod.clips.captions import FONTS_DIR
-from anypod.db import ClipDatabase, DownloadDatabase, FeedDatabase
+from anypod.db import ClipDatabase, DownloadDatabase, FeedDatabase, LayerDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     ArchiveRule,
@@ -77,7 +77,7 @@ async def public(
         ClipDatabase(core),
         DownloadDatabase(core),
         FeedDatabase(core),
-        TranscriptStore(path_manager),
+        TranscriptStore(path_manager, LayerDatabase(core)),
         clip_library,
         path_manager,
     )
@@ -645,7 +645,7 @@ async def test_a_cut_stopped_by_shutdown_is_cut_again_at_the_next_start(
         ClipDatabase(core),
         download_db,
         FeedDatabase(core),
-        TranscriptStore(path_manager),
+        TranscriptStore(path_manager, LayerDatabase(core)),
         path_manager,
         ffmpeg,
         ffprobe,

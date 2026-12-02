@@ -5,7 +5,7 @@
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import FastAPI, Response
 from helpers.test_client import (
@@ -15,8 +15,8 @@ from helpers.test_client import (
 )
 import pytest
 
-from anypod.db import DownloadDatabase, FeedDatabase
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType
+from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
+from anypod.db.types import AS_TRANSCRIBED, Download, DownloadStatus, Feed, SourceType
 from anypod.exceptions import (
     DatabaseOperationError,
     FileOperationError,
@@ -1258,7 +1258,9 @@ def test_serve_anypod_transcript_as_webvtt_with_speakers(
 ) -> None:
     """A transcribed episode's transcript is served at its URL, even when its ID has dots."""
     paths = PathManager(tmp_path, "http://localhost")
-    app.state.transcript_store = TranscriptStore(paths)
+    layers = Mock(spec=LayerDatabase)
+    layers.layers = AsyncMock(return_value={("test_feed", "part.1"): AS_TRANSCRIBED})
+    app.state.transcript_store = TranscriptStore(paths, layers)
     raw = paths.raw_transcript_path("test_feed", "part.1")
     raw.parent.mkdir(parents=True)
     raw.write_text(
@@ -1292,7 +1294,9 @@ def test_serve_anypod_transcript_of_an_untranscribed_episode_is_not_found(
     app: FastAPI, client: TestClient, mock_download_database: Mock, tmp_path: Path
 ) -> None:
     """An episode anypod has not transcribed has no such transcript."""
-    app.state.transcript_store = TranscriptStore(PathManager(tmp_path, "http://x"))
+    app.state.transcript_store = TranscriptStore(
+        PathManager(tmp_path, "http://x"), Mock(spec=LayerDatabase)
+    )
     mock_download_database.get_download_by_id.return_value = _transcribed_download(
         False
     )

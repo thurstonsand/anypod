@@ -6,7 +6,9 @@ that was being transcribed when the server stopped is simply taken again. The
 queue takes no feed lock: it neither waits for syncs nor holds them up. Each
 episode is transcribed in a child process (``worker``), at low priority, so a
 crash or an out-of-memory kill ends only that episode and its memory is given
-back when it is done.
+back when it is done. Once an episode's transcript is stored, its voices are
+recognised among the speakers already known (``transcripts.voices``), in the
+same transaction, so every transcribed episode's voices belong to speakers.
 """
 
 import asyncio
@@ -26,12 +28,15 @@ import aiofiles.os
 
 from ..config import ConfigStore
 from ..data_coordinator import DataCoordinator
-from ..db import DownloadDatabase
-from ..db.types import Download
+from ..db import DownloadDatabase, LayerDatabase
+from ..db.layer_db import EpisodeVoice
+from ..db.types import AS_TRANSCRIBED, Download
 from ..exceptions import describe_error
 from ..path_manager import PathManager
+from ..transcripts.raw import RawTranscript
 from ..transcripts.render import render
 from ..transcripts.store import read_raw
+from ..transcripts.voices import encode, known_speakers, match
 from .models import ModelDownloadError, ensure_models
 from .protocol import FAILURE_EXIT, FAILURE_PREFIX
 
@@ -80,6 +85,7 @@ class TranscriptionQueue:
 
     Attributes:
         _download_db: Holds the queue and each episode's transcription state.
+        _layer_db: Holds the known speakers and their voices.
         _config_store: Says whether a feed still transcribes.
         _paths: Locates media, raw transcripts, models and scratch space.
         _data_coordinator: Writes a feed's RSS again once an episode is transcribed.
@@ -92,6 +98,7 @@ class TranscriptionQueue:
     def __init__(
         self,
         download_db: DownloadDatabase,
+        layer_db: LayerDatabase,
         config_store: ConfigStore,
         paths: PathManager,
         data_coordinator: DataCoordinator,
@@ -100,6 +107,7 @@ class TranscriptionQueue:
         model_retry: timedelta,
     ) -> None:
         self._download_db = download_db
+        self._layer_db = layer_db
         self._config_store = config_store
         self._paths = paths
         self._data_coordinator = data_coordinator
@@ -131,7 +139,18 @@ class TranscriptionQueue:
         episode would share, such as models that cannot be fetched, makes the
         queue wait and try again. Cancelling stops the episode in progress,
         which stays queued and is transcribed again at the next start.
+
+        First, the voices of episodes transcribed before speakers were
+        recognised are recognised, oldest transcription first.
         """
+        try:
+            await self._recognise_earlier_episodes()
+        except Exception as e:
+            logger.error(
+                "Could not recognise the voices of earlier transcriptions; "
+                "the next start tries again.",
+                exc_info=e,
+            )
         while True:
             try:
                 await self._step()
@@ -222,13 +241,14 @@ class TranscriptionQueue:
         """
         try:
             transcript_raw = await asyncio.to_thread(read_raw, staged)
-            transcript = await asyncio.to_thread(render, transcript_raw)
+            transcript = await asyncio.to_thread(render, transcript_raw, AS_TRANSCRIBED)
         except Exception as e:
             logger.error(
                 "Could not read the new transcript.", extra=log_params, exc_info=e
             )
             return f"the new transcript could not be read: {describe_error(e)}"
         speakers = {s.speaker for s in transcript.sentences if s.speaker is not None}
+        voices = await self._recognise(download, transcript_raw)
         out = self._paths.raw_transcript_path(download.feed_id, download.id)
 
         async def publish() -> None:
@@ -241,6 +261,7 @@ class TranscriptionQueue:
             seconds=seconds,
             words=len(transcript_raw.words),
             speakers=len(speakers),
+            voices=voices,
             publish=publish,
         ):
             logger.info(
@@ -269,6 +290,63 @@ class TranscriptionQueue:
                 exc_info=e,
             )
         return None
+
+    async def _recognise(
+        self, download: Download, raw: RawTranscript
+    ) -> list[EpisodeVoice]:
+        """Recognise an episode's voices among the speakers known now.
+
+        Its own earlier voices, from a transcript it is replacing, count as
+        known, so its speakers keep their names through a redo.
+
+        Returns:
+            Each voice with a print, and the known speaker it is, if any.
+        """
+        prints = await self._layer_db.voiceprints()
+        known = await asyncio.to_thread(known_speakers, prints)
+        matches = await asyncio.to_thread(match, known, raw.voices)
+        logger.info(
+            "Recognised the episode's voices.",
+            extra={
+                "feed_id": download.feed_id,
+                "download_id": download.id,
+                "voices": [
+                    {
+                        "label": m.label,
+                        "speaker_id": m.speaker_id,
+                        "best_similarity": None if m.best is None else round(m.best, 3),
+                    }
+                    for m in matches
+                ],
+            },
+        )
+        return [
+            EpisodeVoice(
+                label=m.label,
+                voiceprint=encode(voice.voiceprint),
+                speaker_id=m.speaker_id,
+                similarity=m.similarity,
+            )
+            for m, voice in zip(matches, raw.voices, strict=True)
+        ]
+
+    async def _recognise_earlier_episodes(self) -> None:
+        """Recognise the voices of every transcribed episode that has none stored."""
+        for download in await self._layer_db.transcribed_without_voices():
+            path = self._paths.raw_transcript_path(download.feed_id, download.id)
+            try:
+                raw = await asyncio.to_thread(read_raw, path)
+            except (FileNotFoundError, ValueError) as e:
+                logger.warning(
+                    "Could not read a transcript to recognise its voices.",
+                    extra={"feed_id": download.feed_id, "download_id": download.id},
+                    exc_info=e,
+                )
+                continue
+            if not raw.voices:
+                continue
+            voices = await self._recognise(download, raw)
+            await self._layer_db.record_voices(download.feed_id, download.id, voices)
 
     @staticmethod
     async def _clear(scratch: Path) -> None:

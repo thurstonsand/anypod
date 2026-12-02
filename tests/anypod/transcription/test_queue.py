@@ -22,11 +22,12 @@ import pytest_asyncio
 
 from anypod.config import FeedConfig
 from anypod.data_coordinator import DataCoordinator
-from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
+from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import DownloadStatus, EventType, Feed, SourceType
 from anypod.path_manager import PathManager
 from anypod.transcription.queue import TranscriptionQueue
+from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
 
 FEED = "talk"
 
@@ -77,6 +78,7 @@ def _queue(
     )
     return TranscriptionQueue(
         DownloadDatabase(core),
+        LayerDatabase(core),
         config_store_with_feeds({FEED: config}),
         paths,
         MagicMock(spec=DataCoordinator),
@@ -242,7 +244,7 @@ pathlib.Path(out).write_text(json.dumps({
     "version": 1, "duration": 2.0, "models": {"transcriber": "stand-in"},
     "words": [{"start": 0.5, "end": 0.9, "text": "Hello."}],
     "turns": [{"start": 0.0, "end": 1.0, "label": "v1"}],
-    "voices": [],
+    "voices": [{"label": "v1", "words": 1, "voiceprint": [0.6, 0.8]}],
 }))
 """
 
@@ -306,6 +308,81 @@ async def test_a_transcribed_episode_is_published_and_its_feed_rewritten(
     coordinator = queue._data_coordinator
     assert isinstance(coordinator, MagicMock)
     coordinator.regenerate_rss.assert_awaited_once_with(FEED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("stand_in")
+async def test_a_voice_heard_before_is_recognised_as_the_same_speaker(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """Two episodes with the same voice put it on one speaker, in the transaction that publishes."""
+    download_db = DownloadDatabase(core)
+    await seed_download(
+        download_db,
+        make_download(
+            "ep2",
+            DownloadStatus.DOWNLOADED,
+            "Ep 2",
+            datetime(2026, 11, 2, tzinfo=UTC),
+            FEED,
+        ),
+    )
+    for download_id in ("ep", "ep2"):
+        await _write_media(paths, download_id, "speech")
+    await download_db.queue_untranscribed(FEED)
+    queue = _queue(core, paths, transcribe=True)
+
+    async def both_transcribed() -> bool:
+        return len(await _events(core, EventType.TRANSCRIBED, "ep")) == 1 and bool(
+            await _events(core, EventType.TRANSCRIBED, "ep2")
+        )
+
+    await _run_until(queue, both_transcribed)
+
+    prints = await LayerDatabase(core).voiceprints()
+    assert len(prints) == 2
+    assert prints[0][0] == prints[1][0]
+
+
+@pytest.mark.asyncio
+async def test_the_queue_first_recognises_the_voices_of_earlier_transcriptions(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """An episode transcribed before speakers existed gets its voices at the next start."""
+    download_db = DownloadDatabase(core)
+    raw = paths.raw_transcript_path(FEED, "ep")
+    raw.parent.mkdir(parents=True)
+    raw.write_text(
+        RawTranscript(
+            version=1,
+            duration=2.0,
+            models={},
+            words=[RawWord(start=0.5, end=0.9, text="Hello.")],
+            turns=[RawTurn(start=0.0, end=1.0, label="v1")],
+            voices=[RawVoice(label="v1", words=1, voiceprint=[0.6, 0.8])],
+        ).model_dump_json()
+    )
+    await download_db.queue_untranscribed(FEED)
+    taken = await download_db.next_transcription()
+    assert taken is not None
+    await download_db.finish_transcription(
+        taken,
+        audio_seconds=2,
+        seconds=1,
+        words=1,
+        speakers=1,
+        voices=[],
+        publish=AsyncMock(),
+    )
+    layer_db = LayerDatabase(core)
+    queue = _queue(core, paths, transcribe=True)
+
+    async def recognised() -> bool:
+        return bool(await layer_db.voiceprints())
+
+    await _run_until(queue, recognised)
+
+    assert await layer_db.transcribed_without_voices() == []
 
 
 @pytest.mark.asyncio

@@ -13,20 +13,31 @@ import pytest
 import pytest_asyncio
 
 from anypod.config.types import PodcastCategories
-from anypod.db import ClipDatabase, DownloadDatabase, EventDatabase, FeedDatabase
+from anypod.db import (
+    ClipDatabase,
+    DownloadDatabase,
+    EventDatabase,
+    FeedDatabase,
+    LayerDatabase,
+)
+from anypod.db.layer_db import EpisodeVoice
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
+    AS_TRANSCRIBED,
     Clip,
     ClipCaptions,
     ClipStatus,
     CursorCause,
     Download,
     DownloadStatus,
+    EpisodeFix,
     EventType,
     Feed,
+    RememberedSpelling,
     SourceType,
 )
 from anypod.exceptions import DatabaseOperationError, FeedNotFoundError
+from anypod.transcripts.voices import encode
 
 # --- Fixtures ---
 
@@ -328,11 +339,12 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
     download_db: DownloadDatabase,
     event_db: EventDatabase,
     clip_db: ClipDatabase,
+    db_core: SqlalchemyCore,
     sample_feed: Feed,
     minimal_feed: Feed,
     sample_downloads: list[Download],
 ):
-    """A purge deletes the feed's row, downloads, clips and events; another feed's stay."""
+    """A purge deletes the feed's row, downloads, clips, events and layers; another feed's stay."""
     await feed_db.upsert_feed(sample_feed)
     await feed_db.upsert_feed(minimal_feed)
     for download in sample_downloads:
@@ -362,6 +374,42 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
             )
         )
 
+    layer_db = LayerDatabase(db_core)
+    await layer_db.record_voices(
+        sample_feed.id,
+        kept.id,
+        [EpisodeVoice("v1", encode([1.0]), None, None)],
+    )
+    await layer_db.record_voices(
+        sample_feed.id,
+        "other",
+        [EpisodeVoice("v1", encode([0.5]), None, None)],
+    )
+    (shared,) = [s for s, vp in await layer_db.voiceprints() if vp == encode([0.5])]
+    await layer_db.record_voices(
+        minimal_feed.id, kept.id, [EpisodeVoice("v2", encode([0.5]), shared, None)]
+    )
+    async with db_core.session() as session:
+        session.add(
+            RememberedSpelling(
+                feed_id=sample_feed.id,
+                wrong="c",
+                right="d",
+                download_id=kept.id,
+                created_at=datetime(2026, 12, 1, tzinfo=UTC),
+            )
+        )
+        session.add(
+            EpisodeFix(
+                feed_id=sample_feed.id,
+                download_id=kept.id,
+                batch=0,
+                wrong="a",
+                right="b",
+            )
+        )
+        await session.commit()
+
     deleted = await feed_db.purge_feed(sample_feed.id, 7, "run_purge")
     again = await feed_db.purge_feed(sample_feed.id, 0, "run_again")
 
@@ -386,6 +434,10 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
     assert [e.type for e in events if e.feed_id == minimal_feed.id] == [EventType.SEEN]
     assert await clip_db.get_clip(f"clip-{sample_feed.id}") is None
     assert await clip_db.get_clip(f"clip-{minimal_feed.id}") is not None
+    assert await layer_db.layers([(sample_feed.id, kept.id)]) == {
+        (sample_feed.id, kept.id): AS_TRANSCRIBED
+    }
+    assert [speaker for speaker, _ in await layer_db.voiceprints()] == [shared]
 
 
 # --- Tests for FeedDatabase.get_feed_by_id ---

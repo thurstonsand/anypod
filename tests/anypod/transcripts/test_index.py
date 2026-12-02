@@ -5,6 +5,7 @@
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
@@ -12,7 +13,7 @@ from helpers.downloads import seed_download
 import pytest
 import pytest_asyncio
 
-from anypod.db import DownloadDatabase, FeedDatabase
+from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, Feed, SourceType
 from anypod.path_manager import PathManager
@@ -32,7 +33,7 @@ class _Transcribed(TranscriptStore):
     """A second producer behind the seam: transcripts held in memory, with speakers."""
 
     def __init__(self, paths: PathManager, transcripts: dict[str, Transcript]) -> None:
-        super().__init__(paths)
+        super().__init__(paths, Mock(spec=LayerDatabase))
         self.transcripts = transcripts
 
     async def load(self, download: Download) -> Transcript:
