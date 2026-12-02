@@ -7,8 +7,9 @@ writes them all in one transaction when it is committed, with the event
 that records the edit and the episode's ``edited_at``, then asks the search
 index to read again the episodes that changed. An edit that is
 never committed, such as one whose run was killed, leaves no trace, and one
-committed after its episode was transcribed again or removed is refused
-whole with ``TranscriptChangedError``.
+committed after its episode was transcribed again or removed, or after a
+speaker it joins a label to was deleted, is refused whole with
+``TranscriptChangedError``.
 
 A committed edit replaces the episode's own layer, the fixes and the names of
 labels without a voice print that an earlier edit made; what it adds to the
@@ -397,7 +398,11 @@ class EpisodeEdit:
                 self._speaker_names[speaker] = name
                 self._owners[name.casefold()] = speaker
                 return
-            self._changes.append(MergeSpeaker(speaker=speaker, into=owner))
+            self._changes.append(
+                MergeSpeaker(
+                    speaker=speaker, into=owner, name=self._speaker_names[owner]
+                )
+            )
             for other, other_speaker in self._printed.items():
                 if other_speaker == speaker:
                     self._printed[other] = owner
@@ -408,7 +413,9 @@ class EpisodeEdit:
             self._changes.append(NewSpeaker(ref=owner, name=name))
             self._speaker_names[owner] = name
             self._owners[name.casefold()] = owner
-        self._changes.append(NameLabel(label=label, speaker=owner))
+        self._changes.append(
+            NameLabel(label=label, speaker=owner, name=self._speaker_names[owner])
+        )
         self._printless[label] = owner
 
     async def commit(self, event: Event) -> None:
@@ -420,7 +427,8 @@ class EpisodeEdit:
 
         Raises:
             TranscriptChangedError: If the episode was transcribed again or
-                removed since the edit was opened; nothing of it is written.
+                removed since the edit was opened, or a speaker it joins a
+                label to was deleted; nothing of it is written.
             DatabaseOperationError: If the write fails; nothing of the edit
                 is written then.
         """

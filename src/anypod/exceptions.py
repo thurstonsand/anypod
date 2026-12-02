@@ -50,8 +50,9 @@ class TranscriptChangedError(AnypodError):
     """Raised when an edit of a transcript is committed after the transcript changed under it.
 
     The episode was transcribed again, or removed, while the edit was open,
-    so its fixes and names belong to words and labels that are gone; nothing
-    of the edit is written.
+    so its fixes and names belong to words and labels that are gone; or a
+    speaker the edit joins a label to was deleted meanwhile, by another
+    episode's redo. Nothing of the edit is written.
 
     Attributes:
         feed_id: The feed identifier.

@@ -416,7 +416,10 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
             transcribed_at,
             fixes=[],
             remembered=[],
-            changes=[NameSpeaker(host, "Nilay Patel"), MergeSpeaker(merged, host)],
+            changes=[
+                NameSpeaker(host, "Nilay Patel"),
+                MergeSpeaker(merged, host, "Nilay Patel"),
+            ],
             event=transcript_edited(again, "openai:test", 1, False, 0, 0, 1, 0, None),
         )
         return await finish(*args, **kwargs)
