@@ -217,13 +217,21 @@ def config_store() -> ConfigStore:
 
 
 def _queue(
-    core: SqlalchemyCore, edits: TranscriptEdits, config_store: ConfigStore
+    core: SqlalchemyCore,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+    voices_recognised: asyncio.Event | None = None,
 ) -> EditorQueue:
+    """The queue, with earlier voices already recognised unless ``voices_recognised`` says when."""
+    if voices_recognised is None:
+        voices_recognised = asyncio.Event()
+        voices_recognised.set()
     return EditorQueue(
         DownloadDatabase(core),
         FeedDatabase(core),
         edits,
         config_store,
+        voices_recognised,
         poll_interval=timedelta(milliseconds=20),
     )
 
@@ -559,27 +567,56 @@ async def test_an_episode_queued_to_be_transcribed_again_waits_for_its_new_trans
 
 
 @pytest.mark.asyncio
-async def test_an_episode_transcribed_before_voices_were_recognised_waits_for_them(
+async def test_the_editor_starts_once_earlier_voices_are_recognised(
     core: SqlalchemyCore,
     paths: PathManager,
     edits: TranscriptEdits,
     config_store: ConfigStore,
 ) -> None:
-    """The editor leaves it to the transcription queue's backfill, and records no failure."""
+    """An episode transcribed before speakers existed is edited after its voices are stored, not failed."""
     await _transcribe(core, paths, recognised=False)
+    voices_recognised = asyncio.Event()
     script = Script([TextPart("Done.")])
-    queue = _queue(core, edits, config_store)
 
     with EDITOR.override(model=script.model):
-        await _drain(queue)
+        task = asyncio.create_task(
+            _queue(core, edits, config_store, voices_recognised).run()
+        )
+        await asyncio.sleep(0.2)
         before_backfill = len(script.requests)
         await LayerDatabase(core).record_voices(
             FEED, "ep", recognised_as(_voices(_raw(), (None, None)))
         )
-        await _drain(queue)
+        voices_recognised.set()
+        async with asyncio.timeout(10):
+            while not await _events(core, EventType.TRANSCRIPT_EDITED):
+                await asyncio.sleep(0.02)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     assert before_backfill == 0
     assert await _events(core, EventType.TRANSCRIPT_EDIT_FAILED) == []
+
+
+@pytest.mark.asyncio
+async def test_an_episode_without_voice_prints_is_edited(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """A transcript whose voices were all too short for a print still has spellings to fix."""
+    path = paths.raw_transcript_path(FEED, "ep")
+    await _transcribe(core, paths, recognised=False)
+    path.write_text(_raw().model_copy(update={"voices": []}).model_dump_json())
+    script = Script([_fix(("Peace go", "Pisco", False))], [TextPart("Done.")])
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    ep = await DownloadDatabase(core).get_download_by_id(FEED, "ep")
+    assert "Pisco." in await _text(store, ep)
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
 
 
