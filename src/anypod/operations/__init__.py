@@ -70,7 +70,7 @@ from .feeds import (
     RemoveFeed,
     SetFeed,
 )
-from .guide import GuideTopic, ReadGuide
+from .guide import Guide, GuideTopic, ReadGuide
 from .history import EventResult, GetHistory, History
 from .preview import (
     CaptureErrorCount,
@@ -309,6 +309,7 @@ __all__ = [
     "GetHistory",
     "GetRun",
     "GetStatus",
+    "Guide",
     "GuideTopic",
     "History",
     "LastRun",

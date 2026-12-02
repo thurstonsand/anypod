@@ -584,9 +584,8 @@ async def read_guide(
     ] = None,
 ) -> Response:
     """Return the operating guide for anypod's MCP tools, or one topic, as Markdown."""
-    return Response(
-        content=await operations.read_guide(topic), media_type=MARKDOWN_MEDIA_TYPE
-    )
+    guide = await operations.read_guide(topic)
+    return Response(content=guide.guide, media_type=MARKDOWN_MEDIA_TYPE)
 
 
 @router.get("/events")
