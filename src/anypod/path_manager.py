@@ -61,6 +61,21 @@ class PathManager:
         return self._base_data_dir / "transcripts"
 
     @property
+    def base_raw_transcripts_dir(self) -> Path:
+        """Return the directory of anypod's raw transcripts, one directory per feed."""
+        return self._base_data_dir / "raw_transcripts"
+
+    @property
+    def models_dir(self) -> Path:
+        """Return the directory the speech models are downloaded to."""
+        return self._base_data_dir / "models"
+
+    @property
+    def transcription_tmp_dir(self) -> Path:
+        """Return the directory transcription keeps an episode's decoded audio in."""
+        return self.base_tmp_dir / ".transcription"
+
+    @property
     def transcript_index_path(self) -> Path:
         """Return the file of the search index over every transcript."""
         return self._base_data_dir / "transcript_index.db"
@@ -381,6 +396,44 @@ class PathManager:
             raise ValueError("lang cannot be empty or whitespace-only")
 
         return f"{self._base_url}/transcripts/{feed_id}/{download_id}.{lang}.{ext}"
+
+    def raw_transcript_path(self, feed_id: str, download_id: str) -> Path:
+        """Return the path of anypod's raw transcript of a download.
+
+        Args:
+            feed_id: Unique identifier for the feed.
+            download_id: Unique identifier for the download.
+
+        Returns:
+            The file's path. Its directory is not created.
+
+        Raises:
+            ValueError: If feed_id or download_id is empty or whitespace-only.
+        """
+        if not feed_id or not feed_id.strip():
+            raise ValueError("feed_id cannot be empty or whitespace-only")
+        if not download_id or not download_id.strip():
+            raise ValueError("download_id cannot be empty or whitespace-only")
+        return self.base_raw_transcripts_dir / feed_id / f"{download_id}.json"
+
+    def anypod_transcript_url(self, feed_id: str, download_id: str) -> str:
+        """Return the HTTP URL of anypod's own transcript of a download, as WebVTT.
+
+        Args:
+            feed_id: Unique identifier for the feed.
+            download_id: Unique identifier for the download.
+
+        Returns:
+            Complete URL of the transcript.
+
+        Raises:
+            ValueError: If feed_id or download_id is empty or whitespace-only.
+        """
+        if not feed_id or not feed_id.strip():
+            raise ValueError("feed_id cannot be empty or whitespace-only")
+        if not download_id or not download_id.strip():
+            raise ValueError("download_id cannot be empty or whitespace-only")
+        return f"{self._base_url}/transcripts/{feed_id}/{download_id}.vtt"
 
     def feed_url(self, feed_id: str) -> str:
         """Return the full URL for a feed's RSS XML.

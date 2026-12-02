@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.test_client import ClientProtocol, create_test_client
+from helpers.transcription import idle_transcription_queue
 import pytest
 import pytest_asyncio
 
@@ -478,6 +479,9 @@ def operations(
         clip_db=ClipDatabase(db_core),
         clip_library=clip_library,
         ffprobe=ffprobe,
+        transcription_queue=idle_transcription_queue(
+            download_db, feed_db, config_store, path_manager
+        ),
         cookies_path=cookies_path,
     )
 
@@ -510,6 +514,7 @@ def test_app(
             clip_library,
             path_manager,
         ),
+        transcript_store=TranscriptStore(path_manager),
     )
     client = create_test_client(app)
     try:

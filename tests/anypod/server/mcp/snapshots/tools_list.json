@@ -121,6 +121,28 @@
               }
             }
           },
+          "transcription": {
+            "type": "object",
+            "properties": {
+              "queued": {
+                "type": "integer"
+              },
+              "current": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "feed_id": {
+                    "type": "string"
+                  },
+                  "download_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
           "feeds": {
             "type": "array",
             "items": {
@@ -878,6 +900,8 @@
                 "archived",
                 "skipped",
                 "metadata_refreshed",
+                "transcribed",
+                "transcript_failed",
                 "cursor_moved",
                 "config_applied",
                 "feed_retired",
@@ -947,6 +971,8 @@
                     "archived",
                     "skipped",
                     "metadata_refreshed",
+                    "transcribed",
+                    "transcript_failed",
                     "cursor_moved",
                     "config_applied",
                     "feed_retired",
@@ -1046,7 +1072,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Returns one run's status, progress and errors, waiting up to 20 seconds for a run still going. A run that downloads or transcribes can take hours; check back later instead of calling in a loop.",
+      "description": "Returns one run's status, progress and errors, waiting up to 20 seconds for a run still going. A run that downloads or converts media can take hours.",
       "inputSchema": {
         "properties": {
           "run_id": {
@@ -2059,6 +2085,7 @@
           },
           "include_transcript": {
             "default": false,
+            "description": "`true` also redoes the transcript: fetches the source's captions again and, on a feed with `transcribe` on, transcribes and edits the episode again.",
             "type": "boolean"
           }
         },

@@ -100,6 +100,11 @@ class Feed(SQLModel, table=True):
             since: Only process downloads published after this date (UTC).
             keep_last: Maximum number of downloads to keep (oldest will be pruned).
 
+        Transcript Config:
+            transcript_lang: Language of the source's captions to fetch.
+            transcript_source_priority: Which of the source's captions to try.
+            transcribe: Whether anypod transcribes the feed's episodes itself.
+
         Feed Metadata:
             title: Feed title.
             subtitle: Feed subtitle.
@@ -193,6 +198,10 @@ class Feed(SQLModel, table=True):
     transcript_source_priority: list[TranscriptSource] | None = Field(
         default=None,
         sa_column=Column(TranscriptSourcePriorityType, nullable=True),
+    )
+    transcribe: bool = Field(
+        default=False,
+        sa_column=Column(Boolean, nullable=False, server_default="0"),
     )
 
     # ------------------------------------------------ feed metadata

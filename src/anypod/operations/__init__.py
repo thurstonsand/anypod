@@ -31,6 +31,7 @@ from ..path_manager import PathManager
 from ..preview import CaptureStore, SourceCapturer
 from ..run_manager import RunManager
 from ..schedule import FeedScheduler
+from ..transcription.queue import TranscriptionQueue
 from ..transcripts import TranscriptIndex, TranscriptStore
 from ..ytdlp_wrapper import YtdlpWrapper
 from .calls import (
@@ -220,6 +221,7 @@ class Operations:
         clip_db: ClipDatabase,
         clip_library: ClipLibrary,
         ffprobe: FFProbe,
+        transcription_queue: TranscriptionQueue,
         cookies_path: Path | None,
     ) -> Operations:
         """Build every service from the application's shared components.
@@ -246,6 +248,7 @@ class Operations:
             clip_db: Clip database.
             clip_library: Renders clips and deletes their files.
             ffprobe: Tells whether an episode has a picture.
+            transcription_queue: Transcribes episodes in the background.
             cookies_path: Optional cookies file for yt-dlp authentication.
 
         Returns:
@@ -262,7 +265,9 @@ class Operations:
         )
         captures = CaptureStore(path_manager.preview_captures_dir)
         return cls(
-            get_status=GetStatus(config_store, list_feeds, run_db, ytdlp_wrapper),
+            get_status=GetStatus(
+                config_store, list_feeds, run_db, ytdlp_wrapper, transcription_queue
+            ),
             list_feeds=list_feeds,
             get_feed=GetFeed(config_store, feed_db, run_db, event_db, list_feeds),
             set_feed=SetFeed(config_store, event_db, config_applier, run_manager),

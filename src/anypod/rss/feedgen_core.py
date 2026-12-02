@@ -15,6 +15,7 @@ from ..db.types import Download, Feed, SourceType
 from ..exceptions import RSSGenerationError
 from ..mimetypes import mimetypes
 from ..path_manager import PathManager
+from ..transcripts import TranscriptKind, transcript_kind
 from .podcast_extension import Podcast, PodcastEntryExtension
 
 logger = logging.getLogger(__name__)
@@ -219,8 +220,18 @@ class FeedgenCore:
             # Always set episode type to full for now
             fe.podcast.itunes_episode_type("full")  # type: ignore
 
-            # Add transcript if available
-            if download.transcript_lang and download.transcript_ext:
+            # Add transcript if available: anypod's own once it has one, with
+            # each cue's speaker, otherwise the source's captions.
+            if transcript_kind(download) == TranscriptKind.ANYPOD:
+                fe.podcast.transcript(  # type: ignore
+                    url=self._paths.anypod_transcript_url(
+                        download.feed_id, download.id
+                    ),
+                    type="text/vtt",
+                    language=self._feed.language,
+                    rel="captions",
+                )
+            elif download.transcript_lang and download.transcript_ext:
                 try:
                     transcript_url = self._paths.transcript_url(
                         download.feed_id,

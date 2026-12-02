@@ -140,6 +140,7 @@ class FileManager:
             self._paths.base_images_dir / feed_id,
             self._paths.base_transcripts_dir / feed_id,
             self._paths.base_clips_dir / feed_id,
+            self._paths.base_raw_transcripts_dir / feed_id,
             self._paths.base_tmp_dir / feed_id,
         ]
         rss = self._paths.base_feeds_dir / f"{feed_id}.xml"

@@ -205,7 +205,7 @@ async def test_handle_download_success_updates_db(
     logs = "yt-dlp stdout/stderr"
 
     await downloader._handle_download_success(
-        sample_download, downloaded_file, logs, 42, RUN_ID
+        sample_download, downloaded_file, logs, 42, True, RUN_ID
     )
 
     mock_ffprobe.get_duration_seconds_from_file.assert_awaited_once_with(
@@ -222,6 +222,7 @@ async def test_handle_download_success_updates_db(
         thumbnail_ext=None,
         from_status=DownloadStatus.QUEUED,
         seconds_taken=42,
+        queue_transcription=True,
         run_id=RUN_ID,
     )
 
@@ -239,7 +240,12 @@ async def test_handle_download_success_updates_mime_type_from_final_file(
     sample_download.mime_type = "video/webm"
 
     await downloader._handle_download_success(
-        sample_download, Path("/path/to/downloaded_video.mp4"), "logs", 42, RUN_ID
+        sample_download,
+        Path("/path/to/downloaded_video.mp4"),
+        "logs",
+        42,
+        False,
+        RUN_ID,
     )
 
     marked = mock_download_db.mark_as_downloaded.call_args.kwargs
@@ -260,6 +266,7 @@ async def test_handle_download_success_uses_octet_stream_for_unknown_extension(
         Path("/path/to/downloaded_video.unknownext"),
         "logs",
         42,
+        False,
         RUN_ID,
     )
 
@@ -286,7 +293,7 @@ async def test_handle_download_success_db_update_fails_raises_downloader_error(
 
     with pytest.raises(DownloadError) as exc_info:
         await downloader._handle_download_success(
-            sample_download, downloaded_file, logs, 42, RUN_ID
+            sample_download, downloaded_file, logs, 42, False, RUN_ID
         )
 
     assert exc_info.value.__cause__ is db_error
@@ -310,7 +317,7 @@ async def test_handle_download_success_handles_ffprobe_errors(
     original_duration = sample_download.duration
 
     await downloader._handle_download_success(
-        sample_download, downloaded_file, logs, 42, RUN_ID
+        sample_download, downloaded_file, logs, 42, False, RUN_ID
     )
 
     marked = mock_download_db.mark_as_downloaded.call_args.kwargs
@@ -412,7 +419,7 @@ async def test_download_artifacts_all_success_flow(
     )
     mock_ytdlp_wrapper.download_transcript_only.assert_not_awaited()
     mock_handle_success.assert_called_once_with(
-        sample_download, downloaded_path, logs, 42, RUN_ID
+        sample_download, downloaded_path, logs, 42, False, RUN_ID
     )
 
 

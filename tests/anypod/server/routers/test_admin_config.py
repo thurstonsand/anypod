@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 from fastapi import FastAPI
 from helpers.alembic import run_migrations
 from helpers.downloads import seed_download
+from helpers.transcription import idle_transcription_queue
 import httpx
 import httpx2
 from mcp import Client
@@ -301,6 +302,9 @@ async def server(
             ClipDatabase(core), download_db, path_manager, FFmpeg()
         ),
         ffprobe=FFProbe(),
+        transcription_queue=idle_transcription_queue(
+            download_db, feed_db, store, path_manager
+        ),
         cookies_path=None,
     )
     mcp = McpServer(app.state.operations)
@@ -641,7 +645,7 @@ async def test_put_with_config_writes_the_object_as_the_block(
             {"set": {"kep_last": 9}},
             "kep_last is not a feed setting. Settings: enabled, url, yt_args, "
             "schedule, keep_last, since, max_errors, transcript_lang, "
-            "transcript_source_priority, download_delay, media_conversion, "
+            "transcript_source_priority, transcribe, download_delay, media_conversion, "
             "embed_thumbnail, prefer_audio, metadata.",
         ),
         (
