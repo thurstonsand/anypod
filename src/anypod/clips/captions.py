@@ -26,9 +26,11 @@ or past the clip's end: a longer silence starts a new caption, so words
 never hang over it. Words that start at the same time are shown as one. Where
 speech is fast, a caption takes in the next words while it would be on
 screen for less than its style's ``least_seconds`` and they still fit, so no
-caption flashes by faster than it can be read. ``speakers`` never puts two
-speakers in one caption, so it first gives a turn too short to read to the
-speaker on both sides of it.
+caption flashes by faster than it can be read. ``speakers``, whose two lines
+hold more words than are read in its five seconds, ends a caption early
+rather than leave it on screen longer, after the last word of a phrase where
+one is in reach. It never puts two speakers in one caption, so it first
+gives a turn too short to read to the speaker on both sides of it.
 
 Transcript text is not trusted: it reaches libass only as plain text, with
 line breaks flattened and the characters libass reads as markup escaped.
@@ -55,6 +57,13 @@ HOLD_SECONDS = 0.6
 
 A silence longer than this between two words also puts them in separate
 captions.
+"""
+
+PAUSE_SECONDS = 0.3
+"""A silence between two words this long or longer is a pause.
+
+Where a caption must end early, it prefers a pause. Most words follow the
+last after under a tenth of a second; one in twenty after a pause.
 """
 
 LEAST_CAPITAL = 0.042
@@ -227,6 +236,10 @@ class _Style:
         lines: The most lines of words in one caption.
         least_seconds: The shortest time a caption should be on screen; a
             shorter one takes in the next word while it fits.
+        most_seconds: The longest a caption may be on screen, or
+            ``math.inf`` for no limit. One that would stay longer ends at
+            an earlier word, and the next caption starts there; a lone word
+            the transcript times longer leaves when the time is up.
         named: Whether it shows who speaks, so that a caption never holds
             two speakers' words. A style that does not still starts a new
             caption where the speaker changes, unless the one before would
@@ -246,6 +259,7 @@ class _Style:
     line_chars: int | None
     lines: int
     least_seconds: float
+    most_seconds: float
     named: bool
 
     def size(self, width: int, height: int) -> int:
@@ -278,6 +292,7 @@ _STYLES = {
         line_chars=20,
         lines=1,
         least_seconds=0.8,
+        most_seconds=math.inf,
         named=False,
     ),
     ClipCaptions.SPEAKERS: _Style(
@@ -295,6 +310,7 @@ _STYLES = {
         line_chars=None,
         lines=2,
         least_seconds=1.0,
+        most_seconds=5.0,
         named=True,
     ),
     ClipCaptions.POP: _Style(
@@ -310,6 +326,7 @@ _STYLES = {
         line_chars=14,
         lines=1,
         least_seconds=0.35,
+        most_seconds=math.inf,
         named=False,
     ),
 }
@@ -549,6 +566,41 @@ def _joins(layout: _Layout, caption: list[_Token], token: _Token) -> bool:
             return len(caption) == 1 and _short(last)
 
 
+def _phrase_ends(caption: Sequence[_Token], k: int) -> bool:
+    """Whether a phrase ends after the caption's first ``k`` words: at a sentence's end, a comma or a pause."""
+    last = caption[k - 1]
+    return (
+        last.closes
+        or last.text[-1] in ",;:"
+        or caption[k].start - last.end >= PAUSE_SECONDS
+    )
+
+
+def _early_end(style: _Style, caption: Sequence[_Token]) -> int | None:
+    """Where a caption ends when its words take longer than its style's ``most_seconds``.
+
+    It ends after the most words said within ``most_seconds`` of its start
+    that keep it on screen for ``least_seconds``, ending a phrase if one does.
+
+    Returns:
+        How many of its words it keeps, or None when it need not end early
+        or no word lets it.
+    """
+    start = caption[0].start
+    if caption[-1].end - start <= style.most_seconds:
+        return None
+    ends = [
+        k
+        for k in range(1, len(caption))
+        if caption[k - 1].end - start <= style.most_seconds
+        and min(caption[k - 1].end + HOLD_SECONDS, caption[k].start) - start
+        >= style.least_seconds
+    ]
+    if not ends:
+        return None
+    return max(ends, key=lambda k: (_phrase_ends(caption, k), k))
+
+
 def _captions(layout: _Layout, tokens: Sequence[_Token]) -> list[list[_Token]]:
     """Put the words together as the style shows them, in order."""
     captions: list[list[_Token]] = []
@@ -557,6 +609,9 @@ def _captions(layout: _Layout, tokens: Sequence[_Token]) -> list[list[_Token]]:
             captions[-1].append(token)
         else:
             captions.append([token])
+        while (k := _early_end(layout.style, captions[-1])) is not None:
+            captions[-1], rest = captions[-1][:k], captions[-1][k:]
+            captions.append(rest)
     return captions
 
 
@@ -626,7 +681,10 @@ def _speakers(
         text = label + r"\N".join(
             " ".join(plain(token.text) for token in line) for line in lines
         )
-        events.append(_event(caption[0].start, _until(captions, i, length), text))
+        leave = min(
+            _until(captions, i, length), caption[0].start + layout.style.most_seconds
+        )
+        events.append(_event(caption[0].start, leave, text))
     return events
 
 
