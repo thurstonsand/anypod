@@ -140,6 +140,7 @@ def _words(text: str) -> str:
 
 
 def _other_episodes(count: int) -> str:
+    """Say how many other episodes, as the combine note words it."""
     match count:
         case 0:
             return "no other episode"
@@ -343,6 +344,39 @@ class NameSpeaker:
                 return SpeakerNameResult(speaker=shown, episodes=episodes, note=note)
 
 
+def _remembered_places(
+    change: FeedLayers,
+    heard: Sequence[tuple[Download, Sequence[SpokenWord]]],
+    spelling: Spelling,
+) -> SpellingFixResult:
+    """Count where a spelling the podcast now remembers replaces words, episode by episode."""
+    places: list[list[str]] = []
+    for download, words in heard:
+        remembered = change.after[download.feed_id, download.id].remembered
+        if spelling not in remembered:
+            continue
+        index = remembered.index(spelling)
+        out, replacements = apply_spellings(words, remembered)
+        # The episode's own fixes apply after its remembered spellings, so
+        # each place is found again, by its time, in the text as it will read.
+        reads = correct(words, change.after[download.feed_id, download.id])
+        starts = [word.start for word in reads]
+        found: list[str] = []
+        for r in replacements:
+            if r.spelling != index:
+                continue
+            first = bisect_left(starts, out[r.first].start)
+            last = bisect_left(starts, out[r.first + r.count - 1].end)
+            found.append(_context(reads, first, max(1, last - first)))
+        if found:
+            places.append(found)
+    return SpellingFixResult(
+        places=sum(map(len, places)),
+        episodes=len(places),
+        contexts=_contexts(places),
+    )
+
+
 class FixSpelling:
     """Replace a misspelling in one episode, or in every episode of a podcast.
 
@@ -368,6 +402,61 @@ class FixSpelling:
         self._episodes = _Episodes(config_store, feed_db, download_db, paths)
         self._layer_db = layer_db
         self._index = index
+
+    async def _fix_in_episode(
+        self, feed_id: str, download_id: str, spelling: Spelling, dry_run: bool
+    ) -> SpellingFixResult:
+        """Match a spelling in one episode as it reads, and add it after the episode's fixes.
+
+        Raises:
+            OperationRefusedError: If the episode has no transcript of
+                anypod's, or does not have the words.
+            TranscriptChangedError: If the episode's transcript or layers
+                changed between reading and writing them.
+        """
+        download = await self._episodes.anypod(feed_id, download_id, NOT_CORRECTABLE)
+        heard = spoken_words(await self._episodes.raw(download))
+        key = (feed_id, download_id)
+        layers = (await self._layer_db.layers([key]))[key]
+        words, replacements = await asyncio.to_thread(
+            lambda: apply_spellings(correct(heard, layers), [spelling])
+        )
+        if not replacements:
+            raise OperationRefusedError(
+                f'"{spelling.wrong}" is not in this episode\'s transcript, so '
+                "nothing changed."
+            )
+        if not dry_run:
+            assert download.transcribed_at is not None
+            await self._layer_db.add_episode_fix(
+                feed_id, download_id, download.transcribed_at, layers.digest(), spelling
+            )
+            self._index.request_sync()
+        return SpellingFixResult(
+            places=len(replacements),
+            episodes=1,
+            contexts=[
+                _context(words, r.first, r.count) for r in replacements[:CONTEXTS]
+            ],
+        )
+
+    async def _in_episode(
+        self, feed_id: str, download_id: str, spelling: Spelling, dry_run: bool
+    ) -> SpellingFixResult:
+        """Fix a spelling in one episode, matching it again once if an edit lands first.
+
+        The fix is matched before it is written; an edit of the episode
+        committed between the two makes the write refuse, and the fix is
+        matched again on the text that edit left.
+
+        Raises:
+            TranscriptChangedError: If the episode changed again before the
+                second write.
+        """
+        try:
+            return await self._fix_in_episode(feed_id, download_id, spelling, dry_run)
+        except TranscriptChangedError:
+            return await self._fix_in_episode(feed_id, download_id, spelling, dry_run)
 
     async def __call__(
         self,
@@ -426,78 +515,6 @@ class FixSpelling:
             await self._episodes.heard(change.downloads),
             spelling,
         )
-
-    async def _in_episode(
-        self, feed_id: str, download_id: str, spelling: Spelling, dry_run: bool
-    ) -> SpellingFixResult:
-        # The fix is matched before it is written; an edit committed between
-        # the two refuses the write, and the fix is matched again on its text.
-        try:
-            return await self._fix_in_episode(feed_id, download_id, spelling, dry_run)
-        except TranscriptChangedError:
-            return await self._fix_in_episode(feed_id, download_id, spelling, dry_run)
-
-    async def _fix_in_episode(
-        self, feed_id: str, download_id: str, spelling: Spelling, dry_run: bool
-    ) -> SpellingFixResult:
-        download = await self._episodes.anypod(feed_id, download_id, NOT_CORRECTABLE)
-        heard = spoken_words(await self._episodes.raw(download))
-        key = (feed_id, download_id)
-        layers = (await self._layer_db.layers([key]))[key]
-        words, replacements = await asyncio.to_thread(
-            lambda: apply_spellings(correct(heard, layers), [spelling])
-        )
-        if not replacements:
-            raise OperationRefusedError(
-                f'"{spelling.wrong}" is not in this episode\'s transcript, so '
-                "nothing changed."
-            )
-        if not dry_run:
-            assert download.transcribed_at is not None
-            await self._layer_db.add_episode_fix(
-                feed_id, download_id, download.transcribed_at, layers.digest(), spelling
-            )
-            self._index.request_sync()
-        return SpellingFixResult(
-            places=len(replacements),
-            episodes=1,
-            contexts=[
-                _context(words, r.first, r.count) for r in replacements[:CONTEXTS]
-            ],
-        )
-
-
-def _remembered_places(
-    change: FeedLayers,
-    heard: Sequence[tuple[Download, Sequence[SpokenWord]]],
-    spelling: Spelling,
-) -> SpellingFixResult:
-    """Count where a spelling the podcast now remembers replaces words, episode by episode."""
-    places: list[list[str]] = []
-    for download, words in heard:
-        remembered = change.after[download.feed_id, download.id].remembered
-        if spelling not in remembered:
-            continue
-        index = remembered.index(spelling)
-        out, replacements = apply_spellings(words, remembered)
-        # The episode's own fixes apply after its remembered spellings, so
-        # each place is found again, by its time, in the text as it will read.
-        reads = correct(words, change.after[download.feed_id, download.id])
-        starts = [word.start for word in reads]
-        found: list[str] = []
-        for r in replacements:
-            if r.spelling != index:
-                continue
-            first = bisect_left(starts, out[r.first].start)
-            last = bisect_left(starts, out[r.first + r.count - 1].end)
-            found.append(_context(reads, first, max(1, last - first)))
-        if found:
-            places.append(found)
-    return SpellingFixResult(
-        places=sum(map(len, places)),
-        episodes=len(places),
-        contexts=_contexts(places),
-    )
 
 
 def _changed(words: Sequence[SpokenWord], before: Layers, after: Layers) -> bool:
