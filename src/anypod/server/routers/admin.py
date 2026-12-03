@@ -38,8 +38,8 @@ from ...operations import (
     ClipResult,
     ConfigView,
     ConfigWriteResult,
+    DownloadDetail,
     DownloadList,
-    DownloadRow,
     FeedDetail,
     FeedEdit,
     FeedList,
@@ -380,21 +380,10 @@ async def list_downloads(
 
 @router.get("/feeds/{feed_id}/downloads/{download_id}")
 async def get_download(
-    feed_id: str,
-    download_id: str,
-    operations: OperationsDep,
-    fields: Annotated[
-        str | None,
-        Query(description="Comma-separated columns to include; omit for all."),
-    ] = None,
-) -> DownloadRow:
-    """Return a download's stored columns."""
-    requested = (
-        None
-        if fields is None
-        else [field.strip() for field in fields.split(",") if field.strip()]
-    )
-    return await operations.get_download(feed_id, download_id, requested)
+    feed_id: str, download_id: str, operations: OperationsDep
+) -> DownloadDetail:
+    """Return one download in full: its description as the source gives it, its length, its status and a link to its source."""
+    return await operations.get_download(feed_id, download_id)
 
 
 class AddDownloadRequest(_Request):

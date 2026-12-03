@@ -141,6 +141,13 @@ class ListDownloadsArguments(Arguments):
     limit: int = Field(default=20, ge=1, le=100)
 
 
+class GetDownloadArguments(Arguments):
+    """Arguments of get_download."""
+
+    feed_id: str
+    download_id: str
+
+
 class SearchTranscriptsArguments(Arguments):
     """Arguments of search_transcripts."""
 
@@ -548,6 +555,32 @@ LIST_DOWNLOADS = Tool(
         arguments.published_before,
         arguments.limit,
         0,
+    ),
+)
+
+GET_DOWNLOAD = Tool(
+    name="get_download",
+    description=(
+        "Returns one download in full: its description as the source gives it, its "
+        "length, its status and a link to its source. Use to learn what an episode is "
+        "about, and to find the sections its description lists."
+    ),
+    annotations=READ_ONLY,
+    arguments=GetDownloadArguments,
+    output_schema=object_of(
+        nullable=False,
+        feed_id=STRING,
+        download_id=STRING,
+        title=STRING,
+        description=NULLABLE_STRING,
+        published=STRING,
+        duration=STRING,
+        status=enum_of(DownloadStatus, nullable=False),
+        transcript=enum_of(TranscriptKind, nullable=False),
+        source_url=STRING,
+    ),
+    call=lambda operations, arguments: operations.get_download(
+        arguments.feed_id, arguments.download_id
     ),
 )
 
@@ -1106,6 +1139,7 @@ TOOLS: tuple[Tool[Any], ...] = (
     GET_STATUS,
     GET_FEED,
     LIST_DOWNLOADS,
+    GET_DOWNLOAD,
     SEARCH_TRANSCRIPTS,
     READ_TRANSCRIPT,
     CREATE_CLIP,

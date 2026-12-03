@@ -386,6 +386,78 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "Returns one download in full: its description as the source gives it, its length, its status and a link to its source. Use to learn what an episode is about, and to find the sections its description lists.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "download_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "feed_id",
+          "download_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "get_download",
+      "outputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "download_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published": {
+            "type": "string"
+          },
+          "duration": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "UPCOMING",
+              "QUEUED",
+              "DOWNLOADED",
+              "ERROR",
+              "SKIPPED",
+              "ARCHIVED"
+            ]
+          },
+          "transcript": {
+            "type": "string",
+            "enum": [
+              "none",
+              "source",
+              "anypod"
+            ]
+          },
+          "source_url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Searches what was said in every episode that has a transcript. Returns matching episodes, best first, each with up to three passages, their times and a link that opens the source at that moment. Use to find where something was said.",
       "inputSchema": {
         "properties": {

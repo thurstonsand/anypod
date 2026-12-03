@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 import logging
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -14,7 +14,7 @@ from ..db import DownloadDatabase, EventDatabase, FeedDatabase
 from ..db.types import Download, DownloadStatus
 from ..exceptions import InvalidArgumentsError
 from ..file_manager import FileManager
-from ..transcripts import TranscriptKind, transcript_kind
+from ..transcripts import TranscriptKind, format_time, transcript_kind
 from .feed_checks import refusals_recorded, require_downloads, require_known_feed
 
 logger = logging.getLogger(__name__)
@@ -194,28 +194,35 @@ class ListDownloads:
         )
 
 
-_HIDDEN_COLUMNS = frozenset({"feed", "feed_id", "id"})
-DOWNLOAD_COLUMNS = tuple(
-    sorted(name for name in Download.model_fields if name not in _HIDDEN_COLUMNS)
-)
-
-
-class DownloadRow(BaseModel):
-    """A download's stored columns.
+class DownloadDetail(BaseModel):
+    """One download in full.
 
     Attributes:
         feed_id: The feed identifier.
         download_id: The download identifier.
-        download: The requested columns, by name.
+        title: Episode title.
+        description: Its description as the source gives it; None when it has
+            none.
+        published: When the source published it.
+        duration: How long it is, such as ``1:02:14``.
+        status: Where the download is in its lifecycle.
+        transcript: Which transcript it has: none, the source's, or anypod's.
+        source_url: Its page at its source, with no time on it.
     """
 
     feed_id: str
     download_id: str
-    download: dict[str, Any]
+    title: str
+    description: str | None
+    published: datetime
+    duration: str
+    status: DownloadStatus
+    transcript: TranscriptKind
+    source_url: str
 
 
 class GetDownload:
-    """Read a download's stored columns.
+    """Read one download in full.
 
     Attributes:
         _config_store: Source of every feed's configuration.
@@ -233,47 +240,33 @@ class GetDownload:
         self._feed_db = feed_db
         self._download_db = download_db
 
-    async def __call__(
-        self, feed_id: str, download_id: str, fields: list[str] | None
-    ) -> DownloadRow:
-        """Return the requested columns of the download.
+    async def __call__(self, feed_id: str, download_id: str) -> DownloadDetail:
+        """Return the download with its description, length, status and source link.
 
         Args:
             feed_id: The feed identifier.
             download_id: The download identifier.
-            fields: Column names to include; None for every column.
 
         Returns:
-            The requested columns, as JSON-compatible values.
+            The download.
 
         Raises:
-            InvalidArgumentsError: If ``fields`` is empty or names a column that
-                does not exist.
             UnknownFeedError: If the feed does not exist.
             UnknownDownloadError: If the download does not exist.
             DatabaseOperationError: If a database query fails.
         """
-        if fields is not None:
-            if not fields:
-                raise InvalidArgumentsError(
-                    "fields is empty; omit it to get every column."
-                )
-            unknown = [field for field in fields if field not in DOWNLOAD_COLUMNS]
-            if unknown:
-                raise InvalidArgumentsError(
-                    f"fields has {', '.join(unknown)}, which "
-                    f"{'is not a column' if len(unknown) == 1 else 'are not columns'} "
-                    f"of a download. Columns: {', '.join(DOWNLOAD_COLUMNS)}."
-                )
-
         await require_known_feed(self._config_store, self._feed_db, feed_id)
         [download] = await require_downloads(self._download_db, feed_id, [download_id])
-        return DownloadRow(
+        return DownloadDetail(
             feed_id=feed_id,
             download_id=download_id,
-            download=download.model_dump(
-                mode="json", include=set(fields or DOWNLOAD_COLUMNS)
-            ),
+            title=download.title,
+            description=download.description or None,
+            published=download.published,
+            duration=format_time(download.duration, tenths=False),
+            status=download.status,
+            transcript=transcript_kind(download),
+            source_url=download.source_url,
         )
 
 
