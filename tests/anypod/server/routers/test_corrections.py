@@ -30,7 +30,7 @@ from anypod.transcripts import (
     RawWord,
     TranscriptIndex,
 )
-from anypod.transcripts.edit import SpellingFix, TranscriptEdits
+from anypod.transcripts.edit import Passage, SpellingFix, TranscriptEdits
 from anypod.transcripts.voices import encode
 
 # Each episode: v1 says 60 words, v2 38 and v3 2, each in one stretch.
@@ -191,7 +191,9 @@ async def _remember(core: SqlalchemyCore, remember: bool) -> None:
 
 def _edited(download: Download) -> Event:
     """The event a committed edit records."""
-    return events.transcript_edited(download, "openai:test", 1, False, 0, 0, 0, 0, None)
+    return events.transcript_edited(
+        download, "openai:test", 1, False, 0, 0, 0, 0, 0, None
+    )
 
 
 @pytest.mark.asyncio
@@ -349,6 +351,40 @@ async def test_an_edit_naming_a_speaker_a_correction_combined_away_is_refused(
 
 
 @pytest.mark.asyncio
+async def test_the_owners_corrections_reach_a_passage_the_editor_moved(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    transcript_index: TranscriptIndex,
+) -> None:
+    """A moved passage takes its new speaker's name and is fixed like any other words; shares count it there."""
+    edits = TranscriptEdits(LayerDatabase(core), transcript_index, path_manager)
+    ep = await _episode(core, path_manager, SCHEDULED, "ep")
+    edit = await edits.open(ep)
+    edit.move_passage(Passage("Producer note", "note", "Speaker 2"))
+    await edit.commit(_edited(ep))
+
+    named = await _name(client, ep, "Speaker 2", "Mia")
+    fixed = await client.post(
+        f"/feeds/{SCHEDULED}/spellings",
+        json={
+            "download_id": "ep",
+            "wrong": "Producer note",
+            "right": "Producer's note",
+        },
+    )
+    read = await _read(client, SCHEDULED, "ep")
+
+    assert (named.status_code, fixed.status_code) == (200, 200)
+    assert [s["speaker"] for s in read["sentences"]] == ["Speaker 1", "Mia"]
+    assert read["sentences"][-1]["text"].endswith("it is good Producer's note.")
+    assert read["speakers"] == [
+        {"speaker": "Speaker 1", "share": 0.6},
+        {"speaker": "Mia", "share": 0.4},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_name_speaker_refuses_in_one_sentence(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -383,6 +419,41 @@ async def test_name_speaker_refuses_in_one_sentence(
         "no speakers."
     }
     assert label.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_name_speaker_refuses_a_speaker_the_editor_moved_every_word_away_from(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    transcript_index: TranscriptIndex,
+) -> None:
+    """A voice the episode no longer shows is not named, here or in the other episodes it is in."""
+    edits = TranscriptEdits(LayerDatabase(core), transcript_index, path_manager)
+    ep = await _episode(core, path_manager, SCHEDULED, "ep")
+    guest = await _speaker_of(core, ep, "v2")
+    await _episode(core, path_manager, SCHEDULED, "later", (None, guest), 2)
+    edit = await edits.open(ep)
+    moved = edit.move_passage(
+        Passage(" ".join((_V2 * 4)[:34]), "good Producer", "Speaker 1")
+    )
+    await edit.commit(_edited(ep))
+
+    refused = await _name(client, ep, "Speaker 2", "Mia")
+
+    assert moved.words == 39
+    assert (refused.status_code, refused.json()) == (
+        409,
+        {
+            "error": "This episode has no speaker shown as Speaker 2. Its speakers "
+            "are Speaker 1 and Speaker 3."
+        },
+    )
+    assert await _speakers(client, SCHEDULED, "later") == [
+        "Speaker 1",
+        "Speaker 2",
+        "Speaker 3",
+    ]
 
 
 @pytest.mark.asyncio

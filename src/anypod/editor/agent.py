@@ -11,7 +11,6 @@ import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 import logging
-import re
 from typing import Any
 
 import pydantic_ai
@@ -23,13 +22,16 @@ from pydantic_ai.tools import ToolDefinition, ToolPrepareFunc
 from pydantic_ai.usage import RunUsage
 
 from ..exceptions import EditorReplyIncompleteError
-from ..transcripts.edit import EpisodeEdit, FixResult, SpellingFix
+from ..transcripts.edit import EpisodeEdit, FixResult, Passage, SpellingFix, tokens
 from ..transcripts.transcript import Transcript
 from .prompt import (
     FIX_SPELLING,
     FIX_SPELLING_DESCRIPTION,
     FIX_SPELLING_PARAMETERS,
     FIX_SPELLING_PARAMETERS_WITHOUT_REMEMBER,
+    MOVE_PASSAGE,
+    MOVE_PASSAGE_DESCRIPTION,
+    MOVE_PASSAGE_PARAMETERS,
     NAME_SPEAKER,
     NAME_SPEAKER_DESCRIPTION,
     NAME_SPEAKER_PARAMETERS,
@@ -38,6 +40,7 @@ from .prompt import (
     EpisodeHeader,
     first_message,
     fix_reply,
+    move_reply,
     name_reply,
 )
 
@@ -56,13 +59,10 @@ SETTINGS = ModelSettings(max_tokens=32_000, thinking=True, cache=True)
 """Every request of a run sends the whole transcript again, so the provider is
 asked to cache it; Anthropic caches only when asked."""
 
-_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
-
 
 def _words(text: str) -> str:
     """Reduce text to its words in lower case, each between spaces, for finding a quote."""
-    words = _WORD.findall(text.replace("\u2019", "'").casefold())
-    return f" {' '.join(words)} "
+    return f" {' '.join(tokens(text))} "
 
 
 def _spoken(transcript: Transcript) -> str:
@@ -139,6 +139,18 @@ def name_speaker(ctx: RunContext[_Run], label: str, name: str, quote: str) -> st
     return reply
 
 
+def move_passage(ctx: RunContext[_Run], moves: list[Passage]) -> str:
+    """Give passages to other labels; see ``MOVE_PASSAGE_DESCRIPTION``.
+
+    Returns:
+        One line per move, as ``move_reply`` writes it.
+    """
+    run = ctx.deps
+    reply = move_reply([run.edit.move_passage(passage) for passage in moves])
+    _log_call(run, MOVE_PASSAGE, [asdict(passage) for passage in moves], reply)
+    return reply
+
+
 def _defined_as(
     description: str, parameters: Callable[[_Run], dict[str, Any]]
 ) -> ToolPrepareFunc[_Run]:
@@ -185,6 +197,15 @@ EDITOR: Agent[_Run, str] = Agent(
             sequential=True,
             prepare=_defined_as(
                 NAME_SPEAKER_DESCRIPTION, lambda _: NAME_SPEAKER_PARAMETERS
+            ),
+        ),
+        Tool(
+            move_passage,
+            name=MOVE_PASSAGE,
+            max_retries=TOOL_RETRIES,
+            sequential=True,
+            prepare=_defined_as(
+                MOVE_PASSAGE_DESCRIPTION, lambda _: MOVE_PASSAGE_PARAMETERS
             ),
         ),
     ],

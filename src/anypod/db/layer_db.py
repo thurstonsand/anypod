@@ -1,8 +1,8 @@
-"""Database access for the layers over raw transcripts: speakers, voices and spellings.
+"""Database access for the layers over raw transcripts: speakers, voices, spellings and moves.
 
-Speakers, voices, remembered spellings and fixes all belong to one feed: a
-speaker to the podcast it speaks on, and the rest to the episodes and feeds
-they came from. ``TranscriptStore`` reads them to render each episode, the
+Speakers, voices, remembered spellings, fixes and moves all belong to one
+feed: a speaker to the podcast it speaks on, and the rest to the episodes
+and feeds they came from. ``TranscriptStore`` reads them to render each episode, the
 transcription queue writes an episode's voices when it is transcribed, an
 editor's whole edit of an episode is written at once by ``commit_edit``, and
 the owner's corrections each write in one transaction of their own.
@@ -27,6 +27,8 @@ from .types import (
     Event,
     Feed,
     Layers,
+    Move,
+    PassageMove,
     RememberedSpelling,
     Speaker,
     Spelling,
@@ -470,6 +472,7 @@ async def read_layers(
     fixes: dict[EpisodeKey, dict[int, list[Spelling]]] = defaultdict(
         lambda: defaultdict(list)
     )
+    moves: dict[EpisodeKey, list[Move]] = defaultdict(list)
     names: dict[EpisodeKey, dict[str, str]] = defaultdict(dict)
     owners: dict[EpisodeKey, set[str]] = defaultdict(set)
     for spelling in (
@@ -497,6 +500,23 @@ async def read_layers(
         )
         if fix.by_owner:
             owners[fix.feed_id, fix.download_id].add(spelling_key(fix.wrong))
+    for move in (
+        await session.execute(
+            select(PassageMove)
+            .where(
+                tuple_(col(PassageMove.feed_id), col(PassageMove.download_id)).in_(keys)
+            )
+            .order_by(col(PassageMove.id))
+        )
+    ).scalars():
+        moves[move.feed_id, move.download_id].append(
+            Move(
+                first=move.first_word,
+                last=move.last_word,
+                label=move.label,
+                transcript=move.transcript,
+            )
+        )
     for voice, speaker in (
         await session.execute(
             select(Voice, Speaker)
@@ -529,6 +549,7 @@ async def read_layers(
             fixes=tuple(
                 tuple(batch) for _, batch in sorted(fixes.get(key, {}).items())
             ),
+            moves=tuple(moves.get(key, ())),
             names=names.get(key, {}),
         )
         for key in keys
@@ -543,8 +564,8 @@ async def replace_voices(
 ) -> None:
     """Recognise a newly transcribed episode's voices and store them in place of its last transcript's.
 
-    The episode's earlier voices and fixes are deleted first, since its
-    labels and words are new, and speakers left with no voice go with them,
+    The episode's earlier voices, fixes and moves are deleted first, since
+    its labels and words are new, and speakers left with no voice go with them,
     names included; so its voices are recognised against the prints of its
     podcast's other episodes alone, and a redo cannot keep a voice its earlier
     transcript got wrong. The spellings it remembered apply to it first, like
@@ -564,12 +585,12 @@ async def replace_voices(
         )
     )
     await _drop_speakers_without_voices(session)
-    await session.execute(
-        delete(EpisodeFix).where(
-            col(EpisodeFix.feed_id) == feed_id,
-            col(EpisodeFix.download_id) == download_id,
+    for table in (EpisodeFix, PassageMove):
+        await session.execute(
+            delete(table).where(
+                col(table.feed_id) == feed_id, col(table.download_id) == download_id
+            )
         )
-    )
     await _release_remembered(session, feed_id, download_id)
     prints = [
         (speaker_id, voiceprint)
@@ -606,13 +627,13 @@ async def replace_voices(
 
 
 async def delete_feed_layers(session: AsyncSession, feed_id: str) -> None:
-    """Delete a feed's speakers, voices, remembered spellings and fixes.
+    """Delete a feed's speakers, voices, remembered spellings, fixes and moves.
 
     Args:
         session: The open transaction, which the caller commits.
         feed_id: The feed.
     """
-    for table in (Voice, RememberedSpelling, EpisodeFix, Speaker):
+    for table in (Voice, RememberedSpelling, EpisodeFix, PassageMove, Speaker):
         await session.execute(delete(table).where(col(table.feed_id) == feed_id))
 
 
@@ -873,6 +894,7 @@ class LayerDatabase:
         speakers: Mapping[str, int],
         fixes: Sequence[Sequence[Spelling]],
         remembered: Sequence[tuple[int, Spelling]],
+        moves: Sequence[Move],
         changes: Sequence[SpeakerChange],
         event: Event,
     ) -> None:
@@ -882,7 +904,8 @@ class LayerDatabase:
         fixes come after the episode's own, batch by batch. Remembered
         spellings are added to its podcast's, replacing any with the same
         wrong side; this episode applies each in the batch it was made in,
-        after that batch's fixes. Speaker changes are made in order. The
+        after that batch's fixes. Its moves come after the episode's own.
+        Speaker changes are made in order. The
         episode is marked edited, and ``event`` recorded, in the same
         transaction.
 
@@ -899,6 +922,7 @@ class LayerDatabase:
             fixes: The episode's new fixes, batch by batch.
             remembered: Spellings its podcast now remembers, each with the
                 batch of this edit it was made in.
+            moves: The passages it gave to another label, in order.
             changes: The speakers named, added and joined.
             event: The event that records the edit.
 
@@ -975,6 +999,17 @@ class LayerDatabase:
                     )
                 )
                 await session.flush()
+            session.add_all(
+                PassageMove(
+                    feed_id=feed_id,
+                    download_id=download_id,
+                    first_word=move.first,
+                    last_word=move.last,
+                    label=move.label,
+                    transcript=move.transcript,
+                )
+                for move in moves
+            )
             if changes and await _printed_speakers(
                 session, feed_id, download_id
             ) != dict(speakers):
@@ -1032,7 +1067,7 @@ class LayerDatabase:
         feed_id: str,
         download_id: str,
         transcribed_at: datetime,
-        numbers: Mapping[str, str],
+        numbers: Callable[[Layers], Mapping[str, str]],
         speaker: str,
         name: str | None,
         dry_run: bool,
@@ -1049,9 +1084,12 @@ class LayerDatabase:
         Args:
             feed_id: The episode's feed.
             download_id: The episode.
-            transcribed_at: When the transcript the numbers were read from was
+            transcribed_at: When the transcript the numbers are read from was
                 published.
-            numbers: ``Speaker N`` by label, for each label the episode numbers.
+            numbers: ``Speaker N`` by label, for each numbered label the
+                episode shows under the given layers; called with its layers
+                as they are under the write lock, so a label a move left
+                without words is not found.
             speaker: The speaker as the episode shows it.
             name: Its new name; None removes the name.
             dry_run: Roll the change back instead of committing it.
@@ -1067,6 +1105,8 @@ class LayerDatabase:
         async with self._db.session() as session:
             await _take_write_lock(session)
             await _require_transcript(session, feed_id, download_id, transcribed_at)
+            key = (feed_id, download_id)
+            shown_numbers = numbers((await read_layers(session, [key]))[key])
             voices = {
                 voice.label: (voice, speaker_row)
                 for voice, speaker_row in (
@@ -1081,14 +1121,14 @@ class LayerDatabase:
                 ).all()
             }
             shown: dict[str, str] = {}
-            for label, number in numbers.items():
+            for label, number in shown_numbers.items():
                 found = voices.get(label)
                 shown[label] = found[1].name if found and found[1].name else number
             asked = " ".join(speaker.split()).casefold()
             labels = [label for label, s in shown.items() if s.casefold() == asked]
             if not labels:
                 return SpeakerNotShown(tuple(dict.fromkeys(shown.values())))
-            number = numbers[labels[0]]
+            number = shown_numbers[labels[0]]
             printed = [
                 voices[label][1]
                 for label in labels

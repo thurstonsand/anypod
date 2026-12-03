@@ -1,4 +1,4 @@
-"""Edit one episode's transcript: fix its spellings and name its speakers.
+"""Edit one episode's transcript: fix its spellings, name its speakers and move its passages.
 
 An edit is what the transcript editor does to one episode in one run. It
 opens on the episode as readers see it, with every spelling and name its
@@ -12,8 +12,8 @@ or removed, after a correction changed its spellings or names, or after a
 speaker it joins a label to was deleted or renamed, is refused whole with
 ``TranscriptChangedError``.
 
-A committed edit adds to the episode: its fixes come after the ones the
-episode has, and it names only labels that had no name.
+A committed edit adds to the episode: its fixes and moves come after the
+ones the episode has, and it names only labels that had no name.
 
 Spelling fixes come in batches. Every fix of a batch is matched against the
 text as it stood before the batch, so one fix never matches what another of
@@ -31,10 +31,18 @@ them; a label without one, under 5 % of the words, is named in this episode
 alone. A name already one of the podcast's speakers' joins the label to that
 speaker. A label that had a name before the edit, recognised by voice or
 given by a correction, keeps it.
+
+A move gives a passage the diarizer put under the wrong label to another of
+the episode's numbered labels, which names apply to after, so the passage
+reads as said by that label's speaker. It is found by its first and last
+words in the text as it stands, fixes included, and stored by the places of
+its words in the raw transcript, so later spellings leave it where it is.
+Voices keep the diarizer's split: a move changes no voice print, and no
+label's number or share.
 """
 
 import asyncio
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -49,7 +57,7 @@ from ..db.layer_db import (
     SpeakerChange,
     SpellingRules,
 )
-from ..db.types import Download, Event, Layers, Spelling, spelling_key
+from ..db.types import Download, Event, Layers, Move, Spelling, spelling_key
 from ..path_manager import PathManager
 from .index import TranscriptIndex
 from .layers import SpokenWord, apply_spellings, correct
@@ -63,6 +71,23 @@ CONTEXT_WORDS = 4
 
 LABEL = re.compile(r"speaker\s*(\d+|\?)", re.IGNORECASE)
 """A label such as ``Speaker 6`` or ``Speaker ?``, which is not a name."""
+
+MOVE_LIMIT = 400
+"""The most words one move gives to another label."""
+
+_TOKEN = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+
+
+def tokens(text: str) -> list[str]:
+    """Reduce text to its words in lower case, without punctuation, to match words copied from it.
+
+    Args:
+        text: The text.
+
+    Returns:
+        Its words, in order.
+    """
+    return _TOKEN.findall(text.replace("\u2019", "'").casefold())
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +168,64 @@ class NameResult:
 
 
 @dataclass(frozen=True, slots=True)
+class Passage:
+    """A passage to give to another label of an episode.
+
+    Attributes:
+        first_words: Its first words, as the transcript reads, enough of them
+            to occur only once.
+        last_words: Its last words, the first place they occur from the
+            passage's start on.
+        label: The label to give it to, such as ``Speaker 2``.
+    """
+
+    first_words: str
+    last_words: str
+    label: str
+
+
+class MoveOutcome(StrEnum):
+    """What moving a passage did."""
+
+    MOVED = "moved"
+    """The passage's words are the label's now."""
+    ALREADY = "already"
+    """Every word of the passage is the label's already; nothing changed."""
+    UNKNOWN_LABEL = "unknown_label"
+    """The episode has no such numbered label; nothing changed."""
+    NOT_FOUND = "not_found"
+    """The first words are not in the transcript; nothing changed."""
+    REPEATED = "repeated"
+    """The first words occur more than once; nothing changed."""
+    TOO_FAR = "too_far"
+    """The last words do not end the passage within ``MOVE_LIMIT`` words; nothing changed."""
+
+
+@dataclass(frozen=True, slots=True)
+class MoveResult:
+    """What moving a passage did.
+
+    Attributes:
+        outcome: What happened.
+        passage: The passage, as given.
+        label: For ``MOVED`` and ``ALREADY``, the label as the episode
+            numbers it; otherwise the label given.
+        words: For ``MOVED``, how many words of the transcript as it reads
+            moved; for ``REPEATED``, how many times the first words occur;
+            otherwise 0.
+        start: For ``MOVED``, when its first word starts, in seconds.
+        end: For ``MOVED``, when its last word ends, in seconds.
+    """
+
+    outcome: MoveOutcome
+    passage: Passage
+    label: str
+    words: int
+    start: float | None
+    end: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class LabelView:
     """One numbered label of an episode, as the editor sees it.
 
@@ -168,12 +251,14 @@ class EditCounts:
         speakers_named: The numbered labels that have a name now and were not
             recognised under one before the edit.
         speakers_unnamed: The numbered labels with no name.
+        passages_moved: The passages it gave to another label.
     """
 
     spellings_fixed: int
     spellings_remembered: int
     speakers_named: int
     speakers_unnamed: int
+    passages_moved: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,8 +270,8 @@ class EditorView:
         names_used: The names its podcast has used before: its named
             speakers and the right sides of its remembered spellings, most
             used first, at most 300.
-        transcript: Its sentences with every spelling of the edit so far
-            applied, each spoken by its label rather than its name.
+        transcript: Its sentences with every spelling and move of the edit
+            so far applied, each spoken by its label rather than its name.
     """
 
     labels: tuple[LabelView, ...]
@@ -213,7 +298,9 @@ class EpisodeEdit:
             the batch it was made in, by ``spelling_key`` of its wrong side.
         _batches: The edit's own fixes, batch by batch, without the ones it
             remembers.
-        _words: The words with every spelling of the edit so far applied.
+        _moves: The edit's moves, in order.
+        _words: The words with every spelling and move of the edit so far
+            applied, each with its label.
         _printed: The speaker of each label with a voice print.
         _opened_speakers: The speaker of each label with a voice print when
             the edit opened.
@@ -256,7 +343,10 @@ class EpisodeEdit:
         self._rules = rules
         self._new_remembered: dict[str, tuple[int, Spelling]] = {}
         self._batches: list[tuple[Spelling, ...]] = []
-        self._words: list[SpokenWord] = correct(self._heard, self._spellings())
+        self._moves: list[Move] = []
+        self._words: list[SpokenWord] = correct(
+            self._heard, self._layers(), self._raw.digest
+        )
         self._printed = {label: speaker for label, (speaker, _) in printed.items()}
         self._opened_speakers = dict(self._printed)
         self._recognised = {
@@ -274,8 +364,8 @@ class EpisodeEdit:
         """Whether the episode's podcast remembers spellings at all."""
         return self._rules.remembers
 
-    def _spellings(self) -> Layers:
-        """The episode's spelling layers with the edit's so far, without names."""
+    def _layers(self) -> Layers:
+        """The episode's spellings and moves with the edit's so far, without names."""
         new = self._new_remembered.values()
         return Layers(
             remembered=tuple(
@@ -288,6 +378,7 @@ class EpisodeEdit:
                 batch + tuple(s for made, s in new if made == i)
                 for i, batch in enumerate(self._batches)
             ),
+            moves=self._opened.moves + tuple(self._moves),
             names={},
         )
 
@@ -308,7 +399,7 @@ class EpisodeEdit:
                 for label, n in self._numbers.items()
             ),
             names_used=self._names_used,
-            transcript=render(self._raw, self._spellings()),
+            transcript=render(self._raw, self._layers()),
         )
 
     def counts(self) -> EditCounts:
@@ -327,6 +418,7 @@ class EpisodeEdit:
                 if name is not None and label not in self._recognised
             ),
             speakers_unnamed=sum(1 for name in names.values() if name is None),
+            passages_moved=len(self._moves),
         )
 
     def fix_spelling(self, fixes: Sequence[SpellingFix]) -> list[FixResult]:
@@ -382,7 +474,7 @@ class EpisodeEdit:
                 batch.append(spellings[i])
         if places:
             self._batches.append(tuple(batch))
-        self._words = correct(self._heard, self._spellings())
+        self._words = correct(self._heard, self._layers(), self._raw.digest)
         return [
             FixResult(
                 fix=fix,
@@ -467,6 +559,107 @@ class EpisodeEdit:
         )
         self._printless[label] = owner
 
+    def move_passage(self, passage: Passage) -> MoveResult:
+        """Give a passage to another numbered label of the episode.
+
+        Its first words are looked for in the whole transcript as it reads
+        now, starting a word, ignoring case and punctuation; its last words
+        where they first occur from where the first words start, which may
+        be inside them, since the first words may run past the passage to
+        occur only once. Words a
+        spelling wrote in place of the same transcribed words are moved
+        together, and counted, when the passage takes any of them.
+
+        Args:
+            passage: The passage and its label.
+
+        Returns:
+            What moving it did.
+        """
+        assert not self._committed
+        label = self._labels.get(" ".join(passage.label.split()).casefold())
+        if label is None:
+            return MoveResult(
+                MoveOutcome.UNKNOWN_LABEL, passage, passage.label, 0, None, None
+            )
+        flat: list[str] = []
+        word_of: list[int] = []
+        starting: dict[str, list[int]] = defaultdict(list)
+        anywhere: dict[str, list[int]] = defaultdict(list)
+        for i, word in enumerate(self._words):
+            for k, token in enumerate(tokens(word.text)):
+                if k == 0:
+                    starting[token].append(len(flat))
+                anywhere[token].append(len(flat))
+                flat.append(token)
+                word_of.append(i)
+
+        def ends(words: list[str], at: dict[str, list[int]]) -> list[int]:
+            """The last token of each place ``words`` occur from a position in ``at``, in order."""
+            if not words:
+                return []
+            n = len(words)
+            return [p + n - 1 for p in at[words[0]] if flat[p : p + n] == words]
+
+        first_words = tokens(passage.first_words)
+        found = ends(first_words, starting)
+        if not found:
+            return MoveResult(
+                MoveOutcome.NOT_FOUND, passage, passage.label, 0, None, None
+            )
+        if len(found) > 1:
+            return MoveResult(
+                MoveOutcome.REPEATED, passage, passage.label, len(found), None, None
+            )
+        last_words = tokens(passage.last_words)
+        opening = found[0] - len(first_words) + 1
+        first = word_of[opening]
+        last = next(
+            (
+                word_of[p]
+                for p in ends(last_words, anywhere)
+                if p - len(last_words) + 1 >= opening
+            ),
+            None,
+        )
+        # Words a spelling wrote in place of the same transcribed words move together.
+        while first > 0 and (
+            self._words[first - 1].heard[1] >= self._words[first].heard[0]
+        ):
+            first -= 1
+        while (
+            last is not None
+            and last + 1 < len(self._words)
+            and (self._words[last + 1].heard[0] <= self._words[last].heard[1])
+        ):
+            last += 1
+        if last is None or last - first >= MOVE_LIMIT:
+            return MoveResult(
+                MoveOutcome.TOO_FAR, passage, passage.label, 0, None, None
+            )
+        if all(word.label == label for word in self._words[first : last + 1]):
+            return MoveResult(
+                MoveOutcome.ALREADY, passage, self._numbers[label], 0, None, None
+            )
+        start, end = self._words[first].start, self._words[last].end
+        self._moves.append(
+            Move(
+                first=self._words[first].heard[0],
+                last=self._words[last].heard[1],
+                label=label,
+                transcript=self._raw.digest,
+            )
+        )
+        self._words = correct(self._heard, self._layers(), self._raw.digest)
+        return MoveResult(
+            MoveOutcome.MOVED,
+            passage,
+            self._numbers[label],
+            last - first + 1,
+            start,
+            end,
+        )
+
     async def commit(self, event: Event) -> None:
         """Write the whole edit and mark the episode edited, then update search in the background.
 
@@ -492,6 +685,7 @@ class EpisodeEdit:
             speakers=self._opened_speakers,
             fixes=self._batches,
             remembered=list(self._new_remembered.values()),
+            moves=self._moves,
             changes=self._changes,
             event=event,
         )

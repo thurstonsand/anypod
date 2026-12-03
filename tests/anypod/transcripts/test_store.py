@@ -69,7 +69,7 @@ def paths(tmp_path: Path) -> PathManager:
 
 def _edited(download: Download) -> Event:
     """The event a committed edit records."""
-    return transcript_edited(download, "openai:test", 1, False, 1, 0, 0, 0, None)
+    return transcript_edited(download, "openai:test", 1, False, 1, 0, 0, 0, 0, None)
 
 
 async def _captioned(download_db: DownloadDatabase, paths: PathManager) -> Download:
@@ -202,6 +202,7 @@ async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
             speakers={},
             fixes=[[Spelling("dairy", "cheese", by_owner=False)]],
             remembered=[],
+            moves=[],
             changes=[],
             event=_edited(ep),
         )
@@ -217,6 +218,7 @@ async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
         speakers={},
         fixes=[[Spelling("cheese", "dairy", by_owner=False)]],
         remembered=[],
+        moves=[],
         changes=[],
         event=_edited(ep),
     )

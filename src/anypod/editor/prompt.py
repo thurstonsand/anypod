@@ -10,15 +10,24 @@ from datetime import date
 import math
 from typing import Any
 
-from ..transcripts.edit import EditorView, FixResult, NameOutcome, NameResult
+from ..transcripts.edit import (
+    MOVE_LIMIT,
+    EditorView,
+    FixResult,
+    MoveOutcome,
+    MoveResult,
+    NameOutcome,
+    NameResult,
+)
 
 SYSTEM_PROMPT = """\
 You edit the machine transcript of one podcast episode before it is published. \
 Speech recognition wrote the words and misspells names. A diarizer split the voices \
 into speaker labels and does not know who they are. Correct the misspelled names with \
-fix_spelling, and say who each unrecognised label is with name_speaker. When nothing \
-is left to fix, reply with one sentence that says which labels you left unnamed and \
-why, or that none are.
+fix_spelling, say who each unrecognised label is with name_speaker, and give passages \
+the diarizer put under the wrong label to the right one with move_passage. When \
+nothing is left to fix, reply with one sentence that says which labels you left \
+unnamed and why, or that none are.
 
 Spelling
 - Fix the names of people, organisations, products and places, and technical terms. \
@@ -39,7 +48,15 @@ name.
 - A label that is a played recording (a news clip, an advert, another show) is named \
 only when the transcript says whose recording it is.
 - Leave a label unnamed when the evidence does not settle it. A wrong name is worse \
-than none."""
+than none.
+
+Who spoke
+- The diarizer misses some changes of speaker: a question and its answer under one \
+label, or one person's reply inside the other's line. When the conversation makes it \
+certain that a passage is said by another label's speaker, give it to that label with \
+move_passage.
+- Move whole sentences, from where the other person starts to where they stop.
+- Move only what the words settle. A wrong move is worse than none."""
 
 FIX_SPELLING = "fix_spelling"
 FIX_SPELLING_DESCRIPTION = (
@@ -122,6 +139,47 @@ NAME_SPEAKER_PARAMETERS: dict[str, Any] = {
         },
     },
     "required": ["label", "name", "quote"],
+    "additionalProperties": False,
+}
+
+MOVE_PASSAGE = "move_passage"
+MOVE_PASSAGE_DESCRIPTION = (
+    "Gives passages of this episode to another speaker label, for words the diarizer "
+    "put under the wrong one."
+)
+MOVE_PASSAGE_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "moves": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "first_words": {
+                        "type": "string",
+                        "description": (
+                            "The passage's first words, copied exactly from the "
+                            "transcript, enough of them to occur only once."
+                        ),
+                    },
+                    "last_words": {
+                        "type": "string",
+                        "description": (
+                            "Its last words, copied exactly from the same line or a "
+                            "later one."
+                        ),
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "The label that says it, such as `Speaker 2`.",
+                    },
+                },
+                "required": ["first_words", "last_words", "label"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["moves"],
     "additionalProperties": False,
 }
 
@@ -301,3 +359,46 @@ def name_reply(result: NameResult, labels: Sequence[str]) -> str:
                 f"Not named: {result.label} was named {result.name} earlier in this "
                 "edit, and keeps that name."
             )
+
+
+def move_reply(results: Sequence[MoveResult]) -> str:
+    """Answer one call of ``move_passage``, one line per move.
+
+    Args:
+        results: What each move of the call did, in the order given.
+
+    Returns:
+        The reply.
+    """
+    lines: list[str] = []
+    for result in results:
+        passage = result.passage
+        match result.outcome:
+            case MoveOutcome.MOVED:
+                assert result.start is not None and result.end is not None
+                words = "1 word" if result.words == 1 else f"{result.words} words"
+                lines.append(
+                    f"Moved {words}, {_clock(result.start)} to {_clock(result.end)}, "
+                    f"to {result.label}."
+                )
+            case MoveOutcome.ALREADY:
+                lines.append(
+                    f"Not moved: those words are already under {result.label}."
+                )
+            case MoveOutcome.UNKNOWN_LABEL:
+                lines.append(f"Not moved: this episode has no {result.label}.")
+            case MoveOutcome.REPEATED:
+                lines.append(
+                    f'Not moved: "{passage.first_words}" occurs {result.words} '
+                    "times; copy more of its words."
+                )
+            case MoveOutcome.NOT_FOUND:
+                lines.append(
+                    f'Not moved: "{passage.first_words}" is not in the transcript.'
+                )
+            case MoveOutcome.TOO_FAR:
+                lines.append(
+                    f'Not moved: "{passage.last_words}" is not within {MOVE_LIMIT} '
+                    f'words after "{passage.first_words}".'
+                )
+    return "\n".join(lines)

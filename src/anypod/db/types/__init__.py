@@ -18,7 +18,8 @@ from .event import (
     Sighting,
 )
 from .feed import Feed
-from .layers import AS_TRANSCRIBED, Layers, Spelling, fold, spelling_key
+from .layers import AS_TRANSCRIBED, Layers, Move, Spelling, fold, spelling_key
+from .passage_move import PassageMove
 from .run import Run, RunError, RunKind, RunPhase, RunStatus, RunTrigger
 from .source_type import SourceType
 from .speaker import Speaker, Voice
@@ -45,6 +46,8 @@ __all__ = [
     "EventType",
     "Feed",
     "Layers",
+    "Move",
+    "PassageMove",
     "QueueCause",
     "Rejection",
     "RejectionRule",

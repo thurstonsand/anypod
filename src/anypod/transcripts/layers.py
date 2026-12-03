@@ -1,9 +1,17 @@
-"""The corrections laid over a raw transcript: spellings and speaker names.
+"""The corrections laid over a raw transcript: moves, spellings and speaker names.
 
 A raw transcript is never rewritten. What readers see is the raw transcript
-with three layers applied, in this order: the podcast's remembered spellings,
-then the episode's own fixes, batch by batch, then the names of its voices.
-Removing a layer's row puts every episode it touched back as heard.
+with four layers applied, in this order: the passages the editor gave to
+another label, then the podcast's remembered spellings, then the episode's
+own fixes, batch by batch, then the names of its voices. Removing a layer's
+row puts every episode it touched back as heard.
+
+A move names its words by their place among the transcribed words, so it
+gives the same words to its label whatever the spellings over them change,
+and a spelling's words take the label of the first word they replace. A
+move applies only to the raw transcript it was made on: a redo publishes
+its new transcript a moment before it deletes the old one's moves, and a
+reader in that moment sees the new words with no moves.
 
 A spelling replaces whole words, ignoring case, everywhere they appear. The
 spellings of one pass are all matched against the text as it stood before
@@ -19,12 +27,12 @@ editor's.
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 import re
 import sys
 
-from ..db.types import Layers, Spelling, fold
+from ..db.types import Layers, Move, Spelling, fold
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +45,8 @@ class SpokenWord:
         text: The word, with its punctuation.
         label: The diarizer's label for its voice, or None for nobody.
         by_owner: Whether a spelling the owner set wrote it.
+        heard: The first and last of the transcribed words it stands for,
+            by their index among the raw transcript's words.
     """
 
     start: float
@@ -44,6 +54,7 @@ class SpokenWord:
     text: str
     label: str | None
     by_owner: bool
+    heard: tuple[int, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,8 +268,16 @@ def apply_spellings(
         replacements.extend(
             Replacement(spelling=i, first=len(out), count=len(new)) for _, _, i in group
         )
+        heard = (old[0].heard[0], old[-1].heard[1])
         out.extend(
-            SpokenWord(start=s, end=e, text=t, label=old[0].label, by_owner=by_owner)
+            SpokenWord(
+                start=s,
+                end=e,
+                text=t,
+                label=old[0].label,
+                by_owner=by_owner,
+                heard=heard,
+            )
             for t, (s, e) in zip(new, _times(old, new), strict=True)
         )
         w = last + 1
@@ -266,8 +285,34 @@ def apply_spellings(
     return out, replacements
 
 
-def correct(words: Sequence[SpokenWord], layers: Layers) -> list[SpokenWord]:
-    """Apply a transcript's spelling layers: remembered spellings, then each batch of fixes.
+def move(
+    words: Sequence[SpokenWord], moves: Sequence[Move], transcript: str
+) -> list[SpokenWord]:
+    """Give each move made on this transcript its words, in order, so that a later move wins.
+
+    Args:
+        words: The words as transcribed.
+        moves: The moves, each naming words by their index in ``words``.
+        transcript: The ``digest`` of the raw transcript ``words`` come from;
+            a move made on another applies nowhere.
+
+    Returns:
+        The words with their labels after the moves.
+    """
+    labels = [word.label for word in words]
+    for m in moves:
+        if m.transcript == transcript:
+            labels[m.first : m.last + 1] = [m.label] * (m.last + 1 - m.first)
+    return [
+        word if word.label == label else replace(word, label=label)
+        for word, label in zip(words, labels, strict=True)
+    ]
+
+
+def correct(
+    words: Sequence[SpokenWord], layers: Layers, transcript: str
+) -> list[SpokenWord]:
+    """Apply a transcript's layers but its names: moves, remembered spellings, then each batch of fixes.
 
     The remembered spellings the owner set apply first, in a pass of their
     own, and then the editor's, so that these leave the owner's words alone.
@@ -275,11 +320,13 @@ def correct(words: Sequence[SpokenWord], layers: Layers) -> list[SpokenWord]:
     Args:
         words: The words as transcribed.
         layers: The layers of the episode.
+        transcript: The ``digest`` of the raw transcript ``words`` come from.
 
     Returns:
-        The words as readers see them.
+        The words as readers see them, each with the label that says it.
     """
-    out, _ = apply_spellings(words, [s for s in layers.remembered if s.by_owner])
+    out = move(words, layers.moves, transcript)
+    out, _ = apply_spellings(out, [s for s in layers.remembered if s.by_owner])
     out, _ = apply_spellings(out, [s for s in layers.remembered if not s.by_owner])
     for batch in layers.fixes:
         out, _ = apply_spellings(out, batch)

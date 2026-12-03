@@ -35,6 +35,7 @@ from anypod.db.types import (
     EpisodeFix,
     EventType,
     Feed,
+    PassageMove,
     RememberedSpelling,
     SourceType,
     Speaker,
@@ -416,6 +417,16 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
                 wrong="a",
                 right="b",
                 by_owner=False,
+            )
+        )
+        session.add(
+            PassageMove(
+                feed_id=sample_feed.id,
+                download_id=kept.id,
+                first_word=0,
+                last_word=0,
+                label="v1",
+                transcript="t",
             )
         )
         await session.commit()

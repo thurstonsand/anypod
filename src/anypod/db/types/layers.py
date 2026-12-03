@@ -46,6 +46,28 @@ class Spelling:
 
 
 @dataclass(frozen=True, slots=True)
+class Move:
+    """Words the diarizer gave to the wrong label, given to another.
+
+    It names the words by their place in the raw transcript it was made on,
+    so it moves the same words however the spellings over them change, and
+    applies to no other transcript of the episode.
+
+    Attributes:
+        first: The index of the passage's first word among the raw
+            transcript's words.
+        last: The index of its last word, inclusive.
+        label: The diarizer label that says it.
+        transcript: The ``digest`` of the raw transcript it was made on.
+    """
+
+    first: int
+    last: int
+    label: str
+    transcript: str
+
+
+@dataclass(frozen=True, slots=True)
 class Layers:
     """Every correction that applies to one episode.
 
@@ -54,11 +76,14 @@ class Layers:
             pass.
         fixes: The episode's own fixes, in the batches they were made in,
             each batch applied in one pass after the one before.
+        moves: The passages given to another label, in the order they were
+            made; a later one wins where two cover the same words.
         names: The name of each diarizer label that has one.
     """
 
     remembered: tuple[Spelling, ...]
     fixes: tuple[tuple[Spelling, ...], ...]
+    moves: tuple[Move, ...]
     names: Mapping[str, str]
 
     def digest(self) -> str:
@@ -70,10 +95,11 @@ class Layers:
         data = [
             [[s.wrong, s.right, s.by_owner] for s in self.remembered],
             [[[s.wrong, s.right, s.by_owner] for s in batch] for batch in self.fixes],
+            [[m.first, m.last, m.label, m.transcript] for m in self.moves],
             sorted(self.names.items()),
         ]
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()[:16]
 
 
-AS_TRANSCRIBED = Layers(remembered=(), fixes=(), names={})
+AS_TRANSCRIBED = Layers(remembered=(), fixes=(), moves=(), names={})
 """No corrections: an episode read as the transcriber and diarizer wrote it."""

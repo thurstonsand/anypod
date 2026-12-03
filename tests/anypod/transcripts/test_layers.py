@@ -16,8 +16,8 @@ from anypod.transcripts.layers import (
 
 def _words(*items: tuple[float, float, str]) -> list[SpokenWord]:
     return [
-        SpokenWord(start=s, end=e, text=t, label="v1", by_owner=False)
-        for s, e, t in items
+        SpokenWord(start=s, end=e, text=t, label="v1", by_owner=False, heard=(i, i))
+        for i, (s, e, t) in enumerate(items)
     ]
 
 
@@ -258,7 +258,9 @@ def test_apply_spellings_of_the_editor_match_only_between_the_owners_words() -> 
         texts = rng.choices(vocabulary, k=rng.randint(1, 12))
         owned = [rng.random() < 0.25 for _ in texts]
         words = [
-            SpokenWord(start=i, end=i + 0.5, text=t, label="v1", by_owner=o)
+            SpokenWord(
+                start=i, end=i + 0.5, text=t, label="v1", by_owner=o, heard=(i, i)
+            )
             for i, (t, o) in enumerate(zip(texts, owned, strict=True))
         ]
         spellings = [
@@ -307,10 +309,11 @@ def test_correct_applies_the_owners_remembered_spellings_before_the_editors() ->
             Spelling("foo", "Foo", by_owner=True),
         ),
         fixes=((Spelling("baz", "qux", by_owner=False),),),
+        moves=(),
         names={},
     )
 
-    out = correct(words, layers)
+    out = correct(words, layers, "t")
 
     assert [(w.text, w.by_owner) for w in out] == [
         ("Foo-bar", True),

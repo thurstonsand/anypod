@@ -225,20 +225,20 @@ class _Episodes:
 
     async def heard(
         self, downloads: Sequence[Download]
-    ) -> list[tuple[Download, list[SpokenWord]]]:
-        """Read each episode's words as transcribed, with their labels.
+    ) -> list[tuple[Download, list[SpokenWord], str]]:
+        """Read each episode's words as transcribed, with their labels and the transcript's digest.
 
         An episode whose raw transcript is gone, pruned since its row was
         read, is left out.
         """
-        heard: list[tuple[Download, list[SpokenWord]]] = []
+        heard: list[tuple[Download, list[SpokenWord], str]] = []
         for download in downloads:
             path = self._paths.raw_transcript_path(download.feed_id, download.id)
             try:
                 raw = await asyncio.to_thread(read_raw, path)
             except FileNotFoundError:
                 continue
-            heard.append((download, spoken_words(raw)))
+            heard.append((download, spoken_words(raw), raw.digest))
         return heard
 
 
@@ -317,11 +317,18 @@ class NameSpeaker:
         if {voice.label for voice in raw.voices} - voices.printed.keys():
             raise OperationRefusedError(VOICES_PENDING)
         assert download.transcribed_at is not None
+        heard = spoken_words(raw)
+        numbers = label_numbers(heard)
+
+        def numbers_shown(layers: Layers) -> dict[str, str]:
+            present = {word.label for word in correct(heard, layers, raw.digest)}
+            return {label: n for label, n in numbers.items() if label in present}
+
         result = await self._layer_db.name_speaker(
             feed_id,
             download_id,
             download.transcribed_at,
-            label_numbers(spoken_words(raw)),
+            numbers_shown,
             speaker,
             name,
             dry_run,
@@ -347,12 +354,12 @@ class NameSpeaker:
 
 def _remembered_places(
     change: FeedLayers,
-    heard: Sequence[tuple[Download, Sequence[SpokenWord]]],
+    heard: Sequence[tuple[Download, Sequence[SpokenWord], str]],
     spelling: Spelling,
 ) -> SpellingFixResult:
     """Count where a spelling the podcast now remembers replaces words, episode by episode."""
     places: list[list[str]] = []
-    for download, words in heard:
+    for download, words, transcript in heard:
         # The owner's remembered spellings are the first pass, this one among them.
         owners = [
             s
@@ -365,7 +372,7 @@ def _remembered_places(
         out, replacements = apply_spellings(words, owners)
         # The episode's own fixes apply after its remembered spellings, so
         # each place is found again, by its time, in the text as it will read.
-        reads = correct(words, change.after[download.feed_id, download.id])
+        reads = correct(words, change.after[download.feed_id, download.id], transcript)
         starts = [word.start for word in reads]
         found: list[str] = []
         for r in replacements:
@@ -421,11 +428,12 @@ class FixSpelling:
                 changed between reading and writing them.
         """
         download = await self._episodes.anypod(feed_id, download_id, NOT_CORRECTABLE)
-        heard = spoken_words(await self._episodes.raw(download))
+        raw = await self._episodes.raw(download)
+        heard = spoken_words(raw)
         key = (feed_id, download_id)
         layers = (await self._layer_db.layers([key]))[key]
         words, replacements = await asyncio.to_thread(
-            lambda: apply_spellings(correct(heard, layers), [spelling])
+            lambda: apply_spellings(correct(heard, layers, raw.digest), [spelling])
         )
         if not replacements:
             raise OperationRefusedError(
@@ -530,10 +538,12 @@ class FixSpelling:
         return result
 
 
-def _changed(words: Sequence[SpokenWord], before: Layers, after: Layers) -> bool:
+def _changed(
+    words: Sequence[SpokenWord], transcript: str, before: Layers, after: Layers
+) -> bool:
     """Whether an episode's words read differently under two sets of layers."""
-    return [w.text for w in correct(words, before)] != [
-        w.text for w in correct(words, after)
+    return [w.text for w in correct(words, before, transcript)] != [
+        w.text for w in correct(words, after, transcript)
     ]
 
 
@@ -637,10 +647,11 @@ class RemoveSpelling:
                 lambda: sum(
                     _changed(
                         words,
+                        transcript,
                         change.before[d.feed_id, d.id],
                         change.after[d.feed_id, d.id],
                     )
-                    for d, words in heard
+                    for d, words, transcript in heard
                 )
             )
             return RemovedSpelling(
