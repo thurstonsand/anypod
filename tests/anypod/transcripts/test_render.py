@@ -200,8 +200,11 @@ def test_render_applies_remembered_spellings_then_each_batch_of_fixes() -> None:
         [_t(0.0, 2.0, "v1")],
     )
     layers = Layers(
-        remembered=(Spelling("Hassan", "Hasan"),),
-        fixes=((Spelling("Peace go", "Pisco"),), (Spelling("Pisco and Hasan", "x"),)),
+        remembered=(Spelling("Hassan", "Hasan", by_owner=False),),
+        fixes=(
+            (Spelling("Peace go", "Pisco", by_owner=False),),
+            (Spelling("Pisco and Hasan", "x", by_owner=False),),
+        ),
         names={},
     )
 
@@ -219,7 +222,9 @@ def test_render_ends_sentences_at_the_punctuation_a_fix_leaves() -> None:
         [_t(0.0, 2.0, "v1")],
     )
     layers = Layers(
-        remembered=(), fixes=((Spelling("Avi then", "Avi. Then"),),), names={}
+        remembered=(),
+        fixes=((Spelling("Avi then", "Avi. Then", by_owner=False),),),
+        names={},
     )
 
     sentences = render(raw, layers).sentences

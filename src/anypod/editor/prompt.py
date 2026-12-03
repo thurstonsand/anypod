@@ -249,6 +249,10 @@ def fix_reply(results: Sequence[FixResult]) -> str:
         fix = result.fix
         if not fix.right.strip():
             lines.append(f'"{fix.wrong}": right is empty, nothing changed.')
+        elif result.owner_corrected:
+            lines.append(
+                f'"{fix.wrong}": the owner corrected these words, nothing changed.'
+            )
         elif result.first is None:
             lines.append(f'"{fix.wrong}": not in the transcript, nothing changed.')
         elif result.places == 1:

@@ -112,7 +112,7 @@ def fix_spelling(ctx: RunContext[_Run], fixes: list[SpellingFix]) -> str:
     )
     reply = fix_reply(
         [
-            next(changed) if ok else FixResult(fix, 0, None)
+            next(changed) if ok else FixResult(fix, 0, None, owner_corrected=False)
             for fix, ok in zip(fixes, applies, strict=True)
         ]
     )

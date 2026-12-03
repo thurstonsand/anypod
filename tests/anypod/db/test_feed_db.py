@@ -401,6 +401,7 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
             RememberedSpelling(
                 feed_id=sample_feed.id,
                 wrong="c",
+                wrong_key="c",
                 right="d",
                 download_id=kept.id,
                 batch=None,
@@ -414,6 +415,7 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
                 batch=0,
                 wrong="a",
                 right="b",
+                by_owner=False,
             )
         )
         await session.commit()

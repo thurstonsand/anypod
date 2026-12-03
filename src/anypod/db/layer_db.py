@@ -17,7 +17,7 @@ from sqlalchemy import delete, exists, func, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from ..exceptions import TranscriptChangedError
+from ..exceptions import FeedNotFoundError, TranscriptChangedError
 from .decorators import handle_db_errors
 from .sqlalchemy_core import SqlalchemyCore
 from .types import (
@@ -31,6 +31,7 @@ from .types import (
     Speaker,
     Spelling,
     Voice,
+    spelling_key,
 )
 
 NAMES_USED_LIMIT = 300
@@ -89,7 +90,7 @@ class SpellingRules:
     Attributes:
         remembers: Whether the podcast remembers spellings at all, by its
             ``remember_spellings``.
-        settled: The wrong sides, in lower case, of the spellings the owner
+        settled: The ``spelling_key`` of each wrong side of the spellings the owner
             set with ``fix_spelling`` or removed with ``remove_spelling``;
             the editor fixes them in its episode alone.
     """
@@ -268,8 +269,28 @@ async def _require_name(
         )
 
 
+async def _printed_speakers(
+    session: AsyncSession, feed_id: str, download_id: str
+) -> dict[str, int]:
+    """The speaker of each of an episode's labels with a voice print, among its feed's."""
+    return dict(
+        (
+            await session.execute(
+                select(col(Voice.label), col(Voice.speaker_id))
+                .join(Speaker, col(Speaker.id) == col(Voice.speaker_id))
+                .where(
+                    col(Voice.feed_id) == feed_id,
+                    col(Voice.download_id) == download_id,
+                    col(Voice.voiceprint).is_not(None),
+                    col(Speaker.feed_id) == feed_id,
+                )
+            )
+        ).all()
+    )
+
+
 async def _may_remember(
-    session: AsyncSession, feed_id: str, wrongs: Sequence[str]
+    session: AsyncSession, feed_id: str, keys: Sequence[str]
 ) -> bool:
     """Whether a podcast remembers spellings and none of these the owner settled."""
     if not await session.scalar(
@@ -281,7 +302,7 @@ async def _may_remember(
         .select_from(RememberedSpelling)
         .where(
             col(RememberedSpelling.feed_id) == feed_id,
-            col(RememberedSpelling.wrong).in_(wrongs),
+            col(RememberedSpelling.wrong_key).in_(keys),
             col(RememberedSpelling.download_id).is_(None)
             | col(RememberedSpelling.removed_at).is_not(None),
         )
@@ -422,7 +443,9 @@ async def read_layers(
 
     A removed spelling applies nowhere. A feed with ``remember_spellings``
     off applies none of its remembered spellings, except each in the episode
-    whose edit made it, where that edit made it.
+    whose edit made it, where that edit made it. An episode does not apply a
+    spelling the editor remembered whose wrong side one of the owner's fixes
+    of that episode has, which would otherwise rewrite those words first.
 
     Args:
         session: An open session.
@@ -448,6 +471,7 @@ async def read_layers(
         lambda: defaultdict(list)
     )
     names: dict[EpisodeKey, dict[str, str]] = defaultdict(dict)
+    owners: dict[EpisodeKey, set[str]] = defaultdict(set)
     for spelling in (
         await session.execute(
             select(RememberedSpelling)
@@ -469,8 +493,10 @@ async def read_layers(
         )
     ).scalars():
         fixes[fix.feed_id, fix.download_id][fix.batch].append(
-            Spelling(fix.wrong, fix.right)
+            Spelling(fix.wrong, fix.right, by_owner=fix.by_owner)
         )
+        if fix.by_owner:
+            owners[fix.feed_id, fix.download_id].add(spelling_key(fix.wrong))
     for voice, speaker in (
         await session.execute(
             select(Voice, Speaker)
@@ -489,14 +515,16 @@ async def read_layers(
             if s.batch is not None and (s.feed_id, s.download_id) in wanted:
                 assert s.download_id is not None
                 fixes[s.feed_id, s.download_id][s.batch].append(
-                    Spelling(s.wrong, s.right)
+                    Spelling(s.wrong, s.right, by_owner=False)
                 )
     return {
         key: Layers(
             remembered=tuple(
-                Spelling(s.wrong, s.right)
+                Spelling(s.wrong, s.right, by_owner=s.download_id is None)
                 for s in remembered[key[0]]
-                if remembers[key[0]] and (s.batch is None or s.download_id != key[1])
+                if remembers[key[0]]
+                and (s.batch is None or s.download_id != key[1])
+                and (s.download_id is None or s.wrong_key not in owners[key])
             ),
             fixes=tuple(
                 tuple(batch) for _, batch in sorted(fixes.get(key, {}).items())
@@ -824,7 +852,7 @@ class LayerDatabase:
                 select(col(Feed.remember_spellings)).where(col(Feed.id) == feed_id)
             )
             settled = await session.execute(
-                select(col(RememberedSpelling.wrong)).where(
+                select(col(RememberedSpelling.wrong_key)).where(
                     col(RememberedSpelling.feed_id) == feed_id,
                     col(RememberedSpelling.download_id).is_(None)
                     | col(RememberedSpelling.removed_at).is_not(None),
@@ -832,7 +860,7 @@ class LayerDatabase:
             )
             return SpellingRules(
                 remembers=bool(remembers),
-                settled=frozenset(wrong.lower() for wrong in settled.scalars()),
+                settled=frozenset(settled.scalars()),
             )
 
     @handle_db_errors("commit a transcript edit")
@@ -842,6 +870,7 @@ class LayerDatabase:
         download_id: str,
         transcribed_at: datetime,
         opened: str,
+        speakers: Mapping[str, int],
         fixes: Sequence[Sequence[Spelling]],
         remembered: Sequence[tuple[int, Spelling]],
         changes: Sequence[SpeakerChange],
@@ -864,6 +893,9 @@ class LayerDatabase:
                 published; the edit is refused if the episode no longer has it.
             opened: The digest of the episode's layers when the edit opened;
                 the edit is refused if they changed since.
+            speakers: The speaker of each label with a voice print when the
+                edit opened; an edit that changes speakers is refused unless
+                each label still has the same one, of this feed.
             fixes: The episode's new fixes, batch by batch.
             remembered: Spellings its podcast now remembers, each with the
                 batch of this edit it was made in.
@@ -877,7 +909,10 @@ class LayerDatabase:
                 a label to no longer has the name the edit knew it by, as
                 when another episode's redo deleted it and a new speaker
                 took its ID, or a name the edit gives was given to another
-                speaker of the podcast meanwhile. Nothing is written.
+                speaker of the podcast meanwhile; or, for an edit that
+                changes speakers, a label with a print has another speaker
+                than when it opened, as when a correction combined the
+                label's speaker into another. Nothing is written.
             DatabaseOperationError: If the write fails.
         """
         now = datetime.now(UTC)
@@ -900,7 +935,7 @@ class LayerDatabase:
                     download_id=download_id,
                 )
             if remembered and not await _may_remember(
-                session, feed_id, [s.wrong for _, s in remembered]
+                session, feed_id, [spelling_key(s.wrong) for _, s in remembered]
             ):
                 raise TranscriptChangedError(
                     "The podcast's spellings were corrected while it was being edited.",
@@ -916,6 +951,7 @@ class LayerDatabase:
                         batch=first + batch,
                         wrong=s.wrong,
                         right=s.right,
+                        by_owner=s.by_owner,
                     )
                     for s in spellings
                 )
@@ -923,7 +959,7 @@ class LayerDatabase:
                 await session.execute(
                     delete(RememberedSpelling).where(
                         col(RememberedSpelling.feed_id) == feed_id,
-                        col(RememberedSpelling.wrong) == s.wrong,
+                        col(RememberedSpelling.wrong_key) == spelling_key(s.wrong),
                     )
                 )
                 await session.flush()
@@ -931,6 +967,7 @@ class LayerDatabase:
                     RememberedSpelling(
                         feed_id=feed_id,
                         wrong=s.wrong,
+                        wrong_key=spelling_key(s.wrong),
                         right=s.right,
                         download_id=download_id,
                         batch=first + batch,
@@ -938,6 +975,14 @@ class LayerDatabase:
                     )
                 )
                 await session.flush()
+            if changes and await _printed_speakers(
+                session, feed_id, download_id
+            ) != dict(speakers):
+                raise TranscriptChangedError(
+                    "A speaker of the episode was changed while it was being edited.",
+                    feed_id=feed_id,
+                    download_id=download_id,
+                )
             refs: dict[int, int] = {}
             for change in changes:
                 match change:
@@ -1077,7 +1122,10 @@ class LayerDatabase:
         read: str,
         fix: Spelling,
     ) -> None:
-        """Fix a spelling in one episode, in a batch of its own after all its others.
+        """Add the owner's fix of one episode, in a batch of its own after all its others.
+
+        The words it writes are the owner's: no later fix of the editor's
+        changes them.
 
         Args:
             feed_id: The episode's feed.
@@ -1108,45 +1156,65 @@ class LayerDatabase:
                     batch=await _next_batch(session, feed_id, download_id),
                     wrong=fix.wrong,
                     right=fix.right,
+                    by_owner=True,
                 )
             )
             await session.commit()
 
     @handle_db_errors("remember a spelling")
-    async def remember_spelling(
-        self, feed_id: str, spelling: Spelling, dry_run: bool
-    ) -> FeedLayers:
-        """Make a podcast remember a spelling, in one transaction.
+    async def remember_spelling[T](
+        self,
+        feed_id: str,
+        spelling: Spelling,
+        dry_run: bool,
+        measure: Callable[[FeedLayers], Awaitable[T]],
+    ) -> T | None:
+        """Make a podcast remember the owner's spelling, in one transaction.
 
         It replaces a spelling the podcast remembers or removed with the same
-        wrong side, ignoring case, and applies first in every episode.
+        ``spelling_key``, and applies first in every episode. The feed is
+        read after the write lock is taken, so a feed removed or set to
+        remember nothing meanwhile is never written to.
 
         Args:
             feed_id: The podcast's feed.
             spelling: The spelling.
             dry_run: Roll the change back instead of committing it.
+            measure: What the change does, from its episodes' layers before
+                and after it; it runs before the commit, so a change it
+                cannot measure is not made.
 
         Returns:
-            Its episodes' layers before and after.
+            What ``measure`` returned; None when the podcast does not
+            remember spellings, and nothing is written.
 
         Raises:
+            FeedNotFoundError: If the feed was removed.
             DatabaseOperationError: If the write fails.
         """
         async with self._db.session() as session:
             await _take_write_lock(session)
+            remembers = await session.scalar(
+                select(col(Feed.remember_spellings)).where(col(Feed.id) == feed_id)
+            )
+            if remembers is None:
+                raise FeedNotFoundError("Feed not found.", feed_id=feed_id)
+            if not remembers:
+                return None
             downloads = await _transcribed(session, feed_id)
             keys = [(d.feed_id, d.id) for d in downloads]
             before = await read_layers(session, keys)
             row = await session.scalar(
                 select(RememberedSpelling).where(
                     col(RememberedSpelling.feed_id) == feed_id,
-                    col(RememberedSpelling.wrong) == spelling.wrong,
+                    col(RememberedSpelling.wrong_key) == spelling_key(spelling.wrong),
                 )
             )
             if row is None:
                 row = RememberedSpelling(
                     feed_id=feed_id,
                     wrong=spelling.wrong,
+                    wrong_key=spelling_key(spelling.wrong),
                     right=spelling.right,
                     download_id=None,
                     batch=None,
@@ -1161,12 +1229,14 @@ class LayerDatabase:
                 row.created_at = datetime.now(UTC)
                 row.removed_at = None
             await session.flush()
-            after = await read_layers(session, keys)
+            measured = await measure(
+                FeedLayers(downloads, before, await read_layers(session, keys))
+            )
             if dry_run:
                 await session.rollback()
             else:
                 await session.commit()
-            return FeedLayers(downloads, before, after)
+            return measured
 
     @handle_db_errors("list remembered spellings")
     async def list_spellings(
@@ -1205,18 +1275,24 @@ class LayerDatabase:
             return list(page.scalars().all()), total or 0
 
     @handle_db_errors("remove a remembered spelling")
-    async def remove_spelling(
-        self, feed_id: str, wrong: str
-    ) -> tuple[Spelling, FeedLayers] | None:
+    async def remove_spelling[T](
+        self,
+        feed_id: str,
+        wrong: str,
+        measure: Callable[[Spelling, FeedLayers], Awaitable[T]],
+    ) -> T | None:
         """Mark a spelling a podcast remembers removed, in one transaction.
 
         Args:
             feed_id: The podcast's feed.
-            wrong: Its wrong side, ignoring case.
+            wrong: Its wrong side, compared by ``spelling_key``.
+            measure: What the removal does, from the spelling and its
+                episodes' layers before and after; it runs before the commit,
+                so a removal it cannot measure is not made.
 
         Returns:
-            The spelling and its episodes' layers before and after; None when
-            the podcast remembers no spelling with that wrong side.
+            What ``measure`` returned; None when the podcast remembers no
+            spelling with that wrong side.
 
         Raises:
             DatabaseOperationError: If the write fails.
@@ -1226,7 +1302,7 @@ class LayerDatabase:
             row = await session.scalar(
                 select(RememberedSpelling).where(
                     col(RememberedSpelling.feed_id) == feed_id,
-                    col(RememberedSpelling.wrong) == wrong,
+                    col(RememberedSpelling.wrong_key) == spelling_key(wrong),
                     col(RememberedSpelling.removed_at).is_(None),
                 )
             )
@@ -1237,6 +1313,9 @@ class LayerDatabase:
             before = await read_layers(session, keys)
             row.removed_at = datetime.now(UTC)
             await session.flush()
-            after = await read_layers(session, keys)
+            measured = await measure(
+                Spelling(row.wrong, row.right, by_owner=row.download_id is None),
+                FeedLayers(downloads, before, await read_layers(session, keys)),
+            )
             await session.commit()
-            return Spelling(row.wrong, row.right), FeedLayers(downloads, before, after)
+            return measured

@@ -24,6 +24,7 @@ from ..db import DownloadDatabase, FeedDatabase, LayerDatabase
 from ..db.layer_db import FeedLayers, SpeakerNamed, SpeakerNotShown
 from ..db.types import Download, Layers, Spelling
 from ..exceptions import (
+    FeedNotFoundError,
     InvalidArgumentsError,
     OperationRefusedError,
     TranscriptChangedError,
@@ -352,11 +353,16 @@ def _remembered_places(
     """Count where a spelling the podcast now remembers replaces words, episode by episode."""
     places: list[list[str]] = []
     for download, words in heard:
-        remembered = change.after[download.feed_id, download.id].remembered
-        if spelling not in remembered:
+        # The owner's remembered spellings are the first pass, this one among them.
+        owners = [
+            s
+            for s in change.after[download.feed_id, download.id].remembered
+            if s.by_owner
+        ]
+        if spelling not in owners:
             continue
-        index = remembered.index(spelling)
-        out, replacements = apply_spellings(words, remembered)
+        index = owners.index(spelling)
+        out, replacements = apply_spellings(words, owners)
         # The episode's own fixes apply after its remembered spellings, so
         # each place is found again, by its time, in the text as it will read.
         reads = correct(words, change.after[download.feed_id, download.id])
@@ -492,7 +498,7 @@ class FixSpelling:
                 podcast, the feed does not remember spellings.
             DatabaseOperationError: If a database operation fails.
         """
-        spelling = Spelling(_words(wrong), _words(right))
+        spelling = Spelling(_words(wrong), _words(right), by_owner=True)
         if not spelling.wrong:
             raise InvalidArgumentsError(
                 "wrong is empty. Copy the misspelling from the transcript."
@@ -503,18 +509,25 @@ class FixSpelling:
             )
         if download_id is not None:
             return await self._in_episode(feed_id, download_id, spelling, dry_run)
-        feed = await require_known_feed(self._config_store, self._feed_db, feed_id)
-        if not feed.remember_spellings:
+        await require_known_feed(self._config_store, self._feed_db, feed_id)
+
+        async def measure(change: FeedLayers) -> SpellingFixResult:
+            heard = await self._episodes.heard(change.downloads)
+            return await asyncio.to_thread(_remembered_places, change, heard, spelling)
+
+        try:
+            result = await self._layer_db.remember_spelling(
+                feed_id, spelling, dry_run, measure
+            )
+        except FeedNotFoundError:
+            # Removed since it was checked: checking again refuses it as unknown.
+            await require_known_feed(self._config_store, self._feed_db, feed_id)
+            raise
+        if result is None:
             raise OperationRefusedError(NOT_REMEMBERING)
-        change = await self._layer_db.remember_spelling(feed_id, spelling, dry_run)
         if not dry_run:
             self._index.request_sync()
-        return await asyncio.to_thread(
-            _remembered_places,
-            change,
-            await self._episodes.heard(change.downloads),
-            spelling,
-        )
+        return result
 
 
 def _changed(words: Sequence[SpokenWord], before: Layers, after: Layers) -> bool:
@@ -617,24 +630,27 @@ class RemoveSpelling:
             DatabaseOperationError: If a database operation fails.
         """
         await require_known_feed(self._config_store, self._feed_db, feed_id)
-        removed = await self._layer_db.remove_spelling(feed_id, _words(wrong))
+
+        async def measure(spelling: Spelling, change: FeedLayers) -> RemovedSpelling:
+            heard = await self._episodes.heard(change.downloads)
+            episodes = await asyncio.to_thread(
+                lambda: sum(
+                    _changed(
+                        words,
+                        change.before[d.feed_id, d.id],
+                        change.after[d.feed_id, d.id],
+                    )
+                    for d, words in heard
+                )
+            )
+            return RemovedSpelling(
+                wrong=spelling.wrong, right=spelling.right, episodes=episodes
+            )
+
+        removed = await self._layer_db.remove_spelling(feed_id, _words(wrong), measure)
         if removed is None:
             raise OperationRefusedError(
                 f'This podcast remembers no spelling for "{_words(wrong)}".'
             )
-        spelling, change = removed
         self._index.request_sync()
-        heard = await self._episodes.heard(change.downloads)
-        episodes = await asyncio.to_thread(
-            lambda: sum(
-                _changed(
-                    words,
-                    change.before[d.feed_id, d.id],
-                    change.after[d.feed_id, d.id],
-                )
-                for d, words in heard
-            )
-        )
-        return RemovedSpelling(
-            wrong=spelling.wrong, right=spelling.right, episodes=episodes
-        )
+        return removed

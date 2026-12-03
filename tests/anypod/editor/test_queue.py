@@ -909,7 +909,7 @@ async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_fr
     store: TranscriptStore,
     config_store: ConfigStore,
 ) -> None:
-    """The run that opened before the correction is dropped; the next one reads the corrected text."""
+    """The run that opened before the correction is dropped; the next one reads the corrected text and leaves the owner's words alone."""
     ep = await _transcribe(core, paths)
     assert ep.transcribed_at is not None
     transcribed_at = ep.transcribed_at
@@ -918,14 +918,18 @@ async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_fr
         layer_db = LayerDatabase(core)
         read = (await layer_db.layers([(FEED, "ep")]))[FEED, "ep"].digest()
         await layer_db.add_episode_fix(
-            FEED, "ep", transcribed_at, read, Spelling("Hassan", "Hasan Piker")
+            FEED,
+            "ep",
+            transcribed_at,
+            read,
+            Spelling("Hassan", "Hasan Piker", by_owner=False),
         )
         return [_fix(("Peace go", "Old Pisco", False))]
 
     script = Script(
         correct_then_fix,
         [TextPart("Done before the correction.")],
-        [_fix(("Peace go", "Pisco", False))],
+        [_fix(("Peace go", "Pisco", False), ("Hasan Piker", "Hasan", True))],
         [TextPart("Done after it.")],
     )
 
@@ -941,8 +945,12 @@ async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_fr
         for part in reread.parts
         if isinstance(part, UserPromptPart)
     )
+    assert script.replies()[-1].splitlines()[1] == (
+        '"Hasan Piker": the owner corrected these words, nothing changed.'
+    )
     text = await _text(store, ep)
     assert "My guest is Pisco." in text and "with Hasan Piker." in text
+    assert await LayerDatabase(core).list_spellings(FEED, None) == ([], 0)
 
 
 @pytest.mark.asyncio

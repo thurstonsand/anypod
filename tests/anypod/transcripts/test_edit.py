@@ -292,9 +292,13 @@ async def test_fix_spelling_says_how_many_places_changed_and_where_the_first_is(
             SpellingFix("Hassan", "Hasan", remember=False),
             places=7,
             first="go is here with Hasan today Welcome back I",
+            owner_corrected=False,
         ),
         FixResult(
-            SpellingFix("Buddijic", "Budzik", remember=True), places=0, first=None
+            SpellingFix("Buddijic", "Budzik", remember=True),
+            places=0,
+            first=None,
+            owner_corrected=False,
         ),
     ]
 
@@ -596,7 +600,11 @@ async def test_a_correction_while_an_edit_is_open_refuses_the_edit_and_stays(
     layer_db = LayerDatabase(core)
     read = (await layer_db.layers([(TALK, "ep")]))[TALK, "ep"].digest()
     await layer_db.add_episode_fix(
-        TALK, "ep", ep.transcribed_at, read, Spelling("Hassan", "Hasan Piker")
+        TALK,
+        "ep",
+        ep.transcribed_at,
+        read,
+        Spelling("Hassan", "Hasan Piker", by_owner=False),
     )
 
     with pytest.raises(TranscriptChangedError):

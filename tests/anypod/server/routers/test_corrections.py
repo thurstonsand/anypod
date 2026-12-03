@@ -18,10 +18,10 @@ from sqlalchemy import update
 from sqlmodel import col
 
 from anypod.db import DownloadDatabase, LayerDatabase, events
-from anypod.db.layer_db import EpisodeVoice
+from anypod.db.layer_db import EpisodeVoice, FeedLayers
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, Event, Feed
-from anypod.exceptions import TranscriptChangedError
+from anypod.db.types import Download, DownloadStatus, Event, Feed, Spelling
+from anypod.exceptions import FeedNotFoundError, TranscriptChangedError
 from anypod.path_manager import PathManager
 from anypod.transcripts import (
     RawTranscript,
@@ -322,6 +322,33 @@ async def test_a_small_voice_unnamed_with_its_speaker_can_be_named_again(
 
 
 @pytest.mark.asyncio
+async def test_an_edit_naming_a_speaker_a_correction_combined_away_is_refused(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    transcript_index: TranscriptIndex,
+) -> None:
+    """Combined into another and that one unnamed, the label reads as it did; the edit is refused, not lost."""
+    edits = TranscriptEdits(LayerDatabase(core), transcript_index, path_manager)
+    first = await _episode(core, path_manager, SCHEDULED, "first")
+    second = await _episode(core, path_manager, SCHEDULED, "second", day=2)
+    await _name(client, first, "Speaker 1", "Nilay")
+    edit = await edits.open(second)
+    edit.name_speaker("Speaker 2", "Dan")
+    await _name(client, second, "Speaker 2", "Nilay")
+    await _name(client, second, "Nilay", None)
+
+    with pytest.raises(TranscriptChangedError):
+        await edit.commit(_edited(second))
+
+    assert await _speakers(client, SCHEDULED, "second") == [
+        "Speaker 1",
+        "Speaker 2",
+        "Speaker 3",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_name_speaker_refuses_in_one_sentence(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -528,6 +555,102 @@ async def test_the_editor_cannot_remember_a_removed_spelling_spaced_differently(
     assert (await client.get(f"/feeds/{SCHEDULED}/spellings")).json()["total"] == 0
     assert "and Pisco is here" in await _text(client, SCHEDULED, "first")
     assert "and Peace go is here" in await _text(client, SCHEDULED, "second")
+
+
+@pytest.mark.asyncio
+async def test_a_spelling_the_editor_remembers_leaves_an_owners_fix_of_another_episode(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    transcript_index: TranscriptIndex,
+) -> None:
+    """The owner fixed Hassan in one episode; the editor remembering it from another changes every episode but that one."""
+    edits = TranscriptEdits(LayerDatabase(core), transcript_index, path_manager)
+    first = await _episode(core, path_manager, SCHEDULED, "first")
+    second = await _episode(core, path_manager, SCHEDULED, "second", day=2)
+    await _episode(core, path_manager, SCHEDULED, "third", day=3)
+    await _fix(
+        client, SCHEDULED, download_id="first", wrong="Hassan", right="Hasan Piker"
+    )
+
+    edit = await edits.open(second)
+    edit.fix_spelling([SpellingFix("Hassan", "Hasan", remember=True)])
+    await edit.commit(_edited(second))
+
+    assert "with Hasan Piker today" in await _text(client, SCHEDULED, first.id)
+    assert "with Hasan today" in await _text(client, SCHEDULED, "third")
+    listed = (await client.get(f"/feeds/{SCHEDULED}/spellings")).json()
+    assert [(s["wrong"], s["download_id"]) for s in listed["spellings"]] == [
+        ("Hassan", "second")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_wrong_sides_that_match_the_same_words_are_one_spelling(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    transcript_index: TranscriptIndex,
+) -> None:
+    """Case is compared as rendering folds it, beyond ASCII and final sigma included, everywhere."""
+    edits = TranscriptEdits(LayerDatabase(core), transcript_index, path_manager)
+    first = await _episode(core, path_manager, SCHEDULED, "first")
+    await _fix(client, SCHEDULED, wrong="Éva", right="Eva")
+    await _fix(client, SCHEDULED, wrong="κόσμος", right="cosmos")
+
+    removed = await client.delete(
+        f"/feeds/{SCHEDULED}/spellings", params={"wrong": "éva"}
+    )
+    await client.delete(f"/feeds/{SCHEDULED}/spellings", params={"wrong": "κόσμος"})
+    edit = await edits.open(first)
+    edit.fix_spelling([SpellingFix("Hassan", "κόσμοσ", remember=False)])
+    edit.fix_spelling([SpellingFix("κόσμοσ", "Kosmos", remember=True)])
+    await edit.commit(_edited(first))
+
+    assert removed.json() == {"wrong": "Éva", "right": "Eva", "episodes": 0}
+    assert (await client.get(f"/feeds/{SCHEDULED}/spellings")).json()["total"] == 0
+    assert "with Kosmos today" in await _text(client, SCHEDULED, "first")
+
+
+@pytest.mark.asyncio
+async def test_a_podcast_wide_change_it_cannot_count_is_not_made(
+    client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
+) -> None:
+    """An unreadable transcript fails the call before it commits, so a retry finds what it left."""
+    await _episode(core, path_manager, SCHEDULED, "first")
+    await _episode(core, path_manager, SCHEDULED, "second", day=2)
+    await _fix(client, SCHEDULED, wrong="Peace go", right="Pisco")
+    path_manager.raw_transcript_path(SCHEDULED, "second").write_text("{")
+
+    with pytest.raises(ValueError):
+        await _fix(client, SCHEDULED, wrong="Hassan", right="Hasan")
+    with pytest.raises(ValueError):
+        await client.delete(
+            f"/feeds/{SCHEDULED}/spellings", params={"wrong": "Peace go"}
+        )
+
+    listed = (await client.get(f"/feeds/{SCHEDULED}/spellings")).json()
+    assert [(s["wrong"], s["right"]) for s in listed["spellings"]] == [
+        ("Peace go", "Pisco")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_spelling_for_a_feed_removed_meanwhile_is_not_written(
+    core: SqlalchemyCore,
+) -> None:
+    """The feed is read inside the write, so a purge just before it leaves no spelling behind."""
+    layer_db = LayerDatabase(core)
+
+    async def measure(change: FeedLayers) -> int:
+        return len(change.downloads)
+
+    with pytest.raises(FeedNotFoundError):
+        await layer_db.remember_spelling(
+            "purged", Spelling("Hassan", "Hasan", by_owner=True), False, measure
+        )
+
+    assert await layer_db.list_spellings("purged", None) == ([], 0)
 
 
 @pytest.mark.asyncio

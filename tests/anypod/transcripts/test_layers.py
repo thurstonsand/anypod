@@ -5,12 +5,20 @@ import re
 
 import pytest
 
-from anypod.db.types import Spelling
-from anypod.transcripts.layers import Replacement, SpokenWord, apply_spellings
+from anypod.db.types import Layers, Spelling, spelling_key
+from anypod.transcripts.layers import (
+    Replacement,
+    SpokenWord,
+    apply_spellings,
+    correct,
+)
 
 
 def _words(*items: tuple[float, float, str]) -> list[SpokenWord]:
-    return [SpokenWord(start=s, end=e, text=t, label="v1") for s, e, t in items]
+    return [
+        SpokenWord(start=s, end=e, text=t, label="v1", by_owner=False)
+        for s, e, t in items
+    ]
 
 
 def _texts(words: list[SpokenWord]) -> list[str]:
@@ -29,7 +37,9 @@ def test_apply_spellings_replaces_whole_words_ignoring_case_and_keeps_punctuatio
         (1.5, 1.9, "Hassanova"),
     )
 
-    out, replacements = apply_spellings(words, [Spelling("Hassan", "Hasan")])
+    out, replacements = apply_spellings(
+        words, [Spelling("Hassan", "Hasan", by_owner=False)]
+    )
 
     assert _texts(out) == ["Hasan's", "stream,", "Hasan.", "Hassanova"]
     assert replacements == [
@@ -43,7 +53,7 @@ def test_apply_spellings_joins_two_words_into_one_spanning_both() -> None:
     """``Peace go`` read as ``Pisco`` starts where Peace did and ends where go did."""
     words = _words((9.0, 9.6, "Call"), (10.0, 10.3, "Peace"), (10.4, 10.7, "go,"))
 
-    out, _ = apply_spellings(words, [Spelling("peace go", "Pisco")])
+    out, _ = apply_spellings(words, [Spelling("peace go", "Pisco", by_owner=False)])
 
     assert [(w.start, w.end, w.text) for w in out] == [
         (9.0, 9.6, "Call"),
@@ -56,7 +66,7 @@ def test_apply_spellings_splits_one_word_by_the_length_of_each_part() -> None:
     """One word read as two shares its time out by how long each new word is."""
     words = _words((2.0, 3.0, "Aiweiwei"), (3.1, 3.4, "said"))
 
-    out, _ = apply_spellings(words, [Spelling("Aiweiwei", "Ai Weiwei")])
+    out, _ = apply_spellings(words, [Spelling("Aiweiwei", "Ai Weiwei", by_owner=False)])
 
     assert [(w.start, w.end, w.text) for w in out] == [
         (2.0, 2.25, "Ai"),
@@ -70,7 +80,9 @@ def test_apply_spellings_keeps_each_words_time_when_the_count_is_the_same() -> N
     """Two words corrected to two keep their own times one for one."""
     words = _words((1.0, 1.2, "Dan"), (1.5, 2.5, "Saltmen"))
 
-    out, _ = apply_spellings(words, [Spelling("Dan Saltmen", "Dan Saltman")])
+    out, _ = apply_spellings(
+        words, [Spelling("Dan Saltmen", "Dan Saltman", by_owner=False)]
+    )
 
     assert [(w.start, w.end, w.text) for w in out] == [
         (1.0, 1.2, "Dan"),
@@ -84,7 +96,11 @@ def test_apply_spellings_matches_every_fix_against_the_text_before_the_batch() -
     words = _words((0.0, 0.5, "Vosh"), (1.0, 1.5, "Vaush"))
 
     out, replacements = apply_spellings(
-        words, [Spelling("Vosh", "Vaush"), Spelling("Vaush", "Vaush (V)")]
+        words,
+        [
+            Spelling("Vosh", "Vaush", by_owner=False),
+            Spelling("Vaush", "Vaush (V)", by_owner=False),
+        ],
     )
 
     assert _texts(out) == ["Vaush", "Vaush", "(V)"]
@@ -99,7 +115,11 @@ def test_apply_spellings_prefers_the_earliest_then_longest_of_overlapping_matche
     words = _words((0.0, 0.5, "Ezra"), (0.6, 1.0, "Levont"), (1.1, 1.5, "Levont"))
 
     out, replacements = apply_spellings(
-        words, [Spelling("Levont", "Levant"), Spelling("Ezra Levont", "Ezra Levant")]
+        words,
+        [
+            Spelling("Levont", "Levant", by_owner=False),
+            Spelling("Ezra Levont", "Ezra Levant", by_owner=False),
+        ],
     )
 
     assert _texts(out) == ["Ezra", "Levant", "Levant"]
@@ -117,9 +137,16 @@ def test_apply_spellings_scans_on_after_each_match_and_takes_the_first_of_same_w
     vosh = _words((0.0, 0.5, "vosh"))
 
     out, replacements = apply_spellings(
-        words, [Spelling("a a", "AA"), Spelling("x a", "XA")]
+        words,
+        [Spelling("a a", "AA", by_owner=False), Spelling("x a", "XA", by_owner=False)],
     )
-    vaush, _ = apply_spellings(vosh, [Spelling("Vosh", "Vaush"), Spelling("VOSH", "V")])
+    vaush, _ = apply_spellings(
+        vosh,
+        [
+            Spelling("Vosh", "Vaush", by_owner=False),
+            Spelling("VOSH", "V", by_owner=False),
+        ],
+    )
 
     assert _texts(out) == ["XA", "AA"]
     assert [r.spelling for r in replacements] == [1, 0]
@@ -139,7 +166,11 @@ def test_apply_spellings_takes_the_longer_of_wrong_sides_that_differ_only_in_cas
     words = _words((0.0, 0.5, sigma), (0.6, 1.0, kalo))
 
     out, replacements = apply_spellings(
-        words, [Spelling(final_sigma, "A"), Spelling(f"{sigma} {kalo}", "B")]
+        words,
+        [
+            Spelling(final_sigma, "A", by_owner=False),
+            Spelling(f"{sigma} {kalo}", "B", by_owner=False),
+        ],
     )
 
     assert _texts(out) == ["B"]
@@ -152,7 +183,9 @@ def test_apply_spellings_matches_a_wrong_side_of_any_length() -> None:
     texts = ["example"] * 150 + ["end"]
     words = _words(*((float(i), i + 0.5, t) for i, t in enumerate(texts)))
 
-    out, _ = apply_spellings(words, [Spelling(" ".join(["example"] * 150), "E")])
+    out, _ = apply_spellings(
+        words, [Spelling(" ".join(["example"] * 150), "E", by_owner=False)]
+    )
 
     assert _texts(out) == ["E", "end"]
 
@@ -203,6 +236,7 @@ def test_apply_spellings_matches_its_contract_on_random_passes() -> None:
                     for _ in range(rng.randint(1, 3))
                 ),
                 f"R{i}",
+                by_owner=False,
             )
             for i in range(rng.randint(1, 6))
         ]
@@ -216,12 +250,110 @@ def test_apply_spellings_matches_its_contract_on_random_passes() -> None:
 
 
 @pytest.mark.unit
+def test_apply_spellings_of_the_editor_match_only_between_the_owners_words() -> None:
+    """With random words the owner wrote, the editor's pass reads as its contract on each stretch between them."""
+    rng = random.Random(7)
+    vocabulary = ["a", "A", "ab", "b", "B.", "a-b", "b,", "Ba", "c", "a'b"]
+    for _ in range(3000):
+        texts = rng.choices(vocabulary, k=rng.randint(1, 12))
+        owned = [rng.random() < 0.25 for _ in texts]
+        words = [
+            SpokenWord(start=i, end=i + 0.5, text=t, label="v1", by_owner=o)
+            for i, (t, o) in enumerate(zip(texts, owned, strict=True))
+        ]
+        spellings = [
+            Spelling(
+                " ".join(
+                    rng.choice(["a", "A", "b", "ab", "ba", "c"])
+                    for _ in range(rng.randint(1, 3))
+                ),
+                f"R{i}",
+                by_owner=False,
+            )
+            for i in range(rng.randint(1, 6))
+        ]
+        expected: list[str] = []
+        stretch: list[str] = []
+        for text, by_owner in [*zip(texts, owned, strict=True), ("", True)]:
+            if not by_owner:
+                stretch.append(text)
+                continue
+            if stretch:
+                expected.append(_expected(" ".join(stretch), spellings))
+                stretch = []
+            if text:
+                expected.append(text)
+
+        out, replacements = apply_spellings(words, spellings)
+
+        assert " ".join(_texts(out)) == " ".join(expected), (texts, owned, spellings)
+        assert [w.text for w in out if w.by_owner] == [
+            t for t, o in zip(texts, owned, strict=True) if o
+        ]
+        assert all(
+            not w.by_owner
+            for r in replacements
+            for w in out[r.first : r.first + r.count]
+        )
+
+
+@pytest.mark.unit
+def test_correct_applies_the_owners_remembered_spellings_before_the_editors() -> None:
+    """A word the owner rewrote is the owner's whole; what the editor's spelling wrote elsewhere stays the editor's to fix again."""
+    words = _words((0.0, 1.0, "foo-bar"), (1.0, 2.0, "bar"))
+    layers = Layers(
+        remembered=(
+            Spelling("bar", "bar baz", by_owner=False),
+            Spelling("foo", "Foo", by_owner=True),
+        ),
+        fixes=((Spelling("baz", "qux", by_owner=False),),),
+        names={},
+    )
+
+    out = correct(words, layers)
+
+    assert [(w.text, w.by_owner) for w in out] == [
+        ("Foo-bar", True),
+        ("bar", False),
+        ("qux", False),
+    ]
+
+
+@pytest.mark.unit
+def test_a_spelling_matches_what_its_key_says_is_the_same() -> None:
+    """Dotless i is another letter, and a final sigma a sigma, both in the key and in the words a spelling matches."""
+    words = _words(
+        (0.0, 1.0, "kirmizi"), (1.0, 2.0, "\u039a\u038c\u03a3\u039c\u039f\u03a3")
+    )
+    dotless = "k\u0131rm\u0131z\u0131"
+    final_sigma = "\u03ba\u03cc\u03c3\u03bc\u03bf\u03c2"
+
+    out, _ = apply_spellings(
+        words,
+        [
+            Spelling(dotless, "red", by_owner=False),
+            Spelling(final_sigma, "world", by_owner=False),
+        ],
+    )
+
+    assert _texts(out) == ["kirmizi", "world"]
+    assert spelling_key(dotless) != spelling_key("kirmizi")
+    assert spelling_key(final_sigma) == spelling_key(
+        "\u039a\u038c\u03a3\u039c\u039f\u03a3"
+    )
+
+
+@pytest.mark.unit
 def test_apply_spellings_rewrites_two_matches_in_one_word_together() -> None:
     """``foo-bar`` with both halves fixed becomes one rewrite of that word, timed by length."""
     words = _words((0.0, 6.0, "foo-bar"), (6.5, 7.0, "baz"))
 
     out, replacements = apply_spellings(
-        words, [Spelling("bar", "BAR"), Spelling("foo", "F O")]
+        words,
+        [
+            Spelling("bar", "BAR", by_owner=False),
+            Spelling("foo", "F O", by_owner=False),
+        ],
     )
 
     assert [(w.start, w.end, w.text) for w in out] == [
@@ -239,4 +371,4 @@ def test_apply_spellings_rewrites_two_matches_in_one_word_together() -> None:
 def test_apply_spellings_refuses_a_fix_with_no_words() -> None:
     """A blank wrong side would match everywhere, so it is an error."""
     with pytest.raises(ValueError):
-        apply_spellings(_words((0.0, 1.0, "hi")), [Spelling("  ", "x")])
+        apply_spellings(_words((0.0, 1.0, "hi")), [Spelling("  ", "x", by_owner=False)])
