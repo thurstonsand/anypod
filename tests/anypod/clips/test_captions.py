@@ -89,6 +89,34 @@ def test_transcript_text_reaches_libass_as_plain_text(captions: ClipCaptions) ->
         assert " ".join(kept.split()).upper().strip(",") in every.upper(), text
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("captions", "width", "height", "size"),
+    [
+        (ClipCaptions.HIGHLIGHT, 1280, 720, 120),
+        (ClipCaptions.HIGHLIGHT, 720, 720, 68),
+        (ClipCaptions.HIGHLIGHT, 1280, 240, 120),
+        (ClipCaptions.POP, 1280, 720, 155),
+        (ClipCaptions.POP, 720, 720, 88),
+        (ClipCaptions.POP, 1280, 240, 155),
+        (ClipCaptions.SPEAKERS, 720, 720, 60),
+        (ClipCaptions.SPEAKERS, 720, 1280, 60),
+        (ClipCaptions.SPEAKERS, 1280, 720, 69),
+        (ClipCaptions.SPEAKERS, 1280, 240, 23),
+    ],
+)
+def test_only_speakers_draws_its_letters_smaller_to_stay_in_the_lower_third(
+    captions: ClipCaptions, width: int, height: int, size: int
+) -> None:
+    """``highlight`` and ``pop`` are sized by the frame's width in any frame; ``speakers`` too, until it would leave the lower third."""
+    transcript = _anypod(("Speaker 1", [Word(0.2, 0.6, "Hello.")]))
+
+    script = caption_script(captions, transcript, 0, 1, width, height, shaded=False)
+
+    [style] = [line for line in script.splitlines() if line.startswith("Style: ")]
+    assert int(style.split(",")[2]) == size
+
+
 def _w(start: float, end: float, text: str) -> Word:
     return Word(start, end, text)
 
