@@ -289,23 +289,6 @@ async def _may_remember(
     return not settled
 
 
-async def _require_free_name(
-    session: AsyncSession, name: str, feed_id: str, download_id: str
-) -> None:
-    """Refuse an edit that gives a speaker a name another took since it opened.
-
-    Raises:
-        TranscriptChangedError: If a speaker of the feed has the name.
-    """
-    if await _speaker_named(session, feed_id, name) is not None:
-        raise TranscriptChangedError(
-            "A name the edit gives was given to another speaker while it was "
-            "being edited.",
-            feed_id=feed_id,
-            download_id=download_id,
-        )
-
-
 async def _speaker_named(
     session: AsyncSession, feed_id: str, name: str
 ) -> Speaker | None:
@@ -325,6 +308,23 @@ async def _speaker_named(
         ),
         None,
     )
+
+
+async def _require_free_name(
+    session: AsyncSession, name: str, feed_id: str, download_id: str
+) -> None:
+    """Refuse an edit that gives a speaker a name another took since it opened.
+
+    Raises:
+        TranscriptChangedError: If a speaker of the feed has the name.
+    """
+    if await _speaker_named(session, feed_id, name) is not None:
+        raise TranscriptChangedError(
+            "A name the edit gives was given to another speaker while it was "
+            "being edited.",
+            feed_id=feed_id,
+            download_id=download_id,
+        )
 
 
 async def _drop_speakers_without_voices(session: AsyncSession) -> None:
