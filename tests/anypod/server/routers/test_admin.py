@@ -28,6 +28,8 @@ from helpers.transcripts import captions, store_captions
 import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy import update
+from sqlmodel import col
 import yaml
 
 from anypod.config import AppSettings, FeedConfig
@@ -688,24 +690,42 @@ async def test_list_downloads_says_how_to_narrow_a_truncated_page(
 
 
 @pytest.mark.asyncio
-async def test_get_download_returns_the_requested_columns(
-    client: httpx.AsyncClient,
+async def test_get_download_returns_its_description_length_status_and_source(
+    client: httpx.AsyncClient, core: SqlalchemyCore
 ) -> None:
-    """The fields parameter narrows the row to the named columns."""
-    response = await client.get(
-        f"/feeds/{SCHEDULED}/downloads/ep2", params={"fields": "title, status"}
-    )
-    unknown = await client.get(
-        f"/feeds/{SCHEDULED}/downloads/ep2", params={"fields": "title,colour"}
-    )
+    """A description is returned as stored, and one the source left empty as null."""
+    async with core.session() as session:
+        for download_id, values in (
+            ("ep2", {"description": "11:35 John Higgins, TVs", "duration": 3734}),
+            ("ep3", {"description": ""}),
+        ):
+            await session.execute(
+                update(Download)
+                .where(
+                    col(Download.feed_id) == SCHEDULED,
+                    col(Download.id) == download_id,
+                )
+                .values(**values)
+            )
+        await session.commit()
 
-    assert response.status_code == 200
-    assert response.json() == {
+    described = await client.get(f"/feeds/{SCHEDULED}/downloads/ep2")
+    empty = await client.get(f"/feeds/{SCHEDULED}/downloads/ep3")
+    unknown = await client.get(f"/feeds/{SCHEDULED}/downloads/nope")
+
+    assert described.json() == {
         "feed_id": SCHEDULED,
         "download_id": "ep2",
-        "download": {"title": "Episode Two", "status": "ERROR"},
+        "title": "Episode Two",
+        "description": "11:35 John Higgins, TVs",
+        "published": "2026-11-05T23:00:00Z",
+        "duration": "1:02:14",
+        "status": "ERROR",
+        "transcript": "none",
+        "source_url": "https://example.com/ep2",
     }
-    assert unknown.status_code == 422
+    assert empty.json()["description"] is None
+    assert unknown.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -723,9 +743,7 @@ async def test_remove_download_keeps_it_skipped_and_deletes_its_media(
     response = await client.delete(
         f"/feeds/{SCHEDULED}/downloads/ep1", params={"reason": "Duplicate of ep3."}
     )
-    row = await client.get(
-        f"/feeds/{SCHEDULED}/downloads/ep1", params={"fields": "status"}
-    )
+    row = await client.get(f"/feeds/{SCHEDULED}/downloads/ep1")
 
     assert response.status_code == 200
     body = response.json()
@@ -741,7 +759,7 @@ async def test_remove_download_keeps_it_skipped_and_deletes_its_media(
     ]
     assert not media.exists()
     assert not raw.exists()
-    assert row.json()["download"] == {"status": "SKIPPED"}
+    assert row.json()["status"] == "SKIPPED"
     coordinator.regenerate_rss.assert_awaited_once_with(SCHEDULED)
 
 

@@ -425,7 +425,8 @@ async def test_add_download_starts_an_import_by_mcp(
             {},
             "invalid_arguments",
             'No tool "get_statuss". Tools: read_guide, get_status, get_feed, '
-            "list_downloads, search_transcripts, read_transcript, create_clip, "
+            "list_downloads, get_download, search_transcripts, read_transcript, "
+            "create_clip, "
             "list_clips, remove_clip, name_speaker, fix_spelling, list_spellings, "
             "remove_spelling, get_history, get_config, get_run, "
             "preview_feed, set_feed, set_config, remove_feed, sync_feed, "
