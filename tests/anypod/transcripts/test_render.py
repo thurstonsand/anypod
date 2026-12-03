@@ -2,7 +2,7 @@
 
 import pytest
 
-from anypod.db.types import AS_TRANSCRIBED, Layers, Spelling
+from anypod.db.types import AS_TRANSCRIBED, Layers, Move, Spelling
 from anypod.transcripts.raw import RawTranscript, RawTurn, RawWord, speaker_labels
 from anypod.transcripts.render import render
 from anypod.transcripts.transcript import TranscriptKind, Word
@@ -185,11 +185,60 @@ def test_render_names_voices_and_keeps_the_numbers_of_the_others() -> None:
         [_w(0.0, "Hi."), _w(1.0, "Hello."), _w(2.0, "Again.")],
         [_t(0.0, 0.5, "v7"), _t(0.9, 1.5, "v2"), _t(1.9, 2.5, "v9")],
     )
-    layers = Layers(remembered=(), fixes=(), names={"v7": "Nilay Patel"})
+    layers = Layers(remembered=(), fixes=(), moves=(), names={"v7": "Nilay Patel"})
 
     sentences = render(raw, layers).sentences
 
     assert [s.speaker for s in sentences] == ["Nilay Patel", "Speaker 2", "Speaker 3"]
+
+
+@pytest.mark.unit
+def test_render_gives_moved_words_to_their_label_and_its_name_and_keeps_every_number() -> (
+    None
+):
+    """A later move wins over an earlier one, names apply after, and numbers stay the diarizer's."""
+    raw = _raw(
+        [_w(0.0, "Hi."), _w(1.0, "Hello."), _w(2.0, "Again.")],
+        [_t(0.0, 0.5, "v7"), _t(0.9, 1.5, "v2"), _t(1.9, 2.5, "v9")],
+    )
+    layers = Layers(
+        remembered=(),
+        fixes=(),
+        moves=(
+            Move(0, 1, "v9", raw.digest),
+            Move(0, 0, "v2", raw.digest),
+            Move(2, 2, "v7", raw.digest),
+        ),
+        names={"v7": "Nilay Patel"},
+    )
+
+    sentences = render(raw, layers).sentences
+
+    assert [(s.speaker, s.text) for s in sentences] == [
+        ("Speaker 2", "Hi."),
+        ("Speaker 3", "Hello."),
+        ("Nilay Patel", "Again."),
+    ]
+
+
+@pytest.mark.unit
+def test_render_applies_no_move_made_on_another_transcript_of_the_episode() -> None:
+    """A redo's words, as many as before, read as diarized until the old moves are gone."""
+    turns = [_t(0.0, 0.5, "v7"), _t(0.9, 1.5, "v2")]
+    old = _raw([_w(0.0, "Hi."), _w(1.0, "Hello.")], turns)
+    new = _raw([_w(0.0, "Hey."), _w(1.0, "Hello.")], turns)
+    layers = Layers(
+        remembered=(), fixes=(), moves=(Move(0, 0, "v2", old.digest),), names={}
+    )
+
+    assert [(s.speaker, s.text) for s in render(old, layers).sentences] == [
+        ("Speaker 2", "Hi."),
+        ("Speaker 2", "Hello."),
+    ]
+    assert [(s.speaker, s.text) for s in render(new, layers).sentences] == [
+        ("Speaker 1", "Hey."),
+        ("Speaker 2", "Hello."),
+    ]
 
 
 @pytest.mark.unit
@@ -205,6 +254,7 @@ def test_render_applies_remembered_spellings_then_each_batch_of_fixes() -> None:
             (Spelling("Peace go", "Pisco", by_owner=False),),
             (Spelling("Pisco and Hasan", "x", by_owner=False),),
         ),
+        moves=(),
         names={},
     )
 
@@ -224,6 +274,7 @@ def test_render_ends_sentences_at_the_punctuation_a_fix_leaves() -> None:
     layers = Layers(
         remembered=(),
         fixes=((Spelling("Avi then", "Avi. Then", by_owner=False),),),
+        moves=(),
         names={},
     )
 

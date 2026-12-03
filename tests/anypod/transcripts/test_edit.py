@@ -30,12 +30,20 @@ from anypod.db.types import (
 )
 from anypod.exceptions import TranscriptChangedError
 from anypod.path_manager import PathManager
-from anypod.transcripts import TranscriptIndex, TranscriptStore, parse_query
+from anypod.transcripts import (
+    TranscriptIndex,
+    TranscriptStore,
+    edit as edit_module,
+    parse_query,
+)
 from anypod.transcripts.edit import (
     FixResult,
     LabelView,
+    MoveOutcome,
+    MoveResult,
     NameOutcome,
     NameResult,
+    Passage,
     SpellingFix,
     TranscriptEdits,
 )
@@ -77,9 +85,29 @@ _V2 = [
 _V3 = ["Producer", "note."]
 
 
+# A question, its answer under the asker's label, and the rest of the talk.
+_DIALOGUE = [
+    ("v1", "Did you see the game last night? Yeah I think it was great."),
+    ("v1", "What did you think?"),
+    ("v2", "It was close until the end."),
+    ("v3", "Producer note."),
+]
+
+
 def _raw() -> RawTranscript:
     texts = (_V1 * 6)[:60] + (_V2 * 4)[:38] + _V3
     labels = ["v1"] * 60 + ["v2"] * 38 + ["v3"] * 2
+    return _raw_of(texts, labels)
+
+
+def _dialogue() -> RawTranscript:
+    texts = [word for _, line in _DIALOGUE for word in line.split()]
+    labels = [label for label, line in _DIALOGUE for _ in line.split()]
+    return _raw_of(texts, labels)
+
+
+def _raw_of(texts: list[str], labels: list[str]) -> RawTranscript:
+    """A raw transcript of a word every half second, v1 and v2 with prints and v3 without."""
     words = [
         RawWord(start=i * 0.5, end=i * 0.5 + 0.4, text=text)
         for i, text in enumerate(texts)
@@ -97,8 +125,12 @@ def _raw() -> RawTranscript:
         words=words,
         turns=turns,
         voices=[
-            RawVoice(label="v1", words=60, voiceprint=voiceprint(1.0, 0.0)),
-            RawVoice(label="v2", words=38, voiceprint=voiceprint(0.0, 1.0)),
+            RawVoice(
+                label="v1", words=labels.count("v1"), voiceprint=voiceprint(1.0, 0.0)
+            ),
+            RawVoice(
+                label="v2", words=labels.count("v2"), voiceprint=voiceprint(0.0, 1.0)
+            ),
         ],
     )
 
@@ -164,8 +196,12 @@ async def _transcribed(
     feed_id: str,
     download_id: str,
     speakers: tuple[int | None, int | None],
+    raw: RawTranscript | None = None,
 ) -> Download:
-    """Store a transcribed episode whose v1 and v2 are the given known speakers, or new ones."""
+    """Store a transcribed episode whose v1 and v2 are the given known speakers, or new ones.
+
+    Its transcript is ``_raw()`` unless ``raw`` is given.
+    """
     download_db = DownloadDatabase(core)
     await seed_download(
         download_db,
@@ -177,7 +213,7 @@ async def _transcribed(
             feed_id,
         ),
     )
-    raw = _raw()
+    raw = raw or _raw()
     path = paths.raw_transcript_path(feed_id, download_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(raw.model_dump_json())
@@ -188,7 +224,7 @@ async def _transcribed(
         taken,
         audio_seconds=60,
         seconds=5,
-        words=100,
+        words=len(raw.words),
         speakers=3,
         recognise=recognised_as(
             [
@@ -203,7 +239,9 @@ async def _transcribed(
 
 def _edited(download: Download) -> Event:
     """The event a committed edit records."""
-    return events.transcript_edited(download, "openai:test", 1, False, 0, 0, 0, 0, None)
+    return events.transcript_edited(
+        download, "openai:test", 1, False, 0, 0, 0, 0, 0, None
+    )
 
 
 async def _speaker_of(core: SqlalchemyCore, download: Download, label: str) -> int:
@@ -552,6 +590,223 @@ async def test_a_label_without_a_print_is_named_in_its_episode_alone(
     assert await store.fingerprints([other]) == before
     assert again_view.labels[2] == LabelView("Speaker 3", 0.02, "Dan")
     assert "Dan" in again_view.names_used
+
+
+async def _said(
+    store: TranscriptStore, download: Download
+) -> list[tuple[str | None, str]]:
+    """Each sentence readers see, with its speaker."""
+    return [(s.speaker, s.text) for s in (await store.load(download)).sentences]
+
+
+@pytest.mark.asyncio
+async def test_a_move_finds_its_words_as_fixed_and_keeps_them_when_spellings_change_after(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """A move matches the fixed text, gives its words to the label, and stays on them after a later fix shifts the words before it."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    edit = await edits.open(ep)
+    edit.fix_spelling(
+        [
+            SpellingFix("last night", "yesterday", remember=False),
+            SpellingFix("great", "fantastic", remember=False),
+        ]
+    )
+
+    moved = edit.move_passage(Passage("yeah i think", "Fantastic", "speaker 2"))
+    labels = edit.view().labels
+    await edit.commit(_edited(ep))
+    assert ep.transcribed_at is not None
+    layer_db = LayerDatabase(core)
+    read = (await layer_db.layers([(TALK, "ep")]))[TALK, "ep"].digest()
+    await layer_db.add_episode_fix(
+        TALK,
+        "ep",
+        ep.transcribed_at,
+        read,
+        Spelling("the game", "the big match", by_owner=True),
+    )
+
+    assert moved == MoveResult(
+        MoveOutcome.MOVED,
+        Passage("yeah i think", "Fantastic", "speaker 2"),
+        "Speaker 2",
+        words=6,
+        start=3.5,
+        end=6.4,
+    )
+    assert labels == (
+        LabelView("Speaker 1", 0.68, None),
+        LabelView("Speaker 2", 0.24, None),
+        LabelView("Speaker 3", 0.08, None),
+    )
+    assert await _said(store, ep) == [
+        ("Speaker 1", "Did you see the big match yesterday?"),
+        ("Speaker 2", "Yeah I think it was fantastic."),
+        ("Speaker 1", "What did you think?"),
+        ("Speaker 2", "It was close until the end."),
+        ("Speaker 3", "Producer note."),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_move_takes_whole_the_words_a_spelling_wrote_and_may_end_inside_a_word(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """Words written in place of the same transcribed words move together and are counted; last words may end a hyphenated word."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    edit = await edits.open(ep)
+    edit.fix_spelling(
+        [
+            SpellingFix("the game", "the big game", remember=False),
+            SpellingFix("great", "great-ish", remember=False),
+        ]
+    )
+
+    results = [
+        edit.move_passage(Passage("game last night", "night", "Speaker 2")),
+        edit.move_passage(Passage("Yeah I think", "ish", "Speaker 2")),
+    ]
+    await edit.commit(_edited(ep))
+
+    assert [(r.outcome, r.words, r.start, r.end) for r in results] == [
+        (MoveOutcome.MOVED, 5, 1.5, 3.4),
+        (MoveOutcome.MOVED, 6, 3.5, 6.4),
+    ]
+    assert (await _said(store, ep))[:4] == [
+        ("Speaker 1", "Did you see"),
+        ("Speaker 2", "the big game last night?"),
+        ("Speaker 2", "Yeah I think it was great-ish."),
+        ("Speaker 1", "What did you think?"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_first_words_may_run_past_the_passage_to_occur_only_once(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """Last words found inside the first words end the passage there."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    edit = await edits.open(ep)
+
+    moved = edit.move_passage(
+        Passage("Yeah I think it was great. What", "great.", "Speaker 2")
+    )
+    await edit.commit(_edited(ep))
+
+    assert (moved.outcome, moved.words) == (MoveOutcome.MOVED, 6)
+    assert (await _said(store, ep))[1:3] == [
+        ("Speaker 2", "Yeah I think it was great."),
+        ("Speaker 1", "What did you think?"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_move_cut_from_a_sentence_splits_it_where_the_move_starts(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """Only the words given move; the rest of the sentence stays with its label."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    edit = await edits.open(ep)
+
+    edit.move_passage(Passage("it was great", "great", "Speaker 2"))
+    await edit.commit(_edited(ep))
+
+    assert (await _said(store, ep))[:3] == [
+        ("Speaker 1", "Did you see the game last night?"),
+        ("Speaker 1", "Yeah I think"),
+        ("Speaker 2", "it was great."),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_move_passage_refuses_an_unknown_label_missing_repeated_or_too_distant_words(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A passage must start once, end after its start, and be at most ``MOVE_LIMIT`` words; only the one that is moves."""
+    monkeypatch.setattr(edit_module, "MOVE_LIMIT", 6)
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    edit = await edits.open(ep)
+
+    results = [
+        edit.move_passage(passage)
+        for passage in (
+            Passage("Yeah I think", "great", "Speaker 9"),
+            Passage("the tariff schedule", "end", "Speaker 2"),
+            Passage("did you", "think", "Speaker 2"),
+            Passage("What did", "night", "Speaker 2"),
+            Passage("night? Yeah", "great.", "Speaker 2"),
+            Passage("Yeah I", "great.", "Speaker 2"),
+        )
+    ]
+    await edit.commit(_edited(ep))
+
+    assert [(r.outcome, r.label, r.words) for r in results] == [
+        (MoveOutcome.UNKNOWN_LABEL, "Speaker 9", 0),
+        (MoveOutcome.NOT_FOUND, "Speaker 2", 0),
+        (MoveOutcome.REPEATED, "Speaker 2", 2),
+        (MoveOutcome.TOO_FAR, "Speaker 2", 0),
+        (MoveOutcome.TOO_FAR, "Speaker 2", 0),
+        (MoveOutcome.MOVED, "Speaker 2", 6),
+    ]
+    assert (await _said(store, ep))[:3] == [
+        ("Speaker 1", "Did you see the game last night?"),
+        ("Speaker 2", "Yeah I think it was great."),
+        ("Speaker 1", "What did you think?"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_redo_gives_moved_words_back_to_the_diarizers_label(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """A new transcript of the episode drops the moves of the edit of the old one."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    edit = await edits.open(ep)
+    edit.move_passage(Passage("Yeah I think", "great", "Speaker 2"))
+    await edit.commit(_edited(ep))
+    moved = await _said(store, ep)
+    download_db = DownloadDatabase(core)
+    await download_db.queue_transcriptions(TALK, ["ep"])
+    taken = await download_db.next_transcription()
+    assert taken is not None
+
+    await download_db.finish_transcription(
+        taken,
+        audio_seconds=60,
+        seconds=5,
+        words=25,
+        speakers=3,
+        recognise=recognised_as([]),
+        publish=AsyncMock(),
+    )
+
+    assert moved[1] == ("Speaker 2", "Yeah I think it was great.")
+    assert (await _said(store, await download_db.get_download_by_id(TALK, "ep")))[
+        :2
+    ] == [
+        ("Speaker 1", "Did you see the game last night?"),
+        ("Speaker 1", "Yeah I think it was great."),
+    ]
 
 
 @pytest.mark.asyncio

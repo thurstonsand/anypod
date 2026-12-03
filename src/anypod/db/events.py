@@ -405,14 +405,15 @@ def _edit_summary(
     spellings_fixed: int,
     spellings_remembered: int,
     speakers_named: int,
+    passages_moved: int,
     note: str | None,
     stopped_after: int | None,
 ) -> str:
     """Say what an edit did, then the editor's own sentence, then whether it was stopped."""
     if not spellings_fixed:
-        fixed = "Fixed no spellings"
+        fixed = "Fixed no spellings,"
     elif not spellings_remembered:
-        fixed = f"Fixed {_count(spellings_fixed, 'spelling')}"
+        fixed = f"Fixed {_count(spellings_fixed, 'spelling')},"
     elif spellings_fixed == 1:
         fixed = "Fixed 1 spelling, remembered for this podcast,"
     else:
@@ -425,7 +426,13 @@ def _edit_summary(
         if speakers_named
         else "named no speakers"
     )
-    sentences = [f"{fixed} and {named}."]
+    if not passages_moved:
+        moved = "moved no passages"
+    elif passages_moved == 1:
+        moved = "moved 1 passage to another speaker"
+    else:
+        moved = f"moved {passages_moved:,} passages to another speaker"
+    sentences = [f"{fixed} {named} and {moved}."]
     if note:
         sentences.append(note)
     if stopped_after is not None:
@@ -442,6 +449,7 @@ def transcript_edited(
     spellings_remembered: int,
     speakers_named: int,
     speakers_unnamed: int,
+    passages_moved: int,
     note: str | None,
 ) -> Event:
     """Build the event for the editor finishing an edit of a transcript.
@@ -455,6 +463,7 @@ def transcript_edited(
         spellings_remembered: How many of them its podcast now remembers.
         speakers_named: How many speaker labels it named.
         speakers_unnamed: How many speaker labels have no name after it.
+        passages_moved: How many passages it gave to another speaker label.
         note: The editor's closing sentence; None when it was stopped
             before it wrote one.
 
@@ -468,6 +477,7 @@ def transcript_edited(
             spellings_fixed,
             spellings_remembered,
             speakers_named,
+            passages_moved,
             note,
             requests if stopped else None,
         ),
@@ -480,6 +490,7 @@ def transcript_edited(
             "spellings_remembered": spellings_remembered,
             "speakers_named": speakers_named,
             "speakers_unnamed": speakers_unnamed,
+            "passages_moved": passages_moved,
             "note": note,
         },
     )
