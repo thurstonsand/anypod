@@ -19,13 +19,19 @@ class RememberedSpelling(SQLModel, table=True):
         feed_id: The podcast.
         wrong: The words as transcribed, unique within the feed ignoring case.
         right: What they read as.
-        download_id: The episode whose edit added it.
+        download_id: The episode whose edit added it; None for one set by
+            ``fix_spelling`` for the whole podcast.
         batch: The batch of that edit it was made in. That episode applies it
             there, among its own fixes, rather than first, so that it reads
-            the text the edit's earlier batches left; None once another edit
-            or transcript of the episode replaced that edit, and then the
-            episode applies it first like every other.
+            the text the edit's earlier batches left; None once a new
+            transcript of the episode replaced that edit, or for one set by
+            ``fix_spelling``, and then the episode applies it first like
+            every other.
         created_at: When it was added (UTC).
+        removed_at: When ``remove_spelling`` removed it (UTC); None while it
+            applies. A removed spelling applies nowhere, and the editor
+            cannot remember its wrong side again: only ``fix_spelling``
+            sets it again.
     """
 
     __tablename__ = "remembered_spelling"  # pyright: ignore[reportAssignmentType]
@@ -34,10 +40,13 @@ class RememberedSpelling(SQLModel, table=True):
     feed_id: str
     wrong: str = Field(sa_column=Column(String(collation="NOCASE"), nullable=False))
     right: str
-    download_id: str
+    download_id: str | None
     batch: int | None
     created_at: datetime = Field(
         sa_column=Column(TimezoneAwareDatetime, nullable=False)
+    )
+    removed_at: datetime | None = Field(
+        default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
     )
 
     __table_args__ = (
@@ -57,8 +66,10 @@ class EpisodeFix(SQLModel, table=True):
         id: The row's identifier; within a batch, the order the fixes were given in.
         feed_id: The episode's feed.
         download_id: The episode.
-        batch: Which of the edit's batches it was made in, from 0; each batch
-            applies to the text the batches before it left.
+        batch: The batch it was made in, from 0: an editor's run makes one
+            or more, and each ``fix_spelling`` with a ``download_id`` makes
+            one after all of them. Each batch applies to the text the
+            batches before it left.
         wrong: The words as written before its batch.
         right: What they read as.
     """

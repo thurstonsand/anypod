@@ -1,18 +1,19 @@
 """Database access for the layers over raw transcripts: speakers, voices and spellings.
 
-Speakers belong to the server; voices, remembered spellings and fixes belong
-to the episodes and feeds they came from. ``TranscriptStore`` reads them to
-render each episode, the transcription queue writes an episode's voices when
-it is transcribed, and an editor's whole edit of an episode is written at
-once by ``commit_edit``.
+Speakers, voices, remembered spellings and fixes all belong to one feed: a
+speaker to the podcast it speaks on, and the rest to the episodes and feeds
+they came from. ``TranscriptStore`` reads them to render each episode, the
+transcription queue writes an episode's voices when it is transcribed, an
+editor's whole edit of an episode is written at once by ``commit_edit``, and
+the owner's corrections each write in one transaction of their own.
 """
 
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, exists, func, tuple_, update
+from sqlalchemy import delete, exists, func, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -21,8 +22,10 @@ from .decorators import handle_db_errors
 from .sqlalchemy_core import SqlalchemyCore
 from .types import (
     Download,
+    DownloadStatus,
     EpisodeFix,
     Event,
+    Feed,
     Layers,
     RememberedSpelling,
     Speaker,
@@ -32,6 +35,12 @@ from .types import (
 
 NAMES_USED_LIMIT = 300
 """The most names ``EpisodeSpeakers.used`` holds."""
+
+SPELLINGS_LISTED = 50
+"""The most spellings ``list_spellings`` returns."""
+
+type EpisodeKey = tuple[str, str]
+"""An episode, as its feed ID and download ID."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,15 +67,35 @@ class EpisodeSpeakers:
     Attributes:
         printed: For each label with a voice print, its speaker and that
             speaker's name, if any.
-        names: The name of every named speaker on the server, by its ID.
+        printless: For each label without a print that was named, its
+            speaker and that speaker's name.
+        names: The name of every named speaker of the episode's podcast, by
+            its ID.
         used: The names this episode's podcast has used before: its named
-            speakers and the right sides of its remembered spellings, most
+            speakers and the right sides of the spellings it remembers, most
             used first.
     """
 
     printed: dict[str, tuple[int, str | None]]
+    printless: dict[str, tuple[int, str]]
     names: dict[int, str]
     used: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class SpellingRules:
+    """What an edit of one podcast's episode may remember.
+
+    Attributes:
+        remembers: Whether the podcast remembers spellings at all, by its
+            ``remember_spellings``.
+        settled: The wrong sides, in lower case, of the spellings the owner
+            set with ``fix_spelling`` or removed with ``remove_spelling``;
+            the editor fixes them in its episode alone.
+    """
+
+    remembers: bool
+    settled: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,7 +157,93 @@ class NameLabel:
 type SpeakerChange = NewSpeaker | NameSpeaker | MergeSpeaker | NameLabel
 
 type Recogniser = Callable[[list[tuple[int, bytes]]], Awaitable[Sequence[EpisodeVoice]]]
-"""Match an episode's voices against every stored print, given with its speaker."""
+"""Match an episode's voices against its podcast's stored prints, each given with its speaker."""
+
+
+@dataclass(frozen=True, slots=True)
+class Combined:
+    """The speaker a name joined another to.
+
+    Attributes:
+        name: Its name.
+        other_episodes: The episodes with an anypod transcript it was in,
+            other than the one the name was given in.
+    """
+
+    name: str
+    other_episodes: int
+
+
+@dataclass(frozen=True, slots=True)
+class SpeakerNamed:
+    """What naming a speaker shown in an episode changed, or would change.
+
+    Attributes:
+        speaker: What the episode shows for it now.
+        episodes: The episodes with an anypod transcript whose text changed.
+        combined: The speaker it was joined to, when the name was another's.
+    """
+
+    speaker: str
+    episodes: int
+    combined: Combined | None
+
+
+@dataclass(frozen=True, slots=True)
+class SpeakerNotShown:
+    """No speaker of the episode is shown as the one asked for.
+
+    Attributes:
+        shown: Every speaker the episode shows, in the order they first speak.
+    """
+
+    shown: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FeedLayers:
+    """The layers of a podcast's episodes before and after a change to them.
+
+    Attributes:
+        downloads: The episodes with an anypod transcript, newest first.
+        before: Each one's layers before the change, by its key.
+        after: Each one's layers after it.
+    """
+
+    downloads: list[Download]
+    before: dict[EpisodeKey, Layers]
+    after: dict[EpisodeKey, Layers]
+
+
+async def _take_write_lock(session: AsyncSession) -> None:
+    """Take the database's write lock for the rest of the transaction.
+
+    A transaction that reads before it writes cannot start writing once
+    another writer has committed, so a correction takes the lock first and
+    reads what it decides by under it.
+    """
+    await session.execute(text("UPDATE speaker SET id = id WHERE 0"))
+
+
+async def _require_transcript(
+    session: AsyncSession, feed_id: str, download_id: str, transcribed_at: datetime
+) -> None:
+    """Refuse a change made on a transcript the episode no longer has.
+
+    Raises:
+        TranscriptChangedError: If it was transcribed again or removed.
+    """
+    current = await session.scalar(
+        select(col(Download.transcribed_at)).where(
+            col(Download.feed_id) == feed_id, col(Download.id) == download_id
+        )
+    )
+    if current != transcribed_at:
+        raise TranscriptChangedError(
+            "The episode's transcript changed while it was being edited.",
+            feed_id=feed_id,
+            download_id=download_id,
+        )
 
 
 async def _require_name(
@@ -140,14 +255,76 @@ async def _require_name(
         TranscriptChangedError: If it does not.
     """
     stored = await session.scalar(
-        select(col(Speaker.name)).where(col(Speaker.id) == speaker_id)
+        select(col(Speaker.name)).where(
+            col(Speaker.id) == speaker_id, col(Speaker.feed_id) == feed_id
+        )
     )
     if stored != name:
         raise TranscriptChangedError(
-            "A speaker the edit names was removed while it was being edited.",
+            "A speaker the edit names was removed or renamed while it was being "
+            "edited.",
             feed_id=feed_id,
             download_id=download_id,
         )
+
+
+async def _may_remember(
+    session: AsyncSession, feed_id: str, wrongs: Sequence[str]
+) -> bool:
+    """Whether a podcast remembers spellings and none of these the owner settled."""
+    if not await session.scalar(
+        select(col(Feed.remember_spellings)).where(col(Feed.id) == feed_id)
+    ):
+        return False
+    settled = await session.scalar(
+        select(func.count())
+        .select_from(RememberedSpelling)
+        .where(
+            col(RememberedSpelling.feed_id) == feed_id,
+            col(RememberedSpelling.wrong).in_(wrongs),
+            col(RememberedSpelling.download_id).is_(None)
+            | col(RememberedSpelling.removed_at).is_not(None),
+        )
+    )
+    return not settled
+
+
+async def _require_free_name(
+    session: AsyncSession, name: str, feed_id: str, download_id: str
+) -> None:
+    """Refuse an edit that gives a speaker a name another took since it opened.
+
+    Raises:
+        TranscriptChangedError: If a speaker of the feed has the name.
+    """
+    if await _speaker_named(session, feed_id, name) is not None:
+        raise TranscriptChangedError(
+            "A name the edit gives was given to another speaker while it was "
+            "being edited.",
+            feed_id=feed_id,
+            download_id=download_id,
+        )
+
+
+async def _speaker_named(
+    session: AsyncSession, feed_id: str, name: str
+) -> Speaker | None:
+    """Return the feed's speaker with a name, ignoring case, if any."""
+    folded = name.casefold()
+    return next(
+        (
+            speaker
+            for speaker in (
+                await session.execute(
+                    select(Speaker).where(
+                        col(Speaker.feed_id) == feed_id, col(Speaker.name).is_not(None)
+                    )
+                )
+            ).scalars()
+            if speaker.name is not None and speaker.name.casefold() == folded
+        ),
+        None,
+    )
 
 
 async def _drop_speakers_without_voices(session: AsyncSession) -> None:
@@ -171,6 +348,165 @@ async def _release_remembered(
     )
 
 
+async def _next_batch(session: AsyncSession, feed_id: str, download_id: str) -> int:
+    """Return the batch after every fix of an episode, its remembered ones included."""
+    fixes = await session.scalar(
+        select(func.max(EpisodeFix.batch)).where(
+            col(EpisodeFix.feed_id) == feed_id,
+            col(EpisodeFix.download_id) == download_id,
+        )
+    )
+    remembered = await session.scalar(
+        select(func.max(RememberedSpelling.batch)).where(
+            col(RememberedSpelling.feed_id) == feed_id,
+            col(RememberedSpelling.download_id) == download_id,
+        )
+    )
+    last = max((b for b in (fixes, remembered) if b is not None), default=-1)
+    return last + 1
+
+
+async def _episodes_of(
+    session: AsyncSession, speaker_id: int, excluding: str | None = None
+) -> int:
+    """Count the episodes with an anypod transcript that a speaker has a voice in."""
+    where = [
+        col(Voice.speaker_id) == speaker_id,
+        col(Download.status) == DownloadStatus.DOWNLOADED,
+        col(Download.transcribed_at).is_not(None),
+    ]
+    if excluding is not None:
+        where.append(col(Voice.download_id) != excluding)
+    count = await session.scalar(
+        select(func.count(func.distinct(Voice.download_id)))
+        .join(
+            Download,
+            (col(Download.feed_id) == col(Voice.feed_id))
+            & (col(Download.id) == col(Voice.download_id)),
+        )
+        .where(*where)
+    )
+    return count or 0
+
+
+async def _transcribed(session: AsyncSession, feed_id: str) -> list[Download]:
+    """Return a feed's episodes with an anypod transcript, newest first.
+
+    They are detached from the session, so a dry run's rollback leaves them
+    readable.
+    """
+    downloads = list(
+        (
+            await session.execute(
+                select(Download)
+                .where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.status) == DownloadStatus.DOWNLOADED,
+                    col(Download.transcribed_at).is_not(None),
+                )
+                .order_by(col(Download.published).desc(), col(Download.id))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for download in downloads:
+        session.expunge(download)
+    return downloads
+
+
+async def read_layers(
+    session: AsyncSession, keys: Collection[EpisodeKey]
+) -> dict[EpisodeKey, Layers]:
+    """Read the layers of each episode.
+
+    A removed spelling applies nowhere. A feed with ``remember_spellings``
+    off applies none of its remembered spellings, except each in the episode
+    whose edit made it, where that edit made it.
+
+    Args:
+        session: An open session.
+        keys: Each episode.
+
+    Returns:
+        Each episode's layers, by its key.
+    """
+    if not keys:
+        return {}
+    feeds = {feed_id for feed_id, _ in keys}
+    remembers: dict[str, bool] = dict(
+        (
+            await session.execute(
+                select(col(Feed.id), col(Feed.remember_spellings)).where(
+                    col(Feed.id).in_(feeds)
+                )
+            )
+        ).all()
+    )
+    remembered: dict[str, list[RememberedSpelling]] = defaultdict(list)
+    fixes: dict[EpisodeKey, dict[int, list[Spelling]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    names: dict[EpisodeKey, dict[str, str]] = defaultdict(dict)
+    for spelling in (
+        await session.execute(
+            select(RememberedSpelling)
+            .where(
+                col(RememberedSpelling.feed_id).in_(feeds),
+                col(RememberedSpelling.removed_at).is_(None),
+            )
+            .order_by(col(RememberedSpelling.id))
+        )
+    ).scalars():
+        remembered[spelling.feed_id].append(spelling)
+    for fix in (
+        await session.execute(
+            select(EpisodeFix)
+            .where(
+                tuple_(col(EpisodeFix.feed_id), col(EpisodeFix.download_id)).in_(keys)
+            )
+            .order_by(col(EpisodeFix.batch), col(EpisodeFix.id))
+        )
+    ).scalars():
+        fixes[fix.feed_id, fix.download_id][fix.batch].append(
+            Spelling(fix.wrong, fix.right)
+        )
+    for voice, speaker in (
+        await session.execute(
+            select(Voice, Speaker)
+            .join(Speaker, col(Speaker.id) == col(Voice.speaker_id))
+            .where(
+                tuple_(col(Voice.feed_id), col(Voice.download_id)).in_(keys),
+                col(Speaker.name).is_not(None),
+            )
+        )
+    ).all():
+        assert speaker.name is not None
+        names[voice.feed_id, voice.download_id][voice.label] = speaker.name
+    wanted = set(keys)
+    for spellings in remembered.values():
+        for s in spellings:
+            if s.batch is not None and (s.feed_id, s.download_id) in wanted:
+                assert s.download_id is not None
+                fixes[s.feed_id, s.download_id][s.batch].append(
+                    Spelling(s.wrong, s.right)
+                )
+    return {
+        key: Layers(
+            remembered=tuple(
+                Spelling(s.wrong, s.right)
+                for s in remembered[key[0]]
+                if remembers[key[0]] and (s.batch is None or s.download_id != key[1])
+            ),
+            fixes=tuple(
+                tuple(batch) for _, batch in sorted(fixes.get(key, {}).items())
+            ),
+            names=names.get(key, {}),
+        )
+        for key in keys
+    }
+
+
 async def replace_voices(
     session: AsyncSession,
     feed_id: str,
@@ -181,10 +517,10 @@ async def replace_voices(
 
     The episode's earlier voices and fixes are deleted first, since its
     labels and words are new, and speakers left with no voice go with them,
-    names included; so its voices are recognised against other episodes'
-    prints alone, and a redo cannot keep a voice its earlier transcript got
-    wrong. The spellings it remembered apply to it first, like any other
-    episode's.
+    names included; so its voices are recognised against the prints of its
+    podcast's other episodes alone, and a redo cannot keep a voice its earlier
+    transcript got wrong. The spellings it remembered apply to it first, like
+    any other episode's.
 
     Args:
         session: The open transaction, which the caller commits.
@@ -212,7 +548,7 @@ async def replace_voices(
         for speaker_id, voiceprint in (
             await session.execute(
                 select(col(Voice.speaker_id), col(Voice.voiceprint)).where(
-                    col(Voice.voiceprint).is_not(None)
+                    col(Voice.feed_id) == feed_id, col(Voice.voiceprint).is_not(None)
                 )
             )
         ).all()
@@ -223,7 +559,7 @@ async def replace_voices(
     for voice in voices:
         speaker_id = voice.speaker_id
         if speaker_id is None:
-            speaker = Speaker(created_at=now)
+            speaker = Speaker(feed_id=feed_id, created_at=now)
             session.add(speaker)
             await session.flush()
             assert speaker.id is not None
@@ -242,15 +578,104 @@ async def replace_voices(
 
 
 async def delete_feed_layers(session: AsyncSession, feed_id: str) -> None:
-    """Delete a feed's voices, remembered spellings and fixes, and speakers left without a voice.
+    """Delete a feed's speakers, voices, remembered spellings and fixes.
 
     Args:
         session: The open transaction, which the caller commits.
         feed_id: The feed.
     """
-    for table in (Voice, RememberedSpelling, EpisodeFix):
+    for table in (Voice, RememberedSpelling, EpisodeFix, Speaker):
         await session.execute(delete(table).where(col(table.feed_id) == feed_id))
+
+
+async def _name_printed(
+    session: AsyncSession,
+    download_id: str,
+    speaker: Speaker,
+    name: str | None,
+    number: str,
+) -> SpeakerNamed:
+    """Name a speaker with a voice print in the episode, in every episode it is in."""
+    assert speaker.id is not None
+    if name is None:
+        if speaker.name is None:
+            return SpeakerNamed(number, 0, None)
+        episodes = await _episodes_of(session, speaker.id)
+        speaker.name = None
+        # A voice without a print only carries a name, so it goes with it.
+        await session.execute(
+            delete(Voice).where(
+                col(Voice.speaker_id) == speaker.id, col(Voice.voiceprint).is_(None)
+            )
+        )
+        return SpeakerNamed(number, episodes, None)
+    owner = await _speaker_named(session, speaker.feed_id, name)
+    if owner is None or owner.id == speaker.id:
+        if speaker.name == name:
+            return SpeakerNamed(name, 0, None)
+        speaker.name = name
+        return SpeakerNamed(name, await _episodes_of(session, speaker.id), None)
+    assert owner.id is not None and owner.name is not None
+    episodes = await _episodes_of(session, speaker.id)
+    combined = Combined(owner.name, await _episodes_of(session, owner.id, download_id))
+    await session.execute(
+        update(Voice)
+        .where(col(Voice.speaker_id) == speaker.id)
+        .values(speaker_id=owner.id)
+    )
+    await session.delete(speaker)
+    return SpeakerNamed(owner.name, episodes, combined)
+
+
+async def _name_in_episode(
+    session: AsyncSession,
+    feed_id: str,
+    download_id: str,
+    labels: Mapping[str, Voice | None],
+    name: str | None,
+    number: str,
+) -> SpeakerNamed:
+    """Name labels without a voice print, in their episode alone."""
+    if name is None:
+        named = [voice for voice in labels.values() if voice is not None]
+        for voice in named:
+            await session.delete(voice)
+        await session.flush()
+        await _drop_speakers_without_voices(session)
+        return SpeakerNamed(number, 1 if named else 0, None)
+    owner = await _speaker_named(session, feed_id, name)
+    existed = owner is not None
+    if owner is None:
+        owner = Speaker(feed_id=feed_id, name=name, created_at=datetime.now(UTC))
+        session.add(owner)
+        await session.flush()
+    assert owner.id is not None and owner.name is not None
+    moved = [
+        label
+        for label, voice in labels.items()
+        if voice is None or voice.speaker_id != owner.id
+    ]
+    combined = (
+        Combined(owner.name, await _episodes_of(session, owner.id, download_id))
+        if existed and moved
+        else None
+    )
+    for label in moved:
+        voice = labels[label]
+        if voice is None:
+            session.add(
+                Voice(
+                    feed_id=feed_id,
+                    download_id=download_id,
+                    label=label,
+                    speaker_id=owner.id,
+                )
+            )
+        else:
+            voice.speaker_id = owner.id
+    await session.flush()
     await _drop_speakers_without_voices(session)
+    return SpeakerNamed(owner.name, 1 if moved else 0, combined)
 
 
 class LayerDatabase:
@@ -298,10 +723,8 @@ class LayerDatabase:
             return list(rows.scalars().all())
 
     @handle_db_errors("read transcript layers")
-    async def layers(
-        self, keys: Collection[tuple[str, str]]
-    ) -> dict[tuple[str, str], Layers]:
-        """Read the layers of each episode.
+    async def layers(self, keys: Collection[EpisodeKey]) -> dict[EpisodeKey, Layers]:
+        """Read the layers of each episode; see ``read_layers``.
 
         Args:
             keys: Each episode, as its feed ID and download ID.
@@ -309,92 +732,8 @@ class LayerDatabase:
         Returns:
             Each episode's layers, by its key.
         """
-        if not keys:
-            return {}
-        feeds = {feed_id for feed_id, _ in keys}
-        remembered: dict[str, list[RememberedSpelling]] = defaultdict(list)
-        fixes: dict[tuple[str, str], dict[int, list[Spelling]]] = defaultdict(
-            lambda: defaultdict(list)
-        )
-        names: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
         async with self._db.session() as session:
-            for spelling in (
-                await session.execute(
-                    select(RememberedSpelling)
-                    .where(col(RememberedSpelling.feed_id).in_(feeds))
-                    .order_by(col(RememberedSpelling.id))
-                )
-            ).scalars():
-                remembered[spelling.feed_id].append(spelling)
-            for fix in (
-                await session.execute(
-                    select(EpisodeFix)
-                    .where(
-                        tuple_(
-                            col(EpisodeFix.feed_id), col(EpisodeFix.download_id)
-                        ).in_(keys)
-                    )
-                    .order_by(col(EpisodeFix.batch), col(EpisodeFix.id))
-                )
-            ).scalars():
-                fixes[fix.feed_id, fix.download_id][fix.batch].append(
-                    Spelling(fix.wrong, fix.right)
-                )
-            for voice, speaker in (
-                await session.execute(
-                    select(Voice, Speaker)
-                    .join(Speaker, col(Speaker.id) == col(Voice.speaker_id))
-                    .where(
-                        tuple_(col(Voice.feed_id), col(Voice.download_id)).in_(keys),
-                        col(Speaker.name).is_not(None),
-                    )
-                )
-            ).all():
-                assert speaker.name is not None
-                names[voice.feed_id, voice.download_id][voice.label] = speaker.name
-        wanted = set(keys)
-        for spellings in remembered.values():
-            for s in spellings:
-                if s.batch is not None and (s.feed_id, s.download_id) in wanted:
-                    fixes[s.feed_id, s.download_id][s.batch].append(
-                        Spelling(s.wrong, s.right)
-                    )
-        return {
-            key: Layers(
-                remembered=tuple(
-                    Spelling(s.wrong, s.right)
-                    for s in remembered[key[0]]
-                    if s.batch is None or s.download_id != key[1]
-                ),
-                fixes=tuple(
-                    tuple(batch) for _, batch in sorted(fixes.get(key, {}).items())
-                ),
-                names=names.get(key, {}),
-            )
-            for key in keys
-        }
-
-    @handle_db_errors("read remembered spellings")
-    async def remembered_spellings(self, feed_id: str) -> tuple[Spelling, ...]:
-        """Read every spelling a podcast remembers, oldest first.
-
-        Args:
-            feed_id: The podcast's feed.
-
-        Returns:
-            Its remembered spellings.
-        """
-        async with self._db.session() as session:
-            return tuple(
-                Spelling(s.wrong, s.right)
-                for s in (
-                    await session.execute(
-                        select(RememberedSpelling)
-                        .where(col(RememberedSpelling.feed_id) == feed_id)
-                        .order_by(col(RememberedSpelling.id))
-                    )
-                ).scalars()
-            )
+            return await read_layers(session, keys)
 
     @handle_db_errors("read an episode's speakers")
     async def episode_speakers(self, feed_id: str, download_id: str) -> EpisodeSpeakers:
@@ -405,32 +744,39 @@ class LayerDatabase:
             download_id: The episode.
 
         Returns:
-            The speakers of its labels with prints, every named speaker, and
-            the names its podcast has used.
+            The speakers of its labels, every named speaker of its podcast,
+            and the names its podcast has used.
         """
         async with self._db.session() as session:
-            printed = {
-                voice.label: (voice.speaker_id, speaker.name)
-                for voice, speaker in (
-                    await session.execute(
-                        select(Voice, Speaker)
-                        .join(Speaker, col(Speaker.id) == col(Voice.speaker_id))
-                        .where(
-                            col(Voice.feed_id) == feed_id,
-                            col(Voice.download_id) == download_id,
-                            col(Voice.voiceprint).is_not(None),
-                        )
+            printed: dict[str, tuple[int, str | None]] = {}
+            printless: dict[str, tuple[int, str]] = {}
+            for voice, speaker in (
+                await session.execute(
+                    select(Voice, Speaker)
+                    .join(Speaker, col(Speaker.id) == col(Voice.speaker_id))
+                    .where(
+                        col(Voice.feed_id) == feed_id,
+                        col(Voice.download_id) == download_id,
                     )
-                ).all()
-            }
+                )
+            ).all():
+                if voice.voiceprint is not None:
+                    printed[voice.label] = (voice.speaker_id, speaker.name)
+                elif speaker.name is not None:
+                    printless[voice.label] = (voice.speaker_id, speaker.name)
             names: dict[int, str] = {}
             for speaker in (
                 await session.execute(
-                    select(Speaker).where(col(Speaker.name).is_not(None))
+                    select(Speaker).where(
+                        col(Speaker.feed_id) == feed_id, col(Speaker.name).is_not(None)
+                    )
                 )
             ).scalars():
                 assert speaker.name is not None and speaker.id is not None
                 names[speaker.id] = speaker.name
+            remembers = await session.scalar(
+                select(col(Feed.remember_spellings)).where(col(Feed.id) == feed_id)
+            )
             uses: dict[str, tuple[str, int]] = {}
             speaker_uses = await session.execute(
                 select(col(Speaker.name), func.count(func.distinct(Voice.download_id)))
@@ -440,19 +786,54 @@ class LayerDatabase:
             )
             spelling_uses = await session.execute(
                 select(col(RememberedSpelling.right), func.count())
-                .where(col(RememberedSpelling.feed_id) == feed_id)
+                .where(
+                    col(RememberedSpelling.feed_id) == feed_id,
+                    col(RememberedSpelling.removed_at).is_(None),
+                )
                 .group_by(col(RememberedSpelling.right))
             )
-            for name, count in [*speaker_uses.all(), *spelling_uses.all()]:
+            counted: list[tuple[str | None, int]] = [
+                (name, count) for name, count in speaker_uses.all()
+            ]
+            if remembers:
+                counted += [(name, count) for name, count in spelling_uses.all()]
+            for name, count in counted:
                 assert name is not None
                 shown, total = uses.get(name.casefold(), (name, 0))
                 uses[name.casefold()] = (shown, total + count)
         used = sorted(uses.values(), key=lambda use: (-use[1], use[0].casefold()))
         return EpisodeSpeakers(
             printed=printed,
+            printless=printless,
             names=names,
             used=[name for name, _ in used[:NAMES_USED_LIMIT]],
         )
+
+    @handle_db_errors("read a podcast's spelling rules")
+    async def spelling_rules(self, feed_id: str) -> SpellingRules:
+        """Read what an edit of one of a podcast's episodes may remember.
+
+        Args:
+            feed_id: The podcast's feed.
+
+        Returns:
+            Whether it remembers spellings, and the wrong sides the owner settled.
+        """
+        async with self._db.session() as session:
+            remembers = await session.scalar(
+                select(col(Feed.remember_spellings)).where(col(Feed.id) == feed_id)
+            )
+            settled = await session.execute(
+                select(col(RememberedSpelling.wrong)).where(
+                    col(RememberedSpelling.feed_id) == feed_id,
+                    col(RememberedSpelling.download_id).is_(None)
+                    | col(RememberedSpelling.removed_at).is_not(None),
+                )
+            )
+            return SpellingRules(
+                remembers=bool(remembers),
+                settled=frozenset(wrong.lower() for wrong in settled.scalars()),
+            )
 
     @handle_db_errors("commit a transcript edit")
     async def commit_edit(
@@ -460,6 +841,7 @@ class LayerDatabase:
         feed_id: str,
         download_id: str,
         transcribed_at: datetime,
+        opened: str,
         fixes: Sequence[Sequence[Spelling]],
         remembered: Sequence[tuple[int, Spelling]],
         changes: Sequence[SpeakerChange],
@@ -467,67 +849,76 @@ class LayerDatabase:
     ) -> None:
         """Write one whole edit of an episode, in one transaction.
 
-        The edit replaces the episode's own layer: its earlier fixes and the
-        names of its labels without prints. Remembered spellings are added to
-        its podcast's, replacing any with the same wrong side; this episode
-        applies each in the batch it was made in, after that batch's fixes,
-        and the ones an earlier edit of it remembered first. Speaker changes
-        are made in order. The episode is marked edited, and ``event``
-        recorded, in the same transaction.
+        The edit adds to the episode as it read when the edit opened: its
+        fixes come after the episode's own, batch by batch. Remembered
+        spellings are added to its podcast's, replacing any with the same
+        wrong side; this episode applies each in the batch it was made in,
+        after that batch's fixes. Speaker changes are made in order. The
+        episode is marked edited, and ``event`` recorded, in the same
+        transaction.
 
         Args:
             feed_id: The episode's feed.
             download_id: The episode.
             transcribed_at: When the transcript the edit was made on was
                 published; the edit is refused if the episode no longer has it.
-            fixes: The episode's fixes, batch by batch.
+            opened: The digest of the episode's layers when the edit opened;
+                the edit is refused if they changed since.
+            fixes: The episode's new fixes, batch by batch.
             remembered: Spellings its podcast now remembers, each with the
-                batch it was made in.
+                batch of this edit it was made in.
             changes: The speakers named, added and joined.
             event: The event that records the edit.
 
         Raises:
             TranscriptChangedError: If the episode was transcribed again or
-                removed since the edit was opened, or a speaker it joins a
-                label to no longer has the name the edit knew it by, as
+                removed since the edit was opened; or a correction changed
+                its spellings or names meanwhile; or a speaker the edit joins
+                a label to no longer has the name the edit knew it by, as
                 when another episode's redo deleted it and a new speaker
-                took its ID; nothing is written.
-            DatabaseOperationError: If the write fails, such as for a name
-                another speaker took since the edit started.
+                took its ID, or a name the edit gives was given to another
+                speaker of the podcast meanwhile. Nothing is written.
+            DatabaseOperationError: If the write fails.
         """
         now = datetime.now(UTC)
+        key = (feed_id, download_id)
         async with self._db.session() as session:
             # Writing first takes the database's write lock, so the episode
-            # cannot change between the check below and the commit.
+            # cannot change between the checks below and the commit.
             await session.execute(
-                delete(EpisodeFix).where(
-                    col(EpisodeFix.feed_id) == feed_id,
-                    col(EpisodeFix.download_id) == download_id,
-                )
-            )
-            current = await session.scalar(
-                select(col(Download.transcribed_at)).where(
+                update(Download)
+                .where(
                     col(Download.feed_id) == feed_id, col(Download.id) == download_id
                 )
+                .values(edited_at=now)
             )
-            if current != transcribed_at:
+            await _require_transcript(session, feed_id, download_id, transcribed_at)
+            if (await read_layers(session, [key]))[key].digest() != opened:
                 raise TranscriptChangedError(
-                    "The episode's transcript changed while it was being edited.",
+                    "The episode's transcript was corrected while it was being edited.",
                     feed_id=feed_id,
                     download_id=download_id,
                 )
+            if remembered and not await _may_remember(
+                session, feed_id, [s.wrong for _, s in remembered]
+            ):
+                raise TranscriptChangedError(
+                    "The podcast's spellings were corrected while it was being edited.",
+                    feed_id=feed_id,
+                    download_id=download_id,
+                )
+            first = await _next_batch(session, feed_id, download_id)
             for batch, spellings in enumerate(fixes):
                 session.add_all(
                     EpisodeFix(
                         feed_id=feed_id,
                         download_id=download_id,
-                        batch=batch,
+                        batch=first + batch,
                         wrong=s.wrong,
                         right=s.right,
                     )
                     for s in spellings
                 )
-            await _release_remembered(session, feed_id, download_id)
             for batch, s in remembered:
                 await session.execute(
                     delete(RememberedSpelling).where(
@@ -542,28 +933,23 @@ class LayerDatabase:
                         wrong=s.wrong,
                         right=s.right,
                         download_id=download_id,
-                        batch=batch,
+                        batch=first + batch,
                         created_at=now,
                     )
                 )
                 await session.flush()
-            await session.execute(
-                delete(Voice).where(
-                    col(Voice.feed_id) == feed_id,
-                    col(Voice.download_id) == download_id,
-                    col(Voice.voiceprint).is_(None),
-                )
-            )
             refs: dict[int, int] = {}
             for change in changes:
                 match change:
                     case NewSpeaker(ref=ref, name=name):
-                        speaker = Speaker(name=name, created_at=now)
+                        await _require_free_name(session, name, feed_id, download_id)
+                        speaker = Speaker(feed_id=feed_id, name=name, created_at=now)
                         session.add(speaker)
                         await session.flush()
                         assert speaker.id is not None
                         refs[ref] = speaker.id
                     case NameSpeaker(speaker=speaker_id, name=name):
+                        await _require_free_name(session, name, feed_id, download_id)
                         await session.execute(
                             update(Speaker)
                             .where(col(Speaker.id) == speaker_id)
@@ -592,12 +978,265 @@ class LayerDatabase:
                         )
                 await session.flush()
             await _drop_speakers_without_voices(session)
-            await session.execute(
-                update(Download)
-                .where(
-                    col(Download.feed_id) == feed_id, col(Download.id) == download_id
-                )
-                .values(edited_at=now)
-            )
             session.add(event)
             await session.commit()
+
+    @handle_db_errors("name a speaker")
+    async def name_speaker(
+        self,
+        feed_id: str,
+        download_id: str,
+        transcribed_at: datetime,
+        numbers: Mapping[str, str],
+        speaker: str,
+        name: str | None,
+        dry_run: bool,
+    ) -> SpeakerNamed | SpeakerNotShown:
+        """Name, rename or unname a speaker shown in one episode, in one transaction.
+
+        The speaker is found among those the episode shows, by its name or
+        number, ignoring case. When it has a voice print in the episode, its
+        name changes in every episode it is in; when the name is another
+        speaker's of the podcast, every voice of it joins that speaker. When
+        it has none, being under 5 % of the words, only this episode's labels
+        shown as it change.
+
+        Args:
+            feed_id: The episode's feed.
+            download_id: The episode.
+            transcribed_at: When the transcript the numbers were read from was
+                published.
+            numbers: ``Speaker N`` by label, for each label the episode numbers.
+            speaker: The speaker as the episode shows it.
+            name: Its new name; None removes the name.
+            dry_run: Roll the change back instead of committing it.
+
+        Returns:
+            What changed, or the episode's speakers when none is shown as asked.
+
+        Raises:
+            TranscriptChangedError: If the episode was transcribed again or
+                removed since ``numbers`` were read.
+            DatabaseOperationError: If the write fails.
+        """
+        async with self._db.session() as session:
+            await _take_write_lock(session)
+            await _require_transcript(session, feed_id, download_id, transcribed_at)
+            voices = {
+                voice.label: (voice, speaker_row)
+                for voice, speaker_row in (
+                    await session.execute(
+                        select(Voice, Speaker)
+                        .join(Speaker, col(Speaker.id) == col(Voice.speaker_id))
+                        .where(
+                            col(Voice.feed_id) == feed_id,
+                            col(Voice.download_id) == download_id,
+                        )
+                    )
+                ).all()
+            }
+            shown: dict[str, str] = {}
+            for label, number in numbers.items():
+                found = voices.get(label)
+                shown[label] = found[1].name if found and found[1].name else number
+            asked = " ".join(speaker.split()).casefold()
+            labels = [label for label, s in shown.items() if s.casefold() == asked]
+            if not labels:
+                return SpeakerNotShown(tuple(dict.fromkeys(shown.values())))
+            number = numbers[labels[0]]
+            printed = [
+                voices[label][1]
+                for label in labels
+                if label in voices and voices[label][0].voiceprint is not None
+            ]
+            if printed:
+                result = await _name_printed(
+                    session, download_id, printed[0], name, number
+                )
+            else:
+                result = await _name_in_episode(
+                    session,
+                    feed_id,
+                    download_id,
+                    {label: voices.get(label, (None, None))[0] for label in labels},
+                    name,
+                    number,
+                )
+            if dry_run:
+                await session.rollback()
+            else:
+                await session.commit()
+            return result
+
+    @handle_db_errors("fix a spelling in an episode")
+    async def add_episode_fix(
+        self,
+        feed_id: str,
+        download_id: str,
+        transcribed_at: datetime,
+        read: str,
+        fix: Spelling,
+    ) -> None:
+        """Fix a spelling in one episode, in a batch of its own after all its others.
+
+        Args:
+            feed_id: The episode's feed.
+            download_id: The episode.
+            transcribed_at: When the transcript the fix was made on was published.
+            read: The digest of the episode's layers the fix was matched on.
+            fix: The spelling.
+
+        Raises:
+            TranscriptChangedError: If the episode was transcribed again or
+                removed since, or its layers changed.
+            DatabaseOperationError: If the write fails.
+        """
+        async with self._db.session() as session:
+            await _take_write_lock(session)
+            await _require_transcript(session, feed_id, download_id, transcribed_at)
+            key = (feed_id, download_id)
+            if (await read_layers(session, [key]))[key].digest() != read:
+                raise TranscriptChangedError(
+                    "The episode's transcript changed while it was being corrected.",
+                    feed_id=feed_id,
+                    download_id=download_id,
+                )
+            session.add(
+                EpisodeFix(
+                    feed_id=feed_id,
+                    download_id=download_id,
+                    batch=await _next_batch(session, feed_id, download_id),
+                    wrong=fix.wrong,
+                    right=fix.right,
+                )
+            )
+            await session.commit()
+
+    @handle_db_errors("remember a spelling")
+    async def remember_spelling(
+        self, feed_id: str, spelling: Spelling, dry_run: bool
+    ) -> FeedLayers:
+        """Make a podcast remember a spelling, in one transaction.
+
+        It replaces a spelling the podcast remembers or removed with the same
+        wrong side, ignoring case, and applies first in every episode.
+
+        Args:
+            feed_id: The podcast's feed.
+            spelling: The spelling.
+            dry_run: Roll the change back instead of committing it.
+
+        Returns:
+            Its episodes' layers before and after.
+
+        Raises:
+            DatabaseOperationError: If the write fails.
+        """
+        async with self._db.session() as session:
+            await _take_write_lock(session)
+            downloads = await _transcribed(session, feed_id)
+            keys = [(d.feed_id, d.id) for d in downloads]
+            before = await read_layers(session, keys)
+            row = await session.scalar(
+                select(RememberedSpelling).where(
+                    col(RememberedSpelling.feed_id) == feed_id,
+                    col(RememberedSpelling.wrong) == spelling.wrong,
+                )
+            )
+            if row is None:
+                row = RememberedSpelling(
+                    feed_id=feed_id,
+                    wrong=spelling.wrong,
+                    right=spelling.right,
+                    download_id=None,
+                    batch=None,
+                    created_at=datetime.now(UTC),
+                )
+                session.add(row)
+            else:
+                row.wrong = spelling.wrong
+                row.right = spelling.right
+                row.download_id = None
+                row.batch = None
+                row.created_at = datetime.now(UTC)
+                row.removed_at = None
+            await session.flush()
+            after = await read_layers(session, keys)
+            if dry_run:
+                await session.rollback()
+            else:
+                await session.commit()
+            return FeedLayers(downloads, before, after)
+
+    @handle_db_errors("list remembered spellings")
+    async def list_spellings(
+        self, feed_id: str, query: str | None
+    ) -> tuple[list[RememberedSpelling], int]:
+        """List the spellings a podcast remembers, newest first, ``SPELLINGS_LISTED`` at most.
+
+        Args:
+            feed_id: The podcast's feed.
+            query: Only spellings either side of which contains this, ignoring
+                case; None for every one.
+
+        Returns:
+            The spellings, and how many match.
+        """
+        where = [
+            col(RememberedSpelling.feed_id) == feed_id,
+            col(RememberedSpelling.removed_at).is_(None),
+        ]
+        if query:
+            where.append(
+                col(RememberedSpelling.wrong).icontains(query, autoescape=True)
+                | col(RememberedSpelling.right).icontains(query, autoescape=True)
+            )
+        async with self._db.session() as session:
+            page = await session.execute(
+                select(RememberedSpelling)
+                .where(*where)
+                .order_by(
+                    col(RememberedSpelling.created_at).desc(),
+                    col(RememberedSpelling.id).desc(),
+                )
+                .limit(SPELLINGS_LISTED)
+            )
+            total = await session.scalar(select(func.count()).where(*where))
+            return list(page.scalars().all()), total or 0
+
+    @handle_db_errors("remove a remembered spelling")
+    async def remove_spelling(
+        self, feed_id: str, wrong: str
+    ) -> tuple[Spelling, FeedLayers] | None:
+        """Mark a spelling a podcast remembers removed, in one transaction.
+
+        Args:
+            feed_id: The podcast's feed.
+            wrong: Its wrong side, ignoring case.
+
+        Returns:
+            The spelling and its episodes' layers before and after; None when
+            the podcast remembers no spelling with that wrong side.
+
+        Raises:
+            DatabaseOperationError: If the write fails.
+        """
+        async with self._db.session() as session:
+            await _take_write_lock(session)
+            row = await session.scalar(
+                select(RememberedSpelling).where(
+                    col(RememberedSpelling.feed_id) == feed_id,
+                    col(RememberedSpelling.wrong) == wrong,
+                    col(RememberedSpelling.removed_at).is_(None),
+                )
+            )
+            if row is None:
+                return None
+            downloads = await _transcribed(session, feed_id)
+            keys = [(d.feed_id, d.id) for d in downloads]
+            before = await read_layers(session, keys)
+            row.removed_at = datetime.now(UTC)
+            await session.flush()
+            after = await read_layers(session, keys)
+            await session.commit()
+            return Spelling(row.wrong, row.right), FeedLayers(downloads, before, after)

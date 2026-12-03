@@ -8,7 +8,7 @@ on an ``EpisodeEdit`` held in memory, which the caller commits.
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 import logging
 import re
@@ -29,6 +29,7 @@ from .prompt import (
     FIX_SPELLING,
     FIX_SPELLING_DESCRIPTION,
     FIX_SPELLING_PARAMETERS,
+    FIX_SPELLING_PARAMETERS_WITHOUT_REMEMBER,
     NAME_SPEAKER,
     NAME_SPEAKER_DESCRIPTION,
     NAME_SPEAKER_PARAMETERS,
@@ -138,7 +139,9 @@ def name_speaker(ctx: RunContext[_Run], label: str, name: str, quote: str) -> st
     return reply
 
 
-def _defined_as(description: str, parameters: dict[str, Any]) -> ToolPrepareFunc[_Run]:
+def _defined_as(
+    description: str, parameters: Callable[[_Run], dict[str, Any]]
+) -> ToolPrepareFunc[_Run]:
     """Send a tool's definition as the editor's text gives it, word for word.
 
     The arguments are still validated against the tool function's signature.
@@ -148,10 +151,19 @@ def _defined_as(description: str, parameters: dict[str, Any]) -> ToolPrepareFunc
         ctx: RunContext[_Run], definition: ToolDefinition
     ) -> ToolDefinition:
         return replace(
-            definition, description=description, parameters_json_schema=parameters
+            definition,
+            description=description,
+            parameters_json_schema=parameters(ctx.deps),
         )
 
     return prepare
+
+
+def _fix_spelling_parameters(run: _Run) -> dict[str, Any]:
+    """Offer ``remember`` only on a podcast that remembers spellings."""
+    if run.edit.remembers:
+        return FIX_SPELLING_PARAMETERS
+    return FIX_SPELLING_PARAMETERS_WITHOUT_REMEMBER
 
 
 EDITOR: Agent[_Run, str] = Agent(
@@ -164,14 +176,16 @@ EDITOR: Agent[_Run, str] = Agent(
             name=FIX_SPELLING,
             max_retries=TOOL_RETRIES,
             sequential=True,
-            prepare=_defined_as(FIX_SPELLING_DESCRIPTION, FIX_SPELLING_PARAMETERS),
+            prepare=_defined_as(FIX_SPELLING_DESCRIPTION, _fix_spelling_parameters),
         ),
         Tool(
             name_speaker,
             name=NAME_SPEAKER,
             max_retries=TOOL_RETRIES,
             sequential=True,
-            prepare=_defined_as(NAME_SPEAKER_DESCRIPTION, NAME_SPEAKER_PARAMETERS),
+            prepare=_defined_as(
+                NAME_SPEAKER_DESCRIPTION, lambda _: NAME_SPEAKER_PARAMETERS
+            ),
         ),
     ],
 )

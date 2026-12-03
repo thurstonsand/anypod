@@ -68,8 +68,10 @@ FIX_SPELLING_PARAMETERS: dict[str, Any] = {
                         "description": (
                             "`true` when these words are wrong wherever this podcast "
                             "says them, such as a host's mangled name. They are then "
-                            "replaced in all of its episodes. `false` when they could "
-                            "be right in another episode."
+                            "replaced in all of its episodes, ignoring case. `false` "
+                            "when they could be right in another episode, as ordinary "
+                            "words (`in and out`) or another real person's name "
+                            "(`Suzanne Collins`) could."
                         ),
                     },
                 },
@@ -81,6 +83,28 @@ FIX_SPELLING_PARAMETERS: dict[str, Any] = {
     "required": ["fixes"],
     "additionalProperties": False,
 }
+
+FIX_SPELLING_PARAMETERS_WITHOUT_REMEMBER: dict[str, Any] = {
+    **FIX_SPELLING_PARAMETERS,
+    "properties": {
+        "fixes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    name: schema
+                    for name, schema in FIX_SPELLING_PARAMETERS["properties"]["fixes"][
+                        "items"
+                    ]["properties"].items()
+                    if name != "remember"
+                },
+                "required": ["wrong", "right"],
+                "additionalProperties": False,
+            },
+        }
+    },
+}
+"""``fix_spelling``'s parameters on a podcast that remembers no spellings."""
 
 NAME_SPEAKER = "name_speaker"
 NAME_SPEAKER_DESCRIPTION = "Names one speaker label in this episode."

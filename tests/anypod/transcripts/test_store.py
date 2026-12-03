@@ -181,7 +181,7 @@ async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
     """An edit between a sync's fingerprints and its load cannot leave search on the wrong text.
 
     The sync fingerprints the transcript as heard, an edit then fixes it,
-    and the sync loads the fixed text; a later edit puts it back as heard.
+    and the sync loads the fixed text; a later edit fixes it back.
     """
     store = TranscriptStore(paths, layer_db)
     index = TranscriptIndex(tmp_path / "index.db", store, download_db)
@@ -198,6 +198,7 @@ async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
             FEED,
             "ep",
             transcribed_at,
+            opened=(await layer_db.layers([(FEED, "ep")]))[FEED, "ep"].digest(),
             fixes=[[Spelling("dairy", "cheese")]],
             remembered=[],
             changes=[],
@@ -211,7 +212,8 @@ async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
         FEED,
         "ep",
         transcribed_at,
-        fixes=[],
+        opened=(await layer_db.layers([(FEED, "ep")]))[FEED, "ep"].digest(),
+        fixes=[[Spelling("cheese", "dairy")]],
         remembered=[],
         changes=[],
         event=_edited(ep),

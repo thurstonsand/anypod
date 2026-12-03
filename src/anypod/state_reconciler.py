@@ -431,6 +431,7 @@ class StateReconciler:
             transcript_lang=feed_config.transcript_lang,
             transcript_source_priority=feed_config.transcript_source_priority,
             transcribe=feed_config.transcribe,
+            remember_spellings=feed_config.remember_spellings,
             **merged_metadata,
         )
 
@@ -1126,6 +1127,7 @@ class StateReconciler:
                 "transcript_lang": feed_config.transcript_lang,
                 "transcript_source_priority": feed_config.transcript_source_priority,
                 "transcribe": feed_config.transcribe,
+                "remember_spellings": feed_config.remember_spellings,
             }
         )
 

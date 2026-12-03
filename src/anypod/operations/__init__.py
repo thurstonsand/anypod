@@ -22,6 +22,7 @@ from ..db import (
     DownloadDatabase,
     EventDatabase,
     FeedDatabase,
+    LayerDatabase,
     RunDatabase,
 )
 from ..ffprobe import FFProbe
@@ -60,6 +61,17 @@ from .config import (
     RevisionSummary,
     SetConfig,
     SettingView,
+)
+from .corrections import (
+    FixSpelling,
+    ListSpellings,
+    NameSpeaker,
+    RemovedSpelling,
+    RemoveSpelling,
+    SpeakerNameResult,
+    SpellingFixResult,
+    SpellingList,
+    SpellingView,
 )
 from .downloads import (
     DOWNLOAD_COLUMNS,
@@ -166,6 +178,10 @@ class Operations:
         create_clip: Cuts a clip from an episode.
         list_clips: Lists clips cut earlier.
         remove_clip: Deletes a clip and its files.
+        name_speaker: Names, renames or unnames a speaker an episode shows.
+        fix_spelling: Replaces a misspelling in one episode or a whole podcast.
+        list_spellings: Lists the spellings a podcast remembers.
+        remove_spelling: Removes a spelling a podcast remembers.
     """
 
     get_status: GetStatus
@@ -196,6 +212,10 @@ class Operations:
     create_clip: CreateClip
     list_clips: ListClips
     remove_clip: RemoveClip
+    name_speaker: NameSpeaker
+    fix_spelling: FixSpelling
+    list_spellings: ListSpellings
+    remove_spelling: RemoveSpelling
 
     @classmethod
     def create(
@@ -217,6 +237,7 @@ class Operations:
         ytdlp_wrapper: YtdlpWrapper,
         transcript_store: TranscriptStore,
         transcript_index: TranscriptIndex,
+        layer_db: LayerDatabase,
         clip_db: ClipDatabase,
         clip_library: ClipLibrary,
         ffprobe: FFProbe,
@@ -244,6 +265,7 @@ class Operations:
                 and replays sources for previews.
             transcript_store: Loads downloads' transcripts.
             transcript_index: The search index over every transcript.
+            layer_db: Speakers, voices and spellings over anypod's transcripts.
             clip_db: Clip database.
             clip_library: Renders clips and deletes their files.
             ffprobe: Tells whether an episode has a picture.
@@ -347,6 +369,31 @@ class Operations:
                 path_manager,
             ),
             remove_clip=RemoveClip(clip_db, clip_library),
+            name_speaker=NameSpeaker(
+                config_store,
+                feed_db,
+                download_db,
+                layer_db,
+                path_manager,
+                transcript_index,
+            ),
+            fix_spelling=FixSpelling(
+                config_store,
+                feed_db,
+                download_db,
+                layer_db,
+                path_manager,
+                transcript_index,
+            ),
+            list_spellings=ListSpellings(config_store, feed_db, layer_db),
+            remove_spelling=RemoveSpelling(
+                config_store,
+                feed_db,
+                download_db,
+                layer_db,
+                path_manager,
+                transcript_index,
+            ),
         )
 
 
@@ -380,6 +427,7 @@ __all__ = [
     "FeedStatus",
     "FeedSummary",
     "FeedWriteResult",
+    "FixSpelling",
     "GetConfig",
     "GetDownload",
     "GetFeed",
@@ -396,6 +444,8 @@ __all__ = [
     "ListDownloads",
     "ListFeeds",
     "ListRuns",
+    "ListSpellings",
+    "NameSpeaker",
     "Operations",
     "Preview",
     "PreviewCapturing",
@@ -413,9 +463,11 @@ __all__ = [
     "RemoveClip",
     "RemoveDownloads",
     "RemoveFeed",
+    "RemoveSpelling",
     "RemovedClip",
     "RemovedDownload",
     "RemovedDownloads",
+    "RemovedSpelling",
     "ReplaceConfig",
     "RetryDownloads",
     "RevisionList",
@@ -427,7 +479,11 @@ __all__ = [
     "SetConfig",
     "SetFeed",
     "SettingView",
+    "SpeakerNameResult",
     "SpeakerShare",
+    "SpellingFixResult",
+    "SpellingList",
+    "SpellingView",
     "Status",
     "SyncCursor",
     "SyncFeed",

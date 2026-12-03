@@ -388,12 +388,14 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
         "other",
         recognised_as([EpisodeVoice("v1", encode([0.5]), None, None)]),
     )
-    (shared,) = [s for s, vp in await stored_prints(db_core) if vp == encode([0.5])]
     await layer_db.record_voices(
         minimal_feed.id,
         kept.id,
-        recognised_as([EpisodeVoice("v2", encode([0.5]), shared, None)]),
+        recognised_as([EpisodeVoice("v2", encode([0.5]), None, None)]),
     )
+    spared = (await layer_db.episode_speakers(minimal_feed.id, kept.id)).printed["v2"][
+        0
+    ]
     async with db_core.session() as session:
         session.add(
             RememberedSpelling(
@@ -443,10 +445,10 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
     assert await layer_db.layers([(sample_feed.id, kept.id)]) == {
         (sample_feed.id, kept.id): AS_TRANSCRIBED
     }
-    assert [speaker for speaker, _ in await stored_prints(db_core)] == [shared]
+    assert [speaker for speaker, _ in await stored_prints(db_core)] == [spared]
     async with db_core.session() as session:
         assert (await session.execute(select(col(Speaker.id)))).scalars().all() == [
-            shared
+            spared
         ]
 
 

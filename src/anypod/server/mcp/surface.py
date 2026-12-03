@@ -44,6 +44,7 @@ from .tool import (
     READ_ONLY,
     READ_ONLY_ONLINE,
     STRING,
+    WRITES,
     WRITES_ADDITIVE_IDEMPOTENT,
     WRITES_ADDITIVE_ONLINE,
     WRITES_DESTRUCTIVE,
@@ -61,7 +62,8 @@ DESCRIPTION = (
     "playlists, Patreon creators and X posts into podcast RSS feeds: add, change, "
     "test and remove feeds, sync them, add or remove single episodes, find out "
     "why an episode is missing, duplicated, late or failing, search what was said "
-    "in any episode, and cut clips of it."
+    "in any episode, cut clips of it, and correct a transcript's names and "
+    "spellings."
 )
 """What the server is for, in one sentence.
 
@@ -218,6 +220,62 @@ class RemoveClipArguments(Arguments):
     """Arguments of remove_clip."""
 
     clip_id: str
+
+
+_DRY_RUN = "`true` reports what the change would do and changes nothing."
+
+
+class NameSpeakerArguments(Arguments):
+    """Arguments of name_speaker."""
+
+    feed_id: str
+    download_id: str
+    speaker: str = Field(
+        description=(
+            "As `read_transcript` shows them, such as `Speaker 2` or `Ann Drea Lopez`."
+        )
+    )
+    name: str | None = Field(
+        description=(
+            "If the name is already in use on this podcast, the two speakers are "
+            "combined into one. `null` removes the name."
+        ),
+        json_schema_extra={"type": ["string", "null"]},
+    )
+    dry_run: bool = Field(default=False, description=_DRY_RUN)
+
+
+class FixSpellingArguments(Arguments):
+    """Arguments of fix_spelling."""
+
+    feed_id: str
+    download_id: str | None = Field(
+        default=None, description="Omit to fix it for the whole podcast."
+    )
+    wrong: str = Field(
+        description=(
+            "Copied from the transcript, with enough words that it cannot match "
+            "correct text."
+        )
+    )
+    right: str
+    dry_run: bool = Field(default=False, description=_DRY_RUN)
+
+
+class ListSpellingsArguments(Arguments):
+    """Arguments of list_spellings."""
+
+    feed_id: str
+    query: str | None = Field(
+        default=None, description="Case-insensitive substring of either side."
+    )
+
+
+class RemoveSpellingArguments(Arguments):
+    """Arguments of remove_spelling."""
+
+    feed_id: str
+    wrong: str = Field(description="As `list_spellings` shows it.")
 
 
 class GetHistoryArguments(Arguments):
@@ -397,8 +455,8 @@ READ_GUIDE = Tool(
     description=(
         "The operating guide for these tools: how to combine them to add or change "
         "a feed, write yt-dlp filters, find out why an episode is missing, "
-        "duplicated, late or failing, and find and clip what was said in an "
-        "episode."
+        "duplicated, late or failing, find and clip what was said in an "
+        "episode, and correct a transcript."
     ),
     annotations=READ_ONLY,
     arguments=ReadGuideArguments,
@@ -636,6 +694,91 @@ REMOVE_CLIP = Tool(
     arguments=RemoveClipArguments,
     output_schema=object_of(nullable=False, clip_id=STRING, title=STRING),
     call=lambda operations, arguments: operations.remove_clip(arguments.clip_id),
+)
+
+NAME_SPEAKER = Tool(
+    name="name_speaker",
+    description=(
+        "Names or renames a speaker in one episode's transcript. The name follows "
+        "the voice into every episode of the podcast it is recognised in. Use when "
+        "a transcript has the wrong name for someone or leaves them numbered."
+    ),
+    annotations=WRITES_DESTRUCTIVE,
+    arguments=NameSpeakerArguments,
+    output_schema=object_of(
+        nullable=False, speaker=STRING, episodes=INTEGER, note=NULLABLE_STRING
+    ),
+    call=lambda operations, arguments: operations.name_speaker(
+        arguments.feed_id,
+        arguments.download_id,
+        arguments.speaker,
+        arguments.name,
+        arguments.dry_run,
+    ),
+)
+
+FIX_SPELLING = Tool(
+    name="fix_spelling",
+    description=(
+        "Replaces a misspelling with the right words wherever it appears, as whole "
+        "words, ignoring case: in one episode, or in every episode of the podcast, "
+        "including new ones."
+    ),
+    annotations=WRITES,
+    arguments=FixSpellingArguments,
+    output_schema=object_of(
+        nullable=False, places=INTEGER, episodes=INTEGER, contexts=array_of(STRING)
+    ),
+    call=lambda operations, arguments: operations.fix_spelling(
+        arguments.feed_id,
+        arguments.download_id,
+        arguments.wrong,
+        arguments.right,
+        arguments.dry_run,
+    ),
+)
+
+LIST_SPELLINGS = Tool(
+    name="list_spellings",
+    description=(
+        "Lists the spellings a podcast remembers, which replace words in the raw "
+        "transcript."
+    ),
+    annotations=READ_ONLY,
+    arguments=ListSpellingsArguments,
+    output_schema=object_of(
+        nullable=False,
+        spellings=array_of(
+            object_of(
+                nullable=False,
+                wrong=STRING,
+                right=STRING,
+                download_id=NULLABLE_STRING,
+                created=STRING,
+            )
+        ),
+        total=INTEGER,
+        truncated=NULLABLE_STRING,
+    ),
+    call=lambda operations, arguments: operations.list_spellings(
+        arguments.feed_id, arguments.query
+    ),
+)
+
+REMOVE_SPELLING = Tool(
+    name="remove_spelling",
+    description=(
+        "Removes a spelling a podcast remembers, so those words revert to the raw "
+        "transcript."
+    ),
+    annotations=WRITES_DESTRUCTIVE,
+    arguments=RemoveSpellingArguments,
+    output_schema=object_of(
+        nullable=False, wrong=STRING, right=STRING, episodes=INTEGER
+    ),
+    call=lambda operations, arguments: operations.remove_spelling(
+        arguments.feed_id, arguments.wrong
+    ),
 )
 
 GET_HISTORY = Tool(
@@ -968,6 +1111,10 @@ TOOLS: tuple[Tool[Any], ...] = (
     CREATE_CLIP,
     LIST_CLIPS,
     REMOVE_CLIP,
+    NAME_SPEAKER,
+    FIX_SPELLING,
+    LIST_SPELLINGS,
+    REMOVE_SPELLING,
     GET_HISTORY,
     GET_CONFIG,
     GET_RUN,

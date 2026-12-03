@@ -414,6 +414,7 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
             FEED,
             "again",
             transcribed_at,
+            opened=(await layer_db.layers([(FEED, "again")]))[FEED, "again"].digest(),
             fixes=[],
             remembered=[],
             changes=[
@@ -439,11 +440,14 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
 
 
 async def _recognised(
-    core: SqlalchemyCore, download_id: str, prints: dict[str, list[float]]
+    core: SqlalchemyCore,
+    download_id: str,
+    prints: dict[str, list[float]],
+    feed_id: str = FEED,
 ) -> Download:
     """Publish a transcript of ``download_id`` with these voice prints, recognised as the queue does."""
     download_db = DownloadDatabase(core)
-    await download_db.queue_transcriptions(FEED, [download_id])
+    await download_db.queue_transcriptions(feed_id, [download_id])
     taken = await download_db.next_transcription()
     assert taken is not None and taken.id == download_id
     raw = RawTranscript(
@@ -465,7 +469,7 @@ async def _recognised(
         recognise=TranscriptionQueue._recogniser(taken, raw),
         publish=AsyncMock(),
     )
-    return await download_db.get_download_by_id(FEED, download_id)
+    return await download_db.get_download_by_id(feed_id, download_id)
 
 
 async def _name(core: SqlalchemyCore, episode: Download, label: str, name: str) -> int:
@@ -477,6 +481,7 @@ async def _name(core: SqlalchemyCore, episode: Download, label: str, name: str) 
         FEED,
         episode.id,
         episode.transcribed_at,
+        opened=(await layer_db.layers([(FEED, episode.id)]))[FEED, episode.id].digest(),
         fixes=[],
         remembered=[],
         changes=[NameSpeaker(speaker, name)],
@@ -490,6 +495,45 @@ async def _name(core: SqlalchemyCore, episode: Download, label: str, name: str) 
 _DOUG = voiceprint(1.0)
 _ATRIOC = voiceprint(0.2, 0.98)
 _BOTH = voiceprint(1.2, 0.98)
+
+
+@pytest.mark.asyncio
+async def test_a_voice_is_recognised_among_its_own_podcasts_speakers_alone(
+    core: SqlalchemyCore,
+) -> None:
+    """The same voice on another podcast starts a speaker there, which that podcast's later episodes then take."""
+    other = "other"
+    await FeedDatabase(core).upsert_feed(
+        Feed(
+            id=other,
+            is_enabled=True,
+            source_type=SourceType.PLAYLIST,
+            source_url="https://example.com/other",
+            last_successful_sync=datetime(2026, 10, 1, tzinfo=UTC),
+        )
+    )
+    for download_id in ("guest", "again"):
+        await seed_download(
+            DownloadDatabase(core),
+            make_download(
+                download_id,
+                DownloadStatus.DOWNLOADED,
+                download_id,
+                datetime(2026, 11, 2, tzinfo=UTC),
+                other,
+            ),
+        )
+    host = await _recognised(core, "ep", {"v1": _DOUG})
+
+    await _recognised(core, "guest", {"v1": _DOUG}, other)
+    await _recognised(core, "again", {"v1": _DOUG}, other)
+
+    layer_db = LayerDatabase(core)
+    ours = (await layer_db.episode_speakers(FEED, host.id)).printed["v1"]
+    guest = (await layer_db.episode_speakers(other, "guest")).printed["v1"]
+    again = (await layer_db.episode_speakers(other, "again")).printed["v1"]
+    assert guest[0] != ours[0]
+    assert again == guest
 
 
 @pytest.mark.asyncio

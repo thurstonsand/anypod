@@ -52,9 +52,13 @@ from ...operations import (
     PreviewShow,
     RemovedClip,
     RemovedDownloads,
+    RemovedSpelling,
     RevisionList,
     RunList,
     RunResult,
+    SpeakerNameResult,
+    SpellingFixResult,
+    SpellingList,
     Status,
     TranscriptPage,
     TranscriptSearch,
@@ -420,6 +424,34 @@ async def read_transcript(
     return await operations.read_transcript(feed_id, download_id, start, end)
 
 
+class NameSpeakerRequest(_Request):
+    """Body of a request to name a speaker an episode's transcript shows.
+
+    Attributes:
+        speaker: As the transcript shows them, such as `Speaker 2`.
+        name: The name; null removes it. A name already in use on this
+            podcast combines the two speakers into one.
+        dry_run: `true` reports what the change would do and changes nothing.
+    """
+
+    speaker: str
+    name: str | None
+    dry_run: bool = False
+
+
+@router.post("/feeds/{feed_id}/downloads/{download_id}/speakers")
+async def name_speaker(
+    feed_id: str,
+    download_id: str,
+    payload: NameSpeakerRequest,
+    operations: OperationsDep,
+) -> SpeakerNameResult:
+    """Name, rename or unname a speaker one episode's transcript shows."""
+    return await operations.name_speaker(
+        feed_id, download_id, payload.speaker, payload.name, payload.dry_run
+    )
+
+
 @router.post("/feeds/{feed_id}/downloads")
 async def add_download(
     request: Request,
@@ -477,6 +509,59 @@ async def search_transcripts(
     return await operations.search_transcripts(
         q, feed_id, speaker, published_after, published_before, limit
     )
+
+
+class FixSpellingRequest(_Request):
+    """Body of a request to fix a misspelling.
+
+    Attributes:
+        wrong: Copied from the transcript, with enough words that it cannot
+            match correct text.
+        right: What it should read.
+        download_id: The episode to fix it in; omit to fix it for the whole
+            podcast.
+        dry_run: `true` reports what the change would do and changes nothing.
+    """
+
+    wrong: str
+    right: str
+    download_id: str | None = None
+    dry_run: bool = False
+
+
+@router.post("/feeds/{feed_id}/spellings")
+async def fix_spelling(
+    feed_id: str, payload: FixSpellingRequest, operations: OperationsDep
+) -> SpellingFixResult:
+    """Replace a misspelling in one episode, or in every episode of the podcast."""
+    return await operations.fix_spelling(
+        feed_id, payload.download_id, payload.wrong, payload.right, payload.dry_run
+    )
+
+
+@router.get("/feeds/{feed_id}/spellings")
+async def list_spellings(
+    feed_id: str,
+    operations: OperationsDep,
+    q: Annotated[
+        str | None,
+        Query(description="Case-insensitive substring of either side."),
+    ] = None,
+) -> SpellingList:
+    """List the spellings a podcast remembers, newest first, 50 at most."""
+    return await operations.list_spellings(feed_id, q)
+
+
+@router.delete("/feeds/{feed_id}/spellings")
+async def remove_spelling(
+    feed_id: str,
+    operations: OperationsDep,
+    wrong: Annotated[
+        str, Query(min_length=1, description="As the spelling list shows it.")
+    ],
+) -> RemovedSpelling:
+    """Stop applying a spelling a podcast remembers; its words read as transcribed."""
+    return await operations.remove_spelling(feed_id, wrong)
 
 
 class CreateClipRequest(_Request):

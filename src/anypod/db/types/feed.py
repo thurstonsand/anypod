@@ -104,6 +104,8 @@ class Feed(SQLModel, table=True):
             transcript_lang: Language of the source's captions to fetch.
             transcript_source_priority: Which of the source's captions to try.
             transcribe: Whether anypod transcribes the feed's episodes itself.
+            remember_spellings: Whether spellings fixed in one episode may be
+                remembered and applied to every episode of the feed.
 
         Feed Metadata:
             title: Feed title.
@@ -202,6 +204,10 @@ class Feed(SQLModel, table=True):
     transcribe: bool = Field(
         default=False,
         sa_column=Column(Boolean, nullable=False, server_default="0"),
+    )
+    remember_spellings: bool = Field(
+        default=True,
+        sa_column=Column(Boolean, nullable=False, server_default="1"),
     )
 
     # ------------------------------------------------ feed metadata

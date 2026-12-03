@@ -460,6 +460,7 @@ async def _init(
         ytdlp_wrapper=ytdlp_wrapper,
         transcript_store=transcript_store,
         transcript_index=transcript_index,
+        layer_db=layer_db,
         clip_db=clip_db,
         clip_library=clip_library,
         ffprobe=ffprobe,

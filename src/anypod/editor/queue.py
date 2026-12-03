@@ -14,10 +14,12 @@ Nothing of an edit is written until its run ends; a run the server's
 shutdown cancels leaves the episode waiting, and the next start edits it. A
 run that fails is recorded with a ``transcript_edit_failed`` event and not
 tried again until the server starts again or ``editor_model`` changes. An
-edit whose episode was transcribed again or removed meanwhile, or that joins
-a label to a speaker another episode's redo deleted meanwhile, is dropped
-without an event: a new transcript brings its own edit, and an episode whose
-transcript is unchanged still waits and is edited again.
+edit whose episode was transcribed again or removed meanwhile, whose
+episode's spellings or names a correction changed meanwhile, or that joins a
+label to a speaker another episode's redo deleted or a correction renamed
+meanwhile, is dropped without an event: a new transcript brings its own
+edit, and an episode whose transcript is unchanged still waits and is edited
+again at once, from the corrected transcript.
 """
 
 import asyncio
@@ -168,7 +170,7 @@ class EditorQueue:
         except TranscriptChangedError:
             logger.info(
                 "Episode, or a speaker the edit names, changed while it was "
-                "edited; the edit is dropped.",
+                "edited; the edit is dropped and the episode edited again.",
                 extra=log_params,
             )
             return

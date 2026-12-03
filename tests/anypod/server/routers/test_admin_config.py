@@ -303,6 +303,7 @@ async def server(
             TranscriptStore(path_manager, LayerDatabase(core)),
             download_db,
         ),
+        layer_db=LayerDatabase(core),
         clip_db=ClipDatabase(core),
         clip_library=ClipLibrary(
             ClipDatabase(core),
@@ -657,7 +658,8 @@ async def test_put_with_config_writes_the_object_as_the_block(
             {"set": {"kep_last": 9}},
             "kep_last is not a feed setting. Settings: enabled, url, yt_args, "
             "schedule, keep_last, since, max_errors, transcript_lang, "
-            "transcript_source_priority, transcribe, download_delay, media_conversion, "
+            "transcript_source_priority, transcribe, remember_spellings, download_delay, "
+            "media_conversion, "
             "embed_thumbnail, prefer_audio, metadata.",
         ),
         (
