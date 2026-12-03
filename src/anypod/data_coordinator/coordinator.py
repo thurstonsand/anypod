@@ -22,6 +22,7 @@ from ..exceptions import (
     FeedNotFoundError,
     PruneError,
     RSSGenerationError,
+    describe_error,
 )
 from ..rss import RSSFeedGenerator
 from ..transcripts import TranscriptIndex
@@ -413,7 +414,9 @@ class DataCoordinator:
         A changed thumbnail URL fetches the thumbnail again, and changed
         transcript metadata, or ``include_transcript``, fetches the transcript.
         ``include_transcript`` on a feed that transcribes also queues the
-        episode to be transcribed again.
+        episode to be transcribed again, from its stored media, even when its
+        metadata cannot be refreshed; the run's errors say so, and say when
+        the episode has no stored media to transcribe.
         The downloads keep their status and media files; one whose status
         changes during its refresh, such as by being removed, is left as it is.
 
@@ -439,8 +442,17 @@ class DataCoordinator:
 
             # Transcribing again needs only the media, so it is queued even
             # when the source can no longer be read.
+            redoing = False
             if include_transcript and feed_config.transcribe:
-                await self._download_db.queue_transcriptions(feed_id, [download_id])
+                redoing = bool(
+                    await self._download_db.queue_transcriptions(feed_id, [download_id])
+                )
+                if not redoing:
+                    await run.record_error(
+                        "The transcript was not redone: this episode's media is "
+                        f"not stored. Its status is {download.status}.",
+                        download_id=download_id,
+                    )
             await run.start_download(download)
             try:
                 (
@@ -474,7 +486,13 @@ class DataCoordinator:
                     extra=log_params,
                 )
             except (EnqueueError, DownloadError) as e:
-                await run.record_error(e, download_id=download_id)
+                await run.record_error(
+                    f"{describe_error(e)} The transcript is still being redone, "
+                    "from the stored media."
+                    if redoing
+                    else e,
+                    download_id=download_id,
+                )
                 await run.count(failed=1)
             else:
                 if thumbnail_refreshed is False:

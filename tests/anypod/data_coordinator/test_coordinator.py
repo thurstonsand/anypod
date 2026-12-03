@@ -30,7 +30,12 @@ from anypod.db.types import (
     RunTrigger,
     SourceType,
 )
-from anypod.exceptions import EnqueueError, MediaProcessingError, YtdlpApiError
+from anypod.exceptions import (
+    EnqueueError,
+    MediaProcessingError,
+    YtdlpApiError,
+    describe_error,
+)
 from anypod.ffmpeg import FFmpeg
 from anypod.ffprobe import FFProbe
 from anypod.file_manager import FileManager
@@ -440,13 +445,12 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
 async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_source_fails(
     core: SqlalchemyCore,
 ) -> None:
-    """``include_transcript`` on a transcribing feed retries transcription from the media."""
+    """``include_transcript`` on a transcribing feed retries transcription from the media, and its error says so."""
     download_db = DownloadDatabase(core)
     await seed_download(download_db, _download("ep", DownloadStatus.DOWNLOADED))
+    unavailable = EnqueueError("Video unavailable.", FEED_ID, None, "ep")
     enqueuer = MagicMock(spec=Enqueuer)
-    enqueuer.refresh_metadata = AsyncMock(
-        side_effect=EnqueueError("Video unavailable.", FEED_ID, None, "ep")
-    )
+    enqueuer.refresh_metadata = AsyncMock(side_effect=unavailable)
     coordinator = DataCoordinator(
         enqueuer,
         MagicMock(spec=Downloader),
@@ -469,6 +473,52 @@ async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_sour
     queued = await download_db.next_transcription()
     assert tracker.run.failed_count == 1
     assert queued is not None and queued.id == "ep"
+    assert [error.message for error in tracker.run.errors] == [
+        f"{describe_error(unavailable)} The transcript is still being redone, "
+        "from the stored media."
+    ]
+
+
+@pytest.mark.asyncio
+async def test_refreshing_the_transcript_of_an_episode_without_media_says_it_was_not_redone(
+    core: SqlalchemyCore,
+) -> None:
+    """An episode with no stored media is not transcribed again, and the run says so though its metadata refreshed."""
+    download_db = DownloadDatabase(core)
+    await seed_download(download_db, _download("ep", DownloadStatus.ERROR))
+    enqueuer = MagicMock(spec=Enqueuer)
+    enqueuer.refresh_metadata = AsyncMock(
+        return_value=(_download("ep", DownloadStatus.ERROR), [], False, False)
+    )
+    downloader = MagicMock(spec=Downloader)
+    downloader.refresh_artifacts = AsyncMock(
+        return_value=(_download("ep", DownloadStatus.ERROR), None, None)
+    )
+    coordinator = DataCoordinator(
+        enqueuer,
+        downloader,
+        MagicMock(spec=Pruner),
+        MagicMock(spec=RSSFeedGenerator),
+        download_db,
+        FeedDatabase(core),
+        MagicMock(spec=TranscriptIndex),
+    )
+    tracker = await _started_run(core, RunKind.REFRESH_METADATA)
+
+    await coordinator.refresh_metadata(
+        FEED_ID,
+        FEED_CONFIG.model_copy(update={"transcribe": True}),
+        tracker,
+        download_ids=["ep"],
+        include_transcript=True,
+    )
+
+    assert await download_db.next_transcription() is None
+    assert tracker.run.failed_count == 0
+    assert [error.message for error in tracker.run.errors] == [
+        "The transcript was not redone: this episode's media is not stored. "
+        "Its status is ERROR."
+    ]
 
 
 @pytest.mark.asyncio
