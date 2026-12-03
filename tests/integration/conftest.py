@@ -489,6 +489,7 @@ def operations(
             TranscriptStore(path_manager, LayerDatabase(db_core)),
             download_db,
         ),
+        layer_db=LayerDatabase(db_core),
         clip_db=ClipDatabase(db_core),
         clip_library=clip_library,
         ffprobe=ffprobe,

@@ -1,13 +1,13 @@
 {
-  "description": "Manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, find out why an episode is missing, duplicated, late or failing, search what was said in any episode, and cut clips of it.",
-  "instructions": "Manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, find out why an episode is missing, duplicated, late or failing, search what was said in any episode, and cut clips of it.\n- Call read_guide before proceeding.\n- Start with get_status: it lists every feed_id and what is running or failing.\n- Tools that do work return a run. A run still going when the call returns keeps going; follow it with get_run instead of calling the tool again.",
+  "description": "Manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, find out why an episode is missing, duplicated, late or failing, search what was said in any episode, cut clips of it, and correct a transcript's names and spellings.",
+  "instructions": "Manage a self-hosted anypod server, which turns YouTube channels and playlists, Patreon creators and X posts into podcast RSS feeds: add, change, test and remove feeds, sync them, add or remove single episodes, find out why an episode is missing, duplicated, late or failing, search what was said in any episode, cut clips of it, and correct a transcript's names and spellings.\n- Call read_guide before proceeding.\n- Start with get_status: it lists every feed_id and what is running or failing.\n- Tools that do work return a run. A run still going when the call returns keeps going; follow it with get_run instead of calling the tool again.",
   "tools": [
     {
       "annotations": {
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The operating guide for these tools: how to combine them to add or change a feed, write yt-dlp filters, find out why an episode is missing, duplicated, late or failing, and find and clip what was said in an episode.",
+      "description": "The operating guide for these tools: how to combine them to add or change a feed, write yt-dlp filters, find out why an episode is missing, duplicated, late or failing, find and clip what was said in an episode, and correct a transcript.",
       "inputSchema": {
         "properties": {
           "topic": {
@@ -871,6 +871,222 @@
           },
           "title": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Names or renames a speaker in one episode's transcript. The name follows the voice into every episode of the podcast it is recognised in. Use when a transcript has the wrong name for someone or leaves them numbered.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "download_id": {
+            "type": "string"
+          },
+          "speaker": {
+            "description": "As `read_transcript` shows them, such as `Speaker 2` or `Ann Drea Lopez`.",
+            "type": "string"
+          },
+          "name": {
+            "description": "If the name is already in use on this podcast, the two speakers are combined into one. `null` removes the name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dry_run": {
+            "default": false,
+            "description": "`true` reports what the change would do and changes nothing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "feed_id",
+          "download_id",
+          "speaker",
+          "name"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "name_speaker",
+      "outputSchema": {
+        "properties": {
+          "speaker": {
+            "type": "string"
+          },
+          "episodes": {
+            "type": "integer"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Replaces a misspelling with the right words wherever it appears, as whole words, ignoring case: in one episode, or in every episode of the podcast, including new ones.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "download_id": {
+            "description": "Omit to fix it for the whole podcast.",
+            "type": "string"
+          },
+          "wrong": {
+            "description": "Copied from the transcript, with enough words that it cannot match correct text.",
+            "type": "string"
+          },
+          "right": {
+            "type": "string"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "`true` reports what the change would do and changes nothing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "feed_id",
+          "wrong",
+          "right"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "fix_spelling",
+      "outputSchema": {
+        "properties": {
+          "places": {
+            "type": "integer"
+          },
+          "episodes": {
+            "type": "integer"
+          },
+          "contexts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Lists the spellings a podcast remembers, which replace words in the raw transcript.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "query": {
+            "description": "Case-insensitive substring of either side.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feed_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "list_spellings",
+      "outputSchema": {
+        "properties": {
+          "spellings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "wrong": {
+                  "type": "string"
+                },
+                "right": {
+                  "type": "string"
+                },
+                "download_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "created": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Removes a spelling a podcast remembers, so those words revert to the raw transcript.",
+      "inputSchema": {
+        "properties": {
+          "feed_id": {
+            "type": "string"
+          },
+          "wrong": {
+            "description": "As `list_spellings` shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feed_id",
+          "wrong"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "remove_spelling",
+      "outputSchema": {
+        "properties": {
+          "wrong": {
+            "type": "string"
+          },
+          "right": {
+            "type": "string"
+          },
+          "episodes": {
+            "type": "integer"
           }
         },
         "type": "object"

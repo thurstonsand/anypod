@@ -40,7 +40,15 @@ from anypod.config.types import EditorModel, EditorProvider
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDatabase
 from anypod.db.layer_db import EpisodeVoice
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, Event, EventType, Feed, SourceType
+from anypod.db.types import (
+    Download,
+    DownloadStatus,
+    Event,
+    EventType,
+    Feed,
+    SourceType,
+    Spelling,
+)
 from anypod.editor.agent import EDITOR, REQUEST_LIMIT
 from anypod.editor.prompt import SYSTEM_PROMPT
 from anypod.editor.queue import EditorQueue
@@ -107,8 +115,10 @@ _FIX_SPELLING_PARAMETERS = {
                         "type": "boolean",
                         "description": "`true` when these words are wrong wherever "
                         "this podcast says them, such as a host's mangled name. They "
-                        "are then replaced in all of its episodes. `false` when they "
-                        "could be right in another episode.",
+                        "are then replaced in all of its episodes, ignoring case. "
+                        "`false` when they could be right in another episode, as "
+                        "ordinary words (`in and out`) or another real person's name "
+                        "(`Suzanne Collins`) could.",
                     },
                 },
                 "required": ["wrong", "right", "remember"],
@@ -889,6 +899,87 @@ async def test_a_redo_during_a_run_ends_in_one_edit_of_the_new_transcript(
     assert await _events(core, EventType.TRANSCRIPT_EDIT_FAILED) == []
     ep = await DownloadDatabase(core).get_download_by_id(FEED, "ep")
     assert "My guest is Pisco." in await _text(store, ep)
+
+
+@pytest.mark.asyncio
+async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_from_it(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """The run that opened before the correction is dropped; the next one reads the corrected text."""
+    ep = await _transcribe(core, paths)
+    assert ep.transcribed_at is not None
+    transcribed_at = ep.transcribed_at
+
+    async def correct_then_fix() -> Sequence[ModelResponsePart]:
+        layer_db = LayerDatabase(core)
+        read = (await layer_db.layers([(FEED, "ep")]))[FEED, "ep"].digest()
+        await layer_db.add_episode_fix(
+            FEED, "ep", transcribed_at, read, Spelling("Hassan", "Hasan Piker")
+        )
+        return [_fix(("Peace go", "Old Pisco", False))]
+
+    script = Script(
+        correct_then_fix,
+        [TextPart("Done before the correction.")],
+        [_fix(("Peace go", "Pisco", False))],
+        [TextPart("Done after it.")],
+    )
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    edited = await _events(core, EventType.TRANSCRIPT_EDITED)
+    assert [e.detail["note"] for e in edited] == ["Done after it."]
+    reread = script.requests[2][0]
+    assert isinstance(reread, ModelRequest)
+    assert any(
+        "Glad to be here with Hasan Piker." in str(part.content)
+        for part in reread.parts
+        if isinstance(part, UserPromptPart)
+    )
+    text = await _text(store, ep)
+    assert "My guest is Pisco." in text and "with Hasan Piker." in text
+
+
+@pytest.mark.asyncio
+async def test_a_podcast_that_remembers_no_spellings_offers_no_remember(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """Without remember_spellings the tool has no remember field and every fix stays in its episode."""
+    feed_db = FeedDatabase(core)
+    feed = await feed_db.get_feed_by_id(FEED)
+    await feed_db.upsert_feed(feed.model_copy(update={"remember_spellings": False}))
+    ep = await _transcribe(core, paths)
+    later = await _transcribe(core, paths, "later")
+    script = Script(
+        [
+            ToolCallPart(
+                "fix_spelling", {"fixes": [{"wrong": "Hassan", "right": "Hasan"}]}
+            )
+        ],
+        [TextPart("None are left unnamed.")],
+    )
+
+    with EDITOR.override(model=script.model):
+        await _queue(core, edits, config_store)._step()
+
+    [tool, _] = script.info[0].function_tools
+    fixes = tool.parameters_json_schema["properties"]["fixes"]["items"]
+    assert list(fixes["properties"]) == ["wrong", "right"]
+    assert fixes["required"] == ["wrong", "right"]
+    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
+    assert edited.detail["spellings_remembered"] == 0
+    fixed, other = (ep, later) if edited.download_id == ep.id else (later, ep)
+    assert "with Hasan." in await _text(store, fixed)
+    assert "with Hassan." in await _text(store, other)
 
 
 @pytest.mark.asyncio

@@ -160,6 +160,14 @@ class FeedConfig(BaseModel):
             "already downloaded, newest first."
         ),
     )
+    remember_spellings: bool = Field(
+        default=True,
+        description=(
+            "Whether spellings fixed in one episode may be remembered and applied "
+            "to every episode of this feed. Turn off for a feed that collects "
+            "unrelated shows."
+        ),
+    )
     download_delay: timedelta | None = Field(
         default=None,
         description=(

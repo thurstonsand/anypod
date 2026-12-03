@@ -231,6 +231,7 @@ async def server(
             TranscriptStore(path_manager, LayerDatabase(core)),
             download_db,
         ),
+        layer_db=LayerDatabase(core),
         clip_db=ClipDatabase(core),
         clip_library=ClipLibrary(
             ClipDatabase(core),

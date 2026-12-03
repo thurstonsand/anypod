@@ -267,7 +267,11 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `GET /admin/feeds/{feed_id}/downloads/{download_id}` – Return a download's stored columns. Query: `fields`.
 - `DELETE /admin/feeds/{feed_id}/downloads/{download_id}` – Remove a download from its feed and RSS, delete its media, and keep it skipped. Query: `reason`.
 - `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript` – Return one episode's transcript from `start`, up to 2,000 words. Query: `start`, `end`.
+- `POST /admin/feeds/{feed_id}/downloads/{download_id}/speakers` – Name, rename or unname a speaker one episode's transcript shows. Body: `speaker`, `name`, `dry_run`.
 - `GET /admin/transcripts/search` – Search what was said in every episode that has a transcript, best first. Query: `q`, `feed_id`, `speaker`, `published_after`, `published_before`, `limit`.
+- `POST /admin/feeds/{feed_id}/spellings` – Replace a misspelling in one episode, or in every episode of the podcast. Body: `wrong`, `right`, `download_id`, `dry_run`.
+- `GET /admin/feeds/{feed_id}/spellings` – List the spellings a podcast remembers, newest first, 50 at most. Query: `q`.
+- `DELETE /admin/feeds/{feed_id}/spellings` – Stop applying a spelling a podcast remembers; its words read as transcribed. Query: `wrong`.
 - `POST /admin/clips` – Cut a clip from an episode, or return the one cut from the same arguments. Query: `wait`. Body: `feed_id`, `download_id`, `start`, `end`, `title`, `audio_only`, `captions`.
 - `GET /admin/clips` – List clips cut earlier, newest first, 20 at most. Query: `clip_id`, `feed_id`, `download_id`, `q`.
 - `DELETE /admin/clips/{clip_id}` – Delete a clip and its media file.
@@ -340,7 +344,7 @@ The server keeps no sessions, so a client keeps working across an Anypod restart
 The tools:
 
 <!-- BEGIN GENERATED: mcp-tools (scripts/generate_readme_reference.py) -->
-- `read_guide` – The operating guide for these tools: how to combine them to add or change a feed, write yt-dlp filters, find out why an episode is missing, duplicated, late or failing, and find and clip what was said in an episode.
+- `read_guide` – The operating guide for these tools: how to combine them to add or change a feed, write yt-dlp filters, find out why an episode is missing, duplicated, late or failing, find and clip what was said in an episode, and correct a transcript.
 - `get_status` – Reports the state of the server and of every feed: feed IDs, sync state, failures, and what is running now. Start here when you do not know a feed's ID or what is wrong.
 - `get_feed` – Returns one feed in full: its raw YAML, the effective config after defaults, the sync cursor, the schedule, recent runs and download counts. Use before changing a feed and to check how it is doing.
 - `list_downloads` – Lists a feed's downloads (its episodes), newest first. Use to find a download_id, to see what is queued or failing, or to spot duplicates. It shows only what anypod stored; for entries anypod saw in the source and did not take, use get_history.
@@ -349,6 +353,10 @@ The tools:
 - `create_clip` – Cuts a clip from an episode and returns a link to its page, which has a player and the clip's transcript, and a link to the media file. The same arguments return the same clip.
 - `list_clips` – Lists clips cut earlier, newest first, 20 at most, with their links. Use to find a clip again, and to check on one still rendering.
 - `remove_clip` – Deletes a clip and its media file.
+- `name_speaker` – Names or renames a speaker in one episode's transcript. The name follows the voice into every episode of the podcast it is recognised in. Use when a transcript has the wrong name for someone or leaves them numbered.
+- `fix_spelling` – Replaces a misspelling with the right words wherever it appears, as whole words, ignoring case: in one episode, or in every episode of the podcast, including new ones.
+- `list_spellings` – Lists the spellings a podcast remembers, which replace words in the raw transcript.
+- `remove_spelling` – Removes a spelling a podcast remembers, so those words revert to the raw transcript.
 - `get_history` – Returns the recorded timeline of events, newest first. Use to find out why an episode is missing, duplicated, late or failing. It holds only what anypod saw; to check what the source lists now, use preview_feed.
 - `get_config` – Returns feeds.yaml, the defaults every feed inherits, and the server settings. Use before changing defaults or settings, and to read an earlier revision of the file.
 - `get_run` – Returns one run's status, progress and errors, waiting up to 20 seconds for a run still going. A run that downloads or converts media can take hours.

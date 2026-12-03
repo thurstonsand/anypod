@@ -207,6 +207,39 @@ async def test_search_finds_a_passage_and_read_continues_from_it(
 
 
 @pytest.mark.asyncio
+async def test_name_speaker_takes_a_null_name_but_not_a_missing_one(
+    connect: Connect, core: SqlalchemyCore, path_manager: PathManager
+) -> None:
+    """A null name reaches the operation, which refuses captions; leaving it out is refused first."""
+    await store_captions(
+        DownloadDatabase(core),
+        path_manager,
+        make_download(
+            "ep1",
+            DownloadStatus.DOWNLOADED,
+            "Episode One",
+            datetime(2026, 11, 1, tzinfo=UTC),
+        ),
+        captions((0, 5, "Hello there.")),
+    )
+    arguments = {"feed_id": SCHEDULED, "download_id": "ep1", "speaker": "Speaker 1"}
+
+    async with connect() as client:
+        unnamed = await client.call_tool("name_speaker", {**arguments, "name": None})
+        missing = await client.call_tool("name_speaker", arguments)
+
+    assert unnamed.is_error
+    assert unnamed.content == [
+        types.TextContent(
+            text="This episode's transcript is the source's captions, which name "
+            "no speakers."
+        )
+    ]
+    assert missing.is_error
+    assert missing.content != unnamed.content
+
+
+@pytest.mark.asyncio
 async def test_session_syncs_lists_removes_and_retries(
     connect: Connect, http: httpx2.AsyncClient, coordinator: MagicMock
 ) -> None:
@@ -393,7 +426,8 @@ async def test_add_download_starts_an_import_by_mcp(
             "invalid_arguments",
             'No tool "get_statuss". Tools: read_guide, get_status, get_feed, '
             "list_downloads, search_transcripts, read_transcript, create_clip, "
-            "list_clips, remove_clip, get_history, get_config, get_run, "
+            "list_clips, remove_clip, name_speaker, fix_spelling, list_spellings, "
+            "remove_spelling, get_history, get_config, get_run, "
             "preview_feed, set_feed, set_config, remove_feed, sync_feed, "
             "add_download, retry_downloads, refresh_metadata, remove_downloads, "
             "list_calls.",

@@ -1,19 +1,19 @@
 """Edit one episode's transcript: fix its spellings and name its speakers.
 
 An edit is what the transcript editor does to one episode in one run. It
-opens on the episode as transcribed, with its podcast's remembered spellings
-applied and its voices' known names, holds every fix and name in memory, and
-writes them all in one transaction when it is committed, with the event
-that records the edit and the episode's ``edited_at``, then asks the search
-index to read again the episodes that changed. An edit that is
-never committed, such as one whose run was killed, leaves no trace, and one
-committed after its episode was transcribed again or removed, or after a
-speaker it joins a label to was deleted, is refused whole with
+opens on the episode as readers see it, with every spelling and name its
+layers give it, including the owner's corrections, holds every fix and name
+it adds in memory, and writes them all in one transaction when it is
+committed, with the event that records the edit and the episode's
+``edited_at``, then asks the search index to read again the episodes that
+changed. An edit that is never committed, such as one whose run was killed,
+leaves no trace, and one committed after its episode was transcribed again
+or removed, after a correction changed its spellings or names, or after a
+speaker it joins a label to was deleted or renamed, is refused whole with
 ``TranscriptChangedError``.
 
-A committed edit replaces the episode's own layer, the fixes and the names of
-labels without a voice print that an earlier edit made; what it adds to the
-podcast's remembered spellings and to the server's speakers stays.
+A committed edit adds to the episode: its fixes come after the ones the
+episode has, and it names only labels that had no name.
 
 Spelling fixes come in batches. Every fix of a batch is matched against the
 text as it stood before the batch, so one fix never matches what another of
@@ -21,13 +21,16 @@ the same batch wrote. A fix marked ``remember`` joins the podcast's
 remembered spellings, which every other episode of the podcast applies
 before its own fixes; this episode applies it where it was made, among the
 batches of the edit, so that it reads what the edit's earlier batches wrote.
-The others are this episode's alone.
+The others are this episode's alone, and so is a fix marked ``remember`` on
+a podcast that remembers no spellings, or whose wrong side the owner set or
+removed with the correction tools.
 
 Naming a label names its speaker. A label with a voice print belongs to a
-speaker other episodes may share, so its name reaches all of them; a label
-without one, under 5 % of the words, is named in this episode alone. A name
-already a speaker's joins the label to that speaker. A label whose voice was
-recognised under a name before the edit keeps it.
+speaker other episodes of the podcast may share, so its name reaches all of
+them; a label without one, under 5 % of the words, is named in this episode
+alone. A name already one of the podcast's speakers' joins the label to that
+speaker. A label that had a name before the edit, recognised by voice or
+given by a correction, keeps it.
 """
 
 import asyncio
@@ -44,6 +47,7 @@ from ..db.layer_db import (
     NameSpeaker,
     NewSpeaker,
     SpeakerChange,
+    SpellingRules,
 )
 from ..db.types import Download, Event, Layers, Spelling
 from ..path_manager import PathManager
@@ -57,7 +61,8 @@ from .transcript import Transcript, TranscriptKind
 CONTEXT_WORDS = 4
 """How many words on each side of a fix ``FixResult.first`` shows."""
 
-_LABEL = re.compile(r"speaker\s*(\d+|\?)", re.IGNORECASE)
+LABEL = re.compile(r"speaker\s*(\d+|\?)", re.IGNORECASE)
+"""A label such as ``Speaker 6`` or ``Speaker ?``, which is not a name."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,12 +74,14 @@ class SpellingFix:
             ignoring case.
         right: What they should read.
         remember: Whether the podcast remembers it, so that it applies to
-            every episode of the podcast.
+            every episode of the podcast. A podcast that remembers no
+            spellings gives the editor no such field, so it is false when
+            left out.
     """
 
     wrong: str
     right: str
-    remember: bool
+    remember: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +111,7 @@ class NameOutcome(StrEnum):
     UNKNOWN_LABEL = "unknown_label"
     """The episode has no such label; nothing changed."""
     RECOGNISED = "recognised"
-    """The label's voice was recognised under another name before the edit; nothing changed."""
+    """The label had another name before the edit, recognised by voice or given by a correction; nothing changed."""
     ALREADY_NAMED = "already_named"
     """The label was given another name earlier in this edit; nothing changed."""
 
@@ -196,17 +203,19 @@ class EpisodeEdit:
         _labels: Each numbered label by its ``Speaker N`` folded to lower case.
         _shares: Each numbered label's share of the words.
         _names_used: The names its podcast has used before.
-        _remembered: The podcast's remembered spellings when the edit opened.
-        _new_remembered: Spellings the edit adds to them, each with the batch
-            it was made in, by wrong side folded to lower case.
+        _opened: The episode's layers when the edit opened.
+        _rules: What the edit may remember.
+        _new_remembered: Spellings the edit adds to the podcast's, each with
+            the batch it was made in, by wrong side folded to lower case.
         _batches: The edit's own fixes, batch by batch, without the ones it
             remembers.
         _words: The words with every spelling of the edit so far applied.
         _printed: The speaker of each label with a voice print.
         _recognised: Labels whose speaker had a name when the edit opened.
-        _printless: The speaker of each label without a print named in this edit.
+        _printless: The speaker of each label without a print that is named.
         _speaker_names: The name of each named speaker the edit knows of.
-        _owners: Every named speaker, by name folded to lower case.
+        _owners: Every named speaker of the podcast, by name folded to lower
+            case.
         _changes: The speaker changes to write, in order.
         _next_ref: The reference of the next speaker the edit adds.
         _committed: Whether the edit was written.
@@ -218,8 +227,10 @@ class EpisodeEdit:
         index: TranscriptIndex,
         download: Download,
         raw: RawTranscript,
-        remembered: tuple[Spelling, ...],
+        opened: Layers,
+        rules: SpellingRules,
         printed: dict[str, tuple[int, str | None]],
+        printless: dict[str, tuple[int, str]],
         names: dict[int, str],
         names_used: list[str],
     ) -> None:
@@ -235,29 +246,38 @@ class EpisodeEdit:
             label: counts[label] / len(self._heard) for label in self._numbers
         }
         self._names_used = tuple(names_used)
-        self._remembered = remembered
+        self._opened = opened
+        self._rules = rules
         self._new_remembered: dict[str, tuple[int, Spelling]] = {}
         self._batches: list[tuple[Spelling, ...]] = []
         self._words: list[SpokenWord] = correct(self._heard, self._spellings())
         self._printed = {label: speaker for label, (speaker, _) in printed.items()}
-        self._recognised = {label for label, (_, name) in printed.items() if name}
-        self._printless: dict[str, int] = {}
+        self._recognised = {
+            label for label, (_, name) in printed.items() if name
+        } | printless.keys()
+        self._printless = {label: speaker for label, (speaker, _) in printless.items()}
         self._speaker_names = dict(names)
         self._owners = {name.casefold(): speaker for speaker, name in names.items()}
         self._changes: list[SpeakerChange] = []
         self._next_ref = -1
         self._committed = False
 
+    @property
+    def remembers(self) -> bool:
+        """Whether the episode's podcast remembers spellings at all."""
+        return self._rules.remembers
+
     def _spellings(self) -> Layers:
-        """The edit's spelling layers so far, without names."""
+        """The episode's spelling layers with the edit's so far, without names."""
         new = self._new_remembered.values()
         return Layers(
             remembered=tuple(
                 s
-                for s in self._remembered
+                for s in self._opened.remembered
                 if s.wrong.lower() not in self._new_remembered
             ),
-            fixes=tuple(
+            fixes=self._opened.fixes
+            + tuple(
                 batch + tuple(s for made, s in new if made == i)
                 for i, batch in enumerate(self._batches)
             ),
@@ -316,7 +336,7 @@ class EpisodeEdit:
             ValueError: If a fix's wrong side has no words.
         """
         assert not self._committed
-        spellings = [Spelling(f.wrong, f.right) for f in fixes]
+        spellings = [Spelling(" ".join(f.wrong.split()), f.right) for f in fixes]
         after, replacements = apply_spellings(self._words, spellings)
         places = Counter(r.spelling for r in replacements)
         first: dict[int, str] = {}
@@ -331,9 +351,14 @@ class EpisodeEdit:
         for i, fix in enumerate(fixes):
             if not places[i]:
                 continue
-            if fix.remember:
-                self._new_remembered.pop(fix.wrong.lower(), None)
-                self._new_remembered[fix.wrong.lower()] = (made, spellings[i])
+            if (
+                fix.remember
+                and self._rules.remembers
+                and spellings[i].wrong.lower() not in self._rules.settled
+            ):
+                key = spellings[i].wrong.lower()
+                self._new_remembered.pop(key, None)
+                self._new_remembered[key] = (made, spellings[i])
             else:
                 batch.append(spellings[i])
         if places:
@@ -357,7 +382,7 @@ class EpisodeEdit:
         assert not self._committed
         name = " ".join(name.split())
         raw_label = self._labels.get(" ".join(label.split()).casefold())
-        if not name or _LABEL.fullmatch(name):
+        if not name or LABEL.fullmatch(name):
             return NameResult(NameOutcome.NOT_A_NAME, label, name, False, ())
         if raw_label is None:
             return NameResult(NameOutcome.UNKNOWN_LABEL, label, name, False, ())
@@ -427,8 +452,9 @@ class EpisodeEdit:
 
         Raises:
             TranscriptChangedError: If the episode was transcribed again or
-                removed since the edit was opened, or a speaker it joins a
-                label to was deleted; nothing of it is written.
+                removed since the edit was opened, a correction changed its
+                spellings or names, or a speaker it joins a label to was
+                deleted or renamed; nothing of it is written.
             DatabaseOperationError: If the write fails; nothing of the edit
                 is written then.
         """
@@ -438,6 +464,7 @@ class EpisodeEdit:
             self._download.feed_id,
             self._download.id,
             self._download.transcribed_at,
+            opened=self._opened.digest(),
             fixes=self._batches,
             remembered=list(self._new_remembered.values()),
             changes=self._changes,
@@ -484,7 +511,12 @@ class TranscriptEdits:
         raw = await asyncio.to_thread(
             read_raw, self._paths.raw_transcript_path(download.feed_id, download.id)
         )
-        remembered = await self._layer_db.remembered_spellings(download.feed_id)
+        key = (download.feed_id, download.id)
+        # The layers are read first: a correction after this read changes
+        # them, so the commit refuses the edit even if it changed what is
+        # read below.
+        opened = (await self._layer_db.layers([key]))[key]
+        rules = await self._layer_db.spelling_rules(download.feed_id)
         speakers = await self._layer_db.episode_speakers(download.feed_id, download.id)
         if missing := {v.label for v in raw.voices} - speakers.printed.keys():
             raise ValueError(
@@ -497,8 +529,10 @@ class TranscriptEdits:
             self._index,
             download,
             raw,
-            remembered,
+            opened,
+            rules,
             speakers.printed,
+            speakers.printless,
             speakers.names,
             speakers.used,
         )
