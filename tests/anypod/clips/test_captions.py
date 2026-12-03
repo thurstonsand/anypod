@@ -228,6 +228,60 @@ def test_a_fleeting_turn_does_not_flash_by_under_its_own_name() -> None:
     ]
 
 
+SLOW_SENTENCE = _anypod(
+    (
+        "Speaker 1",
+        [
+            _w(0.5 * i, 0.5 * i + 0.4, text)
+            for i, text in enumerate(
+                [
+                    "We",
+                    "met",
+                    "there,",
+                    "and",
+                    "then",
+                    "we",
+                    "all",
+                    "went",
+                    "home",
+                    "to",
+                    "eat",
+                    "and",
+                    "rest.",
+                ]
+            )
+        ],
+    )
+)
+"""A sentence of thirteen words, one every half second, that fits two lines but takes 6.4 s to say."""
+
+
+@pytest.mark.unit
+def test_a_speakers_caption_ends_early_at_a_phrase_to_stay_five_seconds_at_most() -> (
+    None
+):
+    """A sentence said over more than 5 s splits at its comma, not at the last word in reach.
+
+    Its rest is said within 5 s of its start, so it stays whole and leaves 5 s
+    after it starts, before its 0.6 s hold after "rest." runs out.
+    """
+    script = caption_script(
+        ClipCaptions.SPEAKERS, SLOW_SENTENCE, 0, 7.5, 1280, 720, shaded=False
+    )
+
+    assert [
+        (start, end, re.sub(r"\{[^}]*\}", "", text))
+        for start, end, text in _events(script)
+    ] == [
+        ("0:00:00.00", "0:00:01.50", "SPEAKER 1\\NWe met there,"),
+        (
+            "0:00:01.50",
+            "0:00:06.50",
+            "SPEAKER 1\\Nand then we all went home to eat and rest.",
+        ),
+    ]
+
+
 @pytest.mark.unit
 def test_pop_does_not_flash_a_word_by_where_the_speaker_changes() -> None:
     """A style that shows no names lets a short caption take in the other speaker's word."""
