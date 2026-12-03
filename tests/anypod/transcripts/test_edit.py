@@ -26,6 +26,7 @@ from anypod.db.types import (
     Feed,
     RememberedSpelling,
     SourceType,
+    Spelling,
 )
 from anypod.exceptions import TranscriptChangedError
 from anypod.path_manager import PathManager
@@ -389,11 +390,11 @@ async def test_naming_a_voice_names_its_speaker_in_every_episode_with_that_voice
     store: TranscriptStore,
     edits: TranscriptEdits,
 ) -> None:
-    """A speaker heard on two podcasts is named on both, and nowhere else changes."""
+    """A speaker heard in two episodes of a podcast is named in both, and nowhere else changes."""
     first = await _transcribed(core, paths, TALK, "first", (None, None))
     host = await _speaker_of(core, first, "v1")
     unrelated = await _transcribed(core, paths, TALK, "unrelated", (None, None))
-    guesting = await _transcribed(core, paths, OTHER, "guesting", (None, host))
+    guesting = await _transcribed(core, paths, TALK, "guesting", (None, host))
     before = await store.fingerprints([first, unrelated, guesting])
 
     edit = await edits.open(first)
@@ -408,7 +409,7 @@ async def test_naming_a_voice_names_its_speaker_in_every_episode_with_that_voice
     assert await _speakers(store, unrelated) == ["Speaker 1", "Speaker 2", "Speaker 3"]
     assert [k for k in before if before[k] != after[k]] == [
         (TALK, "first"),
-        (OTHER, "guesting"),
+        (TALK, "guesting"),
     ]
 
 
@@ -426,7 +427,7 @@ async def test_a_name_already_taken_joins_the_label_to_that_speaker(
     await edit.commit(_edited(ep))
     split = await _transcribed(core, paths, TALK, "split", (None, None))
     split_v2 = await _speaker_of(core, split, "v2")
-    later = await _transcribed(core, paths, OTHER, "later", (split_v2, None))
+    later = await _transcribed(core, paths, TALK, "later", (split_v2, None))
 
     edit = await edits.open(split)
     joined_first = edit.name_speaker("speaker 2", "destiny")
@@ -441,6 +442,32 @@ async def test_a_name_already_taken_joins_the_label_to_that_speaker(
     )
     assert await _speakers(store, split) == ["Destiny", "Speaker 3"]
     assert await _speakers(store, later) == ["Destiny", "Speaker 2", "Speaker 3"]
+
+
+@pytest.mark.asyncio
+async def test_a_name_another_podcast_uses_starts_a_speaker_of_this_one(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """Two podcasts may each have a Ben; naming one leaves the other's alone."""
+    theirs = await _transcribed(core, paths, OTHER, "theirs", (None, None))
+    naming = await edits.open(theirs)
+    naming.name_speaker("Speaker 2", "Ben")
+    await naming.commit(_edited(theirs))
+    ours = await _transcribed(core, paths, TALK, "ours", (None, None))
+
+    edit = await edits.open(ours)
+    view = edit.view()
+    result = edit.name_speaker("Speaker 1", "ben")
+    await edit.commit(_edited(ours))
+
+    assert "Ben" not in view.names_used
+    assert result == NameResult(NameOutcome.NAMED, "Speaker 1", "ben", False, ())
+    assert await _speaker_of(core, ours, "v1") != await _speaker_of(core, theirs, "v2")
+    assert await _speakers(store, ours) == ["ben", "Speaker 2", "Speaker 3"]
+    assert await _speakers(store, theirs) == ["Speaker 1", "Ben", "Speaker 3"]
 
 
 @pytest.mark.asyncio
@@ -519,18 +546,18 @@ async def test_a_label_without_a_print_is_named_in_its_episode_alone(
 
     assert await _speakers(store, ep) == ["Speaker 1", "Speaker 2", "Dan"]
     assert await store.fingerprints([other]) == before
-    assert again_view.labels[2] == LabelView("Speaker 3", 0.02, None)
+    assert again_view.labels[2] == LabelView("Speaker 3", 0.02, "Dan")
     assert "Dan" in again_view.names_used
 
 
 @pytest.mark.asyncio
-async def test_a_new_edit_replaces_the_episodes_own_fixes(
+async def test_a_new_edit_starts_from_the_episode_as_readers_see_it(
     core: SqlalchemyCore,
     paths: PathManager,
     store: TranscriptStore,
     edits: TranscriptEdits,
 ) -> None:
-    """Editing an episode again starts from it as transcribed, keeping what the podcast remembers."""
+    """Editing an episode again reads its earlier fixes and adds to them."""
     ep = await _transcribed(core, paths, TALK, "ep", (None, None))
     edit = await edits.open(ep)
     edit.fix_spelling(
@@ -543,11 +570,43 @@ async def test_a_new_edit_replaces_the_episodes_own_fixes(
 
     again = await edits.open(ep)
     seen = " ".join(s.text for s in again.view().transcript.sentences)
+    results = again.fix_spelling([SpellingFix("Pisco is here", "Pisco is there")])
     await again.commit(_edited(ep))
 
-    assert "Peace go" in seen and "Hasan " in seen
-    assert "Peace go" in await _text(store, ep)
-    assert "Hassan" not in await _text(store, ep)
+    assert "Peace go" not in seen and "Pisco is here" in seen
+    assert results[0].places == 4
+    text = await _text(store, ep)
+    assert "Pisco is there with Hasan" in text
+    assert "Peace go" not in text and "Hassan" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_correction_while_an_edit_is_open_refuses_the_edit_and_stays(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """An edit opened on the transcript before a correction writes nothing; the correction is kept."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    edit = await edits.open(ep)
+    edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=False)])
+    edit.name_speaker("Speaker 1", "Nilay Patel")
+    assert ep.transcribed_at is not None
+    layer_db = LayerDatabase(core)
+    read = (await layer_db.layers([(TALK, "ep")]))[TALK, "ep"].digest()
+    await layer_db.add_episode_fix(
+        TALK, "ep", ep.transcribed_at, read, Spelling("Hassan", "Hasan Piker")
+    )
+
+    with pytest.raises(TranscriptChangedError):
+        await edit.commit(_edited(ep))
+
+    text = await _text(store, ep)
+    assert "Peace go" in text and "Hasan Piker" in text
+    assert await _speakers(store, ep) == ["Speaker 1", "Speaker 2", "Speaker 3"]
+    reopened = (await edits.open(ep)).view().transcript.sentences
+    assert "Hasan Piker" in " ".join(s.text for s in reopened)
 
 
 @pytest.mark.asyncio

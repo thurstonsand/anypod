@@ -189,6 +189,7 @@ READ_ONLY_ONLINE = types.ToolAnnotations(read_only_hint=True, open_world_hint=Tr
 WRITES_ADDITIVE_ONLINE = types.ToolAnnotations(
     read_only_hint=False, destructive_hint=False, open_world_hint=True
 )
+WRITES = types.ToolAnnotations(read_only_hint=False, open_world_hint=False)
 WRITES_ONLINE = types.ToolAnnotations(read_only_hint=False, open_world_hint=True)
 WRITES_ADDITIVE_IDEMPOTENT = types.ToolAnnotations(
     read_only_hint=False,
