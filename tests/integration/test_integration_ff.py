@@ -570,11 +570,12 @@ async def test_cut_clip_of_artwork_fits_the_image_into_a_square_with_the_sound(
 async def test_cut_clip_draws_speakers_in_two_lines_at_most_under_the_name(
     tmp_path: Path,
 ) -> None:
-    """Words that fit two lines by their count of letters, but not by their width, never make a third.
+    """A name and two lines of words stay in the lower third of a 16:9 frame, and libass adds no line.
 
     libass breaks a line wider than the frame on its own. These words, from
     a real clip, were once broken into two lines of 33 and 30 letters, and
-    the first, too wide, into two more.
+    the first, too wide, into two more. The letters are as large as the
+    third allows, so the name's capitals reach close to its top.
     """
     source, clip = tmp_path / "source.mp4", tmp_path / "clip.mp4"
     _lavfi_media(source, "color=black:s=1280x720:r=25", 3)
@@ -602,11 +603,15 @@ async def test_cut_clip_draws_speakers_in_two_lines_at_most_under_the_name(
         lambda _: None,
     )
 
+    tops: list[int] = []
     for at in (0.25, 0.75, 1.25, 1.75):
-        lit = np.flatnonzero((_frame(clip, at) > 150).any(axis=(1, 2)))
+        frame = _frame(clip, at)
+        lit = np.flatnonzero((frame > 150).any(axis=(1, 2)))
         # A gap of a few rows is within a line, as between an i and its dot.
         rows = 1 + int(np.count_nonzero(np.diff(lit) > 15))
         assert 2 <= rows <= 3, at
+        tops.append(int(np.flatnonzero((frame > 40).any(axis=(1, 2)))[0]))
+    assert 720 * 2 / 3 <= min(tops) <= 720 * 2 / 3 + 12
 
 
 @pytest.mark.asyncio

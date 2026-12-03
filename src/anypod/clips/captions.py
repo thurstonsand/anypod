@@ -11,11 +11,14 @@ cut:
 
 Every size is a share of the frame's width, so a caption reads the same in any
 frame on a phone held upright, where a frame is about 360 px wide: there, a
-capital letter is at least 14 px tall. Every line is measured with its font's
-own widths to fit the frame less its side margins, since libass would break
-a wider line itself and give a caption more lines than its style allows. Over
-a picture whose colours nothing controls, such as a podcast's artwork, the
-bottom of the frame is shaded under the captions for the whole clip.
+capital letter is at least 14 px tall. ``speakers``, which shows the most
+words, gives that up where it would take more than the lower third of the
+frame's height, as in a 16:9 frame, and draws its letters smaller to stay
+within it. Every line is measured with its font's own widths to fit the
+frame less its side margins, since libass would break a wider line itself and
+give a caption more lines than its style allows. Over a picture whose colours
+nothing controls, such as a podcast's artwork, the bottom of the frame is
+shaded under the captions for the whole clip.
 
 A caption appears when its first word starts and goes when the next one
 starts, but never stays more than ``HOLD_SECONDS`` after its last word ends
@@ -36,6 +39,7 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 import math
 from pathlib import Path
+import string
 import struct
 import unicodedata
 
@@ -57,7 +61,9 @@ LEAST_CAPITAL = 0.042
 """The least height of a capital letter, as a share of the frame's width.
 
 15 px in a frame 360 px wide, a pixel over the 14 px a phone needs, so a
-browser's scaling cannot take it under.
+browser's scaling cannot take it under. ``speakers`` goes under it where its
+name and two lines would otherwise reach above the lower third of the frame's
+height: in a 16:9 frame, its capitals are about 10 px at 360 px wide.
 """
 
 _YELLOW = "&H00E6FF&"
@@ -92,6 +98,9 @@ class _Font:
 
     Attributes:
         family: Its family name, as libass finds it in ``FONTS_DIR``.
+        headroom: The space between a line's top and the top of its highest
+            capital, a round one such as O, which rises a little over the
+            others.
         capital: A capital letter's height.
         advances: How far each character it has moves the pen.
         missing: How far a character it lacks is taken to move the pen: an
@@ -99,6 +108,7 @@ class _Font:
     """
 
     family: str
+    headroom: float
     capital: float
     advances: dict[str, float]
     missing: float
@@ -109,8 +119,8 @@ class _Font:
 
         Args:
             family: Its family name.
-            file_name: Its file in ``FONTS_DIR``, with a Windows Unicode
-                (format 4) character map.
+            file_name: Its file in ``FONTS_DIR``, with TrueType outlines and
+                a Windows Unicode (format 4) character map.
 
         Returns:
             The font.
@@ -146,7 +156,7 @@ class _Font:
         starts_at = ends_at + doubled + 2
         deltas_at = starts_at + doubled
         offsets_at = deltas_at + doubled
-        advances: dict[str, float] = {}
+        glyphs: dict[str, int] = {}
         for segment in range(0, doubled, 2):
             (last,) = struct.unpack_from(">H", data, ends_at + segment)
             (first,) = struct.unpack_from(">H", data, starts_at + segment)
@@ -159,10 +169,31 @@ class _Font:
                     (glyph,) = struct.unpack_from(">H", data, at)
                 glyph = (glyph + delta) & 0xFFFF if glyph else 0
                 if glyph:
-                    advances[chr(code)] = (
-                        glyph_advances[min(glyph, metric_count - 1)] / size
-                    )
-        return cls(family, cap_height / size, advances, units_per_em / size)
+                    glyphs[chr(code)] = glyph
+
+        (long_offsets,) = struct.unpack_from(">h", data, tables["head"] + 50)
+        offset_format, offset_scale = (">I", 1) if long_offsets else (">H", 2)
+
+        def top(glyph: int) -> int:
+            """Read how high a glyph's outline reaches, from its header in ``glyf``."""
+            at = tables["loca"] + struct.calcsize(offset_format) * glyph
+            (offset,) = struct.unpack_from(offset_format, data, at)
+            (y_max,) = struct.unpack_from(
+                ">h", data, tables["glyf"] + offset_scale * offset + 8
+            )
+            return y_max
+
+        highest = max(top(glyphs[char]) for char in string.ascii_uppercase)
+        return cls(
+            family,
+            (win_ascent - highest) / size,
+            cap_height / size,
+            {
+                char: glyph_advances[min(glyph, metric_count - 1)] / size
+                for char, glyph in glyphs.items()
+            },
+            units_per_em / size,
+        )
 
     def width(self, text: str) -> float:
         """Measure how far a line of text moves the pen, as a share of the font size."""
@@ -185,9 +216,14 @@ class _Style:
         shadow: The shadow's offset as a share of the font size.
         spacing: Extra space between letters as a share of the font size.
         bottom: The space below the caption as a share of the frame's height.
+        ceiling: The highest a caption may reach, as a share of the frame's
+            height from its bottom, measured to its highest capitals'
+            outline; its letters are drawn smaller to stay under it. None
+            sizes them by the frame's width alone.
         capitals: Whether its words are shown in capitals.
         grouping: How words are put together on screen.
-        line_chars: The most characters on one line of a caption.
+        line_chars: The most characters on one line of a caption, or None
+            for as many as fit the frame's width.
         lines: The most lines of words in one caption.
         least_seconds: The shortest time a caption should be on screen; a
             shorter one takes in the next word while it fits.
@@ -204,12 +240,28 @@ class _Style:
     shadow: float
     spacing: float
     bottom: float
+    ceiling: float | None
     capitals: bool
     grouping: _Grouping
-    line_chars: int
+    line_chars: int | None
     lines: int
     least_seconds: float
     named: bool
+
+    def size(self, width: int, height: int) -> int:
+        """Its font size in a frame, in the frame's pixels.
+
+        As large as ``capital`` asks, unless the caption would then reach
+        above ``ceiling``: libass stacks its rows a font size apart over
+        ``bottom``, and the highest row's capitals, with their outline, stop
+        short of that row's top by the font's headroom.
+        """
+        size = math.ceil(self.capital * width / self.font.capital)
+        if self.ceiling is None:
+            return size
+        rows = self.lines + self.named
+        tall = rows - self.font.headroom + self.outline
+        return min(size, math.floor((self.ceiling - self.bottom) * height / tall))
 
 
 _STYLES = {
@@ -220,6 +272,7 @@ _STYLES = {
         shadow=2 / 54,
         spacing=0,
         bottom=96 / 720,
+        ceiling=None,
         capitals=True,
         grouping=_Grouping.FILL,
         line_chars=20,
@@ -236,9 +289,10 @@ _STYLES = {
         shadow=0,
         spacing=0,
         bottom=44 / 720,
+        ceiling=1 / 3,
         capitals=False,
         grouping=_Grouping.FILL,
-        line_chars=32,
+        line_chars=None,
         lines=2,
         least_seconds=1.0,
         named=True,
@@ -250,6 +304,7 @@ _STYLES = {
         shadow=3 / 104,
         spacing=1 / 104,
         bottom=120 / 720,
+        ceiling=None,
         capitals=True,
         grouping=_Grouping.SINGLE,
         line_chars=14,
@@ -440,7 +495,8 @@ class _Layout:
     def _fits(self, tokens: Sequence[_Token]) -> bool:
         """Whether words fit on one line."""
         chars = sum(len(token.text) for token in tokens) + len(tokens) - 1
-        return chars <= self.style.line_chars and self._width(tokens) <= self.room
+        limit = self.style.line_chars
+        return (limit is None or chars <= limit) and self._width(tokens) <= self.room
 
     def lines(self, caption: Sequence[_Token]) -> list[Sequence[_Token]] | None:
         """Break a caption into lines: one when it fits, else the two that come out most even.
@@ -547,13 +603,12 @@ def _speakers(
     captions: Sequence[Sequence[_Token]],
     layout: _Layout,
     colours: dict[str, str],
-    label_size: int,
     length: float,
 ) -> list[str]:
     """Show each caption under its speaker's name, in the speaker's colour.
 
-    A name too wide for one line at ``label_size`` is drawn smaller, so that
-    it fits: libass would break it, and the caption under it would rise by
+    The name is drawn at the words' size, or smaller when it is too wide for
+    one line: libass would break it, and the caption under it would rise by
     a line.
     """
     events: list[str] = []
@@ -564,7 +619,7 @@ def _speakers(
         else:
             name = speaker.upper()
             fitted = min(
-                label_size, math.floor(layout.room / layout.style.font.width(name))
+                layout.size, math.floor(layout.room / layout.style.font.width(name))
             )
             label = rf"{{\fs{fitted}\c{colours[speaker]}}}{plain(name)}{{\r}}\N"
         lines = layout.lines(caption) or [caption]
@@ -644,7 +699,7 @@ def caption_script(
         The script, whose sizes are in the frame's pixels.
     """
     style = _STYLES[captions]
-    size = math.ceil(style.capital * width / style.font.capital)
+    size = style.size(width, height)
     tokens = _together(_tokens(transcript.sentences, start, end))
     if style.named:
         tokens = _smoothed(tokens, style.least_seconds)
@@ -655,13 +710,8 @@ def caption_script(
         case ClipCaptions.HIGHLIGHT:
             events = _highlight(groups, end - start)
         case ClipCaptions.SPEAKERS:
-            label_size = math.ceil(LEAST_CAPITAL * width / style.font.capital)
             events = _speakers(
-                groups,
-                layout,
-                _speaker_colours(transcript),
-                min(label_size, size),
-                end - start,
+                groups, layout, _speaker_colours(transcript), end - start
             )
         case ClipCaptions.POP:
             events = _pop(groups, end - start)
