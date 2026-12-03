@@ -1,7 +1,7 @@
 # Finding what was said, and clipping it
 
 1. `search_transcripts` with words a speaker would have said aloud: a name, a product, a number. A summary of the point finds nothing. When nothing comes back, search again with fewer words.
-2. `read_transcript` from a minute before the best passage. A passage is a few sentences; the thought it belongs to starts earlier and ends later. Read on from `next_start` until the thought ends.
+2. When the user asks for a section of an episode, `get_download` first. Otherwise, `read_transcript` from a minute before the best passage. A passage is a few sentences; the thought it belongs to starts earlier and ends later. Read on from `next_start` until the thought ends.
 3. `create_clip` from the `start` of the thought's first sentence to the `end` of its last. Give the user `url`, the speaker and the episode.
 
 When the user only asks where something was said, answer with the passage and its `source_url_at_start`. Cut a clip when they want the excerpt itself.

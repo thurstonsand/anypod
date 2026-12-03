@@ -868,7 +868,7 @@ Each endpoint is a thin route over one service in `operations/`. Endpoints that 
 | `POST /admin/feeds/{feed_id}/retry`                        | Start a retry run of `download_ids` (any status), or of every `ERROR` download                  |
 | `POST /admin/feeds/{feed_id}/refresh-metadata`             | Start a run that re-fetches `download_ids`' metadata; `include_transcript` fetches transcripts  |
 | `GET /admin/feeds/{feed_id}/downloads`                     | List downloads, newest first (`status`, `q`, `published_after`, `published_before`, `limit`, `offset`) |
-| `GET /admin/feeds/{feed_id}/downloads/{download_id}`       | A download's stored columns (`fields`)                                                          |
+| `GET /admin/feeds/{feed_id}/downloads/{download_id}`       | One download in full: its description as the source gives it, length, status, transcript kind and source URL, as `get_download` |
 | `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript` | One episode's transcript as sentences from `start`, up to 2,000 words (`start`, `end`), with `next_start` |
 | `POST /admin/feeds/{feed_id}/downloads/{download_id}/speakers` | Name, rename or unname a speaker the episode shows (`speaker`, `name`, `dry_run`); a name in use on the podcast combines the two |
 | `POST /admin/feeds/{feed_id}/spellings`                    | Fix a misspelling in one episode (`download_id`) or the whole podcast (`wrong`, `right`, `dry_run`) |

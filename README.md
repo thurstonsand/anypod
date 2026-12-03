@@ -264,7 +264,7 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `POST /admin/feeds/{feed_id}/refresh-metadata` – Re-fetch downloads' metadata without downloading their media again. Query: `wait`. Body: `download_ids`, `include_transcript`.
 - `GET /admin/feeds/{feed_id}/downloads` – List a feed's downloads (its episodes), newest first. Query: `status`, `q`, `published_after`, `published_before`, `limit`, `offset`.
 - `POST /admin/feeds/{feed_id}/downloads` – Add one video or post by URL to a feed, scheduled or manual. Query: `wait`. Body: `url`.
-- `GET /admin/feeds/{feed_id}/downloads/{download_id}` – Return a download's stored columns. Query: `fields`.
+- `GET /admin/feeds/{feed_id}/downloads/{download_id}` – Return one download in full: its description as the source gives it, its length, its status and a link to its source.
 - `DELETE /admin/feeds/{feed_id}/downloads/{download_id}` – Remove a download from its feed and RSS, delete its media, and keep it skipped. Query: `reason`.
 - `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript` – Return one episode's transcript from `start`, up to 2,000 words. Query: `start`, `end`.
 - `POST /admin/feeds/{feed_id}/downloads/{download_id}/speakers` – Name, rename or unname a speaker one episode's transcript shows. Body: `speaker`, `name`, `dry_run`.
@@ -348,6 +348,7 @@ The tools:
 - `get_status` – Reports the state of the server and of every feed: feed IDs, sync state, failures, and what is running now. Start here when you do not know a feed's ID or what is wrong.
 - `get_feed` – Returns one feed in full: its raw YAML, the effective config after defaults, the sync cursor, the schedule, recent runs and download counts. Use before changing a feed and to check how it is doing.
 - `list_downloads` – Lists a feed's downloads (its episodes), newest first. Use to find a download_id, to see what is queued or failing, or to spot duplicates. It shows only what anypod stored; for entries anypod saw in the source and did not take, use get_history.
+- `get_download` – Returns one download in full: its description as the source gives it, its length, its status and a link to its source. Use to learn what an episode is about, and to find the sections its description lists.
 - `search_transcripts` – Searches what was said in every episode that has a transcript. Returns matching episodes, best first, each with up to three passages, their times and a link that opens the source at that moment. Use to find where something was said.
 - `read_transcript` – Returns one episode's transcript from `start`, as sentences with their times and speakers, up to 2,000 words a call. Use to read around a search passage and to choose where a clip starts and ends.
 - `create_clip` – Cuts a clip from an episode and returns a link to its page, which has a player and the clip's transcript, and a link to the media file. The same arguments return the same clip.

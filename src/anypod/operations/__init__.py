@@ -74,9 +74,8 @@ from .corrections import (
     SpellingView,
 )
 from .downloads import (
-    DOWNLOAD_COLUMNS,
+    DownloadDetail,
     DownloadList,
-    DownloadRow,
     DownloadSummary,
     GetDownload,
     ListDownloads,
@@ -162,7 +161,7 @@ class Operations:
         refresh_metadata: Re-fetches downloads' metadata.
         add_download: Adds one video or post to a feed by URL.
         list_downloads: Lists a feed's downloads.
-        get_download: Reads a download's stored columns.
+        get_download: Reads one download in full.
         remove_downloads: Removes downloads from their feed and RSS.
         get_run: Reads one run, holding for a run still going.
         preview_feed: Tests what a feed's config, or an edit to it, selects
@@ -398,7 +397,6 @@ class Operations:
 
 
 __all__ = [
-    "DOWNLOAD_COLUMNS",
     "AddDownload",
     "AddDownloadResult",
     "CallList",
@@ -413,8 +411,8 @@ __all__ = [
     "ConfigWriteResult",
     "CreateClip",
     "CurrentDownload",
+    "DownloadDetail",
     "DownloadList",
-    "DownloadRow",
     "DownloadSummary",
     "ErrorCount",
     "EventResult",
