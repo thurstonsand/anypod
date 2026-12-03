@@ -5,7 +5,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import Column, Index, Integer, String
+from sqlalchemy import Boolean, Column, Index, Integer, String
 from sqlmodel import Field, SQLModel
 
 from .timezone_aware_datetime import TimezoneAwareDatetime
@@ -17,7 +17,9 @@ class RememberedSpelling(SQLModel, table=True):
     Attributes:
         id: The row's identifier.
         feed_id: The podcast.
-        wrong: The words as transcribed, unique within the feed ignoring case.
+        wrong: The words as transcribed.
+        wrong_key: ``spelling_key`` of ``wrong``, unique within the feed: two
+            wrong sides that match the same words are one spelling.
         right: What they read as.
         download_id: The episode whose edit added it; None for one set by
             ``fix_spelling`` for the whole podcast.
@@ -39,6 +41,7 @@ class RememberedSpelling(SQLModel, table=True):
     id: int | None = Field(default=None, sa_column=Column(Integer, primary_key=True))
     feed_id: str
     wrong: str = Field(sa_column=Column(String(collation="NOCASE"), nullable=False))
+    wrong_key: str
     right: str
     download_id: str | None
     batch: int | None
@@ -53,7 +56,7 @@ class RememberedSpelling(SQLModel, table=True):
         Index(
             "idx_remembered_spelling_wrong",
             "feed_id",
-            "wrong",
+            "wrong_key",
             unique=True,
         ),
     )
@@ -72,6 +75,9 @@ class EpisodeFix(SQLModel, table=True):
             batches before it left.
         wrong: The words as written before its batch.
         right: What they read as.
+        by_owner: Whether the owner made it with ``fix_spelling``; the words
+            it writes are the owner's, and the editor's later fixes leave
+            them alone.
     """
 
     __tablename__ = "episode_fix"  # pyright: ignore[reportAssignmentType]
@@ -82,5 +88,8 @@ class EpisodeFix(SQLModel, table=True):
     batch: int
     wrong: str
     right: str
+    by_owner: bool = Field(
+        sa_column=Column(Boolean, nullable=False, server_default="0"),
+    )
 
     __table_args__ = (Index("idx_episode_fix_download", "feed_id", "download_id"),)

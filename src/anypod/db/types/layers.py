@@ -10,6 +10,24 @@ import hashlib
 import json
 
 
+def fold(char: str) -> str:
+    """Fold a character's case the way a spelling matches it, such as final sigma to sigma."""
+    for folded in (char.casefold(), char.lower()):
+        if len(folded) == 1:
+            return folded
+    return char
+
+
+def spelling_key(wrong: str) -> str:
+    """The form two wrong sides share when they match the same words.
+
+    Rendering matches a wrong side with each character's case folded and any
+    run of spaces as one, so two wrong sides with the same key are one
+    spelling: a podcast remembers at most one, and removing either removes it.
+    """
+    return "".join(map(fold, " ".join(wrong.split())))
+
+
 @dataclass(frozen=True, slots=True)
 class Spelling:
     """Words the transcriber wrote, and what they should read.
@@ -17,10 +35,14 @@ class Spelling:
     Attributes:
         wrong: The words as written, matched whole and ignoring case.
         right: What replaces them, as given.
+        by_owner: Whether the owner set it with ``fix_spelling``. The words
+            it writes are the owner's, and no fix of the editor's that comes
+            after it changes them.
     """
 
     wrong: str
     right: str
+    by_owner: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,8 +68,8 @@ class Layers:
             A short hexadecimal digest.
         """
         data = [
-            [[s.wrong, s.right] for s in self.remembered],
-            [[[s.wrong, s.right] for s in batch] for batch in self.fixes],
+            [[s.wrong, s.right, s.by_owner] for s in self.remembered],
+            [[[s.wrong, s.right, s.by_owner] for s in batch] for batch in self.fixes],
             sorted(self.names.items()),
         ]
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()[:16]

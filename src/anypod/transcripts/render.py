@@ -46,7 +46,9 @@ def spoken_words(raw: RawTranscript) -> list[SpokenWord]:
     """
     labels = speaker_labels(raw.words, raw.turns)
     return [
-        SpokenWord(start=word.start, end=word.end, text=word.text, label=label)
+        SpokenWord(
+            start=word.start, end=word.end, text=word.text, label=label, by_owner=False
+        )
         for word, label in zip(raw.words, labels, strict=True)
     ]
 

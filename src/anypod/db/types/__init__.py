@@ -18,7 +18,7 @@ from .event import (
     Sighting,
 )
 from .feed import Feed
-from .layers import AS_TRANSCRIBED, Layers, Spelling
+from .layers import AS_TRANSCRIBED, Layers, Spelling, fold, spelling_key
 from .run import Run, RunError, RunKind, RunPhase, RunStatus, RunTrigger
 from .source_type import SourceType
 from .speaker import Speaker, Voice
@@ -61,4 +61,6 @@ __all__ = [
     "Spelling",
     "TranscriptSource",
     "Voice",
+    "fold",
+    "spelling_key",
 ]
