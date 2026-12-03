@@ -129,6 +129,37 @@ _FIX_SPELLING_PARAMETERS = {
     "required": ["fixes"],
     "additionalProperties": False,
 }
+_MOVE_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "moves": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "first_words": {
+                        "type": "string",
+                        "description": "The passage's first words, copied exactly from "
+                        "the transcript, enough of them to occur only once.",
+                    },
+                    "last_words": {
+                        "type": "string",
+                        "description": "Its last words, copied exactly from the same "
+                        "line or a later one.",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "The label that says it, such as `Speaker 2`.",
+                    },
+                },
+                "required": ["first_words", "last_words", "label"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["moves"],
+    "additionalProperties": False,
+}
 _NAME_PARAMETERS = {
     "type": "object",
     "properties": {
@@ -365,6 +396,18 @@ def _name(label: str, name: str, quote: str) -> ToolCallPart:
     return ToolCallPart("name_speaker", {"label": label, "name": name, "quote": quote})
 
 
+def _move(*moves: tuple[str, str, str]) -> ToolCallPart:
+    return ToolCallPart(
+        "move_passage",
+        {
+            "moves": [
+                {"first_words": first, "last_words": last, "label": label}
+                for first, last, label in moves
+            ]
+        },
+    )
+
+
 async def _events(core: SqlalchemyCore, event_type: EventType) -> list[Event]:
     events, _ = await EventDatabase(core).list_events(
         feed_id=FEED,
@@ -387,14 +430,6 @@ async def _drain(queue: EditorQueue) -> None:
 
 async def _text(store: TranscriptStore, download: Download) -> str:
     return " ".join(s.text for s in (await store.load(download)).sentences)
-
-
-async def _speakers(store: TranscriptStore, download: Download) -> list[str | None]:
-    out: list[str | None] = []
-    for s in (await store.load(download)).sentences:
-        if not out or out[-1] != s.speaker:
-            out.append(s.speaker)
-    return out
 
 
 @pytest.mark.asyncio
@@ -422,6 +457,16 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
             _name("Speaker 3", "Speaker 6", "Ad break"),
             _name("Speaker 3", "Nilay Patel", "ad break"),
         ],
+        [
+            _move(
+                ("Hasan says", "hello", "Speaker 2"),
+                ("hasan SAYS", "Hello", "Speaker 2"),
+                ("Hasan says", "hello", "Speaker 9"),
+                ("Nilay", "Hasan", "Speaker 2"),
+                ("the tariff schedule", "end", "Speaker 2"),
+                ("Glad to be", "Welcome", "Speaker 1"),
+            )
+        ],
         [TextPart("None are left unnamed.")],
     )
 
@@ -440,6 +485,12 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
     ] == [
         ("fix_spelling", _FIX_SPELLING_DESCRIPTION, _FIX_SPELLING_PARAMETERS),
         ("name_speaker", "Names one speaker label in this episode.", _NAME_PARAMETERS),
+        (
+            "move_passage",
+            "Gives passages of this episode to another speaker label, for words the "
+            "diarizer put under the wrong one.",
+            _MOVE_PARAMETERS,
+        ),
     ]
     assert script.replies() == [
         '"Peace go" -> "Pisco": 1 place, in "...Nilay. My guest is Pisco. Thanks '
@@ -453,20 +504,27 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
         "Speaker 2 is Pisco.",
         'Not named: "Speaker 6" is a label, not a name.',
         "Speaker 3 is Nilay Patel, the same person as Speaker 1.",
+        "Moved 3 words, 0:00:10 to 0:00:11, to Speaker 2.\n"
+        "Not moved: those words are already under Speaker 2.\n"
+        "Not moved: this episode has no Speaker 9.\n"
+        'Not moved: "Nilay" occurs 2 times; copy more of its words.\n'
+        'Not moved: "the tariff schedule" is not in the transcript.\n'
+        'Not moved: "Welcome" is not within 400 words after "Glad to be".',
     ]
     edited = await _events(core, EventType.TRANSCRIPT_EDITED)
     assert [(e.summary, e.detail) for e in edited] == [
         (
-            "Fixed 2 spellings, 1 of them remembered for this podcast, and named 3 "
-            "speakers. None are left unnamed.",
+            "Fixed 2 spellings, 1 of them remembered for this podcast, named 3 "
+            "speakers and moved 1 passage to another speaker. None are left unnamed.",
             {
                 "model": "openai:gpt-test",
-                "requests": 3,
+                "requests": 4,
                 "stopped": False,
                 "spellings_fixed": 2,
                 "spellings_remembered": 1,
                 "speakers_named": 3,
                 "speakers_unnamed": 0,
+                "passages_moved": 1,
                 "note": "None are left unnamed.",
             },
         )
@@ -475,10 +533,10 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
         "Welcome back to Decoder. I am Nilay. My guest is Pisco. Thanks Nilay. "
         "Glad to be here with Hasan. Hasan says hello. Ad break."
     )
-    assert await _speakers(store, ep) == [
-        "Nilay Patel",
-        "Pisco",
-        "Nilay Patel",
+    assert [(s.speaker, s.text) for s in (await store.load(ep)).sentences][-3:] == [
+        ("Pisco", "Glad to be here with Hasan."),
+        ("Pisco", "Hasan says hello."),
+        ("Nilay Patel", "Ad break."),
     ]
     assert await DownloadDatabase(core).waiting_for_editor(limit=10) == []
 
@@ -729,7 +787,7 @@ async def test_a_run_stopped_at_the_request_limit_keeps_what_it_did(
     assert len(script.requests) == REQUEST_LIMIT == 25
     [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
     assert edited.summary == (
-        "Fixed 2 spellings and named no speakers. "
+        "Fixed 2 spellings, named no speakers and moved no passages. "
         "The editor was stopped after 25 requests."
     )
     assert (edited.detail["requests"], edited.detail["stopped"]) == (25, True)
@@ -979,7 +1037,7 @@ async def test_a_podcast_that_remembers_no_spellings_offers_no_remember(
     with EDITOR.override(model=script.model):
         await _queue(core, edits, config_store)._step()
 
-    [tool, _] = script.info[0].function_tools
+    [tool, _, _] = script.info[0].function_tools
     fixes = tool.parameters_json_schema["properties"]["fixes"]["items"]
     assert list(fixes["properties"]) == ["wrong", "right"]
     assert fixes["required"] == ["wrong", "right"]

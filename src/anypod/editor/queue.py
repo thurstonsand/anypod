@@ -164,6 +164,7 @@ class EditorQueue:
                     spellings_remembered=counts.spellings_remembered,
                     speakers_named=counts.speakers_named,
                     speakers_unnamed=counts.speakers_unnamed,
+                    passages_moved=counts.passages_moved,
                     note=result.note,
                 )
             )
@@ -195,6 +196,7 @@ class EditorQueue:
                 "spellings_remembered": counts.spellings_remembered,
                 "speakers_named": counts.speakers_named,
                 "speakers_unnamed": counts.speakers_unnamed,
+                "passages_moved": counts.passages_moved,
                 "note": result.note,
             },
         )

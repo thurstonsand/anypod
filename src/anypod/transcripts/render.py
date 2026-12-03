@@ -1,12 +1,14 @@
 """Turn anypod's raw transcript and its layers into the sentences every reader sees.
 
 This is the one step from what the transcriber and diarizer wrote to what is
-read, searched and served: each word takes the voice that says it, the
-spelling layers correct the words, voices that say at least
-``NUMBERED_SHARE`` of the words are numbered ``Speaker 1``, ``Speaker 2`` in
-the order they first speak unless their voice has a name, and words are
-joined into sentences that end at a sentence's punctuation or where the
-diarizer's label changes. Times are good to a tenth of a second.
+read, searched and served: each word takes the voice that says it, or the
+label a move gave it, the spelling layers correct the words, voices that say
+at least ``NUMBERED_SHARE`` of the words are numbered ``Speaker 1``,
+``Speaker 2`` in the order they first speak unless their voice has a name,
+and words are joined into sentences that end at a sentence's punctuation or
+where the label changes. A sentence a move gave part of to another label is
+so split in two where the move starts or ends. Times are good to a tenth of
+a second.
 """
 
 from collections import Counter
@@ -47,9 +49,14 @@ def spoken_words(raw: RawTranscript) -> list[SpokenWord]:
     labels = speaker_labels(raw.words, raw.turns)
     return [
         SpokenWord(
-            start=word.start, end=word.end, text=word.text, label=label, by_owner=False
+            start=word.start,
+            end=word.end,
+            text=word.text,
+            label=label,
+            by_owner=False,
+            heard=(i, i),
         )
-        for word, label in zip(raw.words, labels, strict=True)
+        for i, (word, label) in enumerate(zip(raw.words, labels, strict=True))
     ]
 
 
@@ -87,8 +94,9 @@ def _sentence(words: list[SpokenWord], speaker: str | None, end: float) -> Sente
 def render(raw: RawTranscript, layers: Layers) -> Transcript:
     """Render a raw transcript, with its layers, as sentences with named or numbered speakers.
 
-    Numbers come from the words as transcribed, so a voice keeps its number
-    whatever the spellings change and whichever other voices have names.
+    Numbers come from the words as transcribed, before any move, so a voice
+    keeps its number whatever the moves and spellings change and whichever
+    other voices have names.
 
     Args:
         raw: The raw transcript.
@@ -106,7 +114,7 @@ def render(raw: RawTranscript, layers: Layers) -> Transcript:
 
     runs: list[tuple[list[SpokenWord], str | None]] = []
     current: list[SpokenWord] = []
-    for word in correct(heard, layers):
+    for word in correct(heard, layers, raw.digest):
         if current and (
             word.label != current[0].label
             or word.start - current[0].start >= MAX_SENTENCE_SECONDS

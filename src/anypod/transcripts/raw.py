@@ -9,6 +9,8 @@ see the sentences it renders to.
 
 from bisect import bisect_right
 from collections.abc import Sequence
+from functools import cached_property
+import hashlib
 import logging
 import math
 from typing import Literal
@@ -115,6 +117,15 @@ class RawTranscript(BaseModel):
                 },
             )
         return usable
+
+    @cached_property
+    def digest(self) -> str:
+        """Identify this transcript: a redo that writes other words gives another.
+
+        Returns:
+            A short hexadecimal digest.
+        """
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()[:16]
 
 
 def _comparable(voiceprint: Sequence[float]) -> bool:
