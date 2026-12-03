@@ -10,15 +10,21 @@ spellings of one pass are all matched against the text as it stood before
 the pass, in one scan from its start: at each place the longest spelling
 that matches there wins, and the scan goes on after the words it matched.
 Spellings whose wrong sides differ only in case are one, the one listed
-first.
+first. Words a spelling of the owner's wrote are the owner's: a spelling
+that is not the owner's leaves alone every place that has one of them. The
+podcast's remembered spellings are two passes: the owner's, then the
+editor's.
 """
 
 from bisect import bisect_right
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cache
 import re
+import sys
 
-from ..db.types import Layers, Spelling
+from ..db.types import Layers, Spelling, fold
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,12 +36,14 @@ class SpokenWord:
         end: When it ends, in seconds.
         text: The word, with its punctuation.
         label: The diarizer's label for its voice, or None for nobody.
+        by_owner: Whether a spelling the owner set wrote it.
     """
 
     start: float
     end: float
     text: str
     label: str | None
+    by_owner: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,36 +69,44 @@ class _Node:
     """One character of the wrong sides of a pass, as a trie.
 
     Attributes:
-        chars: The characters the spellings through here wrote, which match
-            each other ignoring case.
-        children: The characters that follow, by their case-folded form.
+        char: The character, as ``fold`` gives it.
+        children: The characters that follow, by the same.
         spelling: The index of the spelling that ends here, if any.
     """
 
-    chars: list[str]
+    char: str
     children: dict[str, _Node]
     spelling: int | None
 
 
-def _fold(char: str) -> str:
-    """Fold a character's case the way a case-insensitive match compares it, such as final sigma to sigma."""
-    for folded in (char.casefold(), char.lower()):
-        if len(folded) == 1:
-            return folded
-    return char
+@cache
+def _folding_alike() -> dict[str, str]:
+    """Every character another one folds to, with all the characters that fold to it."""
+    alike: dict[str, set[str]] = defaultdict(set)
+    for code in range(sys.maxunicode + 1):
+        char = chr(code)
+        folded = fold(char)
+        if folded != char:
+            alike[folded].update((folded, char))
+    return {folded: "".join(sorted(chars)) for folded, chars in alike.items()}
 
 
 def _char_pattern(node: _Node) -> str:
-    """Match a node's character, or any space between words."""
-    if node.chars == [" "]:
+    """Match every character that folds to a node's, or any space between words."""
+    if node.char == " ":
         return r"\s+"
-    if len(node.chars) == 1:
-        return re.escape(node.chars[0])
-    return f"[{''.join(map(re.escape, node.chars))}]"
+    chars = _folding_alike().get(node.char, node.char)
+    if len(chars) == 1:
+        return re.escape(chars)
+    return f"[{''.join(map(re.escape, chars))}]"
 
 
 def _pattern(spellings: Sequence[Spelling]) -> tuple[re.Pattern[str], list[int]]:
     """Match any of the spellings' wrong sides as whole words, ignoring case and spaces.
+
+    Two characters match when ``fold`` gives the same for both, the
+    comparison ``spelling_key`` makes, so two wrong sides with one key match
+    the same words.
 
     The wrong sides are woven into one trie, so the text is scanned once
     however many spellings a pass has. Each node tries the longer wrong sides
@@ -105,16 +121,14 @@ def _pattern(spellings: Sequence[Spelling]) -> tuple[re.Pattern[str], list[int]]
     Raises:
         ValueError: If a spelling's wrong side has no words.
     """
-    root = _Node([], {}, None)
+    root = _Node("", {}, None)
     for i, spelling in enumerate(spellings):
         words = spelling.wrong.split()
         if not words:
             raise ValueError("A spelling's wrong side has no words.")
         node = root
-        for char in " ".join(words):
-            node = node.children.setdefault(_fold(char), _Node([], {}, None))
-            if char not in node.chars:
-                node.chars.append(char)
+        for char in map(fold, " ".join(words)):
+            node = node.children.setdefault(char, _Node(char, {}, None))
         if node.spelling is None:
             node.spelling = i
     owners: list[int] = []
@@ -132,7 +146,7 @@ def _pattern(spellings: Sequence[Spelling]) -> tuple[re.Pattern[str], list[int]]
             branches.append(r"()(?!\w)")
         return branches[0] if len(branches) == 1 else f"(?:{'|'.join(branches)})"
 
-    return re.compile(r"(?<!\w)" + emit(root), re.IGNORECASE), owners
+    return re.compile(r"(?<!\w)" + emit(root)), owners
 
 
 def _times(old: Sequence[SpokenWord], new: Sequence[str]) -> list[tuple[float, float]]:
@@ -169,11 +183,16 @@ def apply_spellings(
     Every spelling is matched against ``words`` as they are, so one spelling
     never matches what another in the same pass wrote. Matches that share a
     word, such as two in ``foo-bar``, rewrite their words together, and the
-    words written take the label of the first word they replace.
+    words written take the label of the first word they replace. A pass is
+    the owner's spellings or none of them. One that is not the owner's
+    matches only within the stretches between words the owner's wrote, so
+    it changes none of them; the words an owner's pass writes are the
+    owner's.
 
     Args:
         words: The words, in order.
-        spellings: The spellings of the pass.
+        spellings: The spellings of the pass, all of them the owner's or
+            none.
 
     Returns:
         The words after the pass, and every place a spelling changed, in
@@ -184,6 +203,8 @@ def apply_spellings(
     """
     if not spellings or not words:
         return list(words), []
+    by_owner = spellings[0].by_owner
+    assert all(s.by_owner == by_owner for s in spellings)
     offsets: list[int] = []
     at = 0
     for word in words:
@@ -191,13 +212,24 @@ def apply_spellings(
         at += len(word.text) + 1
     text = " ".join(word.text for word in words)
     pattern, owners = _pattern(spellings)
-    chosen: list[tuple[int, int, int]] = []
-    for m in pattern.finditer(text):
-        assert m.lastindex is not None
-        chosen.append((m.start(), m.end(), owners[m.lastindex - 1]))
 
     def word_at(char: int) -> int:
         return bisect_right(offsets, char) - 1
+
+    stretches: list[tuple[int, int]] = []
+    for i, word in enumerate(words):
+        if word.by_owner and not by_owner:
+            continue
+        end = offsets[i] + len(word.text)
+        if stretches and stretches[-1][1] == offsets[i] - 1:
+            stretches[-1] = (stretches[-1][0], end)
+        else:
+            stretches.append((offsets[i], end))
+    chosen: list[tuple[int, int, int]] = []
+    for start, end in stretches:
+        for m in pattern.finditer(text, start, end):
+            assert m.lastindex is not None
+            chosen.append((m.start(), m.end(), owners[m.lastindex - 1]))
 
     # Matches that share a word are rewritten together, as one stretch of words.
     groups: list[list[tuple[int, int, int]]] = []
@@ -226,7 +258,7 @@ def apply_spellings(
             Replacement(spelling=i, first=len(out), count=len(new)) for _, _, i in group
         )
         out.extend(
-            SpokenWord(start=s, end=e, text=t, label=old[0].label)
+            SpokenWord(start=s, end=e, text=t, label=old[0].label, by_owner=by_owner)
             for t, (s, e) in zip(new, _times(old, new), strict=True)
         )
         w = last + 1
@@ -237,6 +269,9 @@ def apply_spellings(
 def correct(words: Sequence[SpokenWord], layers: Layers) -> list[SpokenWord]:
     """Apply a transcript's spelling layers: remembered spellings, then each batch of fixes.
 
+    The remembered spellings the owner set apply first, in a pass of their
+    own, and then the editor's, so that these leave the owner's words alone.
+
     Args:
         words: The words as transcribed.
         layers: The layers of the episode.
@@ -244,7 +279,8 @@ def correct(words: Sequence[SpokenWord], layers: Layers) -> list[SpokenWord]:
     Returns:
         The words as readers see them.
     """
-    out, _ = apply_spellings(words, layers.remembered)
+    out, _ = apply_spellings(words, [s for s in layers.remembered if s.by_owner])
+    out, _ = apply_spellings(out, [s for s in layers.remembered if not s.by_owner])
     for batch in layers.fixes:
         out, _ = apply_spellings(out, batch)
     return out

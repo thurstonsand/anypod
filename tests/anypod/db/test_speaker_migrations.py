@@ -59,7 +59,9 @@ def test_upgrade_splits_a_speaker_heard_on_two_feeds_and_downgrade_joins_names_a
         db.execute(
             'INSERT INTO remembered_spelling (feed_id, wrong, "right", download_id, '
             "batch, created_at) VALUES ('decoder', 'Neil Ip Tell', 'Nilay Patel', "
-            "'a', 0, '2026-12-02 10:00:00')"
+            "'a', 0, '2026-12-02 10:00:00'), ('decoder', 'Éva', 'Eva', 'a', 0, "
+            "'2026-12-02 10:00:00'), ('decoder', 'éva', 'Eve', 'b', 0, "
+            "'2026-12-02 11:00:00')"
         )
 
     run_migrations(db_path)
@@ -73,14 +75,17 @@ def test_upgrade_splits_a_speaker_heard_on_two_feeds_and_downgrade_joins_names_a
                 "INSERT INTO speaker (feed_id, name, created_at) "
                 "VALUES ('decoder', 'nilay patel', '2026-12-03 10:00:00')"
             )
+        keys = db.execute(
+            'SELECT wrong, wrong_key, "right" FROM remembered_spelling ORDER BY id'
+        ).fetchall()
     with closing(sqlite3.connect(db_path)) as db, db:
         db.execute(
-            'INSERT INTO remembered_spelling (feed_id, wrong, "right", '
+            'INSERT INTO remembered_spelling (feed_id, wrong, wrong_key, "right", '
             "download_id, batch, created_at, removed_at) VALUES "
-            "('decoder', 'Google search', 'Google Search', 'a', NULL, "
-            "'2026-12-02 10:00:00', '2026-12-03 10:00:00'), "
-            "('decoder', 'Dicotter', 'Decoder', NULL, NULL, '2026-12-03 10:00:00', "
-            "NULL)"
+            "('decoder', 'Google search', 'google search', 'Google Search', 'a', "
+            "NULL, '2026-12-02 10:00:00', '2026-12-03 10:00:00'), "
+            "('decoder', 'Dicotter', 'dicotter', 'Decoder', NULL, NULL, "
+            "'2026-12-03 10:00:00', NULL)"
         )
     downgrade_migrations(db_path, BEFORE)
     with closing(sqlite3.connect(db_path)) as db:
@@ -100,6 +105,10 @@ def test_upgrade_splits_a_speaker_heard_on_two_feeds_and_downgrade_joins_names_a
         ("vergecast", "c", "vergecast", "Nilay Patel"),
     ]
     assert speakers[:2] == [(1, "decoder", "Nilay Patel"), (2, "vergecast", None)]
+    assert keys == [
+        ("Neil Ip Tell", "neil ip tell", "Nilay Patel"),
+        ("éva", "éva", "Eve"),
+    ]
     assert [(feed, name) for _, feed, name in speakers[2:]] == [
         ("vergecast", "Nilay Patel")
     ]
@@ -112,6 +121,7 @@ def test_upgrade_splits_a_speaker_heard_on_two_feeds_and_downgrade_joins_names_a
     assert nilay == [(1,)]
     assert spellings == [
         ("Neil Ip Tell", "Nilay Patel", "a"),
+        ("éva", "Eve", "b"),
         ("Dicotter", "Decoder", ""),
     ]
 

@@ -415,6 +415,12 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
             "again",
             transcribed_at,
             opened=(await layer_db.layers([(FEED, "again")]))[FEED, "again"].digest(),
+            speakers={
+                label: speaker
+                for label, (speaker, _) in (
+                    await layer_db.episode_speakers(FEED, "again")
+                ).printed.items()
+            },
             fixes=[],
             remembered=[],
             changes=[
@@ -482,6 +488,12 @@ async def _name(core: SqlalchemyCore, episode: Download, label: str, name: str) 
         episode.id,
         episode.transcribed_at,
         opened=(await layer_db.layers([(FEED, episode.id)]))[FEED, episode.id].digest(),
+        speakers={
+            label: speaker_id
+            for label, (speaker_id, _) in (
+                await layer_db.episode_speakers(FEED, episode.id)
+            ).printed.items()
+        },
         fixes=[],
         remembered=[],
         changes=[NameSpeaker(speaker, name)],
