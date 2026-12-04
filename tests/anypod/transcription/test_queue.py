@@ -16,13 +16,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
-from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
 from helpers.voices import recognised_as, stored_prints, voiceprint
 import pytest
 import pytest_asyncio
 
-from anypod.config import FeedConfig
 from anypod.data_coordinator import DataCoordinator
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDatabase
 from anypod.db.events import transcript_edited
@@ -51,6 +49,7 @@ async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
             source_type=SourceType.PLAYLIST,
             source_url="https://example.com/talk",
             last_successful_sync=datetime(2026, 10, 1, tzinfo=UTC),
+            transcribe=True,
         )
     )
     await seed_download(
@@ -73,20 +72,10 @@ def paths(tmp_path: Path) -> PathManager:
     return PathManager(tmp_path / "data", "http://anypod.test")
 
 
-def _queue(
-    core: SqlalchemyCore, paths: PathManager, transcribe: bool
-) -> TranscriptionQueue:
-    config = FeedConfig.model_validate(
-        {
-            "url": "https://example.com/talk",
-            "schedule": "0 * * * *",
-            "transcribe": transcribe,
-        }
-    )
+def _queue(core: SqlalchemyCore, paths: PathManager) -> TranscriptionQueue:
     return TranscriptionQueue(
         DownloadDatabase(core),
         LayerDatabase(core),
-        config_store_with_feeds({FEED: config}),
         paths,
         MagicMock(spec=DataCoordinator),
         MagicMock(spec=TranscriptIndex),
@@ -131,19 +120,21 @@ async def _events(
 
 
 @pytest.mark.asyncio
-async def test_the_queue_drops_episodes_of_a_feed_that_no_longer_transcribes(
+async def test_the_queue_leaves_episodes_of_a_feed_that_no_longer_transcribes(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
-    """An episode queued before its feed turned transcribe off is not transcribed."""
+    """An episode queued before its feed's applied config stopped transcribing is not transcribed."""
     download_db = DownloadDatabase(core)
     await download_db.queue_untranscribed(FEED)
-    queue = _queue(core, paths, transcribe=False)
+    queued_before = await download_db.count_queued_transcriptions(excluding=None)
+    await FeedDatabase(core).retire_feed(FEED, None)
 
-    async def emptied() -> bool:
-        return await download_db.count_queued_transcriptions(excluding=None) == 0
+    await _run_until(_queue(core, paths), lambda: asyncio.sleep(0.3, result=True))
 
-    await _run_until(queue, emptied)
-
+    assert (
+        queued_before,
+        await download_db.count_queued_transcriptions(excluding=None),
+    ) == (1, 0)
     assert await _failures(core) == []
     assert not paths.models_dir.exists()
 
@@ -155,7 +146,7 @@ async def test_an_episode_whose_media_is_gone_fails_and_leaves_the_queue(
     """A missing media file is a failure that says so, not a retry loop."""
     download_db = DownloadDatabase(core)
     await download_db.queue_untranscribed(FEED)
-    queue = _queue(core, paths, transcribe=True)
+    queue = _queue(core, paths)
 
     async def failed() -> bool:
         return bool(await _failures(core))
@@ -216,7 +207,7 @@ async def test_a_worker_that_cannot_decode_the_media_reports_why(
     media.parent.mkdir(parents=True)
     write_media(media)
     await download_db.queue_untranscribed(FEED)
-    queue = _queue(core, paths, transcribe=True)
+    queue = _queue(core, paths)
 
     async def failed() -> bool:
         return bool(await _failures(core))
@@ -302,7 +293,7 @@ async def test_a_transcribed_episode_is_published_and_its_feed_rewritten(
     download_db = DownloadDatabase(core)
     await _write_media(paths, "ep", "speech")
     await download_db.queue_untranscribed(FEED)
-    queue = _queue(core, paths, transcribe=True)
+    queue = _queue(core, paths)
 
     async def transcribed() -> bool:
         return bool(await _events(core, EventType.TRANSCRIBED))
@@ -338,7 +329,7 @@ async def test_a_voice_heard_before_is_recognised_as_the_same_speaker(
     for download_id in ("ep", "ep2"):
         await _write_media(paths, download_id, "speech")
     await download_db.queue_untranscribed(FEED)
-    queue = _queue(core, paths, transcribe=True)
+    queue = _queue(core, paths)
 
     async def both_transcribed() -> bool:
         return len(await _events(core, EventType.TRANSCRIBED, "ep")) == 1 and bool(
@@ -406,7 +397,7 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
     assert transcribed_at is not None
     await _write_media(paths, "ep", "speech")
     await DownloadDatabase(core).queue_transcriptions(FEED, ["ep"])
-    queue = _queue(core, paths, transcribe=True)
+    queue = _queue(core, paths)
     finish = queue._download_db.finish_transcription
 
     async def merge_then_finish(*args: Any, **kwargs: Any) -> bool:
@@ -524,6 +515,7 @@ async def test_a_voice_is_recognised_among_its_own_podcasts_speakers_alone(
             source_type=SourceType.PLAYLIST,
             source_url="https://example.com/other",
             last_successful_sync=datetime(2026, 10, 1, tzinfo=UTC),
+            transcribe=True,
         )
     )
     for download_id in ("guest", "again"):
@@ -635,7 +627,7 @@ async def test_the_queue_first_recognises_the_voices_of_earlier_transcriptions(
     """An episode transcribed before speakers existed gets its voices at the next start."""
     await _transcribed_before_speakers(core, paths)
     layer_db = LayerDatabase(core)
-    queue = _queue(core, paths, transcribe=True)
+    queue = _queue(core, paths)
 
     async def recognised() -> bool:
         return bool(await stored_prints(core))
@@ -652,7 +644,7 @@ async def test_voices_recognised_before_a_later_episode_fails_still_reach_search
 ) -> None:
     """The index is asked to sync once when an episode was recorded and a later one raised."""
     ep = await _transcribed_before_speakers(core, paths)
-    queue = _queue(core, paths, transcribe=True)
+    queue = _queue(core, paths)
     layer_db = queue._layer_db
     record_voices = layer_db.record_voices
     calls = 0
@@ -700,7 +692,7 @@ async def test_an_episode_that_cannot_be_published_fails_and_the_queue_moves_on(
     blocked.parent.mkdir(parents=True)
     blocked.write_text("a file where the feed's folder goes")
     await download_db.queue_untranscribed(FEED)
-    queue = _queue(core, paths, transcribe=True)
+    queue = _queue(core, paths)
 
     async def both_failed() -> bool:
         return bool(await _failures(core, "ep")) and bool(await _failures(core, "ep2"))
@@ -721,7 +713,7 @@ async def test_stopping_the_queue_mid_episode_stops_the_worker_and_keeps_it_queu
     download_db = DownloadDatabase(core)
     await _write_media(paths, "ep", "hang")
     await download_db.queue_untranscribed(FEED)
-    queue = _queue(core, paths, transcribe=True)
+    queue = _queue(core, paths)
     task = asyncio.create_task(queue.run())
     worker, child = await _hung_worker(paths)
 
@@ -744,7 +736,7 @@ async def test_a_killed_worker_fails_its_episode_and_leaves_nothing_behind(
     download_db = DownloadDatabase(core)
     await _write_media(paths, "ep", "hang")
     await download_db.queue_untranscribed(FEED)
-    queue = _queue(core, paths, transcribe=True)
+    queue = _queue(core, paths)
 
     async def failed() -> bool:
         return bool(await _failures(core))

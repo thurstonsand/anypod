@@ -255,7 +255,6 @@ def admin_app(
             transcription_queue=idle_transcription_queue(
                 download_db,
                 LayerDatabase(core),
-                config_store_with_feeds(feed_configs),
                 path_manager,
             ),
             cookies_path=None,

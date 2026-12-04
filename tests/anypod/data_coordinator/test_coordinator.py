@@ -9,6 +9,7 @@ import re
 from unittest.mock import AsyncMock, MagicMock
 
 from helpers.alembic import run_migrations
+from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
 import pytest
 import pytest_asyncio
@@ -80,6 +81,7 @@ async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
             source_type=SourceType.PLAYLIST,
             source_url="https://example.com/vergecast",
             last_successful_sync=NOW,
+            transcribe=True,
         )
     )
     yield core
@@ -238,7 +240,7 @@ async def test_failed_retry_of_a_downloaded_episode_keeps_it_in_the_feed(
     await _coordinator(
         core,
         _real_downloader(core, paths, ytdlp_wrapper, media_processor),
-        RSSFeedGenerator(download_db, paths),
+        RSSFeedGenerator(download_db, config_store_with_feeds({}), paths),
     ).retry(FEED_ID, FEED_CONFIG, tracker, download_ids=["ep"])
 
     assert (tracker.run.failed_count, len(tracker.run.errors)) == (1, 1)
@@ -277,7 +279,7 @@ async def test_retry_into_another_format_deletes_the_old_file_once_the_rss_links
     ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
     media_processor = MagicMock(spec=MediaProcessor)
     media_processor.process = AsyncMock(side_effect=_passthrough_media)
-    rss_generator = RSSFeedGenerator(download_db, paths)
+    rss_generator = RSSFeedGenerator(download_db, config_store_with_feeds({}), paths)
     old_file_while_rss_written: list[bool] = []
     write_rss = rss_generator.update_feed
 
@@ -385,7 +387,7 @@ async def test_add_download_of_an_episode_older_than_since_is_archived_by_the_sa
         MagicMock(spec=Enqueuer),
         _real_downloader(core, paths, ytdlp_wrapper, media_processor),
         Pruner(FeedDatabase(core), download_db, file_manager),
-        RSSFeedGenerator(download_db, paths),
+        RSSFeedGenerator(download_db, config_store_with_feeds({}), paths),
         download_db,
         FeedDatabase(core),
         MagicMock(spec=TranscriptIndex),

@@ -2,12 +2,14 @@
 
 """Tests for RSS feed generation functionality."""
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 from xml.etree import ElementTree as ET
 
+from helpers.config_store import config_store_with_feeds
 import pytest
 
 from anypod.config.types import (
@@ -29,12 +31,27 @@ TEST_AUTHOR = "Test Author"
 EXPECTED_GENERATOR = "AnyPod: https://github.com/thurstonsand/anypod"
 
 
+def _publishing(
+    downloads: list[Download],
+) -> Callable[..., Awaitable[int]]:
+    """Stand in for ``DownloadDatabase.release``: publish ``downloads`` as the feed's."""
+
+    async def release(
+        feed_id: str,
+        editor_on: bool,
+        publish: Callable[[list[Download]], Awaitable[int]],
+    ) -> int:
+        return await publish(downloads)
+
+    return release
+
+
 @pytest.fixture
 def mock_download_db() -> MagicMock:
     """Fixture to provide a mocked DownloadDatabase."""
     mock = MagicMock(spec=DownloadDatabase)
     # Configure async methods with AsyncMock
-    mock.get_downloads_by_status = AsyncMock()
+    mock.release = AsyncMock()
     return mock
 
 
@@ -112,7 +129,7 @@ def rss_generator(
     mock_download_db: MagicMock, path_manager: PathManager
 ) -> RSSFeedGenerator:
     """Fixture to provide RSSFeedGenerator instance."""
-    return RSSFeedGenerator(mock_download_db, path_manager)
+    return RSSFeedGenerator(mock_download_db, config_store_with_feeds({}), path_manager)
 
 
 @pytest.fixture
@@ -171,12 +188,12 @@ async def test_update_feed_success(
 ):
     """Test successful feed generation and file persistence."""
     feed_id = TEST_FEED_ID
-    mock_download_db.get_downloads_by_status.return_value = sample_downloads
+    mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
 
-    mock_download_db.get_downloads_by_status.assert_called_once_with(
-        status_to_filter=DownloadStatus.DOWNLOADED, feed_id=feed_id
+    mock_download_db.release.assert_called_once_with(
+        feed_id, editor_on=False, publish=ANY
     )
 
     # Verify feed XML was written (captured via monkeypatch)
@@ -193,7 +210,7 @@ async def test_update_feed_database_error(
 ):
     """Test feed generation with database error."""
     feed_id = TEST_FEED_ID
-    mock_download_db.get_downloads_by_status.side_effect = DatabaseOperationError(
+    mock_download_db.release.side_effect = DatabaseOperationError(
         "Database connection failed"
     )
 
@@ -217,7 +234,7 @@ async def test_generated_xml_structure(
 ):
     """Test that generated XML has correct RSS structure and content."""
     feed_id = TEST_FEED_ID
-    mock_download_db.get_downloads_by_status.return_value = sample_downloads
+    mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -366,7 +383,7 @@ async def test_channel_and_items_use_hosted_images_when_exts_present(
     for dl in sample_downloads:
         dl.thumbnail_ext = "jpg"
 
-    mock_download_db.get_downloads_by_status.return_value = sample_downloads
+    mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -422,7 +439,7 @@ async def test_items_use_original_thumbnail_when_no_ext(
     for dl in sample_downloads:
         dl.thumbnail_ext = None
 
-    mock_download_db.get_downloads_by_status.return_value = sample_downloads
+    mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -456,7 +473,7 @@ async def test_generated_xml_enclosure_urls(
 ):
     """Test that enclosure URLs are correctly formatted."""
     feed_id = TEST_FEED_ID
-    mock_download_db.get_downloads_by_status.return_value = sample_downloads
+    mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -525,7 +542,7 @@ async def test_generated_xml_mime_types(
         ),
     ]
 
-    mock_download_db.get_downloads_by_status.return_value = downloads_with_various_types
+    mock_download_db.release.side_effect = _publishing(downloads_with_various_types)
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -566,7 +583,7 @@ async def test_empty_downloads_list(
 ):
     """Test RSS generation with no downloads."""
     feed_id = "empty_feed"
-    mock_download_db.get_downloads_by_status.return_value = []
+    mock_download_db.release.side_effect = _publishing([])
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -617,7 +634,7 @@ async def test_channel_publication_date_set_to_newest_episode(
 ):
     """Test that channel pubDate is set to the newest episode date."""
     feed_id = TEST_FEED_ID
-    mock_download_db.get_downloads_by_status.return_value = sample_downloads
+    mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -643,7 +660,7 @@ async def test_channel_publication_date_absent_when_no_episodes(
 ):
     """Test that channel pubDate is not set when there are no episodes."""
     feed_id = TEST_FEED_ID
-    mock_download_db.get_downloads_by_status.return_value = []  # No episodes
+    mock_download_db.release.side_effect = _publishing([])  # No episodes
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -689,7 +706,7 @@ async def test_manual_feed_uses_discovered_at_for_pubdate(
         ),
     ]
 
-    mock_download_db.get_downloads_by_status.return_value = downloads
+    mock_download_db.release.side_effect = _publishing(downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -726,7 +743,7 @@ async def test_transcript_element_included_when_metadata_present(
     sample_downloads[0].transcript_ext = "vtt"
     sample_downloads[0].transcript_lang = "en"
 
-    mock_download_db.get_downloads_by_status.return_value = sample_downloads
+    mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -769,7 +786,7 @@ async def test_anypods_transcript_replaces_the_captions_in_the_feed(
     sample_downloads[0].transcript_ext = "vtt"
     sample_downloads[0].transcript_lang = "en"
     sample_downloads[0].transcribed_at = datetime(2026, 12, 1, tzinfo=UTC)
-    mock_download_db.get_downloads_by_status.return_value = sample_downloads
+    mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(TEST_FEED_ID, test_feed)
 
@@ -820,7 +837,7 @@ async def test_transcript_mime_type_for_srt_format(
         ),
     ]
 
-    mock_download_db.get_downloads_by_status.return_value = downloads_with_srt
+    mock_download_db.release.side_effect = _publishing(downloads_with_srt)
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -903,7 +920,7 @@ async def test_transcript_with_different_language_codes(
         ),
     ]
 
-    mock_download_db.get_downloads_by_status.return_value = downloads_multilang
+    mock_download_db.release.side_effect = _publishing(downloads_multilang)
 
     await rss_generator.update_feed(feed_id, test_feed)
     xml_bytes = capture_rss_write["data"]
@@ -956,7 +973,7 @@ async def test_feed_with_none_description_and_empty_author_email(
     """Manual/minimal feeds with description=None and no author_email generate valid RSS."""
     test_feed.description = None
     test_feed.author_email = ""
-    mock_download_db.get_downloads_by_status.return_value = []
+    mock_download_db.release.side_effect = _publishing([])
 
     await rss_generator.update_feed(TEST_FEED_ID, test_feed)
     xml_bytes = capture_rss_write["data"]

@@ -316,7 +316,7 @@ async def server(
         ),
         ffprobe=FFProbe(),
         transcription_queue=idle_transcription_queue(
-            download_db, LayerDatabase(core), store, path_manager
+            download_db, LayerDatabase(core), path_manager
         ),
         cookies_path=None,
     )

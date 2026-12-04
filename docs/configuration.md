@@ -185,6 +185,7 @@ With `transcribe: true`, Anypod transcribes each episode itself, on the server's
 - Episodes are transcribed one at a time, in the background, at low priority and without holding up syncs, with `TRANSCRIPTION_THREADS` CPU threads. On 8 threads of a busy machine an hour of audio takes about 9 minutes, and a 5-hour episode peaked at 4.6 GB; the diarizer hears an episode an hour at a time, so memory stays under 8 GB whatever its length.
 - The models, about 700 MB, are downloaded to `${DATA_DIR}/models` the first time an episode is transcribed. A server that never transcribes never fetches them.
 - Once an episode is transcribed, its RSS entry links Anypod's transcript, `/transcripts/{feed_id}/{download_id}/anypod.vtt`, with each cue's speaker, in place of the source's captions; `search_transcripts` and `read_transcript` read it too. The source's captions stay on disk.
+- A new episode stays out of the RSS, as `PROCESSING`, until it is transcribed and, with `editor_model` set, edited. One whose transcription or edit fails is published as it is. An episode already in the RSS stays there while it is transcribed later, redone or corrected, and turning `transcribe` off publishes the episodes it was holding.
 - A failed transcription is not retried by itself. `refresh_metadata` with `include_transcript` transcribes the episode again.
 
 #### The editor

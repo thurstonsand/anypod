@@ -29,6 +29,7 @@ from ..db.types import (
     RejectionRule,
     RunStatus,
     RunTrigger,
+    ShownStatus,
     SourceType,
 )
 from ..exceptions import (
@@ -157,7 +158,7 @@ class PreviewEntry(BaseModel):
     decision: Decision
     rule: Rule | None
     format: EntryFormat | None
-    existing_status: DownloadStatus | None
+    existing_status: ShownStatus | None
 
 
 class PreviewChanges(BaseModel):
@@ -441,13 +442,16 @@ class PreviewFeed:
                     current_outcomes = []
                 baseline = {o.download_id: o.decision for o in current_outcomes}
 
-        existing = (
-            await self._download_db.get_downloads_by_ids(
-                feed_id, [o.download_id for o in outcomes]
+        shown = (
+            await self._download_db.get_shown_downloads(
+                feed_id,
+                [o.download_id for o in outcomes],
+                editor_on=self._config_store.settings.editor_model is not None,
             )
             if db_feed is not None
             else {}
         )
+        existing = {download_id: d for download_id, (d, _) in shown.items()}
         entries = [
             PreviewEntry(
                 download_id=o.download_id,
@@ -457,8 +461,8 @@ class PreviewFeed:
                 decision=o.decision,
                 rule=o.rule,
                 format=o.format,
-                existing_status=existing[o.download_id].status
-                if o.download_id in existing
+                existing_status=shown[o.download_id][1]
+                if o.download_id in shown
                 else None,
             )
             for o in outcomes

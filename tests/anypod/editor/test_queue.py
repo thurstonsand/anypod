@@ -11,7 +11,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
@@ -37,6 +37,7 @@ import pytest_asyncio
 
 from anypod.config import ConfigStore
 from anypod.config.types import EditorModel, EditorProvider
+from anypod.data_coordinator import DataCoordinator
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDatabase
 from anypod.db.layer_db import EpisodeVoice
 from anypod.db.sqlalchemy_core import SqlalchemyCore
@@ -229,6 +230,7 @@ async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
             source_type=SourceType.PLAYLIST,
             source_url="https://example.com/decoder",
             last_successful_sync=datetime(2026, 10, 1, tzinfo=UTC),
+            transcribe=True,
             title="Decoder",
             description="Big ideas from tech.",
         )
@@ -277,9 +279,12 @@ def _queue(
     if voices_recognised is None:
         voices_recognised = asyncio.Event()
         voices_recognised.set()
+    data_coordinator = MagicMock(spec=DataCoordinator)
+    data_coordinator.release_held = AsyncMock()
     return EditorQueue(
         DownloadDatabase(core),
         FeedDatabase(core),
+        data_coordinator,
         edits,
         config_store,
         voices_recognised,
@@ -560,7 +565,7 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
         ("Pisco", "Hasan says hello."),
         ("Nilay Patel", "Ad break."),
     ]
-    assert await DownloadDatabase(core).waiting_for_editor(limit=10) == []
+    assert await DownloadDatabase(core).next_for_editor(datetime.now(UTC)) is None
 
 
 @pytest.mark.asyncio
@@ -1264,7 +1269,8 @@ async def test_a_run_cancelled_midway_writes_nothing_and_the_next_start_edits_th
         await asyncio.gather(task, return_exceptions=True)
 
     assert "Peace go." in await _text(store, ep)
-    assert [d.id for d in await DownloadDatabase(core).waiting_for_editor(10)] == ["ep"]
+    waiting = await DownloadDatabase(core).next_for_editor(datetime.now(UTC))
+    assert waiting is not None and waiting.id == "ep"
     assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
     assert await _events(core, EventType.TRANSCRIPT_EDIT_FAILED) == []
 

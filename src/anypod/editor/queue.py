@@ -2,7 +2,7 @@
 
 The queue lives in the database: an episode waits while anypod's transcript
 of it is newer than its last edit and no redo is about to replace it
-(``DownloadDatabase.waiting_for_editor``), newest published first. The queue
+(``DownloadDatabase.next_for_editor``), newest published first. The queue
 starts once the transcription queue has recognised the voices of earlier
 transcriptions, which an edit needs. Nothing waits while ``editor_model`` is
 unset; the
@@ -12,18 +12,24 @@ at a time, beside syncs and transcription, taking no feed lock.
 
 Nothing of an edit is written until its run ends; a run the server's
 shutdown cancels leaves the episode waiting, and the next start edits it. A
-run that fails is recorded with a ``transcript_edit_failed`` event and not
-tried again until the server starts again or ``editor_model`` changes. An
+run that fails is recorded with a ``transcript_edit_failed`` event and its
+``edit_failed_at``, and not tried again until the server starts again or
+``editor_model`` changes. An
 edit whose episode was transcribed again or removed meanwhile, whose
 episode's spellings or names a correction changed meanwhile, or that joins a
 label to a speaker another episode's redo deleted or a correction renamed
 meanwhile, is dropped without an event: a new transcript brings its own
 edit, and an episode whose transcript is unchanged still waits and is edited
 again at once, from the corrected transcript.
+
+A new episode on a transcribing feed is held out of the RSS while it waits
+here with an editor set (``DownloadDatabase.release``), so each edit that
+commits or fails, and each change of ``editor_model``, has the feed's RSS
+written again to release what is no longer held.
 """
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import logging
 import time
 
@@ -31,6 +37,7 @@ from pydantic_ai.exceptions import ModelNotFoundError
 
 from ..config import ConfigStore
 from ..config.types import EditorModel
+from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, FeedDatabase, events
 from ..db.types import Download
 from ..exceptions import TranscriptChangedError, describe_error
@@ -48,20 +55,24 @@ class EditorQueue:
     Attributes:
         _download_db: Says which episodes wait, and records failures.
         _feed_db: Gives each episode's podcast.
+        _data_coordinator: Writes a feed's RSS again to release held
+            episodes.
         _edits: Opens edits of episodes.
         _config_store: Holds ``editor_model``.
         _voices_recognised: Set once the transcription queue has recognised
             the voices of episodes transcribed before speakers existed.
         _poll_interval: How often the queue looks again when nothing waits.
         _model: The model the last step ran on.
-        _failed: Episodes whose edit failed since the server started or the
-            model changed, by key, with the transcript the edit failed on.
+        _since: When the queue took up ``_model``, at the start of the
+            server or a change of model; an edit that failed after it is not
+            tried again until the next.
     """
 
     def __init__(
         self,
         download_db: DownloadDatabase,
         feed_db: FeedDatabase,
+        data_coordinator: DataCoordinator,
         edits: TranscriptEdits,
         config_store: ConfigStore,
         voices_recognised: asyncio.Event,
@@ -69,12 +80,13 @@ class EditorQueue:
     ) -> None:
         self._download_db = download_db
         self._feed_db = feed_db
+        self._data_coordinator = data_coordinator
         self._edits = edits
         self._config_store = config_store
         self._voices_recognised = voices_recognised
         self._poll_interval = poll_interval
         self._model: EditorModel | None = None
-        self._failed: dict[tuple[str, str], datetime | None] = {}
+        self._since = datetime.now(UTC)
 
     async def run(self) -> None:
         """Edit waiting episodes until cancelled, once earlier voices are recognised."""
@@ -99,28 +111,34 @@ class EditorQueue:
         model = self._config_store.settings.editor_model
         if model != self._model:
             self._model = model
-            self._failed.clear()
+            self._since = datetime.now(UTC)
+            # Setting or unsetting the editor changes which episodes wait
+            # for it, and so which are held.
+            await self._release(None)
         if model is None:
             return False
-        download = await self._next()
+        download = await self._download_db.next_for_editor(failed_since=self._since)
         if download is None:
             return False
         await self._edit(download, model)
+        await self._release(download.feed_id)
         return True
 
-    async def _next(self) -> Download | None:
-        """Return the newest waiting episode whose edit has not failed on its transcript."""
-        waiting = await self._download_db.waiting_for_editor(
-            limit=len(self._failed) + 1
-        )
-        return next(
-            (
-                d
-                for d in waiting
-                if self._failed.get((d.feed_id, d.id)) != d.transcribed_at
-            ),
-            None,
-        )
+    async def _release(self, feed_id: str | None) -> None:
+        """Write the RSS of the feed, or of every feed, that holds an episode no longer.
+
+        Args:
+            feed_id: Only this feed; None for every feed.
+        """
+        try:
+            await self._data_coordinator.release_held(feed_id)
+        except Exception as e:
+            # The feed's next RSS write releases what this one did not.
+            logger.error(
+                "Could not write the RSS to release held episodes.",
+                extra={"feed_id": feed_id},
+                exc_info=e,
+            )
 
     async def _header(self, download: Download) -> EpisodeHeader:
         feed = await self._feed_db.get_feed_by_id(download.feed_id)
@@ -203,7 +221,6 @@ class EditorQueue:
 
     async def _fail(self, download: Download, model: EditorModel, error: str) -> None:
         """Record a failed edit, and leave the episode until the next start."""
-        self._failed[download.feed_id, download.id] = download.transcribed_at
         if not await self._download_db.fail_edit(download, str(model), error):
             logger.info(
                 "Episode changed while it was edited; its failure is not recorded.",

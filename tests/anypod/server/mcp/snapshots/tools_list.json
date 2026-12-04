@@ -294,13 +294,14 @@
             "enum": [
               "UPCOMING",
               "QUEUED",
+              "PROCESSING",
               "DOWNLOADED",
               "ERROR",
               "SKIPPED",
               "ARCHIVED"
             ],
             "type": "string",
-            "description": "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to download), `DOWNLOADED` (in the RSS), `ERROR` (could not complete the download), `SKIPPED` (removed on purpose), `ARCHIVED` (pruned by `keep_last` or `since`)."
+            "description": "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to download), `PROCESSING` (downloaded; held out of the RSS until its transcript is done), `DOWNLOADED` (in the RSS), `ERROR` (could not complete the download), `SKIPPED` (removed on purpose), `ARCHIVED` (pruned by `keep_last` or `since`)."
           },
           "query": {
             "description": "Case-insensitive substring of the title.",
@@ -348,6 +349,7 @@
                   "enum": [
                     "UPCOMING",
                     "QUEUED",
+                    "PROCESSING",
                     "DOWNLOADED",
                     "ERROR",
                     "SKIPPED",
@@ -432,6 +434,7 @@
             "enum": [
               "UPCOMING",
               "QUEUED",
+              "PROCESSING",
               "DOWNLOADED",
               "ERROR",
               "SKIPPED",
@@ -1701,6 +1704,7 @@
                   "enum": [
                     "UPCOMING",
                     "QUEUED",
+                    "PROCESSING",
                     "DOWNLOADED",
                     "ERROR",
                     "SKIPPED",
