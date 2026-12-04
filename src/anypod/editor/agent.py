@@ -88,12 +88,15 @@ class _Run:
             transcript as fixed so far: the transcript as the run opened on it,
             and each title and description, as ``_words`` gives them.
         log_params: The episode, for the log.
+        reading: The part the model was last sent, from the time its words
+            start at to the time they stop.
     """
 
     edit: EpisodeEdit
     labels: tuple[str, ...]
     given: tuple[str, ...]
     log_params: dict[str, str]
+    reading: tuple[float, float]
 
 
 def _log_call(run: _Run, tool: str, arguments: object, reply: str) -> None:
@@ -154,7 +157,9 @@ def move_passage(ctx: RunContext[_Run], moves: list[Passage]) -> str:
         One line per move, as ``move_reply`` writes it.
     """
     run = ctx.deps
-    reply = move_reply([run.edit.move_passage(passage) for passage in moves])
+    reply = move_reply(
+        [run.edit.move_passage(passage, run.reading) for passage in moves]
+    )
     _log_call(run, MOVE_PASSAGE, [asdict(passage) for passage in moves], reply)
     return reply
 
@@ -260,6 +265,8 @@ async def run_editor(
             than reaching the request limit.
     """
     view = await asyncio.to_thread(edit.view)
+    starts = part_starts(view.transcript)
+    parts = len(starts) - 1
     descriptions: Sequence[str | None] = (
         header.podcast,
         header.podcast_description,
@@ -275,9 +282,8 @@ async def run_editor(
             if source
         ),
         log_params=log_params,
+        reading=(starts[0], starts[1]),
     )
-    starts = part_starts(view.transcript)
-    parts = len(starts) - 1
     usage = RunUsage()
     result: AgentRunResult[str] | None = None
     for part in range(1, parts + 2):
@@ -288,6 +294,9 @@ async def run_editor(
             message = part_message(now.transcript, starts, part)
         else:
             message = TRANSCRIPT_ENDED
+        # The closing message sends no part, so the last part is still the one read.
+        run.reading = (starts[min(part, parts) - 1], starts[min(part, parts)])
+        at = {"part": part, "parts": parts} if part <= parts else {}
         async with EDITOR.iter(
             message,
             message_history=None if result is None else result.all_messages(),
@@ -301,8 +310,10 @@ async def run_editor(
                     pass
             except UsageLimitExceeded:
                 logger.info(
-                    "The editor was stopped on a part.",
-                    extra={**log_params, "part": part, "parts": parts},
+                    "The editor was stopped on a part."
+                    if part <= parts
+                    else "The editor was stopped closing.",
+                    extra={**log_params, **at},
                 )
                 return EditorRun(stopped=True, note=None, usage=usage + agent_run.usage)
         usage = usage + agent_run.usage
@@ -310,12 +321,7 @@ async def run_editor(
         assert result is not None
         logger.info(
             "The editor read a part." if part <= parts else "The editor closed.",
-            extra={
-                **log_params,
-                "part": part,
-                "parts": parts,
-                "requests": agent_run.usage.requests,
-            },
+            extra={**log_params, **at, "requests": agent_run.usage.requests},
         )
     assert result is not None
     finish = result.response.finish_reason

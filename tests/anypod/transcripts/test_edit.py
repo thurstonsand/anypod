@@ -4,6 +4,7 @@
 
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+import math
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -86,6 +87,9 @@ _V3 = ["Producer", "note."]
 
 
 # A question, its answer under the asker's label, and the rest of the talk.
+_WHOLE = (-math.inf, math.inf)
+"""The whole episode, read as one part."""
+
 _DIALOGUE = [
     ("v1", "Did you see the game last night? Yeah I think it was great."),
     ("v1", "What did you think?"),
@@ -682,7 +686,7 @@ async def test_a_move_finds_its_words_as_fixed_and_keeps_them_when_spellings_cha
         ]
     )
 
-    moved = edit.move_passage(Passage("yeah i think", "Fantastic", "speaker 2"))
+    moved = edit.move_passage(Passage("yeah i think", "Fantastic", "speaker 2"), _WHOLE)
     labels = edit.view().labels
     await edit.commit(_edited(ep))
     assert ep.transcribed_at is not None
@@ -736,8 +740,8 @@ async def test_a_move_takes_whole_the_words_a_spelling_wrote_and_may_end_inside_
     )
 
     results = [
-        edit.move_passage(Passage("game last night", "night", "Speaker 2")),
-        edit.move_passage(Passage("Yeah I think", "ish", "Speaker 2")),
+        edit.move_passage(Passage("game last night", "night", "Speaker 2"), _WHOLE),
+        edit.move_passage(Passage("Yeah I think", "ish", "Speaker 2"), _WHOLE),
     ]
     await edit.commit(_edited(ep))
 
@@ -765,7 +769,7 @@ async def test_first_words_may_run_past_the_passage_to_occur_only_once(
     edit = await edits.open(ep)
 
     moved = edit.move_passage(
-        Passage("Yeah I think it was great. What", "great.", "Speaker 2")
+        Passage("Yeah I think it was great. What", "great.", "Speaker 2"), _WHOLE
     )
     await edit.commit(_edited(ep))
 
@@ -787,7 +791,7 @@ async def test_a_move_cut_from_a_sentence_splits_it_where_the_move_starts(
     ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
     edit = await edits.open(ep)
 
-    edit.move_passage(Passage("it was great", "great", "Speaker 2"))
+    edit.move_passage(Passage("it was great", "great", "Speaker 2"), _WHOLE)
     await edit.commit(_edited(ep))
 
     assert (await _said(store, ep))[:3] == [
@@ -811,7 +815,7 @@ async def test_move_passage_refuses_an_unknown_label_missing_repeated_or_too_dis
     edit = await edits.open(ep)
 
     results = [
-        edit.move_passage(passage)
+        edit.move_passage(passage, _WHOLE)
         for passage in (
             Passage("Yeah I think", "great", "Speaker 9"),
             Passage("the tariff schedule", "end", "Speaker 2"),
@@ -848,7 +852,7 @@ async def test_a_redo_gives_moved_words_back_to_the_diarizers_label(
     """A new transcript of the episode drops the moves of the edit of the old one."""
     ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
     edit = await edits.open(ep)
-    edit.move_passage(Passage("Yeah I think", "great", "Speaker 2"))
+    edit.move_passage(Passage("Yeah I think", "great", "Speaker 2"), _WHOLE)
     await edit.commit(_edited(ep))
     moved = await _said(store, ep)
     download_db = DownloadDatabase(core)

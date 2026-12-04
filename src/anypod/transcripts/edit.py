@@ -617,19 +617,25 @@ class EpisodeEdit:
         )
         self._printless[label] = owner
 
-    def move_passage(self, passage: Passage) -> MoveResult:
+    def move_passage(
+        self, passage: Passage, reading: tuple[float, float]
+    ) -> MoveResult:
         """Give a passage to another numbered label of the episode.
 
         Its first words are looked for in the whole transcript as it reads
-        now, starting a word, ignoring case and punctuation; its last words
-        where they first occur from where the first words start, which may
-        be inside them, since the first words may run past the passage to
-        occur only once. Words a
+        now, starting a word, ignoring case and punctuation. Where they occur
+        more than once, the one place that starts within ``reading`` is
+        meant; with none there, or more than one, the passage is refused as
+        repeated. Its last words are found where they first occur from where
+        the first words start, which may be inside them, since the first
+        words may run past the passage to occur only once. Words a
         spelling wrote in place of the same transcribed words are moved
         together, and counted, when the passage takes any of them.
 
         Args:
             passage: The passage and its label.
+            reading: The part of the episode the editor is reading, from the
+                time a word may start at to the time words stop, in seconds.
 
         Returns:
             What moving it did.
@@ -665,12 +671,20 @@ class EpisodeEdit:
             return MoveResult(
                 MoveOutcome.NOT_FOUND, passage, passage.label, 0, None, None
             )
-        if len(found) > 1:
-            return MoveResult(
-                MoveOutcome.REPEATED, passage, passage.label, len(found), None, None
-            )
+        opens = [p - len(first_words) + 1 for p in found]
+        if len(opens) > 1:
+            here = [
+                p
+                for p in opens
+                if reading[0] <= self._words[word_of[p]].start < reading[1]
+            ]
+            if len(here) != 1:
+                return MoveResult(
+                    MoveOutcome.REPEATED, passage, passage.label, len(opens), None, None
+                )
+            opens = here
         last_words = tokens(passage.last_words)
-        opening = found[0] - len(first_words) + 1
+        opening = opens[0]
         first = word_of[opening]
         last = next(
             (
