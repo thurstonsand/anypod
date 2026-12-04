@@ -139,10 +139,12 @@ class NameOutcome(StrEnum):
     """The name was empty or a label, such as ``Speaker 6``; nothing changed."""
     UNKNOWN_LABEL = "unknown_label"
     """The episode has no such label; nothing changed."""
+    RENAMED = "renamed"
+    """The label had another name, given earlier in this edit, and has this one now."""
     RECOGNISED = "recognised"
-    """The label had another name before the edit, recognised by voice or given by a correction; nothing changed."""
-    ALREADY_NAMED = "already_named"
-    """The label was given another name earlier in this edit; nothing changed."""
+    """The label's voice was recognised under another name before the edit; nothing changed."""
+    OWNER_NAMED = "owner_named"
+    """The owner gave the label another name before the edit; nothing changed."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,12 +154,13 @@ class NameResult:
     Attributes:
         outcome: What happened.
         label: The label, as given.
-        name: For ``NAMED``, the name; for ``RECOGNISED`` and
-            ``ALREADY_NAMED``, the name the label keeps; otherwise the name
+        name: For ``NAMED`` and ``RENAMED``, the name; for ``RECOGNISED``
+            and ``OWNER_NAMED``, the name the label keeps; otherwise the name
             given.
-        known: For ``NAMED``, whether the name was already a speaker's, so the
-            label joined that speaker.
+        known: For ``NAMED`` and ``RENAMED``, whether the name was already a
+            speaker's, so the label joined that speaker.
         same_as: The episode's other labels that have the same name now.
+        previous: For ``RENAMED``, the name it had.
     """
 
     outcome: NameOutcome
@@ -165,6 +168,7 @@ class NameResult:
     name: str
     known: bool
     same_as: tuple[str, ...]
+    previous: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,10 +305,20 @@ class EpisodeEdit:
         _moves: The edit's moves, in order.
         _words: The words with every spelling and move of the edit so far
             applied, each with its label.
-        _printed: The speaker of each label with a voice print.
         _opened_speakers: The speaker of each label with a voice print when
             the edit opened.
-        _recognised: Labels whose speaker had a name when the edit opened.
+        _opened_printless: The speaker of each label without a print that
+            was named when the edit opened.
+        _opened_names: The name of every named speaker of the podcast when
+            the edit opened, by its ID.
+        _by_voice: Labels with a print whose speaker had a name when the edit
+            opened, so their voice was recognised under it.
+        _by_owner: Labels without a print that had a name when the edit
+            opened, which only the owner's corrections give.
+        _given: The name the edit gives each label it named, in the order
+            each was first named; naming a label again replaces its name.
+        _printed: The speaker of each label with a voice print, after the
+            names given.
         _printless: The speaker of each label without a print that is named.
         _speaker_names: The name of each named speaker the edit knows of.
         _owners: Every named speaker of the podcast, by name folded to lower
@@ -347,16 +361,23 @@ class EpisodeEdit:
         self._words: list[SpokenWord] = correct(
             self._heard, self._layers(), self._raw.digest
         )
-        self._printed = {label: speaker for label, (speaker, _) in printed.items()}
-        self._opened_speakers = dict(self._printed)
-        self._recognised = {
-            label for label, (_, name) in printed.items() if name
-        } | printless.keys()
-        self._printless = {label: speaker for label, (speaker, _) in printless.items()}
-        self._speaker_names = dict(names)
-        self._owners = {name.casefold(): speaker for speaker, name in names.items()}
+        self._opened_speakers = {
+            label: speaker for label, (speaker, _) in printed.items()
+        }
+        self._opened_printless = {
+            label: speaker for label, (speaker, _) in printless.items()
+        }
+        self._opened_names = dict(names)
+        self._by_voice = {label for label, (_, name) in printed.items() if name}
+        self._by_owner = set(printless)
+        self._given: dict[str, str] = {}
+        self._printed: dict[str, int] = {}
+        self._printless: dict[str, int] = {}
+        self._speaker_names: dict[int, str] = {}
+        self._owners: dict[str, int] = {}
         self._changes: list[SpeakerChange] = []
         self._next_ref = -1
+        self._give_names()
         self._committed = False
 
     @property
@@ -415,7 +436,9 @@ class EpisodeEdit:
             speakers_named=sum(
                 1
                 for label, name in names.items()
-                if name is not None and label not in self._recognised
+                if name is not None
+                and label not in self._by_voice
+                and label not in self._by_owner
             ),
             speakers_unnamed=sum(1 for name in names.values() if name is None),
             passages_moved=len(self._moves),
@@ -486,7 +509,7 @@ class EpisodeEdit:
         ]
 
     def name_speaker(self, label: str, name: str) -> NameResult:
-        """Name one numbered label of the episode.
+        """Name one numbered label of the episode, or name again one this edit named.
 
         Args:
             label: Such as ``Speaker 2``.
@@ -503,18 +526,34 @@ class EpisodeEdit:
         if raw_label is None:
             return NameResult(NameOutcome.UNKNOWN_LABEL, label, name, False, ())
         current = self._name_of(raw_label)
-        if current is not None and current.casefold() != name.casefold():
+        known = name.casefold() in self._owners
+        if known:
+            # A name already in use is written as it is there.
+            name = self._speaker_names[self._owners[name.casefold()]]
+        if current is not None and current.casefold() == name.casefold():
+            name, previous = current, None
+        elif raw_label in self._by_voice or raw_label in self._by_owner:
+            assert current is not None
             outcome = (
                 NameOutcome.RECOGNISED
-                if raw_label in self._recognised
-                else NameOutcome.ALREADY_NAMED
+                if raw_label in self._by_voice
+                else NameOutcome.OWNER_NAMED
             )
             return NameResult(outcome, label, current, False, ())
-        owner = self._owners.get(name.casefold())
-        if current is None:
-            self._name(raw_label, name, owner)
         else:
-            name = current
+            previous = current
+            # Labels the owner joined into one speaker are named together.
+            opened = self._opened_speakers.get(raw_label)
+            for other in [
+                other
+                for other in self._given
+                if other != raw_label
+                and opened is not None
+                and self._opened_speakers.get(other) == opened
+            ]:
+                del self._given[other]
+            self._given[raw_label] = name
+            self._give_names()
         same_as = tuple(
             n
             for other, n in self._numbers.items()
@@ -523,12 +562,31 @@ class EpisodeEdit:
             and other_name.casefold() == name.casefold()
         )
         return NameResult(
-            NameOutcome.NAMED,
+            NameOutcome.NAMED if previous is None else NameOutcome.RENAMED,
             label,
             self._speaker_names[self._owners[name.casefold()]],
-            owner is not None,
+            known,
             same_as,
+            previous,
         )
+
+    def _give_names(self) -> None:
+        """Work out the speaker changes that give every label the name this edit gave it.
+
+        They are worked out again from the speakers as the edit opened each
+        time a label is named, so a label named again leaves nothing of its
+        earlier name behind.
+        """
+        self._printed = dict(self._opened_speakers)
+        self._printless = dict(self._opened_printless)
+        self._speaker_names = dict(self._opened_names)
+        self._owners = {n.casefold(): s for s, n in self._opened_names.items()}
+        self._changes = []
+        self._next_ref = -1
+        for label, name in self._given.items():
+            # One name is given per speaker the edit opened on, so none reached it yet.
+            assert self._name_of(label) is None
+            self._name(label, name, self._owners.get(name.casefold()))
 
     def _name(self, label: str, name: str, owner: int | None) -> None:
         """Give a label without a name a name, as ``name_speaker`` describes."""

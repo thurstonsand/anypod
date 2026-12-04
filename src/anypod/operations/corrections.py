@@ -304,7 +304,8 @@ class NameSpeaker:
             name = _words(name)
             if not name:
                 raise InvalidArgumentsError(
-                    "name is empty. Give the speaker's name, or null to remove it."
+                    "name cannot be an empty string. Give a name, or null to remove "
+                    "the speaker's name."
                 )
             if LABEL.fullmatch(name):
                 raise InvalidArgumentsError(

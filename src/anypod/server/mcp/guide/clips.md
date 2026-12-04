@@ -8,7 +8,7 @@ When the user only asks where something was said, answer with the passage and it
 
 When the section the user asked for is not there, say so. A passage that shares the words and says something else is not a match.
 
-Burned-in captions show the transcript as it is. When the passage has a wrong word in it, cut the clip with `captions` set to `none`.
+Burned-in captions show the transcript as it is. When the passage has a wrong word in it, correct it before you cut the clip.
 
 ## Which transcript an episode has
 

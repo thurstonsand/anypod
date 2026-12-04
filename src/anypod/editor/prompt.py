@@ -7,6 +7,7 @@ the provider of ``editor_model``, and appears on neither MCP nor REST.
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
+from itertools import pairwise
 import math
 from typing import Any
 
@@ -19,15 +20,20 @@ from ..transcripts.edit import (
     NameOutcome,
     NameResult,
 )
+from ..transcripts.transcript import Sentence, Transcript, Word
 
 SYSTEM_PROMPT = """\
 You edit the machine transcript of one podcast episode before it is published. \
 Speech recognition wrote the words and misspells names. A diarizer split the voices \
 into speaker labels and does not know who they are. Correct the misspelled names with \
 fix_spelling, say who each unrecognised label is with name_speaker, and give passages \
-the diarizer put under the wrong label to the right one with move_passage. When \
-nothing is left to fix, reply with one sentence that says which labels you left \
-unnamed and why, or that none are.
+the diarizer put under the wrong label to the right one with move_passage. The \
+transcript comes in parts, in order. Finish each part before you read the next: \
+correct its spellings, move its misplaced passages, and name a speaker as soon as a \
+part settles who they are. When a later part shows that a name you gave is wrong, \
+name that label again. When a part needs nothing more, reply "Next." When nothing \
+is left to fix, reply with one sentence that says which labels you left unnamed and \
+why, or that none are.
 
 Spelling
 - Fix the names of people, organisations, products and places, and technical terms. \
@@ -191,6 +197,14 @@ QUOTE_NOT_FOUND = (
 UNKNOWN_SPEAKER = "Speaker ?"
 """How the transcript marks words the diarizer gave to nobody."""
 
+PART_WORDS = 3_000
+"""About how many words of the transcript one message sends."""
+
+TRANSCRIPT_ENDED = (
+    "The transcript has ended. When nothing is left to fix, reply with your closing "
+    "sentence."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class EpisodeHeader:
@@ -226,40 +240,108 @@ def _and(items: Sequence[str]) -> str:
     return f"{', '.join(items[:-1])} and {items[-1]}"
 
 
-def transcript_lines(view: EditorView) -> list[str]:
-    """Write the transcript one line per turn: its start, its label and what is said.
+def _timed(sentence: Sentence) -> tuple[Word, ...]:
+    """The words of a sentence of anypod's transcript, which times every word."""
+    assert sentence.words is not None
+    return sentence.words
+
+
+def part_starts(transcript: Transcript) -> list[float]:
+    """Cut a transcript into parts of about ``PART_WORDS`` words, each ending a sentence.
+
+    A part ends with the first sentence that brings it to ``PART_WORDS``
+    words and whose last word starts before the next sentence's first. A
+    last part under a third of that joins the part before it.
 
     Args:
-        view: The episode as the edit shows it.
+        transcript: The transcript as the edit opens on it.
+
+    Returns:
+        When each part starts, in seconds, and after them infinity: a word
+        belongs to the part its start falls in, whatever fixes and moves
+        later do to the sentences around it. The first part starts at minus
+        infinity.
+    """
+    starts = [-math.inf]
+    count = 0
+    sentences = transcript.sentences
+    for sentence, after in pairwise(sentences):
+        count += len(_timed(sentence))
+        cut = _timed(after)[0].start
+        if count >= PART_WORDS and cut > _timed(sentence)[-1].start:
+            starts.append(cut)
+            count = 0
+    count += len(_timed(sentences[-1])) if sentences else 0
+    if count < PART_WORDS // 3 and len(starts) > 1:
+        starts.pop()
+    starts.append(math.inf)
+    return starts
+
+
+def transcript_lines(transcript: Transcript, start: float, stop: float) -> list[str]:
+    """Write the words that start between two times one line per turn: its start, its label and what is said.
+
+    Args:
+        transcript: The episode as the edit shows it.
+        start: The earliest a word may start, in seconds.
+        stop: When the words stop, in seconds; a word starting then is left out.
 
     Returns:
         One line for each run of sentences by one label, such as
-        ``[0:00:03] Speaker 2: Talk to Dan, talking to the client on that?``
+        ``[0:00:03] Speaker 2: Talk to Dan, talking to the client on that?``.
+        A line that starts inside a sentence starts at its first word.
     """
     lines: list[str] = []
     speaker: str | None = None
-    start = 0.0
+    at = 0.0
     texts: list[str] = []
-    for sentence in view.transcript.sentences:
+    for sentence in transcript.sentences:
+        timed = _timed(sentence)
+        words = [word for word in timed if start <= word.start < stop]
+        if not words:
+            continue
         label = sentence.speaker or UNKNOWN_SPEAKER
         if texts and label != speaker:
-            lines.append(f"[{_clock(start)}] {speaker}: {' '.join(texts)}")
+            lines.append(f"[{_clock(at)}] {speaker}: {' '.join(texts)}")
             texts = []
         if not texts:
-            speaker, start = label, sentence.start
-        texts.append(sentence.text)
+            speaker = label
+            at = sentence.start if words[0] is timed[0] else words[0].start
+        texts.append(" ".join(word.text for word in words))
     if texts:
-        lines.append(f"[{_clock(start)}] {speaker}: {' '.join(texts)}")
+        lines.append(f"[{_clock(at)}] {speaker}: {' '.join(texts)}")
     return lines
 
 
-def first_message(header: EpisodeHeader, view: EditorView) -> str:
-    """Write the one message that starts an edit.
+def part_message(transcript: Transcript, starts: Sequence[float], part: int) -> str:
+    """Write one part of the transcript as it reads now.
+
+    Args:
+        transcript: The episode as the edit shows it.
+        starts: Where each part starts, as ``part_starts`` gives them.
+        part: Which part, counting from 1.
+
+    Returns:
+        The part, under a line such as ``Part 3 of 26.``
+    """
+    return "\n".join(
+        [
+            f"Part {part} of {len(starts) - 1}.",
+            *transcript_lines(transcript, starts[part - 1], starts[part]),
+        ]
+    )
+
+
+def first_message(
+    header: EpisodeHeader, view: EditorView, starts: Sequence[float]
+) -> str:
+    """Write the message that starts an edit, with the transcript's first part.
 
     Args:
         header: The podcast and the episode.
         view: The episode as the edit opens on it, with the podcast's
             remembered spellings already applied.
+        starts: Where each part starts, as ``part_starts`` gives them.
 
     Returns:
         The message.
@@ -273,6 +355,8 @@ def first_message(header: EpisodeHeader, view: EditorView) -> str:
         )
         for label in view.labels
     ]
+    words = sum(len(_timed(sentence)) for sentence in view.transcript.sentences)
+    parts = len(starts) - 1
     return "\n".join(
         [
             f"Podcast: {header.podcast}",
@@ -287,8 +371,10 @@ def first_message(header: EpisodeHeader, view: EditorView) -> str:
             "Speaker labels:",
             *labels,
             "",
-            'Transcript. "Speaker ?" marks words the diarizer gave to nobody.',
-            *transcript_lines(view),
+            f"Transcript: {words:,} words in {parts} {'part' if parts == 1 else 'parts'}, "
+            'sent one at a time. "Speaker ?" marks words the diarizer gave to nobody.',
+            "",
+            part_message(view.transcript, starts, 1),
         ]
     )
 
@@ -343,8 +429,12 @@ def name_reply(result: NameResult, labels: Sequence[str]) -> str:
             )
         case NameOutcome.NAMED:
             return f"{result.label} is {result.name}."
+        case NameOutcome.RENAMED:
+            return f"{result.label} is now {result.name}, not {result.previous}."
         case NameOutcome.RECOGNISED:
             return f"Not named: {result.label} is recognised by voice as {result.name}."
+        case NameOutcome.OWNER_NAMED:
+            return f"Not named: the owner named {result.label} as {result.name}."
         case NameOutcome.NOT_A_NAME if result.name:
             return f'Not named: "{result.name}" is a label, not a name.'
         case NameOutcome.NOT_A_NAME:
@@ -353,11 +443,6 @@ def name_reply(result: NameResult, labels: Sequence[str]) -> str:
             return (
                 f"Not named: this episode has no {result.label}. "
                 f"Its labels are {_and(labels)}."
-            )
-        case NameOutcome.ALREADY_NAMED:
-            return (
-                f"Not named: {result.label} was named {result.name} earlier in this "
-                "edit, and keeps that name."
             )
 
 
