@@ -7,19 +7,24 @@ the FastAPI application instance with all necessary middleware and routers.
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 import logging
+import re
+import time
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
+from fastapi.routing import iter_route_contexts
 
 # from fastapi.middleware.cors import CORSMiddleware
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.datastructures import Headers
 from starlette.responses import Response
-from starlette.routing import Route
+from starlette.routing import BaseRoute, Route, compile_path
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..clips import ClipPages
 from ..db.download_db import DownloadDatabase
 from ..db.feed_db import FeedDatabase
 from ..file_manager import FileManager
+from ..metrics import MetricEvent
 from ..operations import Operations
 from ..operations.status import anypod_version
 from ..transcripts import TranscriptStore
@@ -31,42 +36,147 @@ from .routers import admin, clips, health, static
 logger = logging.getLogger(__name__)
 
 
-class LoggingMiddleware(BaseHTTPMiddleware):
-    """Middleware to log HTTP requests and responses."""
+_CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
 
-    async def dispatch(
-        self, request: Request, call_next: RequestResponseEndpoint
-    ) -> Response:
-        """Process request and log details.
+
+def _log_request(
+    scope: Scope,
+    route: str | None,
+    path_params: dict[str, str],
+    status: int | None,
+    response_headers: Headers,
+    sent: int,
+    finished: bool,
+    seconds: float,
+) -> None:
+    """Log one request's ``http_request`` metric event.
+
+    Args:
+        scope: The request's scope.
+        route: The template of the route its path matches, if any.
+        path_params: The values the path gives the route's parameters.
+        status: The response's status; None when no response started.
+        response_headers: The response's headers.
+        sent: The body bytes sent.
+        finished: Whether the last body message was sent.
+        seconds: From the request's arrival to its last body message, or to
+            the app's return when it sent none.
+    """
+    request_headers = Headers(scope=scope)
+    expected = response_headers.get("content-length")
+    complete = finished and (
+        scope["method"] == "HEAD" or expected is None or sent >= int(expected)
+    )
+    fields: dict[str, object] = {
+        **path_params,
+        "event": MetricEvent.HTTP_REQUEST,
+        "method": scope["method"],
+        "route": route,
+        "path": scope["path"],
+        "status": status,
+        "seconds": round(seconds, 4),
+        "bytes": sent,
+        "complete": complete,
+        "range_request": "range" in request_headers,
+        "user_agent": request_headers.get("user-agent"),
+        "client_ip": scope["client"][0] if scope.get("client") else None,
+    }
+    if match := _CONTENT_RANGE.fullmatch(response_headers.get("content-range", "")):
+        start, end, total = (int(part) for part in match.groups())
+        fields |= {"range_start": start, "range_end": end, "resource_bytes": total}
+    elif status == 200 and expected is not None:
+        fields["resource_bytes"] = int(expected)
+    logger.info("HTTP request finished.", extra=fields)
+
+
+class RequestMetrics:
+    """ASGI middleware that logs each HTTP request's metric event once its response ends.
+
+    It wraps the whole app, so every route, a request no route matched and
+    a request whose handler failed each log one event, and an endpoint
+    added later needs nothing of its own. A client that goes away before
+    the end of the body shows as ``complete: false``. The query string is
+    left out, so nothing a client puts in it reaches the log.
+
+    The route is found by matching the path against every route's template
+    in the order the app declares them, rather than read from what routing
+    leaves on the scope, which FastAPI leaves only for its own routes.
+
+    Attributes:
+        _app: The app being wrapped.
+        _routes: The app's routes, read at the first request, when all are added.
+        _templates: Each route's template and the pattern of the paths it matches.
+    """
+
+    def __init__(self, app: ASGIApp, routes: list[BaseRoute]) -> None:
+        self._app = app
+        self._routes = routes
+        self._templates: list[tuple[str, re.Pattern[str]]] | None = None
+
+    def _match(self, path: str) -> tuple[str | None, dict[str, str]]:
+        """Return the template of the first route matching a path, and its values."""
+        if self._templates is None:
+            self._templates = [
+                (route.path, compile_path(route.path)[0])
+                for route in iter_route_contexts(self._routes)
+                if route.path is not None
+            ]
+        for template, pattern in self._templates:
+            if match := pattern.match(path):
+                return template, match.groupdict()
+        return None, {}
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve the request and log its metric event.
 
         Args:
-            request: The incoming HTTP request.
-            call_next: The next middleware or endpoint to call.
-
-        Returns:
-            The HTTP response.
+            scope: The ASGI connection scope.
+            receive: Receives request messages.
+            send: Sends response messages.
         """
-        logger.debug(
-            "HTTP request received",
-            extra={
-                "method": request.method,
-                "path": request.url.path,
-                "client": request.client.host if request.client else None,
-            },
-        )
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
 
-        response = await call_next(request)
+        started = time.monotonic()
+        ended: float | None = None
+        status: int | None = None
+        response_headers = Headers()
+        sent = 0
+        finished = False
+        # The server sends no body for HEAD, whatever the app hands it.
+        counts_body = scope["method"] != "HEAD"
 
-        logger.debug(
-            "HTTP response sent",
-            extra={
-                "method": request.method,
-                "path": request.url.path,
-                "status_code": response.status_code,
-            },
-        )
+        async def watch(message: Message) -> None:
+            nonlocal ended, status, response_headers, sent, finished
+            await send(message)
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                response_headers = Headers(raw=message.get("headers", []))
+            elif message["type"] == "http.response.body":
+                if counts_body:
+                    sent += len(message.get("body", b""))
+                finished = not message.get("more_body", False)
+                if finished:
+                    ended = time.monotonic()
 
-        return response
+        try:
+            await self._app(scope, receive, watch)
+        except Exception:
+            # Starlette's outermost middleware answers an unhandled error with a 500.
+            if status is None:
+                status = 500
+            raise
+        finally:
+            _log_request(
+                scope,
+                *self._match(scope["path"]),
+                status,
+                response_headers,
+                sent,
+                finished,
+                (ended or time.monotonic()) - started,
+            )
 
 
 def _include_admin(app: FastAPI, operations: Operations, mcp: McpServer) -> None:
@@ -176,9 +286,6 @@ def create_app(
     #     allow_headers=["Accept", "Accept-Language", "Content-Type"],
     # )
 
-    # Add custom logging middleware
-    app.add_middleware(LoggingMiddleware)
-
     # Register exception handlers
     app.add_exception_handler(HTTPException, log_http_exception)
 
@@ -198,6 +305,9 @@ def create_app(
     # Include the admin API and MCP server in single-server mode
     if mcp is not None:
         _include_admin(app, operations, mcp)
+
+    # Added last, so it is the outermost of the app's middleware.
+    app.add_middleware(RequestMetrics, routes=app.routes)
 
     logger.debug("FastAPI application created successfully")
 
@@ -240,9 +350,6 @@ def create_admin_app(
         lifespan=lifespan,
     )
 
-    # Reuse logging middleware for consistency
-    app.add_middleware(LoggingMiddleware)
-
     # Register exception handlers
     app.add_exception_handler(HTTPException, log_http_exception)
 
@@ -255,6 +362,9 @@ def create_admin_app(
     # Include the admin API, MCP server and health routers
     _include_admin(app, operations, mcp)
     app.include_router(health.router, tags=["health"])
+
+    # Added last, so it is the outermost of the app's middleware.
+    app.add_middleware(RequestMetrics, routes=app.routes)
 
     logger.debug("FastAPI admin application created successfully")
     return app

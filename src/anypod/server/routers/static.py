@@ -247,18 +247,18 @@ async def browse_media_feed(
     return Response(content=html_content, media_type="text/html")
 
 
-@router.api_route("/media/{feed_id}/{filename}.{ext}", methods=["GET", "HEAD"])
+@router.api_route("/media/{feed_id}/{download_id}.{ext}", methods=["GET", "HEAD"])
 async def serve_media(
     feed_id: ValidatedFeedId,
-    filename: ValidatedFilename,
+    download_id: ValidatedFilename,
     ext: ValidatedExtension,
     file_manager: FileManagerDep,
 ) -> FileResponse:
-    """Serve media file for a specific feed and filename.
+    """Serve the media file of a download.
 
     Args:
         feed_id: The unique identifier for the feed.
-        filename: The media filename to serve.
+        download_id: The download identifier, the media file's name.
         ext: The file extension of the media file.
         file_manager: The file manager dependency.
 
@@ -270,10 +270,10 @@ async def serve_media(
     """
     logger.debug(
         "Serving media file",
-        extra={"feed_id": feed_id, "filename": filename, "ext": ext},
+        extra={"feed_id": feed_id, "download_id": download_id, "ext": ext},
     )
     try:
-        file_path = await file_manager.get_download_file_path(feed_id, filename, ext)
+        file_path = await file_manager.get_download_file_path(feed_id, download_id, ext)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail="File not found") from e
     except FileOperationError as e:
@@ -323,10 +323,10 @@ async def serve_feed_image(
     )
 
 
-@router.api_route("/images/{feed_id}/{filename}.{ext}", methods=["GET", "HEAD"])
+@router.api_route("/images/{feed_id}/{download_id}.{ext}", methods=["GET", "HEAD"])
 async def serve_download_image(
     feed_id: ValidatedFeedId,
-    filename: ValidatedFilename,
+    download_id: ValidatedFilename,
     ext: ValidatedExtension,
     file_manager: FileManagerDep,
 ) -> FileResponse:
@@ -334,7 +334,7 @@ async def serve_download_image(
 
     Args:
         feed_id: The unique identifier for the feed.
-        filename: The download identifier (filename without extension).
+        download_id: The download identifier.
         ext: The file extension of the image file.
         file_manager: The file manager dependency.
 
@@ -345,11 +345,11 @@ async def serve_download_image(
         HTTPException: If image not found or cannot be served.
     """
     logger.debug(
-        "Serving download image", extra={"feed_id": feed_id, "download_id": filename}
+        "Serving download image", extra={"feed_id": feed_id, "download_id": download_id}
     )
 
     try:
-        file_path = await file_manager.get_image_path(feed_id, filename, ext)
+        file_path = await file_manager.get_image_path(feed_id, download_id, ext)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail="Download image not found") from e
     except FileOperationError as e:
@@ -363,11 +363,11 @@ async def serve_download_image(
 
 
 @router.api_route(
-    "/transcripts/{feed_id}/{filename}.{lang}.{ext}", methods=["GET", "HEAD"]
+    "/transcripts/{feed_id}/{download_id}.{lang}.{ext}", methods=["GET", "HEAD"]
 )
 async def serve_download_transcript(
     feed_id: ValidatedFeedId,
-    filename: ValidatedFilename,
+    download_id: ValidatedFilename,
     lang: ValidatedFilename,
     ext: ValidatedExtension,
     file_manager: FileManagerDep,
@@ -376,7 +376,7 @@ async def serve_download_transcript(
 
     Args:
         feed_id: The unique identifier for the feed.
-        filename: The download identifier (filename without extension).
+        download_id: The download identifier.
         lang: The language code of the transcript (e.g., "en").
         ext: The file extension of the transcript file (e.g., "vtt").
         file_manager: The file manager dependency.
@@ -389,11 +389,18 @@ async def serve_download_transcript(
     """
     logger.debug(
         "Serving transcript",
-        extra={"feed_id": feed_id, "download_id": filename, "lang": lang, "ext": ext},
+        extra={
+            "feed_id": feed_id,
+            "download_id": download_id,
+            "lang": lang,
+            "ext": ext,
+        },
     )
 
     try:
-        file_path = await file_manager.get_transcript_path(feed_id, filename, lang, ext)
+        file_path = await file_manager.get_transcript_path(
+            feed_id, download_id, lang, ext
+        )
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail="Transcript not found") from e
     except FileOperationError as e:
@@ -409,11 +416,11 @@ async def serve_download_transcript(
 
 
 @router.api_route(
-    "/transcripts/{feed_id}/{filename}/anypod.vtt", methods=["GET", "HEAD"]
+    "/transcripts/{feed_id}/{download_id}/anypod.vtt", methods=["GET", "HEAD"]
 )
 async def serve_anypod_transcript(
     feed_id: ValidatedFeedId,
-    filename: ValidatedFilename,
+    download_id: ValidatedFilename,
     download_database: DownloadDatabaseDep,
     transcript_store: TranscriptStoreDep,
 ) -> Response:
@@ -421,7 +428,7 @@ async def serve_anypod_transcript(
 
     Args:
         feed_id: The unique identifier for the feed.
-        filename: The download identifier.
+        download_id: The download identifier.
         download_database: The download database dependency.
         transcript_store: Loads the transcript.
 
@@ -432,7 +439,7 @@ async def serve_anypod_transcript(
         HTTPException: If the download has no transcript of anypod's own.
     """
     try:
-        download = await download_database.get_download_by_id(feed_id, filename)
+        download = await download_database.get_download_by_id(feed_id, download_id)
     except DownloadNotFoundError as e:
         raise HTTPException(status_code=404, detail="Transcript not found") from e
     if transcript_kind(download) != TranscriptKind.ANYPOD:

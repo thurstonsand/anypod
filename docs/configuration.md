@@ -293,6 +293,9 @@ Configure global application settings via environment variables. All can also be
 | `LOG_FORMAT`             | `human` | Log format: `human` or `json`                  |
 | `LOG_LEVEL`              | `INFO`  | Log level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `LOG_INCLUDE_STACKTRACE` | `false` | Include stack traces in error logs             |
+| `METRICS_FILE`           | unset   | A file every metric event is also appended to, one JSON line each, for a log collector to tail |
+
+Metric events count and time what anypod does: every HTTP request, yt-dlp call, run, transcription and more, each a log line with an `event` field. [docs/metrics.md](metrics.md) lists them with their fields and gives LogQL queries for Loki. They are always in the log on stdout; `METRICS_FILE` also appends them, and nothing else, to a file, so a collector such as Grafana Alloy ships them without the rest of the log. The file is rotated at 64 MiB, keeping eight old files (`anypod-metrics.jsonl.1` to `.8`); a collector should tail the file's own name, not the rotated ones. Its directory must exist and be writable by anypod's user (`PUID`); anypod does not start otherwise. In Docker, mount a directory for it, such as `./metrics:/metrics` with `METRICS_FILE=/metrics/anypod-metrics.jsonl`.
 
 ### yt-dlp Settings
 

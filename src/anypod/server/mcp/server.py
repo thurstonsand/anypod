@@ -43,6 +43,7 @@ from ...exceptions import (
     UnknownRunError,
     describe_error,
 )
+from ...metrics import MetricEvent, error_field
 from ...operations import Operations
 from ...operations.status import anypod_version
 from ...validation_sentences import describe_invalid_arguments
@@ -162,17 +163,31 @@ class McpServer:
         error: str | None,
         run_id: str | None,
     ) -> None:
-        """Record one tool call, logging rather than failing the call if that fails."""
+        """Record one tool call and log its metric event, logging rather than failing the call if recording fails."""
+        seconds = time.monotonic() - started
+        client = _client(ctx)
+        logger.info(
+            "Tool call finished.",
+            extra={
+                "event": MetricEvent.TOOL_CALL,
+                "tool": name,
+                "outcome": outcome,
+                "seconds": round(seconds, 4),
+                "client": client,
+                "run_id": run_id,
+                "error": None if error is None else error_field(error),
+            },
+        )
         try:
             await self._operations.record_call(
                 at=at,
                 interface=CallInterface.MCP,
                 name=name,
-                client=_client(ctx),
+                client=client,
                 arguments=arguments,
                 outcome=outcome,
                 error=error,
-                duration_ms=round((time.monotonic() - started) * 1000),
+                duration_ms=round(seconds * 1000),
                 run_id=run_id,
             )
         except DatabaseOperationError as e:

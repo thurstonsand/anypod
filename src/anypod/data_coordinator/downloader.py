@@ -33,6 +33,7 @@ from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..file_manager import FileManager
 from ..media_processor import MediaProcessor
+from ..metrics import MetricEvent, error_field
 from ..ytdlp_wrapper import YtdlpWrapper
 from .types import ArtifactDownloadResult, DownloadArtifact
 
@@ -243,7 +244,18 @@ class Downloader:
         download.thumbnail_ext = "jpg" if has_thumb else None
         logger.info(
             "Successfully downloaded media.",
-            extra={**log_params, "downloaded_file_path": str(served_file)},
+            extra={
+                **log_params,
+                "event": MetricEvent.MEDIA_DOWNLOAD,
+                "outcome": "ok",
+                "seconds": seconds_taken,
+                "bytes": file_stat.st_size,
+                "media_seconds": duration_seconds
+                if duration_seconds is not None
+                else download.duration,
+                "ext": ext,
+                "downloaded_file_path": str(served_file),
+            },
         )
         return superseded_ext
 
@@ -290,7 +302,16 @@ class Downloader:
             by being removed, so the failure is not its own; True otherwise.
         """
         log_params = {"feed_id": download.feed_id, "download_id": download.id}
-        logger.error("Could not complete download.", exc_info=error, extra=log_params)
+        logger.error(
+            "Could not complete download.",
+            exc_info=error,
+            extra={
+                **log_params,
+                "event": MetricEvent.MEDIA_DOWNLOAD,
+                "outcome": "failed",
+                "error": error_field(error),
+            },
+        )
         output = _attempt_output(error)
         if download.status == DownloadStatus.DOWNLOADED:
             try:

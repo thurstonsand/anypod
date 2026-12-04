@@ -9,10 +9,13 @@ from dataclasses import dataclass
 import hashlib
 import logging
 from pathlib import Path
+import time
 
 import aiofiles
 import aiofiles.os
 import httpx
+
+from ..metrics import MetricEvent
 
 logger = logging.getLogger(__name__)
 
@@ -204,10 +207,19 @@ async def ensure_models(models_dir: Path) -> ModelPaths:
                 "bytes": sum(file.size for file in missing),
             },
         )
+        started = time.monotonic()
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
             for file in missing:
                 target = models_dir / file.path
                 await aiofiles.os.makedirs(target.parent, exist_ok=True)
                 await _fetch(client, file, target)
-        logger.info("Speech models downloaded.", extra={"models_dir": str(models_dir)})
+        logger.info(
+            "Speech models downloaded.",
+            extra={
+                "event": MetricEvent.SPEECH_MODELS_DOWNLOAD,
+                "files": len(missing),
+                "bytes": sum(file.size for file in missing),
+                "seconds": round(time.monotonic() - started, 3),
+            },
+        )
     return ModelPaths.under(models_dir)

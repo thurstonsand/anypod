@@ -11,6 +11,7 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import time
 import uuid
 
 import aiofiles.os
@@ -19,6 +20,7 @@ from .config.types import MediaConversionPreset
 from .exceptions import FFmpegError, FFProbeError, MediaProcessingError
 from .ffmpeg import FFmpeg
 from .ffprobe import FFProbe, MediaStreamInfo
+from .metrics import MetricEvent, error_field
 
 logger = logging.getLogger(__name__)
 
@@ -618,6 +620,79 @@ class MediaProcessor:
         preset: MediaConversionPreset,
         embed_thumbnail: bool,
         thumbnail_path: Path | None = None,
+    ) -> ProcessedMediaResult:
+        """Process a downloaded media file according to the configured preset.
+
+        A process that ran ffmpeg or the hook, or failed, logs a
+        ``media_conversion`` metric event.
+
+        Args:
+            feed_id: Feed identifier.
+            download_id: Download identifier.
+            source_url: Original source URL of the episode.
+            media_path: Path to the downloaded media file, in a staging
+                directory of its own that also receives every intermediate.
+            preset: Conversion preset (off, light, optimized, custom).
+            embed_thumbnail: Whether to embed episode thumbnail into MP4/M4A output.
+            thumbnail_path: Path to the local JPG thumbnail if available.
+
+        Returns:
+            ProcessedMediaResult containing the final file path and any conversion logs.
+
+        Raises:
+            MediaProcessingError: If conversion or custom hook execution fails.
+        """
+        fields: dict[str, object] = {
+            "event": MetricEvent.MEDIA_CONVERSION,
+            "feed_id": feed_id,
+            "download_id": download_id,
+            "preset": preset.value,
+            "source_bytes": media_path.stat().st_size,
+        }
+        started = time.monotonic()
+        try:
+            result = await self._process(
+                feed_id=feed_id,
+                download_id=download_id,
+                source_url=source_url,
+                media_path=media_path,
+                preset=preset,
+                embed_thumbnail=embed_thumbnail,
+                thumbnail_path=thumbnail_path,
+            )
+        except MediaProcessingError as e:
+            logger.warning(
+                "Media conversion failed.",
+                extra={
+                    **fields,
+                    "outcome": "failed",
+                    "seconds": round(time.monotonic() - started, 3),
+                    "error": error_field(e),
+                },
+            )
+            raise
+        if result.converted:
+            logger.info(
+                "Media conversion finished.",
+                extra={
+                    **fields,
+                    "outcome": "ok",
+                    "seconds": round(time.monotonic() - started, 3),
+                    "bytes": result.file_path.stat().st_size,
+                },
+            )
+        return result
+
+    async def _process(
+        self,
+        *,
+        feed_id: str,
+        download_id: str,
+        source_url: str,
+        media_path: Path,
+        preset: MediaConversionPreset,
+        embed_thumbnail: bool,
+        thumbnail_path: Path | None,
     ) -> ProcessedMediaResult:
         """Process a downloaded media file according to the configured preset.
 

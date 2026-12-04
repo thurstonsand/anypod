@@ -24,15 +24,18 @@ passages. A chunk never spans two speakers.
 import asyncio
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager, suppress
+import contextvars
 from dataclasses import dataclass
 from datetime import datetime
 import logging
 from pathlib import Path
 import sqlite3
+import time
 
 from ..db import DownloadDatabase
 from ..db.types import Download, DownloadStatus
 from ..exceptions import TranscriptReadError
+from ..metrics import MetricEvent, error_field
 from .query import SearchQuery, words_of
 from .store import TranscriptStore, transcript_kind
 from .transcript import Sentence, Transcript, TranscriptKind
@@ -382,16 +385,29 @@ class TranscriptIndex:
         """
         self._requested = True
         if self._worker is None or self._worker.done():
-            self._worker = asyncio.create_task(self._run_requested())
+            # A fresh context, so a worker a run starts does not log as that run.
+            self._worker = asyncio.create_task(
+                self._run_requested(), context=contextvars.Context()
+            )
 
     async def _run_requested(self) -> None:
         """Sync until no sync is asked for."""
         while self._requested:
             self._requested = False
+            started = time.monotonic()
             try:
                 await self.sync()
             except Exception as e:
-                logger.error("Indexing transcripts for search failed.", exc_info=e)
+                logger.error(
+                    "Indexing transcripts for search failed.",
+                    extra={
+                        "event": MetricEvent.SEARCH_INDEX_SYNC,
+                        "outcome": "failed",
+                        "seconds": round(time.monotonic() - started, 3),
+                        "error": error_field(e),
+                    },
+                    exc_info=e,
+                )
 
     async def shutdown(self) -> None:
         """Stop the background sync, if one runs; the next start syncs again."""
@@ -422,6 +438,7 @@ class TranscriptIndex:
 
     async def _sync(self) -> None:
         """Bring the index up to date; the caller holds the lock."""
+        started = time.monotonic()
         downloads = await self._transcribed()
         fingerprints = await self._store.fingerprints(list(downloads.values()))
         if gone := len(downloads) - len(fingerprints):
@@ -466,7 +483,14 @@ class TranscriptIndex:
         if removed or added:
             logger.info(
                 "Updated the transcript search index.",
-                extra={"indexed": added, "removed": len(removed)},
+                extra={
+                    "event": MetricEvent.SEARCH_INDEX_SYNC,
+                    "outcome": "ok",
+                    "seconds": round(time.monotonic() - started, 3),
+                    "indexed": added,
+                    "removed": len(removed),
+                    "episodes": len(fingerprints),
+                },
             )
 
     def _search(

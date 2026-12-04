@@ -13,6 +13,7 @@ import logging
 
 from ..config import ConfigStore
 from ..db.types import Run, RunStatus, RunTrigger
+from ..metrics import MetricEvent, error_field
 from ..run_manager import RunManager
 from .apscheduler_core import APSchedulerCore
 
@@ -327,6 +328,9 @@ class FeedScheduler:
         logger.error(
             "Scheduled job failed with error.",
             extra={
+                "event": MetricEvent.SCHEDULED_JOB,
+                "outcome": "failed",
+                "error": error_field(exception),
                 "job_id": job_id,
                 "feed_id": feed_id,
                 "scheduled_run_time": scheduled_run_time.isoformat(),
@@ -347,6 +351,8 @@ class FeedScheduler:
         logger.warning(
             "Scheduled job missed execution window.",
             extra={
+                "event": MetricEvent.SCHEDULED_JOB,
+                "outcome": "missed",
                 "job_id": job_id,
                 "feed_id": feed_id,
                 "scheduled_run_time": scheduled_run_time.isoformat(),

@@ -20,7 +20,8 @@ from .data_coordinator import DataCoordinator, RunTracker
 from .db import EventDatabase, RunDatabase, events
 from .db.types import Run, RunKind, RunStatus, RunTrigger
 from .exceptions import OperationRefusedError, describe_error
-from .logging_config import set_context_id
+from .logging_config import set_run_context
+from .metrics import MetricEvent
 
 logger = logging.getLogger(__name__)
 
@@ -257,9 +258,7 @@ class RunManager:
             raise _not_applied_refusal(feed_id)
         return feed_config
 
-    async def _execute(
-        self, run_id: str, feed_id: str, work: RunWork, exclusive: bool
-    ) -> None:
+    async def _execute(self, queued: Run, work: RunWork, exclusive: bool) -> None:
         """Wait for the feed lock, do the run's work, and record how it finished.
 
         The work reads the feed's configuration once the lock is held, so a
@@ -267,21 +266,36 @@ class RunManager:
         the run records that configuration's revision.
 
         Args:
-            run_id: The run identifier.
-            feed_id: The feed the run operates on.
+            queued: The run as recorded when it was queued.
             work: The run's work.
             exclusive: Whether the run holds the feed lock; one that does not
                 starts at once.
         """
-        set_context_id(run_id)
-        log_params = {"run_id": run_id, "feed_id": feed_id}
+        run_id, feed_id = queued.id, queued.feed_id
+        set_run_context(run_id, feed_id)
+        log_params = {
+            "run_id": run_id,
+            "feed_id": feed_id,
+            "kind": queued.kind,
+            "trigger": queued.trigger,
+        }
         try:
             async with self._feed_lock if exclusive else nullcontext():
                 tracker = RunTracker(
                     self._run_db,
                     await self._run_db.start_run(run_id, self._config_store.revision),
                 )
-                logger.info("Run started.", extra=log_params)
+                started = tracker.run.started_at
+                assert started is not None
+                wait_seconds = round((started - queued.queued_at).total_seconds(), 3)
+                logger.info(
+                    "Run started.",
+                    extra={
+                        **log_params,
+                        "event": MetricEvent.RUN_STARTED,
+                        "wait_seconds": wait_seconds,
+                    },
+                )
                 # Any error must still end the run, or its row stays running
                 # until the next restart; the error is recorded on the run.
                 try:
@@ -297,7 +311,14 @@ class RunManager:
                 run = await self._run_db.finish_run(run_id, status)
         except asyncio.CancelledError:
             # shutdown() records the interruption, then releases the waiters.
-            logger.warning("Run interrupted.", extra=log_params)
+            logger.warning(
+                "Run interrupted.",
+                extra={
+                    **log_params,
+                    "event": MetricEvent.RUN_FINISHED,
+                    "outcome": RunStatus.INTERRUPTED,
+                },
+            )
             raise
         except Exception:
             # The row could not be finished and stays as it is until the next
@@ -306,17 +327,24 @@ class RunManager:
             raise
         else:
             self._release_waiters(run_id)
+            assert run.started_at is not None and run.finished_at is not None
             logger.info(
                 "Run finished.",
                 extra={
                     **log_params,
-                    "status": run.status,
+                    "event": MetricEvent.RUN_FINISHED,
+                    "outcome": run.status,
+                    "seconds": round(
+                        (run.finished_at - run.started_at).total_seconds(), 3
+                    ),
+                    "wait_seconds": wait_seconds,
+                    **tracker.phase_seconds(),
                     "seen": run.seen_count,
                     "queued": run.queued_count,
                     "downloaded": run.downloaded_count,
                     "failed": run.failed_count,
                     "archived": run.archived_count,
-                    "error_count": len(run.errors),
+                    "errors": len(run.errors),
                 },
             )
         finally:
@@ -381,14 +409,13 @@ class RunManager:
         )
         await self._run_db.create_run(run)
         self._finished[run.id] = asyncio.Event()
-        task = asyncio.create_task(
-            self._execute(run.id, feed_id, work, exclusive), name=run.id
-        )
+        task = asyncio.create_task(self._execute(run, work, exclusive), name=run.id)
         task.add_done_callback(self._log_task_failure)
         self._tasks[run.id] = task
         logger.info(
             "Run queued.",
             extra={
+                "event": MetricEvent.RUN_QUEUED,
                 "run_id": run.id,
                 "feed_id": feed_id,
                 "kind": kind,

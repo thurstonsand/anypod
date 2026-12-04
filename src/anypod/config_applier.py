@@ -12,6 +12,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import logging
+import time
 
 from .config import ConfigChange, ConfigStore, FeedConfig, feed_changed_keys
 from .data_coordinator import DataCoordinator, RunTracker
@@ -31,6 +32,7 @@ from .exceptions import (
     YtdlpError,
 )
 from .file_manager import FileManager
+from .metrics import MetricEvent
 from .run_manager import RunManager
 from .schedule import FeedScheduler
 from .state_reconciler import FeedReconcileOutcome, StateReconciler
@@ -204,8 +206,11 @@ class ConfigApplier:
         logger.info(
             "Config change taking effect.",
             extra={
+                "event": MetricEvent.CONFIG_CHANGE,
+                "outcome": "ok",
                 "revision": change.revision,
                 "source": change.source,
+                "feeds": len(feed_ids),
                 "feed_ids": feed_ids,
             },
         )
@@ -228,6 +233,7 @@ class ConfigApplier:
         Raises:
             DatabaseOperationError: If recording or reading a run fails.
         """
+        began = time.monotonic()
         started = [
             await self.start_apply(feed_id, RunTrigger.BOOT, purge=False)
             for feed_id in sorted(self._config_store.feeds)
@@ -237,7 +243,13 @@ class ConfigApplier:
             for apply in started
         ]
         failed = [run.feed_id for run in finished if run.status != RunStatus.SUCCEEDED]
-        log_params = {"applied_feeds": len(finished), "failed_feeds": failed}
+        log_params = {
+            "event": MetricEvent.BOOT_APPLY,
+            "seconds": round(time.monotonic() - began, 3),
+            "feeds": len(finished),
+            "failed": len(failed),
+            "failed_feed_ids": failed,
+        }
         if failed:
             logger.warning("Boot config applied; some feeds failed.", extra=log_params)
         else:

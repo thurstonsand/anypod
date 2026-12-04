@@ -10,11 +10,14 @@ from contextvars import ContextVar
 import json
 import logging
 from logging.config import dictConfig
+from pathlib import Path
 import sys
 from typing import Any, Literal
 
 from pythonjsonlogger.core import LogData
 from pythonjsonlogger.json import JsonFormatter
+
+from .metrics import MetricEvent
 
 _original_log_record_factory = logging.getLogRecordFactory()
 
@@ -59,20 +62,22 @@ def custom_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
     return record
 
 
-_context_id_var: ContextVar[str | None] = ContextVar("context_id", default=None)
+_run_context: ContextVar[dict[str, str] | None] = ContextVar(
+    "run_context", default=None
+)
 
 
-def set_context_id(context_id: str) -> None:
-    """Set the context ID for the current async context.
+def set_run_context(run_id: str, feed_id: str) -> None:
+    """Name the run the current async context works for.
 
-    This function sets the context ID in the current async context,
-    which will then be automatically included in all log messages
-    within that context via the ContextIdFilter.
+    Every log record made in this context afterwards carries the run's
+    ``run_id`` and ``feed_id``, unless it names its own (see RunContextFilter).
 
     Args:
-        context_id: The context identifier to set (e.g., "feed_123-1640995200").
+        run_id: The run's identifier.
+        feed_id: The feed the run operates on.
     """
-    _context_id_var.set(context_id)
+    _run_context.set({"run_id": run_id, "feed_id": feed_id})
 
 
 class ColorMessageFilter(logging.Filter):
@@ -92,15 +97,14 @@ class ColorMessageFilter(logging.Filter):
         return True
 
 
-class ContextIdFilter(logging.Filter):
-    """A logging filter that injects the current context_id into log records.
+class RunContextFilter(logging.Filter):
+    """A logging filter that gives each record the run its context works for.
 
-    Retrieves the context_id from a context variable and adds it to each
-    log record for correlation across related operations.
+    A record that names its own ``run_id`` or ``feed_id`` keeps it.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """Inject the current context_id into the log record.
+        """Add the context's ``run_id`` and ``feed_id`` to the record.
 
         Args:
             record: The log record to modify.
@@ -108,10 +112,29 @@ class ContextIdFilter(logging.Filter):
         Returns:
             Always True to allow the record to be processed.
         """
-        context_id = _context_id_var.get()
-        if context_id is not None:
-            record.context_id = context_id
+        for key, value in (_run_context.get() or {}).items():
+            if not hasattr(record, key):
+                setattr(record, key, value)
         return True
+
+
+class MetricEventFilter(logging.Filter):
+    """A logging filter that passes only metric events.
+
+    ``MetricEvent`` is the allowlist: a record passes when its ``event``
+    field is one of its names, and nothing else reaches the metrics file.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Return whether the record is a metric event.
+
+        Args:
+            record: The log record.
+
+        Returns:
+            True when the record's ``event`` is a ``MetricEvent``.
+        """
+        return isinstance(getattr(record, "event", None), MetricEvent)
 
 
 _should_include_stacktrace: bool = False
@@ -157,10 +180,6 @@ class HumanReadableExtrasFormatter(logging.Formatter):
         prefix_parts.append(record.levelname)
         prefix_parts.append(f"[{record.name}]")
 
-        ctx_id = getattr(record, "context_id", None)
-        if ctx_id is not None:
-            prefix_parts.append(f"ctx_id:{ctx_id}")
-
         log_string_parts: list[str] = [" ".join(prefix_parts)]
 
         standard_attrs = {
@@ -186,7 +205,6 @@ class HumanReadableExtrasFormatter(logging.Formatter):
             "stack_info",
             "thread",
             "threadName",
-            "context_id",
             "taskName",
             "exc_custom_attrs",
             "semantic_trace",
@@ -259,7 +277,8 @@ class CustomJsonFormatter(JsonFormatter):
 
     Extends the default JsonFormatter to conditionally include exception information
     based on the global _should_include_stacktrace setting and properly handle
-    semantic_trace and exc_custom_attrs fields.
+    semantic_trace and exc_custom_attrs fields. Each line carries its time as
+    ``timestamp``, in RFC 3339 and UTC, and its ``level`` and ``logger``.
     """
 
     def add_fields(
@@ -294,12 +313,56 @@ class CustomJsonFormatter(JsonFormatter):
             log_data.pop("exc_text", None)
 
 
+class MetricsFileFormatter(CustomJsonFormatter):
+    """The JSON formatter of the metrics file, which leaves out exceptions.
+
+    A metric event that reports a failure names it in its own ``error``
+    field. The exception behind it can carry a whole yt-dlp or ffmpeg output
+    in its attributes, which stays in the normal log.
+    """
+
+    def add_fields(
+        self,
+        log_data: LogData,
+        record: logging.LogRecord,
+        message_dict: dict[str, Any],
+    ) -> None:
+        """Add the record's fields, without its exception or stack.
+
+        Args:
+            log_data: The dictionary that will be logged as JSON.
+            record: The original LogRecord.
+            message_dict: Additional message fields.
+        """
+        super().add_fields(log_data, record, message_dict)
+        for key in (
+            "exc_info",
+            "exc_text",
+            "stack_info",
+            "semantic_trace",
+            "exc_custom_attrs",
+        ):
+            log_data.pop(key, None)
+
+
+METRICS_FILE_MAX_BYTES = 64 * 1024 * 1024
+METRICS_FILE_BACKUPS = 8
+
+_JSON_FORMAT = {
+    "format": "%(levelname)s %(name)s %(message)s",
+    "rename_fields": {"levelname": "level", "name": "logger"},
+    "timestamp": True,
+}
+
 LOGGING_CONFIG: dict[str, Any] = {
     "version": 1,
     "disable_existing_loggers": False,
     "filters": {
-        "context_id_filter": {
-            "()": ContextIdFilter,
+        "run_context_filter": {
+            "()": RunContextFilter,
+        },
+        "metric_event_filter": {
+            "()": MetricEventFilter,
         },
         "color_message_filter": {
             "()": ColorMessageFilter,
@@ -310,17 +373,15 @@ LOGGING_CONFIG: dict[str, Any] = {
             "()": HumanReadableExtrasFormatter,
             "datefmt": "%Y-%m-%d %H:%M:%S",
         },
-        "json_formatter": {
-            "()": CustomJsonFormatter,
-            "format": "%(asctime)s %(levelname)s %(name)s %(message)s",
-        },
+        "json_formatter": {"()": CustomJsonFormatter, **_JSON_FORMAT},
+        "metrics_file_formatter": {"()": MetricsFileFormatter, **_JSON_FORMAT},
     },
     "handlers": {
         "console_handler": {
             "class": "logging.StreamHandler",
             "formatter": "human_readable_formatter",
             "stream": "ext://sys.stdout",
-            "filters": ["context_id_filter"],
+            "filters": ["run_context_filter"],
         },
     },
     "loggers": {
@@ -353,17 +414,22 @@ def setup_logging(
     log_format_type: Literal["human", "json"],
     app_log_level_name: str,
     include_stacktrace: bool,
+    metrics_file: Path | None,
 ) -> None:
     """Configure logging for the application based on provided settings.
 
     Sets up the logging system with the specified format, log level, and
     stacktrace inclusion preferences. Configures both custom formatters
-    and the overall logging hierarchy.
+    and the overall logging hierarchy. Metric events are INFO records, so
+    anypod's loggers pass INFO on whatever the level, and the log on stdout
+    keeps to the level; the metrics file takes every metric event.
 
     Args:
         log_format_type: Format for logs ('human' or 'json').
         app_log_level_name: Logging level name (e.g., 'INFO', 'DEBUG').
         include_stacktrace: Whether to include full stack traces in error logs.
+        metrics_file: A file every metric event is also appended to, as JSON
+            lines, rotated by size; None writes no file.
     """
     global _should_include_stacktrace
     _should_include_stacktrace = include_stacktrace
@@ -377,9 +443,9 @@ def setup_logging(
             f"Warning: Invalid LOG_LEVEL '{app_log_level_name}'. Defaulting to INFO.",
             file=sys.stderr,
         )
-        LOGGING_CONFIG["loggers"]["anypod"]["level"] = "INFO"
-    else:
-        LOGGING_CONFIG["loggers"]["anypod"]["level"] = log_level_upper
+        log_level_upper, log_level_val = "INFO", logging.INFO
+    LOGGING_CONFIG["handlers"]["console_handler"]["level"] = log_level_upper
+    LOGGING_CONFIG["loggers"]["anypod"]["level"] = min(log_level_val, logging.INFO)
 
     actual_log_format = log_format_type.lower()
     if actual_log_format == "json":
@@ -388,5 +454,19 @@ def setup_logging(
         LOGGING_CONFIG["handlers"]["console_handler"]["formatter"] = (
             "human_readable_formatter"
         )
+
+    LOGGING_CONFIG["handlers"].pop("metrics_file_handler", None)
+    LOGGING_CONFIG["loggers"]["anypod"]["handlers"] = ["console_handler"]
+    if metrics_file is not None:
+        LOGGING_CONFIG["handlers"]["metrics_file_handler"] = {
+            "class": "logging.handlers.RotatingFileHandler",
+            "formatter": "metrics_file_formatter",
+            "filename": str(metrics_file),
+            "maxBytes": METRICS_FILE_MAX_BYTES,
+            "backupCount": METRICS_FILE_BACKUPS,
+            "encoding": "utf-8",
+            "filters": ["run_context_filter", "metric_event_filter"],
+        }
+        LOGGING_CONFIG["loggers"]["anypod"]["handlers"].append("metrics_file_handler")
 
     dictConfig(LOGGING_CONFIG)

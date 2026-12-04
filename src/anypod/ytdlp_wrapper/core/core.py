@@ -12,9 +12,11 @@ from pathlib import Path
 import re
 import secrets
 import signal
-from typing import Any, cast
+import time
+from typing import Any, Literal, cast
 
 from ...exceptions import YtdlpApiError, YtdlpDataError, YtdlpProcessError
+from ...metrics import MetricEvent, error_field
 from .args import YtdlpArgs
 from .info import YtdlpInfo
 
@@ -236,9 +238,74 @@ def _json_lines(text: str) -> list[YtdlpInfo]:
     return entries
 
 
+type YtdlpCallKind = Literal[
+    "playlist", "listing", "replay", "entries", "download", "version", "update"
+]
+
+# What YouTube says when it stops answering a client it takes for a bot, and
+# what sources say when they slow one down.
+_BOT_CHECK = re.compile(r"confirm you.re not a bot", re.IGNORECASE)
+_RATE_LIMIT = re.compile(
+    r"HTTP Error 429|Too Many Requests|rate.limit|try again later", re.IGNORECASE
+)
+
+
+def _log_call(
+    kind: YtdlpCallKind,
+    url: str | None,
+    seconds: float,
+    returncode: int,
+    stderr: str,
+) -> None:
+    """Log one yt-dlp process's ``ytdlp_call`` metric event.
+
+    A listing whose failures all belong to entries, as when a video is
+    private, is ``partial``; every other call either worked or ``failed``.
+
+    Args:
+        kind: Which of YtdlpCore's calls ran it.
+        url: The URL it processed, if any.
+        seconds: How long the process ran.
+        returncode: Its exit code, negative for a signal.
+        stderr: What it printed on stderr.
+    """
+    errors = [line.strip() for line in stderr.splitlines() if line.startswith("ERROR:")]
+    if returncode in (0, _CANCELLED):
+        outcome = "ok"
+    elif (
+        kind in ("listing", "replay", "entries")
+        and _process_failure(returncode, stderr, url, "") is None
+    ):
+        outcome = "partial"
+    else:
+        outcome = "failed"
+    blocked = (
+        "bot_check"
+        if _BOT_CHECK.search(stderr)
+        else "rate_limit"
+        if _RATE_LIMIT.search(stderr)
+        else None
+    )
+    logger.log(
+        logging.WARNING if outcome == "failed" or blocked else logging.INFO,
+        "yt-dlp call finished.",
+        extra={
+            "event": MetricEvent.YTDLP_CALL,
+            "kind": kind,
+            "url": url,
+            "outcome": outcome,
+            "exit_code": returncode,
+            "seconds": round(seconds, 3),
+            "errors": len(errors),
+            "error": error_field(errors[0]) if errors else None,
+            "blocked": blocked,
+        },
+    )
+
+
 @contextlib.asynccontextmanager
 async def _ytdlp_process(
-    cmd: list[str], url: str | None, line_limit: int = 64 * 1024
+    cmd: list[str], url: str | None, kind: YtdlpCallKind, line_limit: int = 64 * 1024
 ) -> AsyncGenerator[asyncio.subprocess.Process]:
     """Run yt-dlp with its output piped, and wait for it and its pipes to close.
 
@@ -246,11 +313,14 @@ async def _ytdlp_process(
     fails or is cancelled while it runs, the whole group is killed: killing
     only yt-dlp would leave the processes it started, such as ffmpeg, or
     yt-dlp itself when launched through ``uv run``, running and holding the
-    output pipes open.
+    output pipes open. A process killed so logs its ``ytdlp_call`` with
+    ``outcome: interrupted`` here; one that ran to the end is the caller's
+    to log, with what it printed.
 
     Args:
         cmd: The command, starting with the yt-dlp executable.
-        url: The URL being processed, for the error when yt-dlp is missing.
+        url: The URL being processed, if any.
+        kind: Which of YtdlpCore's calls runs it.
         line_limit: The longest line the output streams read; asyncio's default.
 
     Yields:
@@ -272,9 +342,12 @@ async def _ytdlp_process(
             message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
             url=url,
         ) from e
+    started = time.monotonic()
+    interrupted = False
     try:
         yield proc
     except BaseException:
+        interrupted = True
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
         raise
@@ -282,6 +355,43 @@ async def _ytdlp_process(
         # Reading both pipes to EOF, not only waiting for yt-dlp to exit,
         # returns only once asyncio has closed the process's transports.
         await proc.communicate()
+        if interrupted:
+            logger.info(
+                "yt-dlp call interrupted.",
+                extra={
+                    "event": MetricEvent.YTDLP_CALL,
+                    "kind": kind,
+                    "url": url,
+                    "outcome": "interrupted",
+                    "exit_code": proc.returncode,
+                    "seconds": round(time.monotonic() - started, 3),
+                },
+            )
+
+
+async def _run(
+    cmd: list[str], url: str | None, kind: YtdlpCallKind
+) -> tuple[int, bytes, str]:
+    """Run yt-dlp to the end, log its metric event, and return what it said.
+
+    Args:
+        cmd: The command, starting with the yt-dlp executable.
+        url: The URL being processed, if any.
+        kind: Which of YtdlpCore's calls runs it.
+
+    Returns:
+        Its exit code, its stdout, and its stderr as text.
+
+    Raises:
+        YtdlpApiError: If the yt-dlp executable is not found.
+    """
+    started = time.monotonic()
+    async with _ytdlp_process(cmd, url, kind) as proc:
+        stdout, stderr = await proc.communicate()
+    assert proc.returncode is not None
+    stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
+    _log_call(kind, url, time.monotonic() - started, proc.returncode, stderr_text)
+    return proc.returncode, stdout, stderr_text
 
 
 class YtdlpCore:
@@ -323,23 +433,8 @@ class YtdlpCore:
             "Running yt-dlp for playlist metadata extraction", extra={"cmd": cmd}
         )
 
-        async with _ytdlp_process(cmd, url) as proc:
-            stdout, stderr = await proc.communicate()
-        returncode = proc.returncode
-        assert returncode is not None
-
-        logger.debug(
-            "yt-dlp process completed.",
-            extra={
-                "exit_code": returncode,
-                "stdout_length": len(stdout) if stdout else 0,
-                "stderr_length": len(stderr) if stderr else 0,
-                "has_stdout": bool(stdout),
-            },
-        )
-
+        returncode, stdout, stderr_text = await _run(cmd, url, "playlist")
         stdout_text = stdout.decode("utf-8", errors="replace") if stdout else ""
-        stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
         combined_logs = _format_run_output(stdout_text, stderr_text)
 
         if returncode != 0 and returncode != _CANCELLED:
@@ -390,7 +485,7 @@ class YtdlpCore:
         Raises:
             YtdlpApiError: If extraction fails or an unexpected error occurs.
         """
-        listing, _ = await YtdlpCore._list_downloads(args, [url], url)
+        listing, _ = await YtdlpCore._list_downloads(args, [url], url, "listing")
         return listing
 
     @staticmethod
@@ -416,7 +511,7 @@ class YtdlpCore:
             YtdlpApiError: If yt-dlp is missing.
         """
         listing, failure = await YtdlpCore._list_downloads(
-            args.simulate().load_info_json(info_json), [], url
+            args.simulate().load_info_json(info_json), [], url, "replay"
         )
         if failure is not None:
             raise failure
@@ -424,7 +519,7 @@ class YtdlpCore:
 
     @staticmethod
     async def _list_downloads(
-        args: YtdlpArgs, inputs: list[str], url: str
+        args: YtdlpArgs, inputs: list[str], url: str, kind: YtdlpCallKind
     ) -> tuple[YtdlpRunResult[SourceListing], YtdlpProcessError | None]:
         """Run a listing and report what yt-dlp printed and observed.
 
@@ -435,6 +530,7 @@ class YtdlpCore:
             args: The listing's arguments.
             inputs: The URLs yt-dlp lists, beside any info JSON ``args`` loads.
             url: The URL being listed, for errors.
+            kind: Whether it lists the source or replays a stored listing.
 
         Returns:
             What the listing reported with raw yt-dlp logs, and how the
@@ -458,26 +554,13 @@ class YtdlpCore:
             "Running yt-dlp for filtered downloads extraction", extra={"cmd": cmd}
         )
 
-        async with _ytdlp_process(cmd, url) as proc:
-            stdout, stderr = await proc.communicate()
-
-        logger.debug(
-            "yt-dlp process completed.",
-            extra={
-                "exit_code": proc.returncode,
-                "stdout_length": len(stdout) if stdout else 0,
-                "stderr_length": len(stderr) if stderr else 0,
-                "has_stdout": bool(stdout),
-            },
-        )
-
+        returncode, stdout, stderr_text = await _run(cmd, url, kind)
         stdout_text = stdout.decode("utf-8", errors="replace").strip()
-        stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
         combined_logs = _format_run_output(stdout_text, stderr_text)
 
         entries, observed = _listing_lines(stdout_text, tag)
 
-        if proc.returncode != 0:
+        if returncode != 0:
             if stderr_text.strip():
                 for line in stderr_text.strip().splitlines():
                     clean_line = line.strip()
@@ -485,7 +568,7 @@ class YtdlpCore:
                         logger.warning(
                             f"yt-dlp error: {clean_line}",
                             extra={
-                                "exit_code": proc.returncode,
+                                "exit_code": returncode,
                             },
                         )
             if _looks_like_dns_resolution_error(stderr_text):
@@ -497,25 +580,24 @@ class YtdlpCore:
                     url=url,
                     logs=combined_logs,
                 )
-            if not entries and proc.returncode != 101:  # 101 == filtered out
+            if not entries and returncode != 101:  # 101 == filtered out
                 logger.warning(
                     "yt-dlp completed with errors and extracted no entries.",
                     extra={
-                        "exit_code": proc.returncode,
+                        "exit_code": returncode,
                         "url": url,
                     },
                 )
 
-        assert proc.returncode is not None
         return YtdlpRunResult(
             payload=SourceListing(
                 entries=entries,
                 observed=observed,
                 errors=_entry_errors(stderr_text),
-                cancelled=proc.returncode == _CANCELLED,
+                cancelled=returncode == _CANCELLED,
             ),
             logs=combined_logs,
-        ), _process_failure(proc.returncode, stderr_text, url, combined_logs)
+        ), _process_failure(returncode, stderr_text, url, combined_logs)
 
     @staticmethod
     async def process_info_json(
@@ -555,7 +637,10 @@ class YtdlpCore:
                     continue
                 await on_entry(entry)
 
-        async with _ytdlp_process(cmd, None, line_limit=_MAX_LINE_BYTES) as proc:
+        started = time.monotonic()
+        async with _ytdlp_process(
+            cmd, None, "entries", line_limit=_MAX_LINE_BYTES
+        ) as proc:
             assert proc.stdout is not None and proc.stderr is not None
             # stderr fills its buffer meanwhile; reading it only afterwards
             # leaves no read pending when on_entry raises.
@@ -564,6 +649,9 @@ class YtdlpCore:
 
         stderr_text = stderr.decode("utf-8", errors="replace")
         assert proc.returncode is not None
+        _log_call(
+            "entries", None, time.monotonic() - started, proc.returncode, stderr_text
+        )
         failure = _process_failure(
             proc.returncode, stderr_text, None, _format_run_output("", stderr_text)
         )
@@ -591,18 +679,13 @@ class YtdlpCore:
 
         logger.debug("Running yt-dlp for download", extra={"cmd": cmd})
 
-        async with _ytdlp_process(cmd, url) as proc:
-            stdout, stderr = await proc.communicate()
-
+        returncode, stdout, stderr_text = await _run(cmd, url, "download")
         stdout_text = stdout.decode("utf-8", errors="replace") if stdout else ""
-        stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
         combined_logs = _format_run_output(stdout_text, stderr_text)
 
-        if proc.returncode != 0:
+        if returncode != 0:
             raise YtdlpApiError(
-                message=(
-                    f"Download failed with exit code {proc.returncode}: {stderr_text}"
-                ),
+                message=(f"Download failed with exit code {returncode}: {stderr_text}"),
                 url=url,
                 logs=combined_logs or None,
             )
@@ -619,14 +702,13 @@ class YtdlpCore:
             YtdlpApiError: If yt-dlp is missing or exits non-zero.
         """
         cmd = YtdlpArgs(["--version"]).to_list()
-        async with _ytdlp_process(cmd, None) as proc:
-            stdout, stderr = await proc.communicate()
+        returncode, stdout, stderr_text = await _run(cmd, None, "version")
 
-        if proc.returncode != 0:
+        if returncode != 0:
             raise YtdlpApiError(
                 message=(
-                    f"yt-dlp --version failed with exit code {proc.returncode}: "
-                    f"{stderr.decode('utf-8', errors='replace')}"
+                    f"yt-dlp --version failed with exit code {returncode}: "
+                    f"{stderr_text}"
                 ),
             )
         return stdout.decode("utf-8", errors="replace").strip()
@@ -650,17 +732,14 @@ class YtdlpCore:
 
         logger.debug("Running standalone yt-dlp self-update.", extra={"cmd": cmd})
 
-        async with _ytdlp_process(cmd, None) as proc:
-            stdout, stderr = await proc.communicate()
-
+        returncode, stdout, stderr_text = await _run(cmd, None, "update")
         stdout_text = stdout.decode("utf-8", errors="replace") if stdout else ""
-        stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
         combined_logs = _format_run_output(stdout_text, stderr_text)
 
-        if proc.returncode != 0:
+        if returncode != 0:
             raise YtdlpApiError(
                 message=(
-                    f"yt-dlp self-update failed with exit code {proc.returncode}: {stderr_text}"
+                    f"yt-dlp self-update failed with exit code {returncode}: {stderr_text}"
                 ),
                 logs=combined_logs or None,
             )

@@ -41,6 +41,7 @@ from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, FeedDatabase, events
 from ..db.types import Download
 from ..exceptions import TranscriptChangedError, describe_error
+from ..metrics import MetricEvent, error_field
 from ..transcripts.edit import TranscriptEdits
 from .agent import PART_REQUEST_LIMIT, run_editor
 from .models import api_key, chat_model
@@ -152,16 +153,18 @@ class EditorQueue:
 
     async def _edit(self, download: Download, model: EditorModel) -> None:
         """Edit one episode and record how it went."""
-        log_params = {"feed_id": download.feed_id, "download_id": download.id}
+        log_params = {
+            "feed_id": download.feed_id,
+            "download_id": download.id,
+            "editor_model": str(model),
+        }
         key = api_key(model.provider)
         if key is None:
             await self._fail(
                 download, model, f"this server has no key for {model.provider}."
             )
             return
-        logger.info(
-            "Editing transcript.", extra={**log_params, "editor_model": str(model)}
-        )
+        logger.info("Editing transcript.", extra=log_params)
         started = time.monotonic()
         try:
             edit = await self._edits.open(download)
@@ -190,11 +193,26 @@ class EditorQueue:
             logger.info(
                 "Episode, or a speaker the edit names, changed while it was "
                 "edited; the edit is dropped and the episode edited again.",
-                extra=log_params,
+                extra={
+                    **log_params,
+                    "event": MetricEvent.TRANSCRIPT_EDIT,
+                    "outcome": "dropped",
+                    "seconds": round(time.monotonic() - started, 1),
+                },
             )
             return
         except Exception as e:
-            logger.warning("Could not edit transcript.", extra=log_params, exc_info=e)
+            logger.warning(
+                "Could not edit transcript.",
+                extra={
+                    **log_params,
+                    "event": MetricEvent.TRANSCRIPT_EDIT,
+                    "outcome": "failed",
+                    "seconds": round(time.monotonic() - started, 1),
+                    "error": error_field(e),
+                },
+                exc_info=e,
+            )
             await self._fail(download, model, _reason(model, e))
             return
         usage = result.usage
@@ -202,7 +220,8 @@ class EditorQueue:
             "Edited transcript.",
             extra={
                 **log_params,
-                "editor_model": str(model),
+                "event": MetricEvent.TRANSCRIPT_EDIT,
+                "outcome": "ok",
                 "seconds": round(time.monotonic() - started, 1),
                 "requests": usage.requests,
                 "stopped": result.stopped,

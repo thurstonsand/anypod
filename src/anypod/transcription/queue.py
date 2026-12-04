@@ -32,6 +32,7 @@ from ..db import DownloadDatabase, LayerDatabase
 from ..db.layer_db import EpisodeVoice, Recogniser
 from ..db.types import AS_TRANSCRIBED, Download
 from ..exceptions import describe_error
+from ..metrics import MetricEvent, error_field
 from ..path_manager import PathManager
 from ..transcripts.index import TranscriptIndex
 from ..transcripts.raw import RawTranscript
@@ -214,7 +215,13 @@ class TranscriptionQueue:
                 self._current = None
         if reason is not None:
             logger.warning(
-                "Transcription failed.", extra={**log_params, "reason": reason}
+                "Transcription failed.",
+                extra={
+                    **log_params,
+                    "event": MetricEvent.TRANSCRIPTION,
+                    "outcome": "failed",
+                    "error": error_field(reason),
+                },
             )
             if not await self._download_db.fail_transcription(download, reason):
                 logger.info(
@@ -307,8 +314,10 @@ class TranscriptionQueue:
             "Transcribed episode.",
             extra={
                 **log_params,
+                "event": MetricEvent.TRANSCRIPTION,
+                "outcome": "ok",
                 "seconds": round(seconds, 1),
-                "audio_seconds": round(transcript_raw.duration, 1),
+                "media_seconds": round(transcript_raw.duration, 1),
                 "words": len(transcript_raw.words),
                 "speakers": len(speakers),
             },

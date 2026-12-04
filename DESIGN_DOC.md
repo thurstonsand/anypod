@@ -188,6 +188,7 @@ DEBUG_MODE=enqueuer                    # Debug mode: ytdlp, enqueuer, downloader
 LOG_FORMAT=json                        # Log format: human, json (default: human)
 LOG_LEVEL=DEBUG                        # Log level: DEBUG, INFO, WARNING, ERROR (default: INFO)
 LOG_INCLUDE_STACKTRACE=true           # Include stack traces in logs (default: false)
+METRICS_FILE=/metrics/anypod-metrics.jsonl  # Also append every metric event to this file (default: unset)
 BASE_URL=https://podcasts.example.com  # Base URL for feeds/media (default: http://localhost:8024)
 CONFIG_FILE=/path/to/feeds.yaml       # Config file path (default: /config/feeds.yaml)
 DATA_DIR=/path/to/data                # Root directory for all application data (default: /data)
@@ -916,9 +917,11 @@ A finished run returned by any endpoint carries `events`: its newest 50 events, 
   - `WARNING`: Recoverable issues that don't stop operations but may need attention (e.g., retryable download failures).
   - `ERROR`: Specific operation failures requiring attention while system continues with other tasks.
   - `CRITICAL`: Severe runtime errors threatening application stability.
+- **Metric Events:** What an operator counts or times is logged as a metric event: an INFO record (WARNING or ERROR when it failed) whose `event` field holds a name from `MetricEvent` in `metrics.py`, with numbers as fields (`seconds`, `bytes`, `media_seconds`, `outcome`, `error`). Every HTTP request on both servers logs `http_request` from one ASGI middleware around the app, so a new route needs nothing of its own. Metric events stay in the normal log, and `METRICS_FILE` also appends them, and only them, to a rotated JSON-lines file for a log collector. `docs/metrics.md` lists every one; a new one is added there and to `MetricEvent`.
+- **Run Context:** Every record logged while a run works carries its `run_id` and `feed_id`.
 - **Enhanced Exception Handling:** Custom exceptions carry diagnostic data. The logging system automatically extracts custom attributes from exception chains and builds semantic traces for comprehensive error context.
 - **Security:** Never log secrets (API keys, passwords) or PII. The logging system handles unserializable values gracefully.
-- **Configuration:** Log format (JSON/human), level, and stack trace inclusion are configurable via CLI flags or environment variables.
+- **Configuration:** Log format (JSON/human), level, stack trace inclusion and the metrics file are configurable via CLI flags or environment variables.
 
 ---
 

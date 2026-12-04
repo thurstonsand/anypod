@@ -30,6 +30,7 @@ async def main_cli():
         log_format_type=settings.log_format,
         app_log_level_name=settings.log_level,
         include_stacktrace=settings.log_include_stacktrace,
+        metrics_file=settings.metrics_file,
     )
 
     logger = logging.getLogger(__name__)
