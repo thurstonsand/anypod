@@ -34,7 +34,10 @@ def pytest_addoption(parser: Parser) -> None:
 def pytest_configure() -> None:
     """Configure pytest setup including logging configuration."""
     setup_logging(
-        log_format_type="human", app_log_level_name="INFO", include_stacktrace=False
+        log_format_type="human",
+        app_log_level_name="INFO",
+        include_stacktrace=False,
+        metrics_file=None,
     )
 
 

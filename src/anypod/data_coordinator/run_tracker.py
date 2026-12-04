@@ -7,6 +7,7 @@ progress while it is still going.
 """
 
 from datetime import UTC, datetime
+import time
 
 from ..db import RunDatabase
 from ..db.types import Download, Run, RunError, RunPhase
@@ -19,11 +20,15 @@ class RunTracker:
     Attributes:
         _run_db: Database that stores the run.
         _run: The run's row, updated in memory and then stored.
+        _phase_started: When the current phase, or the run, started.
+        _phase_seconds: The seconds spent in each phase that ended.
     """
 
     def __init__(self, run_db: RunDatabase, run: Run) -> None:
         self._run_db = run_db
         self._run = run
+        self._phase_started = time.monotonic()
+        self._phase_seconds: dict[RunPhase, float] = {}
 
     @property
     def run_id(self) -> str:
@@ -46,8 +51,30 @@ class RunTracker:
         Args:
             phase: The phase the run is starting.
         """
+        self._end_phase()
         self._run.phase = phase
         await self._run_db.save_progress(self._run)
+
+    def _end_phase(self) -> None:
+        """Add the time since the current phase started to that phase's."""
+        now = time.monotonic()
+        if (phase := self._run.phase) is not None:
+            self._phase_seconds[phase] = (
+                self._phase_seconds.get(phase, 0.0) + now - self._phase_started
+            )
+        self._phase_started = now
+
+    def phase_seconds(self) -> dict[str, float]:
+        """Return the seconds the run has spent in each phase, until now.
+
+        Returns:
+            Seconds by ``<phase>_seconds``, such as ``download_seconds``.
+        """
+        self._end_phase()
+        return {
+            f"{phase}_seconds": round(seconds, 3)
+            for phase, seconds in self._phase_seconds.items()
+        }
 
     async def start_download(self, download: Download) -> None:
         """Record that the run started working on ``download``.

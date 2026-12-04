@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import logging
 import os
 from pathlib import Path
+import time
 from urllib.parse import urlparse
 
 from alembic.config import Config as AlembicConfig
@@ -39,7 +40,9 @@ from ..file_manager import FileManager
 from ..image_downloader import ImageDownloader
 from ..manual_submission_service import ManualSubmissionService
 from ..media_processor import MediaProcessor
+from ..metrics import MetricEvent
 from ..operations import Operations
+from ..operations.status import anypod_version
 from ..path_manager import PathManager
 from ..rss import RSSFeedGenerator
 from ..run_manager import RunManager
@@ -175,6 +178,7 @@ async def graceful_shutdown(
             and is made again at the next start.
     """
     logger.info("Shutdown signal received.")
+    started = time.monotonic()
 
     # Step 0: Stop taking hand edits, and cancel the boot apply if still running
     await _cancel(watch_task, "Config file watch")
@@ -211,7 +215,13 @@ async def graceful_shutdown(
         except Exception as e:
             logger.error("Error closing database connections.", exc_info=e)
 
-    logger.info("Anypod shutdown completed.")
+    logger.info(
+        "Anypod shutdown completed.",
+        extra={
+            "event": MetricEvent.SHUTDOWN,
+            "seconds": round(time.monotonic() - started, 3),
+        },
+    )
 
 
 async def _apply_boot_and_start_scheduler(
@@ -485,32 +495,29 @@ async def _init(
     ):
 
         async def prune_records() -> bool:
+            started = time.monotonic()
+            swept: dict[str, object] = {}
             if call_retention is not None:
-                deleted = await call_db.delete_calls_before(
+                swept["deleted_calls"] = await call_db.delete_calls_before(
                     datetime.now(UTC) - call_retention
                 )
-                logger.info(
-                    "Deleted calls older than the call retention.",
-                    extra={"deleted": deleted, "call_retention": str(call_retention)},
-                )
+                swept["call_retention"] = str(call_retention)
             if history_retention is not None:
                 cutoff = datetime.now(UTC) - history_retention
-                runs = await run_db.delete_finished_before(cutoff)
-                events = await event_db.delete_before(cutoff)
-                logger.info(
-                    "Deleted runs and events older than the history retention.",
-                    extra={
-                        "deleted_runs": runs,
-                        "deleted_events": events,
-                        "history_retention": str(history_retention),
-                    },
-                )
+                swept["deleted_runs"] = await run_db.delete_finished_before(cutoff)
+                swept["deleted_events"] = await event_db.delete_before(cutoff)
+                swept["history_retention"] = str(history_retention)
             if clip_retention is not None:
-                clips = await clip_library.expire(clip_retention)
-                logger.info(
-                    "Deleted clips not opened within the clip retention.",
-                    extra={"deleted": clips, "clip_retention": str(clip_retention)},
-                )
+                swept["deleted_clips"] = await clip_library.expire(clip_retention)
+                swept["clip_retention"] = str(clip_retention)
+            logger.info(
+                "Deleted records past their retention.",
+                extra={
+                    "event": MetricEvent.RETENTION_SWEEP,
+                    "seconds": round(time.monotonic() - started, 3),
+                    **swept,
+                },
+            )
             return True
 
         scheduler.schedule_maintenance_job(
@@ -606,7 +613,10 @@ async def default(config_store: ConfigStore) -> None:
 
         servers = [server]
         log_extra: dict[str, object] = {
-            "configured_feeds": len(config_store.feeds),
+            "event": MetricEvent.STARTUP,
+            "version": anypod_version(),
+            "feeds": len(config_store.feeds),
+            "single_server_mode": settings.single_server_mode,
             "server_host": settings.server_host,
             "server_port": settings.server_port,
         }

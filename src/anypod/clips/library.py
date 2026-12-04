@@ -38,6 +38,7 @@ from ..ffmpeg import (
     StillPicture,
 )
 from ..ffprobe import FFProbe
+from ..metrics import MetricEvent, error_field
 from ..path_manager import PathManager
 from ..transcripts import TranscriptKind, TranscriptStore, transcript_kind
 from .captions import FONTS_DIR, caption_script
@@ -264,7 +265,17 @@ class ClipLibrary:
         Returns:
             The error that failed the render, or None when it succeeded.
         """
-        log_params = {"clip_id": clip.id, "feed_id": clip.feed_id}
+        log_params = {
+            "clip_id": clip.id,
+            "feed_id": clip.feed_id,
+            "download_id": clip.download_id,
+        }
+        metric = {
+            "event": MetricEvent.CLIP_RENDER,
+            "media_seconds": round(render.duration, 3),
+            "video": clip.video,
+            "captions": clip.captions,
+        }
         part, media = self._part_path(clip), self.media_path(clip)
 
         def progress(seconds: float) -> None:
@@ -311,8 +322,9 @@ class ClipLibrary:
                 "Clip rendered.",
                 extra={
                     **log_params,
+                    **metric,
+                    "outcome": "ok",
                     "seconds": round(time.monotonic() - render.started, 1),
-                    "clip_seconds": render.duration,
                 },
             )
             return None
@@ -322,7 +334,16 @@ class ClipLibrary:
                     await aiofiles.os.remove(path)
             raise
         except AnypodError as e:
-            logger.error("Rendering a clip failed.", extra=log_params, exc_info=e)
+            logger.error(
+                "Rendering a clip failed.",
+                extra={
+                    **log_params,
+                    **metric,
+                    "outcome": "failed",
+                    "error": error_field(e),
+                },
+                exc_info=e,
+            )
             try:
                 await self._clip_db.delete_clip(clip.id)
                 await self._delete_files(clip)

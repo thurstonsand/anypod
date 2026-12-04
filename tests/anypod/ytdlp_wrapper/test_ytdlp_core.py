@@ -2,6 +2,7 @@
 """Tests for low-level yt-dlp subprocess handling."""
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,69 @@ async def test_extract_downloads_info_ignores_generic_non_network_ytdlp_errors(
     assert result.payload.errors == {}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("call", "returncode", "stderr", "outcome", "blocked"),
+    [
+        ("listing", 0, b"", "ok", None),
+        (
+            "listing",
+            1,
+            b"ERROR: [youtube] abc123: Video unavailable. This video is private",
+            "partial",
+            None,
+        ),
+        (
+            "listing",
+            1,
+            "ERROR: [youtube] abc123: Sign in to confirm you\u2019re not a bot.".encode(),
+            "partial",
+            "bot_check",
+        ),
+        (
+            "download",
+            1,
+            b"ERROR: [youtube] abc123: Unable to download webpage: HTTP Error 429: Too Many Requests",
+            "failed",
+            "rate_limit",
+        ),
+        ("download", 0, b"", "ok", None),
+    ],
+)
+@patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
+async def test_each_ytdlp_call_logs_its_outcome_and_whether_the_source_blocked_it(
+    mock_create_subprocess_exec: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+    call: str,
+    returncode: int,
+    stderr: bytes,
+    outcome: str,
+    blocked: str | None,
+):
+    """A bot check or rate limit shows on the call's metric event, whatever its exit."""
+    mock_proc = MagicMock()
+    mock_proc.returncode = returncode
+    mock_proc.communicate = AsyncMock(return_value=(b"", stderr))
+    mock_create_subprocess_exec.return_value = mock_proc
+    url = "https://youtube.com/watch?v=abc123"
+
+    with contextlib.suppress(YtdlpApiError):
+        if call == "listing":
+            await YtdlpCore.extract_downloads_info(YtdlpArgs(), url)
+        else:
+            await YtdlpCore.download(YtdlpArgs(), url)
+
+    [event] = [
+        vars(r) for r in caplog.records if getattr(r, "event", None) == "ytdlp_call"
+    ]
+    assert (event["kind"], event["outcome"], event["blocked"], event["exit_code"]) == (
+        call,
+        outcome,
+        blocked,
+        returncode,
+    )
+
+
 @pytest.mark.parametrize(
     "bad_observation",
     [
@@ -115,8 +179,12 @@ def test_listing_lines_drops_a_malformed_observation_and_keeps_the_selection(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_download_stops_yt_dlp_and_everything_it_started():
+async def test_cancelled_download_stops_yt_dlp_and_everything_it_started(
+    caplog: pytest.LogCaptureFixture,
+):
     """Cancelling a download kills yt-dlp, even when it runs under a launcher.
+
+    The call still logs its metric event, as interrupted.
 
     Under pytest yt-dlp runs as ``uv run yt-dlp``, so the process anypod
     starts is uv and yt-dlp is its child. A local server that never answers
@@ -147,6 +215,11 @@ async def test_cancelled_download_stops_yt_dlp_and_everything_it_started():
 
         async with asyncio.timeout(5):
             await disconnected.wait()
+
+    [event] = [
+        vars(r) for r in caplog.records if getattr(r, "event", None) == "ytdlp_call"
+    ]
+    assert (event["kind"], event["outcome"]) == ("download", "interrupted")
 
 
 class _EntryRejectedError(Exception):
