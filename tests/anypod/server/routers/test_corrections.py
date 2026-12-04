@@ -192,7 +192,7 @@ async def _remember(core: SqlalchemyCore, remember: bool) -> None:
 def _edited(download: Download) -> Event:
     """The event a committed edit records."""
     return events.transcript_edited(
-        download, "openai:test", 1, False, 0, 0, 0, 0, 0, None
+        download, "openai:test", 1, None, 0, 0, 0, 0, 0, None
     )
 
 
@@ -406,6 +406,7 @@ async def test_name_speaker_refuses_in_one_sentence(
     unknown = await _name(client, first, "Speaker 9", "Mia Sato")
     source = await _name(client, captioned, "Speaker 1", "Mia Sato")
     label = await _name(client, first, "Speaker 2", "speaker 6")
+    empty = await _name(client, first, "Speaker 2", "  ")
 
     assert (unknown.status_code, unknown.json()) == (
         409,
@@ -419,6 +420,13 @@ async def test_name_speaker_refuses_in_one_sentence(
         "no speakers."
     }
     assert label.status_code == 422
+    assert (empty.status_code, empty.json()) == (
+        422,
+        {
+            "error": "name cannot be an empty string. Give a name, or null to "
+            "remove the speaker's name."
+        },
+    )
 
 
 @pytest.mark.asyncio

@@ -1,10 +1,15 @@
-"""One run of the editor on one episode: the model calls its tools until it is done.
+"""One run of the editor on one episode: one conversation that reads the transcript part by part.
 
-Pydantic AI owns the loop. A run ends when the model replies without calling
-a tool, and that reply is the editor's note; a reply the provider cut off or
-filtered fails the run. A run still calling tools after ``REQUEST_LIMIT``
-requests is stopped, keeping what it did. The tools work
-on an ``EpisodeEdit`` held in memory, which the caller commits.
+The first message sends the first part. Each time the model replies without
+calling a tool, the next part is sent, as the transcript reads by then, and
+after the last part a message that asks for the closing sentence. That
+closing reply is the editor's note; one the provider cut off or filtered
+fails the run. What the model says on ending a part is not used. Pydantic AI
+runs each message's tool calls; a message still calling tools after
+``PART_REQUEST_LIMIT`` requests stops the run, keeping what it did. Each
+message extends the conversation before it, so the provider's cache serves
+every earlier part again. The tools work on an ``EpisodeEdit`` held in
+memory, which the caller commits.
 """
 
 import asyncio
@@ -14,7 +19,7 @@ import logging
 from typing import Any
 
 import pydantic_ai
-from pydantic_ai import Agent, RunContext, Tool, UsageLimits
+from pydantic_ai import Agent, AgentRunResult, RunContext, Tool, UsageLimits
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
@@ -37,11 +42,14 @@ from .prompt import (
     NAME_SPEAKER_PARAMETERS,
     QUOTE_NOT_FOUND,
     SYSTEM_PROMPT,
+    TRANSCRIPT_ENDED,
     EpisodeHeader,
     first_message,
     fix_reply,
     move_reply,
     name_reply,
+    part_message,
+    part_starts,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,15 +57,15 @@ logger = logging.getLogger(__name__)
 # anypod's logs are its own output; the banner Pydantic AI prints on a first run is not.
 pydantic_ai.BANNER_ENABLED = False
 
-REQUEST_LIMIT = 25
-"""The most requests one run makes of the model."""
+PART_REQUEST_LIMIT = 10
+"""The most requests the model is sent for one part, or for the closing sentence."""
 
 TOOL_RETRIES = 3
 """How often a tool call with malformed arguments is sent back to be made again."""
 
 SETTINGS = ModelSettings(max_tokens=32_000, thinking=True, cache=True)
-"""Every request of a run sends the whole transcript again, so the provider is
-asked to cache it; Anthropic caches only when asked."""
+"""Every request of a run sends the whole conversation so far again, so the
+provider is asked to cache it; Anthropic caches only when asked."""
 
 
 def _words(text: str) -> str:
@@ -218,7 +226,7 @@ class EditorRun:
     """How one run of the editor went.
 
     Attributes:
-        stopped: Whether it was stopped at ``REQUEST_LIMIT``.
+        stopped: Whether it was stopped at ``PART_REQUEST_LIMIT`` on one message.
         note: Its closing sentence; None when it was stopped, or ended with
             no text.
         usage: The requests and tokens it used.
@@ -268,30 +276,55 @@ async def run_editor(
         ),
         log_params=log_params,
     )
-    async with EDITOR.iter(
-        first_message(header, view),
-        model=model,
-        deps=run,
-        model_settings=SETTINGS,
-        usage_limits=UsageLimits(request_limit=REQUEST_LIMIT),
-    ) as agent_run:
-        try:
-            async for _ in agent_run:
-                pass
-        except UsageLimitExceeded:
-            return EditorRun(stopped=True, note=None, usage=agent_run.usage)
-        assert agent_run.result is not None
-        finish = agent_run.result.response.finish_reason
-        if finish == "length":
-            raise EditorReplyIncompleteError(
-                "the model's closing reply was cut off at its length limit"
-            )
-        if finish == "content_filter":
-            raise EditorReplyIncompleteError(
-                "the provider's content filter stopped the model's closing reply"
-            )
-        return EditorRun(
-            stopped=False,
-            note=agent_run.result.output.strip() or None,
-            usage=agent_run.usage,
+    starts = part_starts(view.transcript)
+    parts = len(starts) - 1
+    usage = RunUsage()
+    result: AgentRunResult[str] | None = None
+    for part in range(1, parts + 2):
+        if part == 1:
+            message = first_message(header, view, starts)
+        elif part <= parts:
+            now = await asyncio.to_thread(edit.view)
+            message = part_message(now.transcript, starts, part)
+        else:
+            message = TRANSCRIPT_ENDED
+        async with EDITOR.iter(
+            message,
+            message_history=None if result is None else result.all_messages(),
+            model=model,
+            deps=run,
+            model_settings=SETTINGS,
+            usage_limits=UsageLimits(request_limit=PART_REQUEST_LIMIT),
+        ) as agent_run:
+            try:
+                async for _ in agent_run:
+                    pass
+            except UsageLimitExceeded:
+                logger.info(
+                    "The editor was stopped on a part.",
+                    extra={**log_params, "part": part, "parts": parts},
+                )
+                return EditorRun(stopped=True, note=None, usage=usage + agent_run.usage)
+        usage = usage + agent_run.usage
+        result = agent_run.result
+        assert result is not None
+        logger.info(
+            "The editor read a part." if part <= parts else "The editor closed.",
+            extra={
+                **log_params,
+                "part": part,
+                "parts": parts,
+                "requests": agent_run.usage.requests,
+            },
         )
+    assert result is not None
+    finish = result.response.finish_reason
+    if finish == "length":
+        raise EditorReplyIncompleteError(
+            "the model's closing reply was cut off at its length limit"
+        )
+    if finish == "content_filter":
+        raise EditorReplyIncompleteError(
+            "the provider's content filter stopped the model's closing reply"
+        )
+    return EditorRun(stopped=False, note=result.output.strip() or None, usage=usage)

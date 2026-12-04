@@ -35,7 +35,7 @@ from ..db import DownloadDatabase, FeedDatabase, events
 from ..db.types import Download
 from ..exceptions import TranscriptChangedError, describe_error
 from ..transcripts.edit import TranscriptEdits
-from .agent import run_editor
+from .agent import PART_REQUEST_LIMIT, run_editor
 from .models import api_key, chat_model
 from .prompt import EpisodeHeader
 
@@ -159,7 +159,7 @@ class EditorQueue:
                     download,
                     model=str(model),
                     requests=result.usage.requests,
-                    stopped=result.stopped,
+                    stopped_at=PART_REQUEST_LIMIT if result.stopped else None,
                     spellings_fixed=counts.spellings_fixed,
                     spellings_remembered=counts.spellings_remembered,
                     speakers_named=counts.speakers_named,

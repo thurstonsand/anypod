@@ -428,9 +428,7 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
                 NameSpeaker(host, "Nilay Patel"),
                 MergeSpeaker(merged, host, "Nilay Patel"),
             ],
-            event=transcript_edited(
-                again, "openai:test", 1, False, 0, 0, 1, 0, 0, None
-            ),
+            event=transcript_edited(again, "openai:test", 1, None, 0, 0, 1, 0, 0, None),
         )
         return await finish(*args, **kwargs)
 
@@ -501,7 +499,7 @@ async def _name(core: SqlalchemyCore, episode: Download, label: str, name: str) 
         remembered=[],
         moves=[],
         changes=[NameSpeaker(speaker, name)],
-        event=transcript_edited(episode, "openai:test", 1, False, 0, 0, 1, 0, 0, None),
+        event=transcript_edited(episode, "openai:test", 1, None, 0, 0, 1, 0, 0, None),
     )
     return speaker
 
