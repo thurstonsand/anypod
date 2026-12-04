@@ -338,19 +338,32 @@ class DataCoordinator:
         A feed holds a new episode while it is processed; whatever ends that,
         an outcome of the transcription or editor queue, a change of
         ``editor_model``, or ``transcribe`` turned off, releases it at the
-        feed's next RSS write, which this makes now.
+        feed's next RSS write, which this makes now. Each feed is written
+        even when another's write fails.
 
         Args:
             feed_id: Only this feed; None for every feed.
 
         Raises:
-            RSSGenerationError: If generating an RSS fails.
+            RSSGenerationError: If generating an RSS fails; the first such
+                failure, once every feed was tried.
             FeedNotFoundError: If a feed is not in the database.
             DatabaseOperationError: If a database operation fails.
         """
         feeds = await self._rss_generator.feeds_to_release()
+        failures: list[RSSGenerationError] = []
         for releasing in sorted(feeds if feed_id is None else feeds & {feed_id}):
-            await self.regenerate_rss(releasing)
+            try:
+                await self.regenerate_rss(releasing)
+            except RSSGenerationError as e:
+                logger.error(
+                    "Could not write the RSS to release held episodes.",
+                    extra={"feed_id": releasing},
+                    exc_info=e,
+                )
+                failures.append(e)
+        if failures:
+            raise failures[0]
 
     async def sync(
         self,
