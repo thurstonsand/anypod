@@ -619,6 +619,63 @@ async def test_a_long_transcript_is_sent_part_by_part_as_it_reads_by_then(
 
 
 @pytest.mark.asyncio
+async def test_the_part_being_read_settles_which_of_a_repeated_passage_moves(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """A cold open repeats a line of part 2: moved there, it is that one; twice in the part, it is refused; the closing reads the last part."""
+    cold_open = "Do you think Claude is conscious? I have no idea."
+    twice = "The strategy is to pick one temporary bad guy now."
+    conversation = [
+        (
+            "v1" if i % 2 == 0 else "v2",
+            cold_open
+            if i in (2, 500)
+            else twice
+            if i in (401, 411)
+            else f"We said sentence {i} with a few more words here.",
+        )
+        for i in range(650)
+    ]
+    ep = await _transcribe(core, paths, raw=_raw(conversation))
+    script = Script(
+        [TextPart("Next.")],
+        [
+            _move(
+                (
+                    "Do you think Claude is conscious? I have no idea.",
+                    "idea.",
+                    "Speaker 2",
+                ),
+                ("The strategy is to pick one temporary bad guy", "now.", "Speaker 1"),
+            )
+        ],
+        [TextPart("Next.")],
+        [_move(("Do you think Claude is conscious?", "idea.", "Speaker 2"))],
+        [TextPart("All labels are unnamed: nobody is named.")],
+    )
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    said = [(s.speaker, s.text) for s in (await store.load(ep)).sentences]
+    assert script.replies() == [
+        "Moved 10 words, 0:41:40 to 0:41:44, to Speaker 2.\n"
+        'Not moved: "The strategy is to pick one temporary bad guy" occurs 2 times; '
+        "copy more of its words.",
+        "Not moved: those words are already under Speaker 2.",
+    ]
+    assert [s for s in said if s[1] == "Do you think Claude is conscious?"] == [
+        ("Speaker 1", "Do you think Claude is conscious?"),
+        ("Speaker 2", "Do you think Claude is conscious?"),
+    ]
+    assert [s for s in said if s[1] == twice] == [("Speaker 2", twice)] * 2
+
+
+@pytest.mark.asyncio
 async def test_the_editor_names_a_label_again_but_not_one_the_owner_named(
     core: SqlalchemyCore,
     paths: PathManager,

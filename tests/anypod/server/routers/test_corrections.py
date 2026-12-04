@@ -4,6 +4,7 @@
 
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+import math
 from typing import Any
 
 from fastapi import FastAPI
@@ -49,6 +50,9 @@ _V1 = [
     "Hassan",
     "today",
 ]
+_WHOLE = (-math.inf, math.inf)
+"""The whole episode, read as one part."""
+
 _V2 = [
     "Thanks",
     "Nilay",
@@ -361,7 +365,7 @@ async def test_the_owners_corrections_reach_a_passage_the_editor_moved(
     edits = TranscriptEdits(LayerDatabase(core), transcript_index, path_manager)
     ep = await _episode(core, path_manager, SCHEDULED, "ep")
     edit = await edits.open(ep)
-    edit.move_passage(Passage("Producer note", "note", "Speaker 2"))
+    edit.move_passage(Passage("Producer note", "note", "Speaker 2"), _WHOLE)
     await edit.commit(_edited(ep))
 
     named = await _name(client, ep, "Speaker 2", "Mia")
@@ -443,7 +447,7 @@ async def test_name_speaker_refuses_a_speaker_the_editor_moved_every_word_away_f
     await _episode(core, path_manager, SCHEDULED, "later", (None, guest), 2)
     edit = await edits.open(ep)
     moved = edit.move_passage(
-        Passage(" ".join((_V2 * 4)[:34]), "good Producer", "Speaker 1")
+        Passage(" ".join((_V2 * 4)[:34]), "good Producer", "Speaker 1"), _WHOLE
     )
     await edit.commit(_edited(ep))
 
