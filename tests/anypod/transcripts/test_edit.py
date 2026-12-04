@@ -240,7 +240,7 @@ async def _transcribed(
 def _edited(download: Download) -> Event:
     """The event a committed edit records."""
     return events.transcript_edited(
-        download, "openai:test", 1, False, 0, 0, 0, 0, 0, None
+        download, "openai:test", 1, None, 0, 0, 0, 0, 0, None
     )
 
 
@@ -539,33 +539,99 @@ async def test_naming_a_split_voice_after_the_speaker_its_other_label_took_joins
 
 
 @pytest.mark.asyncio
-async def test_name_speaker_refuses_a_recognised_voice_a_label_as_a_name_and_an_unknown_label(
-    core: SqlalchemyCore, paths: PathManager, edits: TranscriptEdits
+async def test_name_speaker_refuses_a_recognised_voice_an_owners_name_a_label_as_a_name_and_an_unknown_label(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    layer_db: LayerDatabase,
+    edits: TranscriptEdits,
 ) -> None:
-    """A voice recognised under a name keeps it, and nothing is named by a label."""
+    """A voice recognised under a name, and a label the owner named, keep their names; nothing is named by a label."""
     ep = await _transcribed(core, paths, TALK, "ep", (None, None))
     edit = await edits.open(ep)
     edit.name_speaker("Speaker 2", "Destiny")
     await edit.commit(_edited(ep))
+    assert ep.transcribed_at is not None
+    await layer_db.name_speaker(
+        TALK,
+        "ep",
+        ep.transcribed_at,
+        lambda _: {"v1": "Speaker 1", "v2": "Speaker 2", "v3": "Speaker 3"},
+        "Speaker 3",
+        "Dan",
+        dry_run=False,
+    )
     edit = await edits.open(ep)
 
     recognised = edit.name_speaker("Speaker 2", "Pisco")
+    owners = edit.name_speaker("Speaker 3", "Mia")
     same = edit.name_speaker("Speaker 2", "DESTINY")
     label = edit.name_speaker("Speaker 1", "Speaker 6")
     unknown = edit.name_speaker("Speaker 9", "Pisco")
-    edit.name_speaker("Speaker 1", "Pisco")
-    renamed = edit.name_speaker("Speaker 1", "Avi")
 
     assert recognised == NameResult(
         NameOutcome.RECOGNISED, "Speaker 2", "Destiny", False, ()
     )
+    assert owners == NameResult(NameOutcome.OWNER_NAMED, "Speaker 3", "Dan", False, ())
     assert same.outcome == NameOutcome.NAMED
     assert same.name == "Destiny"
     assert label.outcome == NameOutcome.NOT_A_NAME
     assert unknown.outcome == NameOutcome.UNKNOWN_LABEL
+
+
+@pytest.mark.asyncio
+async def test_a_label_named_again_leaves_nothing_of_its_earlier_name(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """The label another one joined under the first name keeps it, and the first name reaches no speaker of the podcast."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    edit = await edits.open(ep)
+
+    edit.name_speaker("Speaker 1", "Pisco")
+    joined = edit.name_speaker("Speaker 3", "pisco")
+    renamed = edit.name_speaker("Speaker 1", "Avi")
+    await edit.commit(_edited(ep))
+    again = (await edits.open(ep)).view()
+
+    assert joined.same_as == ("Speaker 1",)
     assert renamed == NameResult(
-        NameOutcome.ALREADY_NAMED, "Speaker 1", "Pisco", False, ()
+        NameOutcome.RENAMED, "Speaker 1", "Avi", False, (), "Pisco"
     )
+    assert await _speakers(store, ep) == ["Avi", "Speaker 2", "Pisco"]
+    assert sorted(again.names_used) == ["Avi", "Pisco"]
+
+
+@pytest.mark.asyncio
+async def test_labels_the_owner_joined_into_one_speaker_take_the_last_name_given(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    layer_db: LayerDatabase,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """The owner combined two voices of one episode and unnamed them; naming either names both."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    assert ep.transcribed_at is not None
+    numbers = {"v1": "Speaker 1", "v2": "Speaker 2", "v3": "Speaker 3"}
+    for speaker, name in (
+        ("Speaker 1", "Dan"),
+        ("Speaker 2", "Dan"),
+        ("Dan", None),
+    ):
+        await layer_db.name_speaker(
+            TALK, "ep", ep.transcribed_at, lambda _: numbers, speaker, name, False
+        )
+    edit = await edits.open(ep)
+
+    edit.name_speaker("Speaker 1", "Dan")
+    renamed = edit.name_speaker("Speaker 2", "Avi")
+    await edit.commit(_edited(ep))
+
+    assert renamed.outcome == NameOutcome.RENAMED
+    assert renamed.previous == "Dan"
+    assert await _speakers(store, ep) == ["Avi", "Speaker 3"]
 
 
 @pytest.mark.asyncio

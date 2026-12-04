@@ -49,7 +49,7 @@ from anypod.db.types import (
     SourceType,
     Spelling,
 )
-from anypod.editor.agent import EDITOR, REQUEST_LIMIT
+from anypod.editor.agent import EDITOR, PART_REQUEST_LIMIT
 from anypod.editor.prompt import SYSTEM_PROMPT
 from anypod.editor.queue import EditorQueue
 from anypod.path_manager import PathManager
@@ -84,7 +84,10 @@ Speaker labels:
 - Speaker 2: 32 % of the words, not recognised
 - Speaker 3: 8 % of the words, not recognised
 
-Transcript. "Speaker ?" marks words the diarizer gave to nobody.
+Transcript: 25 words in 1 part, sent one at a time. "Speaker ?" marks words the \
+diarizer gave to nobody.
+
+Part 1 of 1.
 [0:00:00] Speaker 1: Welcome back to Decoder. I am Nilay. My guest is Peace go.
 [0:00:06] Speaker 2: Thanks Nilay. Glad to be here with Hassan.
 [0:00:10] Speaker 1: Hassan says hello.
@@ -176,10 +179,10 @@ _NAME_PARAMETERS = {
 }
 
 
-def _raw() -> RawTranscript:
+def _raw(conversation: Sequence[tuple[str, str]] = _CONVERSATION) -> RawTranscript:
     words: list[RawWord] = []
     turns: list[RawTurn] = []
-    for label, text in _CONVERSATION:
+    for label, text in conversation:
         start = len(words) * 0.5
         for token in text.split():
             at = len(words) * 0.5
@@ -192,8 +195,14 @@ def _raw() -> RawTranscript:
         words=words,
         turns=turns,
         voices=[
-            RawVoice(label="v1", words=15, voiceprint=voiceprint(1.0, 0.0)),
-            RawVoice(label="v2", words=8, voiceprint=voiceprint(0.0, 1.0)),
+            RawVoice(
+                label=label,
+                words=sum(
+                    len(text.split()) for said, text in conversation if said == label
+                ),
+                voiceprint=voiceprint(*direction),
+            )
+            for label, direction in (("v1", (1.0, 0.0)), ("v2", (0.0, 1.0)))
         ],
     )
 
@@ -293,6 +302,7 @@ async def _transcribe(
     download_id: str = "ep",
     speakers: tuple[int | None, int | None] = (None, None),
     recognised: bool = True,
+    raw: RawTranscript | None = None,
 ) -> Download:
     """Store an episode as anypod transcribed it, again if it was before.
 
@@ -311,7 +321,7 @@ async def _transcribe(
                 FEED,
             ).model_copy(update={"description": "With Pisco."}),
         )
-    raw = _raw()
+    raw = _raw() if raw is None else raw
     path = paths.raw_transcript_path(FEED, download_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(raw.model_dump_json())
@@ -378,6 +388,17 @@ class Script:
             for part in message.parts
             if isinstance(part, ToolReturnPart)
         ]
+
+
+def _prompts(script: Script) -> list[str]:
+    """Every message the model was sent other than tools' replies, in order."""
+    return [
+        str(part.content)
+        for message in script.requests[-1]
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, UserPromptPart)
+    ]
 
 
 def _fix(*fixes: tuple[str, str, bool]) -> ToolCallPart:
@@ -467,16 +488,17 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
                 ("Glad to be", "Welcome", "Speaker 1"),
             )
         ],
+        [TextPart("Next.")],
         [TextPart("None are left unnamed.")],
     )
 
     with EDITOR.override(model=script.model):
         await _drain(_queue(core, edits, config_store))
 
-    first = script.requests[0][0]
-    assert isinstance(first, ModelRequest)
-    assert [p.content for p in first.parts if isinstance(p, UserPromptPart)] == [
-        _FIRST_MESSAGE
+    assert _prompts(script) == [
+        _FIRST_MESSAGE,
+        "The transcript has ended. When nothing is left to fix, reply with your "
+        "closing sentence.",
     ]
     assert script.info[0].instructions == SYSTEM_PROMPT
     assert [
@@ -518,7 +540,7 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
             "speakers and moved 1 passage to another speaker. None are left unnamed.",
             {
                 "model": "openai:gpt-test",
-                "requests": 4,
+                "requests": 5,
                 "stopped": False,
                 "spellings_fixed": 2,
                 "spellings_remembered": 1,
@@ -539,6 +561,111 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
         ("Nilay Patel", "Ad break."),
     ]
     assert await DownloadDatabase(core).waiting_for_editor(limit=10) == []
+
+
+@pytest.mark.asyncio
+async def test_a_long_transcript_is_sent_part_by_part_as_it_reads_by_then(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """Parts end at a sentence, a short last one joins the part before, each part shows earlier fixes, and the limit counts one part's requests."""
+    # 650 sentences of 10 words: parts after 3,000 and 6,000 words, the last 500 joined.
+    conversation = [
+        (
+            "v1" if i % 2 == 0 else "v2",
+            ("Peace go" if i in (1, 400) else "We said")
+            + f" sentence {i} with a few more words here.",
+        )
+        for i in range(650)
+    ]
+    ep = await _transcribe(core, paths, raw=_raw(conversation))
+    script = Script(
+        [_fix(("Peace go", "Pisco", False))],
+        *[[_fix(("Peace go", "Pisco", False))]] * (PART_REQUEST_LIMIT - 2),
+        [TextPart('Next.】【 lou We should user said reply "Next."')],
+        [TextPart("Next.")],
+        [TextPart("All labels are unnamed: nobody is named.")],
+    )
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    first, second, closing = _prompts(script)
+    part_one = first.split("\n\n")[-1].splitlines()
+    part_two = second.splitlines()
+    assert (
+        'Transcript: 6,500 words in 2 parts, sent one at a time. "Speaker ?" marks '
+        "words the diarizer gave to nobody."
+    ) in first
+    assert (part_one[0], part_one[1], part_one[-1]) == (
+        "Part 1 of 2.",
+        "[0:00:00] Speaker 1: We said sentence 0 with a few more words here.",
+        "[0:24:55] Speaker 2: We said sentence 299 with a few more words here.",
+    )
+    assert (part_two[0], part_two[1], part_two[-1]) == (
+        "Part 2 of 2.",
+        "[0:25:00] Speaker 1: We said sentence 300 with a few more words here.",
+        "[0:54:05] Speaker 2: We said sentence 649 with a few more words here.",
+    )
+    assert "Speaker 1: Pisco sentence 400 with a few more words here." in second
+    assert closing.startswith("The transcript has ended.")
+    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
+    assert (edited.detail["requests"], edited.detail["stopped"]) == (12, False)
+    assert edited.detail["note"] == "All labels are unnamed: nobody is named."
+    assert "Pisco sentence 1 " in await _text(store, ep)
+
+
+@pytest.mark.asyncio
+async def test_the_editor_names_a_label_again_but_not_one_the_owner_named(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """A name the editor gave is replaced when a later part shows it wrong; the owner's name stays."""
+    ep = await _transcribe(core, paths)
+    assert ep.transcribed_at is not None
+    await LayerDatabase(core).name_speaker(
+        FEED,
+        "ep",
+        ep.transcribed_at,
+        lambda _: {"v1": "Speaker 1", "v2": "Speaker 2", "v3": "Speaker 3"},
+        "Speaker 3",
+        "Mia",
+        dry_run=False,
+    )
+    script = Script(
+        [
+            _name("Speaker 2", "Hassan", "here with Hassan"),
+            _name("Speaker 2", "Pisco", "My guest is Peace go"),
+            _name("Speaker 3", "Dan", "Ad break"),
+        ],
+        [TextPart("Next.")],
+        [TextPart("Speaker 1 is unnamed.")],
+    )
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    assert script.replies() == [
+        "Speaker 2 is Hassan.",
+        "Speaker 2 is now Pisco, not Hassan.",
+        "Not named: the owner named Speaker 3 as Mia.",
+    ]
+    assert [s.speaker for s in (await store.load(ep)).sentences] == [
+        "Speaker 1",
+        "Speaker 1",
+        "Speaker 1",
+        "Pisco",
+        "Pisco",
+        "Speaker 1",
+        "Mia",
+    ]
+    assert "Hassan" not in (await edits.open(ep)).view().names_used
 
 
 @pytest.mark.asyncio
@@ -683,7 +810,7 @@ async def test_an_episode_is_edited_once_per_transcription(
         await _transcribe(core, paths)
         await _drain(queue)
 
-    assert edited_once == 1
+    assert edited_once == 2
     assert [
         e.detail["model"] for e in await _events(core, EventType.TRANSCRIPT_EDITED)
     ] == ["anthropic:claude-test", "openai:gpt-test"]
@@ -774,23 +901,23 @@ async def test_a_run_stopped_at_the_request_limit_keeps_what_it_did(
     store: TranscriptStore,
     config_store: ConfigStore,
 ) -> None:
-    """A model that never stops calling tools is stopped at 25 requests; its fixes stand, the last request's too."""
+    """A model that never stops calling tools on a part is stopped at 10 requests; its fixes stand, the last request's too."""
     ep = await _transcribe(core, paths)
     script = Script(
-        *[[_fix(("Peace go", "Pisco", False))]] * (REQUEST_LIMIT - 1),
+        *[[_fix(("Peace go", "Pisco", False))]] * (PART_REQUEST_LIMIT - 1),
         [_fix(("Hassan", "Hasan", False))],
     )
 
     with EDITOR.override(model=script.model):
         await _drain(_queue(core, edits, config_store))
 
-    assert len(script.requests) == REQUEST_LIMIT == 25
+    assert len(script.requests) == PART_REQUEST_LIMIT == 10
     [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
     assert edited.summary == (
         "Fixed 2 spellings, named no speakers and moved no passages. "
-        "The editor was stopped after 25 requests."
+        "The editor was stopped after 10 requests on one part."
     )
-    assert (edited.detail["requests"], edited.detail["stopped"]) == (25, True)
+    assert (edited.detail["requests"], edited.detail["stopped"]) == (10, True)
     assert edited.detail["note"] is None
     text = await _text(store, ep)
     assert "My guest is Pisco." in text
@@ -817,16 +944,18 @@ async def test_a_closing_reply_cut_off_or_filtered_is_a_failed_run(
     finish_reason: FinishReason,
     error: str,
 ) -> None:
-    """The run did not end of the model's accord: nothing is written, and the next start tries again."""
+    """The run did not end of the model's accord: nothing is written, and the next start tries again; a part's reply so cut is not read."""
     ep = await _transcribe(core, paths)
     script = Script(
         [_fix(("Peace go", "Pisco", False))],
+        ModelResponse(parts=[TextPart("Next. lou")], finish_reason=finish_reason),
         ModelResponse(parts=[TextPart("I named")], finish_reason=finish_reason),
     )
 
     with EDITOR.override(model=script.model):
         await _drain(_queue(core, edits, config_store))
 
+    assert _prompts(script)[-1].startswith("The transcript has ended.")
     [failed] = await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)
     assert failed.detail == {"model": "openai:gpt-test", "error": error}
     assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
@@ -944,8 +1073,10 @@ async def test_a_redo_during_a_run_ends_in_one_edit_of_the_new_transcript(
 
     script = Script(
         redo_then_fix,
+        [TextPart("Next.")],
         [TextPart("Done with the old one.")],
         [_fix(("Peace go", "Pisco", False))],
+        [TextPart("Next.")],
         [TextPart("Done with the new one.")],
     )
 
@@ -986,8 +1117,10 @@ async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_fr
 
     script = Script(
         correct_then_fix,
+        [TextPart("Next.")],
         [TextPart("Done before the correction.")],
         [_fix(("Peace go", "Pisco", False), ("Hasan Piker", "Hasan", True))],
+        [TextPart("Next.")],
         [TextPart("Done after it.")],
     )
 
@@ -996,7 +1129,7 @@ async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_fr
 
     edited = await _events(core, EventType.TRANSCRIPT_EDITED)
     assert [e.detail["note"] for e in edited] == ["Done after it."]
-    reread = script.requests[2][0]
+    reread = script.requests[3][0]
     assert isinstance(reread, ModelRequest)
     assert any(
         "Glad to be here with Hasan Piker." in str(part.content)
