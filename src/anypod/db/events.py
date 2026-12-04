@@ -174,7 +174,7 @@ def _clock(seconds: int) -> str:
 
 
 def downloaded(download: Download, seconds_taken: int, run_id: str | None) -> Event:
-    """Build the event for a download's media landing on disk and in the RSS.
+    """Build the event for a download's media landing on disk.
 
     Args:
         download: The download, as marked DOWNLOADED.

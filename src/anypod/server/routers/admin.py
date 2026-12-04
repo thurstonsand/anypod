@@ -24,11 +24,11 @@ from ...db.types import (
     CallOutcome,
     ClipCaptions,
     ConfigSource,
-    DownloadStatus,
     EventType,
     RunKind,
     RunStatus,
     RunTrigger,
+    ShownStatus,
 )
 from ...exceptions import InvalidArgumentsError
 from ...operations import (
@@ -360,9 +360,7 @@ def _uppercase(value: Any) -> Any:
 async def list_downloads(
     feed_id: str,
     operations: OperationsDep,
-    status: Annotated[
-        DownloadStatus | None, BeforeValidator(_uppercase), Query()
-    ] = None,
+    status: Annotated[ShownStatus | None, BeforeValidator(_uppercase), Query()] = None,
     q: Annotated[
         str | None,
         Query(description="Case-insensitive substring of the title."),

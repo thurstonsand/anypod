@@ -142,6 +142,7 @@ class Server:
             published_before=None,
             limit=100,
             offset=0,
+            editor_on=False,
         )
         files = sorted(
             path
@@ -151,7 +152,7 @@ class Server:
         return (
             self.config_path.read_text(),
             await self.feed_db.get_feeds(),
-            downloads,
+            [download for download, _ in downloads],
             await self.event_db.list_events(
                 feed_id=None,
                 download_id=None,
@@ -244,7 +245,7 @@ async def server(
         ),
         ffprobe=FFProbe(),
         transcription_queue=idle_transcription_queue(
-            download_db, LayerDatabase(core), store, path_manager
+            download_db, LayerDatabase(core), path_manager
         ),
         cookies_path=None,
     )

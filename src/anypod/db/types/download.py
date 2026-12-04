@@ -54,6 +54,13 @@ class Download(SQLModel, table=True):
             edited_at: When the editor last finished an edit of it; the
                 transcript stored at ``transcribed_at`` waits for the editor
                 while this is unset or earlier.
+            edit_failed_at: When the editor last failed to edit it; a
+                failure later than ``transcribed_at`` failed on the
+                transcript it has now.
+
+        Publishing:
+            released_at: When it first entered its feed's RSS. Once set, it
+                is never held out of the RSS again.
 
         Error Tracking:
             retries: Number of retry attempts.
@@ -128,6 +135,13 @@ class Download(SQLModel, table=True):
         default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
     )
     edited_at: datetime | None = Field(
+        default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
+    )
+    edit_failed_at: datetime | None = Field(
+        default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
+    )
+
+    released_at: datetime | None = Field(
         default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
     )
 

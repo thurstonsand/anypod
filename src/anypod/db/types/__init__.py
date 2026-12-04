@@ -6,7 +6,7 @@ from .clip import Clip, ClipCaptions, ClipStatus
 from .config_revision import ConfigRevision
 from .config_source import ConfigSource
 from .download import Download
-from .download_status import DownloadStatus
+from .download_status import DownloadStatus, ShownStatus
 from .event import (
     ArchiveRule,
     CursorCause,
@@ -58,6 +58,7 @@ __all__ = [
     "RunPhase",
     "RunStatus",
     "RunTrigger",
+    "ShownStatus",
     "Sighting",
     "SourceType",
     "Speaker",

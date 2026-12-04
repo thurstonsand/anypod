@@ -24,6 +24,7 @@ from .db import (
 )
 from .db.types import ConfigRevision, ConfigSource, Run, RunStatus, RunTrigger
 from .exceptions import (
+    DatabaseOperationError,
     OperationRefusedError,
     RSSGenerationError,
     StateReconciliationError,
@@ -217,7 +218,12 @@ class ConfigApplier:
     async def apply_boot(self) -> None:
         """Apply every configured feed once and wait for the runs to finish.
 
-        A feed that fails to apply is logged and the others still apply.
+        A feed that fails to apply is logged and the others still apply. Then
+        every feed whose RSS leaves out an episode it no longer holds is
+        written again: ``editor_model`` may have changed while the server was
+        stopped, a feed retired before the server bound, or the server may
+        have stopped between an episode's last processing and its feed's RSS
+        write.
 
         Raises:
             DatabaseOperationError: If recording or reading a run fails.
@@ -236,6 +242,14 @@ class ConfigApplier:
             logger.warning("Boot config applied; some feeds failed.", extra=log_params)
         else:
             logger.info("Boot config applied.", extra=log_params)
+        try:
+            await self._data_coordinator.release_held(None)
+        except (RSSGenerationError, DatabaseOperationError) as e:
+            logger.error(
+                "Could not write the RSS to release held episodes; each feed's "
+                "next RSS write releases them.",
+                exc_info=e,
+            )
 
     async def watch(self, interval: timedelta) -> None:
         """Apply each hand edit of ``feeds.yaml`` as it is saved, until cancelled.
@@ -290,7 +304,8 @@ class ConfigApplier:
         reconciled, which a later write may have replaced while the run
         waited. A feed that leaves the config with a config in effect is
         retired once: by the reconcile, or here for a paused feed, whose
-        already disabled row the reconcile leaves alone.
+        already disabled row the reconcile leaves alone. Retiring turns its
+        ``transcribe`` off, so its RSS is written again when it held episodes.
 
         Returns:
             The feed's config that was reconciled, or None for a feed not in
@@ -327,6 +342,13 @@ class ConfigApplier:
             if outcome is FeedReconcileOutcome.UNCHANGED and feed_id in self._in_effect:
                 await self._feed_db.retire_feed(feed_id, run.run_id)
             self._in_effect.pop(feed_id, None)
+            if purged is None:
+                # Retiring turns transcribe off, which releases what the feed
+                # held; its RSS keeps being served.
+                try:
+                    await self._data_coordinator.release_held(feed_id)
+                except RSSGenerationError as e:
+                    await run.record_error(e)
         if purged is None:
             if feed_config is not None and not run.has_errors:
                 await self._record_applied(

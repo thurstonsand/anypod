@@ -152,6 +152,7 @@ async def core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
                 source_type=SourceType.PLAYLIST,
                 source_url=f"https://example.com/{feed_id}",
                 last_successful_sync=datetime(2026, 10, 1, tzinfo=UTC),
+                transcribe=True,
             )
         )
     yield core

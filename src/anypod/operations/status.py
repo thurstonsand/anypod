@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from ..config import ConfigStatus, ConfigStore
 from ..db import DownloadDatabase, FeedDatabase, RunDatabase
-from ..db.types import DownloadStatus, RunStatus
+from ..db.types import RunStatus
 from ..path_manager import PathManager
 from ..run_manager import RunManager
 from ..schedule import FeedScheduler
@@ -142,7 +142,9 @@ class ListFeeds:
         """
         configs = self._config_store.feeds
         rows = {feed.id: feed for feed in await self._feed_db.get_feeds()}
-        counts = await self._download_db.count_downloads_by_feed_and_status()
+        counts = await self._download_db.count_downloads_by_feed_and_status(
+            editor_on=self._config_store.settings.editor_model is not None
+        )
         last_runs = await self._run_db.get_last_finished_runs(None)
         apply_errors = await self._run_manager.apply_errors()
 
@@ -159,7 +161,6 @@ class ListFeeds:
             if error is not None:
                 state = FeedState.APPLY_FAILED
             config_title = config.metadata.title if config and config.metadata else None
-            feed_counts = counts.get(feed_id, {})
             last_run = last_runs.get(feed_id)
             statuses.append(
                 FeedStatus(
@@ -181,14 +182,7 @@ class ListFeeds:
                     ),
                     next_run_at=self._scheduler.next_run_at(feed_id),
                     consecutive_failures=row.consecutive_failures if row else 0,
-                    downloads=FeedDownloadCounts(
-                        upcoming=feed_counts.get(DownloadStatus.UPCOMING, 0),
-                        queued=feed_counts.get(DownloadStatus.QUEUED, 0),
-                        downloaded=feed_counts.get(DownloadStatus.DOWNLOADED, 0),
-                        error=feed_counts.get(DownloadStatus.ERROR, 0),
-                        skipped=feed_counts.get(DownloadStatus.SKIPPED, 0),
-                        archived=feed_counts.get(DownloadStatus.ARCHIVED, 0),
-                    ),
+                    downloads=FeedDownloadCounts.from_counts(counts.get(feed_id, {})),
                 )
             )
         return FeedList(feeds=statuses)

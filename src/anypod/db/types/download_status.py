@@ -16,3 +16,20 @@ class DownloadStatus(StrEnum):
     ERROR = "ERROR"
     SKIPPED = "SKIPPED"
     ARCHIVED = "ARCHIVED"
+
+
+class ShownStatus(StrEnum):
+    """A download's status as the admin API and MCP tools show and count it.
+
+    Each stored status shows as itself, except a DOWNLOADED download its feed
+    holds out of the RSS until its processing is done, which shows as
+    PROCESSING. Nothing stores PROCESSING; ``DownloadDatabase`` derives it.
+    """
+
+    UPCOMING = "UPCOMING"
+    QUEUED = "QUEUED"
+    PROCESSING = "PROCESSING"
+    DOWNLOADED = "DOWNLOADED"
+    ERROR = "ERROR"
+    SKIPPED = "SKIPPED"
+    ARCHIVED = "ARCHIVED"

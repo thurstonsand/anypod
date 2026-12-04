@@ -12,7 +12,7 @@ Burned-in captions show the transcript as it is. When the passage has a wrong wo
 
 ## Which transcript an episode has
 
-`transcript` on `list_downloads` and `read_transcript` is `source` for the source's captions and `anypod` for the server's own. A feed with `transcribe` on gets `anypod` for every episode, a while after each download; `transcription` in `get_status` shows the queue. A feed without it keeps `source`, if `transcript_lang` is set.
+`transcript` on `list_downloads` and `read_transcript` is `source` for the source's captions and `anypod` for the server's own. A feed with `transcribe` on gets `anypod` for every episode: a new one before it enters the RSS, an older one when the queue reaches it; `transcription` in `get_status` shows the queue. A feed without it keeps `source`, if `transcript_lang` is set.
 
 ## Correcting a transcript
 

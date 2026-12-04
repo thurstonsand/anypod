@@ -320,7 +320,9 @@ async def _init(
         ffprobe=ffprobe,
         handler_selector=handler_selector,
     )
-    rss_generator = RSSFeedGenerator(download_db=download_db, paths=path_manager)
+    rss_generator = RSSFeedGenerator(
+        download_db=download_db, config_store=config_store, paths=path_manager
+    )
     image_downloader = ImageDownloader(
         paths=path_manager,
         ytdlp_wrapper=ytdlp_wrapper,
@@ -426,7 +428,6 @@ async def _init(
     transcription_queue = TranscriptionQueue(
         download_db=download_db,
         layer_db=layer_db,
-        config_store=config_store,
         paths=path_manager,
         data_coordinator=data_coordinator,
         index=transcript_index,
@@ -437,6 +438,7 @@ async def _init(
     editor_queue = EditorQueue(
         download_db=download_db,
         feed_db=feed_db,
+        data_coordinator=data_coordinator,
         edits=TranscriptEdits(layer_db, transcript_index, path_manager),
         config_store=config_store,
         voices_recognised=transcription_queue.voices_recognised,

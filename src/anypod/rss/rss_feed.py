@@ -10,8 +10,9 @@ import logging
 
 import aiofiles.os
 
+from ..config import ConfigStore
 from ..db import DownloadDatabase
-from ..db.types import Download, DownloadStatus, Feed
+from ..db.types import Download, Feed
 from ..exceptions import DatabaseOperationError, RSSGenerationError
 from ..path_manager import PathManager
 from .feedgen_core import FeedgenCore
@@ -27,6 +28,8 @@ class RSSFeedGenerator:
 
     Attributes:
         _download_db: Database manager for querying download data.
+        _config_store: Holds ``editor_model``, which decides whether a
+            transcribed episode is still held for its edit.
         _paths: Path manager for resolving URLs and download paths.
         _feed_locks: One lock per feed, held from reading its downloads to
             publishing its XML.
@@ -35,47 +38,27 @@ class RSSFeedGenerator:
     def __init__(
         self,
         download_db: DownloadDatabase,
+        config_store: ConfigStore,
         paths: PathManager,
     ):
         self._download_db = download_db
+        self._config_store = config_store
         self._paths = paths
         self._feed_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         logger.debug("RSSFeedGenerator initialized.")
 
-    async def _get_feed_downloads(self, feed_id: str) -> list[Download]:
-        """Get downloads for feed generation.
-
-        Args:
-            feed_id: The feed identifier.
-            feed_config: Configuration for the feed.
+    async def feeds_to_release(self) -> set[str]:
+        """Return the feeds whose RSS leaves out a download no longer held.
 
         Returns:
-            List of Download objects for the feed.
+            Their feed identifiers.
 
         Raises:
-            RSSGenerationError: If database query fails.
+            DatabaseOperationError: If the database query fails.
         """
-        try:
-            # Sorted by newest first
-            downloads = await self._download_db.get_downloads_by_status(
-                status_to_filter=DownloadStatus.DOWNLOADED,
-                feed_id=feed_id,
-            )
-        except DatabaseOperationError as e:
-            raise RSSGenerationError(
-                "Failed to retrieve downloads for feed.",
-                feed_id=feed_id,
-            ) from e
-        else:
-            logger.debug(
-                "Retrieved downloads for feed generation.",
-                extra={
-                    "feed_id": feed_id,
-                    "total_downloads": len(downloads),
-                },
-            )
-
-            return downloads
+        return await self._download_db.feeds_to_release(
+            editor_on=self._config_store.settings.editor_model is not None
+        )
 
     async def update_feed(self, feed_id: str, feed: Feed) -> None:
         """Generate RSS XML for a feed and cache it.
@@ -92,7 +75,8 @@ class RSSFeedGenerator:
             extra={"feed_id": feed_id},
         )
         # Without the lock, a run's generation that read the downloads before
-        # a removal could publish after the removal's own, putting it back.
+        # a removal or a release could publish after that one's own, putting
+        # the removed episode back or leaving the released one out.
         async with self._feed_locks[feed_id]:
             num_episodes = await self._write_feed(feed_id, feed)
         logger.info(
@@ -105,7 +89,10 @@ class RSSFeedGenerator:
         )
 
     async def _write_feed(self, feed_id: str, feed: Feed) -> int:
-        """Read the feed's downloads and publish its XML.
+        """Release the feed's downloads no longer held, and publish its XML with them.
+
+        The release commits only once the XML is in place, so a write that
+        fails leaves those downloads to be released by the next one.
 
         Args:
             feed_id: The feed identifier.
@@ -117,25 +104,34 @@ class RSSFeedGenerator:
         Raises:
             RSSGenerationError: If feed generation fails.
         """
-        downloads = await self._get_feed_downloads(feed_id)
-        feed_xml = (
-            FeedgenCore(
-                paths=self._paths,
-                feed_id=feed_id,
-                feed=feed,
+
+        async def publish(downloads: list[Download]) -> int:
+            feed_xml = (
+                FeedgenCore(paths=self._paths, feed_id=feed_id, feed=feed)
+                .with_downloads(downloads)
+                .xml()
             )
-            .with_downloads(downloads)
-            .xml()
-        )
-        # Persist RSS XML to disk atomically
+            # Persist RSS XML to disk atomically
+            try:
+                tmp_path = await self._paths.tmp_file(feed_id)
+                final_path = await self._paths.feed_xml_path(feed_id)
+                async with aiofiles.open(tmp_path, "wb") as f:
+                    await f.write(feed_xml)
+                await aiofiles.os.replace(tmp_path, final_path)
+            except (OSError, ValueError) as e:
+                raise RSSGenerationError(
+                    "Failed to persist RSS XML to disk.", feed_id=feed_id
+                ) from e
+            return len(downloads)
+
         try:
-            tmp_path = await self._paths.tmp_file(feed_id)
-            final_path = await self._paths.feed_xml_path(feed_id)
-            async with aiofiles.open(tmp_path, "wb") as f:
-                await f.write(feed_xml)
-            await aiofiles.os.replace(tmp_path, final_path)
-        except (OSError, ValueError) as e:
+            return await self._download_db.release(
+                feed_id,
+                editor_on=self._config_store.settings.editor_model is not None,
+                publish=publish,
+            )
+        except DatabaseOperationError as e:
             raise RSSGenerationError(
-                "Failed to persist RSS XML to disk.", feed_id=feed_id
+                "Failed to retrieve downloads for feed.",
+                feed_id=feed_id,
             ) from e
-        return len(downloads)

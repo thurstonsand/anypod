@@ -13,12 +13,12 @@ from ...db.types import (
     CallOutcome,
     ClipCaptions,
     ClipStatus,
-    DownloadStatus,
     EventType,
     RunKind,
     RunPhase,
     RunStatus,
     RunTrigger,
+    ShownStatus,
 )
 from ...operations import (
     FeedEdit,
@@ -124,13 +124,14 @@ class ListDownloadsArguments(Arguments):
     """Arguments of list_downloads."""
 
     feed_id: str
-    status: DownloadStatus | None = Field(
+    status: ShownStatus | None = Field(
         default=None,
         description=(
             "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to "
-            "download), `DOWNLOADED` (in the RSS), `ERROR` (could not complete "
-            "the download), `SKIPPED` (removed on purpose), `ARCHIVED` (pruned "
-            "by `keep_last` or `since`)."
+            "download), `PROCESSING` (downloaded; held out of the RSS until its "
+            "transcript is done), `DOWNLOADED` (in the RSS), `ERROR` (could not "
+            "complete the download), `SKIPPED` (removed on purpose), `ARCHIVED` "
+            "(pruned by `keep_last` or `since`)."
         ),
     )
     query: str | None = Field(
@@ -539,7 +540,7 @@ LIST_DOWNLOADS = Tool(
                 nullable=False,
                 download_id=STRING,
                 title=STRING,
-                status=enum_of(DownloadStatus, nullable=False),
+                status=enum_of(ShownStatus, nullable=False),
                 published=STRING,
                 transcript=enum_of(TranscriptKind, nullable=False),
             )
@@ -575,7 +576,7 @@ GET_DOWNLOAD = Tool(
         description=NULLABLE_STRING,
         published=STRING,
         duration=STRING,
-        status=enum_of(DownloadStatus, nullable=False),
+        status=enum_of(ShownStatus, nullable=False),
         transcript=enum_of(TranscriptKind, nullable=False),
         source_url=STRING,
     ),
@@ -920,7 +921,7 @@ PREVIEW_FEED = Tool(
                     vcodec=NULLABLE_STRING,
                     acodec=NULLABLE_STRING,
                 ),
-                existing_status=enum_of(DownloadStatus, nullable=True),
+                existing_status=enum_of(ShownStatus, nullable=True),
             )
         ),
         stopped=object_of(

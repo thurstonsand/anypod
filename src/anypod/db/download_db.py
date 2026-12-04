@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import logging
 from typing import Any
 
-from sqlalchemy import case, delete, func, or_, update
+from sqlalchemy import String, and_, case, cast, delete, func, or_, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -31,7 +31,15 @@ from .decorators import (
 )
 from .layer_db import Recogniser, replace_voices
 from .sqlalchemy_core import SqlalchemyCore
-from .types import ArchiveRule, Download, DownloadStatus, QueueCause, TranscriptSource
+from .types import (
+    ArchiveRule,
+    Download,
+    DownloadStatus,
+    Feed,
+    QueueCause,
+    ShownStatus,
+    TranscriptSource,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -207,11 +215,14 @@ class DownloadDatabase:
         data = download.model_dump_for_insert()
         data.pop("feed_id", None)
         data.pop("id", None)
-        # Transcription and the editor run beside syncs, so a row read before
-        # they finished must not write their state back.
+        # Transcription, the editor and the RSS writer that releases held
+        # episodes run beside syncs, so a row read before they finished must
+        # not write their state back.
         data.pop("transcription_queued_at", None)
         data.pop("transcribed_at", None)
         data.pop("edited_at", None)
+        data.pop("edit_failed_at", None)
+        data.pop("released_at", None)
         return await self._guarded_update(
             session, download.feed_id, download.id, from_status, data
         )
@@ -1030,9 +1041,9 @@ class DownloadDatabase:
 
     # --- Transcription queue ---
     #
-    # An episode is in the queue while its transcription_queued_at is set and
-    # it is DOWNLOADED. The newest request goes first; episodes queued
-    # together go newest published first.
+    # An episode is in the queue while its transcription_queued_at is set, it
+    # is DOWNLOADED and its feed's applied config transcribes. The newest
+    # request goes first; episodes queued together go newest published first.
 
     @handle_feed_db_errors("queue untranscribed downloads")
     async def queue_untranscribed(self, feed_id: str) -> int:
@@ -1117,7 +1128,14 @@ class DownloadDatabase:
         return [
             col(Download.status) == DownloadStatus.DOWNLOADED,
             col(Download.transcription_queued_at).is_not(None),
+            self._feed_transcribes(),
         ]
+
+    def _feed_transcribes(self) -> ColumnElement[bool]:
+        """Whether the download's feed transcribes, as its applied config says."""
+        return col(Download.feed_id).in_(
+            select(col(Feed.id)).where(col(Feed.transcribe).is_(True))
+        )
 
     @handle_db_errors("read the transcription queue")
     async def next_transcription(self) -> Download | None:
@@ -1278,15 +1296,39 @@ class DownloadDatabase:
     # than its last edit and is not about to be replaced by a redo. Newest
     # published goes first.
 
-    @handle_db_errors("read the episodes waiting for the editor")
-    async def waiting_for_editor(self, limit: int) -> list[Download]:
-        """Return episodes whose transcript the editor has not edited, newest published first.
+    def _waiting_for_editor(self) -> list[ColumnElement[bool]]:
+        return [
+            col(Download.transcribed_at).is_not(None),
+            col(Download.transcription_queued_at).is_(None),
+            or_(
+                col(Download.edited_at).is_(None),
+                col(Download.edited_at) < col(Download.transcribed_at),
+            ),
+        ]
+
+    def _edit_failed_since(self, since: datetime | None) -> ColumnElement[bool]:
+        """Whether the editor failed on the transcript the episode has now.
 
         Args:
-            limit: The most to return.
+            since: Count only failures at or after this time; None for any.
+        """
+        failed = col(Download.edit_failed_at).is_not(None) & (
+            col(Download.edit_failed_at) > col(Download.transcribed_at)
+        )
+        if since is None:
+            return failed
+        return failed & (col(Download.edit_failed_at) >= since)
+
+    @handle_db_errors("read the episodes waiting for the editor")
+    async def next_for_editor(self, failed_since: datetime) -> Download | None:
+        """Return the newest published episode waiting for the editor.
+
+        Args:
+            failed_since: Skip an episode whose edit failed on its transcript
+                at or after this time.
 
         Returns:
-            The episodes.
+            The episode, or None when none waits.
 
         Raises:
             DatabaseOperationError: If the database query fails.
@@ -1295,17 +1337,13 @@ class DownloadDatabase:
             result = await session.execute(
                 select(Download)
                 .where(
-                    col(Download.transcribed_at).is_not(None),
-                    col(Download.transcription_queued_at).is_(None),
-                    or_(
-                        col(Download.edited_at).is_(None),
-                        col(Download.edited_at) < col(Download.transcribed_at),
-                    ),
+                    *self._waiting_for_editor(),
+                    ~self._edit_failed_since(failed_since),
                 )
                 .order_by(col(Download.published).desc(), col(Download.id))
-                .limit(limit)
+                .limit(1)
             )
-            return list(result.scalars().all())
+            return result.scalars().first()
 
     @handle_download_db_errors(
         "record a failed edit",
@@ -1328,17 +1366,176 @@ class DownloadDatabase:
             DatabaseOperationError: If the database operation fails.
         """
         async with self._db.session() as session:
-            current = await session.scalar(
-                select(col(Download.transcribed_at)).where(
+            result = await session.execute(
+                update(Download)
+                .where(
                     col(Download.feed_id) == download.feed_id,
                     col(Download.id) == download.id,
+                    col(Download.transcribed_at) == download.transcribed_at,
                 )
+                .values(edit_failed_at=datetime.now(UTC))
             )
-            if current is None or current != download.transcribed_at:
+            if self._db.as_cursor_result(result).rowcount != 1:
                 return False
             session.add(events.transcript_edit_failed(download, model, error))
             await session.commit()
         return True
+
+    # --- Holding new episodes ---
+    #
+    # On a feed with transcribe on, a DOWNLOADED episode that has never been
+    # in the RSS is held out of it while it has processing left to do, which
+    # is read from the queues' own clauses, so the hold cannot disagree with
+    # them. The RSS writer releases every episode no longer held by setting
+    # released_at, which is never cleared, so an episode in the RSS is never
+    # held again.
+
+    def _processing(self, editor_on: bool) -> ColumnElement[bool]:
+        """Whether an episode has processing left before its feed may publish it.
+
+        Each step is a queue the episode is in: transcription, then, while an
+        editor is set, the editor's, unless the edit already failed on its
+        transcript. A failed transcription leaves both.
+
+        Args:
+            editor_on: Whether ``editor_model`` is set.
+        """
+        steps = [and_(*self._queued_for_transcription())]
+        if editor_on:
+            steps.append(
+                and_(*self._waiting_for_editor(), ~self._edit_failed_since(None))
+            )
+        return or_(*steps)
+
+    def _held(self, editor_on: bool) -> ColumnElement[bool]:
+        """Whether a download is held out of its feed's RSS.
+
+        Args:
+            editor_on: Whether ``editor_model`` is set.
+        """
+        return and_(
+            col(Download.status) == DownloadStatus.DOWNLOADED,
+            col(Download.released_at).is_(None),
+            self._feed_transcribes(),
+            self._processing(editor_on),
+        )
+
+    def _shown_status(self, editor_on: bool) -> ColumnElement[str]:
+        """A download's status as shown: PROCESSING while held, else as stored."""
+        return case(
+            (self._held(editor_on), ShownStatus.PROCESSING.value),
+            else_=cast(col(Download.status), String),
+        )
+
+    @handle_feed_db_errors("release held downloads")
+    async def release(
+        self,
+        feed_id: str,
+        editor_on: bool,
+        publish: Callable[[list[Download]], Awaitable[int]],
+    ) -> int:
+        """Release the feed's downloads no longer held, and publish its RSS with them.
+
+        The release commits only once ``publish`` has returned, so a feed
+        whose RSS could not be written keeps its downloads unreleased, and
+        ``feeds_to_release`` finds it again.
+
+        Args:
+            feed_id: The feed identifier.
+            editor_on: Whether ``editor_model`` is set.
+            publish: Writes the feed's RSS from every released DOWNLOADED
+                download of the feed, newest first, and returns how many
+                episodes it lists.
+
+        Returns:
+            What ``publish`` returned.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                update(Download)
+                .where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.status) == DownloadStatus.DOWNLOADED,
+                    col(Download.released_at).is_(None),
+                    ~self._held(editor_on),
+                )
+                .values(released_at=datetime.now(UTC))
+            )
+            released = self._db.as_cursor_result(result).rowcount
+            downloads = await session.execute(
+                select(Download)
+                .where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.status) == DownloadStatus.DOWNLOADED,
+                    col(Download.released_at).is_not(None),
+                )
+                .order_by(col(Download.published).desc())
+            )
+            published = await publish(list(downloads.scalars().all()))
+            await session.commit()
+        if released:
+            logger.info(
+                "Released held episodes into the RSS.",
+                extra={"feed_id": feed_id, "released": released},
+            )
+        return published
+
+    @handle_db_errors("find feeds with downloads to release")
+    async def feeds_to_release(self, editor_on: bool) -> set[str]:
+        """Return the feeds with a DOWNLOADED download no longer held and not yet released.
+
+        Args:
+            editor_on: Whether ``editor_model`` is set.
+
+        Returns:
+            Their feed identifiers.
+
+        Raises:
+            DatabaseOperationError: If the database query fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(col(Download.feed_id))
+                .where(
+                    col(Download.status) == DownloadStatus.DOWNLOADED,
+                    col(Download.released_at).is_(None),
+                    ~self._held(editor_on),
+                )
+                .distinct()
+            )
+            return set(result.scalars().all())
+
+    @handle_feed_db_errors("read downloads with their shown status")
+    async def get_shown_downloads(
+        self, feed_id: str, download_ids: list[str], editor_on: bool
+    ) -> dict[str, tuple[Download, ShownStatus]]:
+        """Return a feed's downloads by ID, each with its shown status, read together.
+
+        Args:
+            feed_id: The feed identifier.
+            download_ids: The downloads; those that do not exist are left out.
+            editor_on: Whether ``editor_model`` is set.
+
+        Returns:
+            Each download and its shown status, by download ID.
+
+        Raises:
+            DatabaseOperationError: If the database query fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(Download, self._shown_status(editor_on)).where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.id).in_(download_ids),
+                )
+            )
+            return {
+                download.id: (download, ShownStatus(status))
+                for download, status in result.all()
+            }
 
     @handle_feed_db_errors("get downloads by status")
     async def get_downloads_by_status(
@@ -1448,34 +1645,37 @@ class DownloadDatabase:
         self,
         feed_id: str,
         *,
-        status: DownloadStatus | None,
+        status: ShownStatus | None,
         title_query: str | None,
         published_after: datetime | None,
         published_before: datetime | None,
         limit: int,
         offset: int,
-    ) -> tuple[list[Download], int]:
+        editor_on: bool,
+    ) -> tuple[list[tuple[Download, ShownStatus]], int]:
         """Return one page of a feed's downloads, newest first, and how many match.
 
         Args:
             feed_id: Feed identifier to query.
-            status: Only downloads in this status; None for every status.
+            status: Only downloads shown in this status; None for every status.
             title_query: Only downloads whose title contains this, ignoring case.
             published_after: Only downloads published at or after this time.
             published_before: Only downloads published before this time.
             limit: Maximum number of downloads to return.
             offset: Number of matching downloads to skip.
+            editor_on: Whether ``editor_model`` is set.
 
         Returns:
-            The page of downloads, newest first, and the number of downloads
-            matching the filters across all pages.
+            The page of downloads, newest first, each with its shown status,
+            and the number of downloads matching the filters across all pages.
 
         Raises:
             DatabaseOperationError: If the database query fails.
         """
+        shown = self._shown_status(editor_on)
         where: list[ColumnElement[bool]] = [col(Download.feed_id) == feed_id]
         if status is not None:
-            where.append(col(Download.status) == status)
+            where.append(shown == status.value)
         if title_query:
             where.append(col(Download.title).icontains(title_query, autoescape=True))
         if published_after is not None:
@@ -1485,7 +1685,7 @@ class DownloadDatabase:
 
         async with self._db.session() as session:
             page = await session.execute(
-                select(Download)
+                select(Download, shown)
                 .where(*where)
                 .order_by(col(Download.published).desc())
                 .limit(limit)
@@ -1494,29 +1694,34 @@ class DownloadDatabase:
             total = await session.execute(
                 select(func.count(col(Download.id))).where(*where)
             )
-            return list(page.scalars().all()), total.scalar_one()
+            return [
+                (download, ShownStatus(row_status))
+                for download, row_status in page.all()
+            ], total.scalar_one()
 
     @handle_db_errors("count downloads by feed and status")
     async def count_downloads_by_feed_and_status(
-        self,
-    ) -> dict[str, dict[DownloadStatus, int]]:
-        """Count downloads grouped by feed ID and status in a single query.
+        self, editor_on: bool
+    ) -> dict[str, dict[ShownStatus, int]]:
+        """Count downloads grouped by feed ID and shown status in a single query.
+
+        Args:
+            editor_on: Whether ``editor_model`` is set.
 
         Returns:
-            Nested mapping of ``feed_id -> {DownloadStatus: count}``.
+            Nested mapping of ``feed_id -> {ShownStatus: count}``.
 
         Raises:
             DatabaseOperationError: If the database query fails.
         """
+        shown = self._shown_status(editor_on)
         async with self._db.session() as session:
             stmt = select(
-                col(Download.feed_id),
-                col(Download.status),
-                func.count(col(Download.id)),
-            ).group_by(col(Download.feed_id), col(Download.status))
+                col(Download.feed_id), shown, func.count(col(Download.id))
+            ).group_by(col(Download.feed_id), shown)
             results = await session.execute(stmt)
-            counts: dict[str, dict[DownloadStatus, int]] = {}
+            counts: dict[str, dict[ShownStatus, int]] = {}
             for row_feed_id, row_status, row_count in results.all():
                 feed_counts = counts.setdefault(row_feed_id, {})
-                feed_counts[row_status] = int(row_count)
+                feed_counts[ShownStatus(row_status)] = int(row_count)
             return counts

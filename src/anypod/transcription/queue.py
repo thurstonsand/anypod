@@ -27,7 +27,6 @@ import time
 
 import aiofiles.os
 
-from ..config import ConfigStore
 from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, LayerDatabase
 from ..db.layer_db import EpisodeVoice, Recogniser
@@ -88,9 +87,9 @@ class TranscriptionQueue:
     Attributes:
         _download_db: Holds the queue and each episode's transcription state.
         _layer_db: Holds the known speakers and their voices.
-        _config_store: Says whether a feed still transcribes.
         _paths: Locates media, raw transcripts, models and scratch space.
-        _data_coordinator: Writes a feed's RSS again once an episode is transcribed.
+        _data_coordinator: Writes a feed's RSS again once an episode is
+            transcribed, or its transcription failed and so released it.
         _index: The search index, asked to read each episode transcribed.
         _threads: CPU threads a transcription may use.
         _poll_interval: How often an empty queue is checked again.
@@ -104,7 +103,6 @@ class TranscriptionQueue:
         self,
         download_db: DownloadDatabase,
         layer_db: LayerDatabase,
-        config_store: ConfigStore,
         paths: PathManager,
         data_coordinator: DataCoordinator,
         index: TranscriptIndex,
@@ -114,7 +112,6 @@ class TranscriptionQueue:
     ) -> None:
         self._download_db = download_db
         self._layer_db = layer_db
-        self._config_store = config_store
         self._paths = paths
         self._data_coordinator = data_coordinator
         self._index = index
@@ -140,9 +137,9 @@ class TranscriptionQueue:
     async def run(self) -> None:
         """Transcribe queued episodes until cancelled.
 
-        An empty queue is checked again every ``poll_interval``. An episode
-        whose feed no longer transcribes is dropped from the queue, with the
-        rest of that feed's. An episode that cannot be transcribed gets a
+        An empty queue is checked again every ``poll_interval``. The queue
+        holds only episodes of feeds whose applied config transcribes, so a
+        config change takes the feed's episodes out when it applies. An episode that cannot be transcribed gets a
         ``transcript_failed`` event and the queue moves on; a failure every
         episode would share, such as models that cannot be fetched, makes the
         queue wait and try again. Cancelling stops the episode in progress,
@@ -176,10 +173,6 @@ class TranscriptionQueue:
         if download is None:
             await asyncio.sleep(self._poll_interval.total_seconds())
             return
-        config = self._config_store.feeds.get(download.feed_id)
-        if config is None or not config.transcribe:
-            await self._download_db.dequeue_transcriptions(download.feed_id)
-            return
         try:
             await ensure_models(self._paths.models_dir)
         except ModelDownloadError as e:
@@ -207,6 +200,17 @@ class TranscriptionQueue:
                 logger.info(
                     "Episode changed while it was transcribed; its failure is not recorded.",
                     extra=log_params,
+                )
+                return
+            try:
+                await self._data_coordinator.release_held(download.feed_id)
+            except Exception as e:
+                # The failure is recorded; the feed's next RSS write releases
+                # the episode.
+                logger.error(
+                    "Could not write the feed's RSS after a failed transcription.",
+                    extra=log_params,
+                    exc_info=e,
                 )
 
     async def _transcribe(
