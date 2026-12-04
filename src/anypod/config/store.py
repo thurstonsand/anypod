@@ -33,6 +33,7 @@ from ..exceptions import (
     OperationRefusedError,
     UnknownFeedError,
 )
+from ..metrics import MetricEvent, error_field
 from ..validation_sentences import describe_invalid_arguments, describe_yaml_error
 from . import yaml_edit
 from .config import AppSettings, load_settings_from_text
@@ -625,7 +626,13 @@ class ConfigStore:
         if (self._status, self._error) != (ConfigStatus.INVALID_ON_DISK, error):
             logger.warning(
                 "Config file is invalid; keeping the last valid configuration.",
-                extra={"config_file": str(self._path), "error": error},
+                extra={
+                    "event": MetricEvent.CONFIG_CHANGE,
+                    "outcome": "invalid",
+                    "source": ConfigSource.FILE,
+                    "config_file": str(self._path),
+                    "error": error_field(error),
+                },
             )
         self._status = ConfigStatus.INVALID_ON_DISK
         self._error = error

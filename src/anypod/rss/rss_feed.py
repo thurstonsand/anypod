@@ -7,6 +7,7 @@ feeds from download metadata and persisting the XML to disk for serving, includi
 import asyncio
 from collections import defaultdict
 import logging
+import time
 
 import aiofiles.os
 
@@ -14,6 +15,7 @@ from ..config import ConfigStore
 from ..db import DownloadDatabase
 from ..db.types import Download, Feed
 from ..exceptions import DatabaseOperationError, RSSGenerationError
+from ..metrics import MetricEvent
 from ..path_manager import PathManager
 from .feedgen_core import FeedgenCore
 
@@ -74,17 +76,19 @@ class RSSFeedGenerator:
             "Generating RSS feed XML.",
             extra={"feed_id": feed_id},
         )
+        started = time.monotonic()
         # Without the lock, a run's generation that read the downloads before
         # a removal or a release could publish after that one's own, putting
         # the removed episode back or leaving the released one out.
         async with self._feed_locks[feed_id]:
-            num_episodes = await self._write_feed(feed_id, feed)
+            episodes = await self._write_feed(feed_id, feed)
         logger.info(
             "RSS feed generated and saved.",
             extra={
+                "event": MetricEvent.RSS_GENERATION,
                 "feed_id": feed_id,
-                "url": self._paths.feed_url(feed_id),
-                "num_episodes": num_episodes,
+                "seconds": round(time.monotonic() - started, 3),
+                "episodes": episodes,
             },
         )
 

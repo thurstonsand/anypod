@@ -15,6 +15,8 @@ def _config(db_path: Path) -> Config:
         raise FileNotFoundError(f"alembic.ini not found at {alembic_ini}")
     config = Config(str(alembic_ini))
     config.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
+    # As at startup: alembic's own logging config would disable anypod's loggers.
+    config.attributes["configure_logger"] = False
     return config
 
 

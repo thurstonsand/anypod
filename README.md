@@ -232,6 +232,8 @@ All settings can be provided via environment variables or CLI flags (kebab-case)
 
 For the complete list of environment variables, see [docs/configuration.md](docs/configuration.md#environment-variables).
 
+Every HTTP request, yt-dlp call, run, transcription and edit is also logged as a metric event, a JSON line a log store such as Loki can count and time; `METRICS_FILE` writes them to a file of their own. See [docs/metrics.md](docs/metrics.md).
+
 ## HTTP endpoints
 
 ### Public endpoints
@@ -241,7 +243,7 @@ For the complete list of environment variables, see [docs/configuration.md](docs
 - `GET /feeds/{feed_id}.xml` – podcast RSS
 - `GET /media` – directory listing of feeds with media
 - `GET /media/{feed_id}` – directory listing of media files for a feed
-- `GET /media/{feed_id}/{filename}.{ext}` – media file download
+- `GET /media/{feed_id}/{download_id}.{ext}` – media file download
 - `GET /images/{feed_id}.{ext}` – feed artwork/thumbnail
 - `GET /images/{feed_id}/{download_id}.{ext}` – episode thumbnail
 - `GET /transcripts/{feed_id}/{download_id}.{lang}.{ext}` – episode transcript file

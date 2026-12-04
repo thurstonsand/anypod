@@ -27,6 +27,7 @@ from pydantic_ai.tools import ToolDefinition, ToolPrepareFunc
 from pydantic_ai.usage import RunUsage
 
 from ..exceptions import EditorReplyIncompleteError
+from ..metrics import MetricEvent
 from ..transcripts.edit import EpisodeEdit, FixResult, Passage, SpellingFix, tokens
 from ..transcripts.transcript import Transcript
 from .prompt import (
@@ -87,7 +88,7 @@ class _Run:
         given: The words of each source a quote may come from other than the
             transcript as fixed so far: the transcript as the run opened on it,
             and each title and description, as ``_words`` gives them.
-        log_params: The episode, for the log.
+        log_params: The episode and the editor model, for the log.
         reading: The part the model was last sent, from the time its words
             start at to the time they stop.
     """
@@ -242,6 +243,17 @@ class EditorRun:
     usage: RunUsage
 
 
+def _usage_fields(usage: RunUsage) -> dict[str, int]:
+    """Return what one message's requests used, as an ``editor_part`` metric event's fields."""
+    return {
+        "requests": usage.requests,
+        "input_tokens": usage.input_tokens,
+        "cache_read_tokens": usage.cache_read_tokens,
+        "cache_write_tokens": usage.cache_write_tokens,
+        "output_tokens": usage.output_tokens,
+    }
+
+
 async def run_editor(
     edit: EpisodeEdit,
     header: EpisodeHeader,
@@ -254,7 +266,7 @@ async def run_editor(
         edit: The edit, freshly opened.
         header: The podcast and the episode, for the first message.
         model: The model to run on.
-        log_params: The episode, for the log.
+        log_params: The episode and the editor model, for the log.
 
     Returns:
         How the run went.
@@ -313,7 +325,13 @@ async def run_editor(
                     "The editor was stopped on a part."
                     if part <= parts
                     else "The editor was stopped closing.",
-                    extra={**log_params, **at},
+                    extra={
+                        **log_params,
+                        **at,
+                        **_usage_fields(agent_run.usage),
+                        "event": MetricEvent.EDITOR_PART,
+                        "stopped": True,
+                    },
                 )
                 return EditorRun(stopped=True, note=None, usage=usage + agent_run.usage)
         usage = usage + agent_run.usage
@@ -321,7 +339,13 @@ async def run_editor(
         assert result is not None
         logger.info(
             "The editor read a part." if part <= parts else "The editor closed.",
-            extra={**log_params, **at, "requests": agent_run.usage.requests},
+            extra={
+                **log_params,
+                **at,
+                **_usage_fields(agent_run.usage),
+                "event": MetricEvent.EDITOR_PART,
+                "stopped": False,
+            },
         )
     assert result is not None
     finish = result.response.finish_reason

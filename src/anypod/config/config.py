@@ -307,6 +307,8 @@ class AppSettings(BaseSettings):
         log_format: Format for application logs (human or json).
         log_level: Logging level for the application.
         log_include_stacktrace: Include full stack traces in error logs.
+        metrics_file: A file every metric event is also appended to; None
+            writes no file.
         base_url: Base URL for RSS feeds and media files.
         data_dir: Root directory for all application data.
         server_host: Host address for the HTTP server to bind to.
@@ -346,6 +348,14 @@ class AppSettings(BaseSettings):
         default=False,
         validation_alias="LOG_INCLUDE_STACKTRACE",
         description="Include full stack traces in error logs (true/false).",
+    )
+    metrics_file: Path | None = Field(
+        default=None,
+        validation_alias="METRICS_FILE",
+        description=(
+            "A file every metric event is also appended to, one JSON line each, "
+            "for a log collector to tail. Unset writes no file."
+        ),
     )
     base_url: str = Field(
         default="http://localhost:8024",
