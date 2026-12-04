@@ -28,6 +28,7 @@ from anypod.db.types import (
     EventType,
     Feed,
     QueueCause,
+    ShownStatus,
     SourceType,
     TranscriptSource,
 )
@@ -35,6 +36,7 @@ from anypod.exceptions import (
     DatabaseOperationError,
     DownloadNotFoundError,
     DownloadStatusChangedError,
+    RSSGenerationError,
 )
 from anypod.transcripts.voices import encode
 
@@ -76,6 +78,7 @@ async def test_feed(feed_db: FeedDatabase) -> Feed:
         source_type=SourceType.CHANNEL,
         source_url="http://example.com/channel",
         last_successful_sync=base_time,
+        transcribe=True,
     )
     await feed_db.upsert_feed(feed)
     return feed
@@ -1732,6 +1735,7 @@ async def test_a_sync_writing_a_stale_row_keeps_the_transcription_state(
     """A row read before transcription changed it does not undo the queue or the transcript."""
     download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
     stale = await download_db.get_download_by_id(download.feed_id, download.id)
+    await _release(download_db, download.feed_id, editor_on=False)
     await download_db.queue_untranscribed(download.feed_id)
 
     await download_db.update_download(
@@ -1744,6 +1748,196 @@ async def test_a_sync_writing_a_stale_row_keeps_the_transcription_state(
     stored = await download_db.get_download_by_id(download.feed_id, download.id)
     assert stored.title == "Renamed"
     assert stored.transcription_queued_at is not None
+    assert stored.released_at is not None
+
+
+async def _release(
+    download_db: DownloadDatabase, feed_id: str, editor_on: bool
+) -> list[str]:
+    """Release the feed's downloads no longer held; return the IDs its RSS would list."""
+    listed: list[str] = []
+
+    async def publish(downloads: list[Download]) -> int:
+        listed.extend(d.id for d in downloads)
+        return len(downloads)
+
+    await download_db.release(feed_id, editor_on, publish)
+    return listed
+
+
+async def _shown(
+    download_db: DownloadDatabase, feed_id: str, ids: list[str], editor_on: bool
+) -> dict[str, ShownStatus]:
+    return {
+        download_id: status
+        for download_id, (_, status) in (
+            await download_db.get_shown_downloads(feed_id, ids, editor_on)
+        ).items()
+    }
+
+
+_T0 = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+_LATER = _T0 + timedelta(minutes=15)
+
+# Each episode of a transcribing feed by the processing columns it has, and how
+# it shows with the editor off and on. PROCESSING is held out of the RSS.
+_HOLD_CASES: list[tuple[str, dict[str, datetime], ShownStatus, ShownStatus]] = [
+    (
+        "queued",
+        {"transcription_queued_at": _T0},
+        ShownStatus.PROCESSING,
+        ShownStatus.PROCESSING,
+    ),
+    (
+        "transcribed",
+        {"transcribed_at": _T0},
+        ShownStatus.DOWNLOADED,
+        ShownStatus.PROCESSING,
+    ),
+    (
+        "edited",
+        {"transcribed_at": _T0, "edited_at": _LATER},
+        ShownStatus.DOWNLOADED,
+        ShownStatus.DOWNLOADED,
+    ),
+    (
+        "edit_failed",
+        {"transcribed_at": _T0, "edit_failed_at": _LATER},
+        ShownStatus.DOWNLOADED,
+        ShownStatus.DOWNLOADED,
+    ),
+    (
+        "edit_failed_on_older_transcript",
+        {"transcribed_at": _LATER, "edit_failed_at": _T0},
+        ShownStatus.DOWNLOADED,
+        ShownStatus.PROCESSING,
+    ),
+    ("transcription_failed", {}, ShownStatus.DOWNLOADED, ShownStatus.DOWNLOADED),
+    (
+        "redo_of_released",
+        {"transcription_queued_at": _T0, "transcribed_at": _T0, "released_at": _T0},
+        ShownStatus.DOWNLOADED,
+        ShownStatus.DOWNLOADED,
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("editor_on", [False, True])
+async def test_a_transcribing_feed_holds_an_episode_until_its_processing_ends(
+    feed_db: FeedDatabase, download_db: DownloadDatabase, editor_on: bool
+) -> None:
+    """Release lets in every episode whose transcript is done, and only those.
+
+    The same columns on a feed that does not transcribe hold nothing, and an
+    episode once released stays in the RSS when the editor is turned on.
+    """
+    for feed_id, transcribe in (("hold", True), ("plain", False)):
+        await feed_db.upsert_feed(
+            Feed(
+                id=feed_id,
+                is_enabled=True,
+                source_type=SourceType.CHANNEL,
+                source_url=f"https://example.com/{feed_id}",
+                last_successful_sync=_T0,
+                transcribe=transcribe,
+            )
+        )
+        for index, (name, columns, _, _) in enumerate(_HOLD_CASES):
+            await seed_download(
+                download_db,
+                Download(
+                    feed_id=feed_id,
+                    id=name,
+                    source_url=f"https://example.com/{name}",
+                    title=name,
+                    published=_T0 + timedelta(days=index),
+                    ext="mp4",
+                    mime_type="video/mp4",
+                    filesize=100,
+                    duration=60,
+                    status=DownloadStatus.DOWNLOADED,
+                ).model_copy(update=columns),
+            )
+    names = [name for name, *_ in _HOLD_CASES]
+    expected = {name: on if editor_on else off for name, _, off, on in _HOLD_CASES}
+
+    shown_before = await _shown(download_db, "hold", names, editor_on)
+    published = await _release(download_db, "hold", editor_on)
+    plain = await _release(download_db, "plain", editor_on)
+
+    assert shown_before == expected
+    assert sorted(published) == sorted(
+        name for name, status in expected.items() if status == ShownStatus.DOWNLOADED
+    )
+    assert await _shown(download_db, "hold", names, editor_on) == expected
+    assert sorted(plain) == sorted(names)
+    assert await download_db.feeds_to_release(editor_on) == set()
+    held_after_editor_turned_on = {
+        name
+        for name, status in (
+            await _shown(download_db, "hold", names, editor_on=True)
+        ).items()
+        if status == ShownStatus.PROCESSING
+    }
+    assert held_after_editor_turned_on == (
+        {"queued", "transcribed", "edit_failed_on_older_transcript"}
+        if editor_on
+        else {"queued"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_feeds_to_release_names_a_feed_once_its_held_episode_is_done(
+    feed_db: FeedDatabase, download_db: DownloadDatabase
+) -> None:
+    """A held episode whose transcription failed makes its feed one to release.
+
+    The feed stays one to release until an RSS write with it succeeds.
+    """
+    await feed_db.upsert_feed(
+        Feed(
+            id="hold",
+            is_enabled=True,
+            source_type=SourceType.CHANNEL,
+            source_url="https://example.com/hold",
+            last_successful_sync=_T0,
+            transcribe=True,
+        )
+    )
+    held = Download(
+        feed_id="hold",
+        id="ep",
+        source_url="https://example.com/ep",
+        title="ep",
+        published=_T0,
+        ext="mp4",
+        mime_type="video/mp4",
+        filesize=100,
+        duration=60,
+        status=DownloadStatus.DOWNLOADED,
+        transcription_queued_at=_T0,
+    )
+    await seed_download(download_db, held)
+    before = await download_db.feeds_to_release(editor_on=True)
+
+    assert await download_db.fail_transcription(held, "the media file has no audio.")
+
+    after_failure = await download_db.feeds_to_release(editor_on=True)
+
+    async def fail_to_publish(downloads: list[Download]) -> int:
+        raise RSSGenerationError("Failed to persist RSS XML to disk.", feed_id="hold")
+
+    with pytest.raises(RSSGenerationError):
+        await download_db.release("hold", True, fail_to_publish)
+    after_failed_write = await download_db.feeds_to_release(editor_on=True)
+    listed = await _release(download_db, "hold", editor_on=True)
+
+    assert (before, after_failure, after_failed_write) == (set(), {"hold"}, {"hold"})
+    assert (listed, await download_db.feeds_to_release(editor_on=True)) == (
+        ["ep"],
+        set(),
+    )
 
 
 @pytest.mark.asyncio
@@ -2788,7 +2982,11 @@ async def test_list_downloads_and_grouped_status_counts(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
 ) -> None:
-    """Listing filters combine, pages newest first, and counts every match."""
+    """Listing filters combine, pages newest first, and counts every match.
+
+    A downloaded episode its transcribing feed holds lists and counts as
+    PROCESSING; one already released stays DOWNLOADED while it is queued.
+    """
     base_time = datetime(2025, 1, 10, 12, 0, tzinfo=UTC)
     for fid in ("admin_feed_1", "admin_feed_2"):
         await feed_db.upsert_feed(
@@ -2798,14 +2996,22 @@ async def test_list_downloads_and_grouped_status_counts(
                 source_type=SourceType.CHANNEL,
                 source_url=f"https://example.com/{fid}",
                 last_successful_sync=base_time,
+                transcribe=fid == "admin_feed_1",
             )
         )
 
-    for dl_id, fid, status, offset_days, title in [
-        ("d1", "admin_feed_1", DownloadStatus.DOWNLOADED, 1, "Ep. 083 Intro"),
-        ("d2", "admin_feed_1", DownloadStatus.ERROR, 2, "Ep. 084 Main"),
-        ("d3", "admin_feed_1", DownloadStatus.DOWNLOADED, 3, "ep. 084 100% Bonus"),
-        ("d4", "admin_feed_2", DownloadStatus.QUEUED, 1, "Ep. 084 Main"),
+    for dl_id, fid, status, offset_days, title, released_at in [
+        ("d1", "admin_feed_1", DownloadStatus.DOWNLOADED, 1, "Ep. 083 Intro", None),
+        ("d2", "admin_feed_1", DownloadStatus.ERROR, 2, "Ep. 084 Main", None),
+        (
+            "d3",
+            "admin_feed_1",
+            DownloadStatus.DOWNLOADED,
+            3,
+            "ep. 084 100% Bonus",
+            base_time,
+        ),
+        ("d4", "admin_feed_2", DownloadStatus.QUEUED, 1, "Ep. 084 Main", None),
     ]:
         await seed_download(
             download_db,
@@ -2820,6 +3026,10 @@ async def test_list_downloads_and_grouped_status_counts(
                 filesize=100,
                 duration=60,
                 status=status,
+                transcription_queued_at=base_time
+                if status == DownloadStatus.DOWNLOADED
+                else None,
+                released_at=released_at,
             ),
         )
 
@@ -2831,14 +3041,17 @@ async def test_list_downloads_and_grouped_status_counts(
             "published_before": None,
             "limit": 10,
             "offset": 0,
+            "editor_on": False,
             **filters,
         }
         page, total = await download_db.list_downloads("admin_feed_1", **arguments)
-        return [d.id for d in page], total
+        return [d.id for d, _ in page], total
 
     assert await list_ids() == (["d3", "d2", "d1"], 3)
     assert await list_ids(limit=1, offset=1) == (["d2"], 3)
-    assert await list_ids(status=DownloadStatus.ERROR) == (["d2"], 1)
+    assert await list_ids(status=ShownStatus.ERROR) == (["d2"], 1)
+    assert await list_ids(status=ShownStatus.PROCESSING) == (["d1"], 1)
+    assert await list_ids(status=ShownStatus.DOWNLOADED) == (["d3"], 1)
     assert await list_ids(title_query="EP. 084") == (["d3", "d2"], 2)
     assert await list_ids(title_query="100%") == (["d3"], 1)
     assert await list_ids(title_query="4%") == ([], 0)
@@ -2847,12 +3060,13 @@ async def test_list_downloads_and_grouped_status_counts(
         published_before=base_time + timedelta(days=3),
     ) == (["d2"], 1)
 
-    counts = await download_db.count_downloads_by_feed_and_status()
+    counts = await download_db.count_downloads_by_feed_and_status(editor_on=False)
     assert counts["admin_feed_1"] == {
-        DownloadStatus.DOWNLOADED: 2,
-        DownloadStatus.ERROR: 1,
+        ShownStatus.PROCESSING: 1,
+        ShownStatus.DOWNLOADED: 1,
+        ShownStatus.ERROR: 1,
     }
-    assert counts["admin_feed_2"] == {DownloadStatus.QUEUED: 1}
+    assert counts["admin_feed_2"] == {ShownStatus.QUEUED: 1}
 
 
 # --- Every status change writes its event ---
@@ -2983,8 +3197,11 @@ _NO_STATUS_CHANGE = {
     "count_queued_transcriptions",
     "finish_transcription",
     "fail_transcription",
-    "waiting_for_editor",
+    "next_for_editor",
     "fail_edit",
+    "release",
+    "feeds_to_release",
+    "get_shown_downloads",
 }
 
 

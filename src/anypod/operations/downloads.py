@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from ..config import ConfigStore
 from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, EventDatabase, FeedDatabase
-from ..db.types import Download, DownloadStatus
+from ..db.types import Download, DownloadStatus, ShownStatus
 from ..exceptions import InvalidArgumentsError
 from ..file_manager import FileManager
 from ..transcripts import TranscriptKind, format_time, transcript_kind
@@ -41,7 +41,7 @@ class DownloadSummary(BaseModel):
 
     download_id: str
     title: str
-    status: DownloadStatus
+    status: ShownStatus
     published: datetime
     duration: int
     ext: str
@@ -54,11 +54,12 @@ class DownloadSummary(BaseModel):
     transcript: TranscriptKind
 
     @classmethod
-    def from_download(cls, download: Download) -> DownloadSummary:
+    def from_download(cls, download: Download, status: ShownStatus) -> DownloadSummary:
         """Build the summary from a download's row.
 
         Args:
             download: The download's database row.
+            status: Its status as shown.
 
         Returns:
             The download as listed.
@@ -66,7 +67,7 @@ class DownloadSummary(BaseModel):
         return cls(
             download_id=download.id,
             title=download.title,
-            status=download.status,
+            status=status,
             published=download.published,
             duration=download.duration,
             ext=download.ext,
@@ -144,7 +145,7 @@ class ListDownloads:
     async def __call__(
         self,
         feed_id: str,
-        status: DownloadStatus | None,
+        status: ShownStatus | None,
         query: str | None,
         published_after: date | None,
         published_before: date | None,
@@ -179,6 +180,7 @@ class ListDownloads:
             published_before=before,
             limit=limit,
             offset=offset,
+            editor_on=self._config_store.settings.editor_model is not None,
         )
         truncated = (
             f"{total} downloads match and {len(downloads)} are shown. Narrow by "
@@ -188,7 +190,9 @@ class ListDownloads:
         )
         return DownloadList(
             feed_id=feed_id,
-            downloads=[DownloadSummary.from_download(d) for d in downloads],
+            downloads=[
+                DownloadSummary.from_download(d, shown) for d, shown in downloads
+            ],
             total=total,
             truncated=truncated,
         )
@@ -216,7 +220,7 @@ class DownloadDetail(BaseModel):
     description: str | None
     published: datetime
     duration: str
-    status: DownloadStatus
+    status: ShownStatus
     transcript: TranscriptKind
     source_url: str
 
@@ -256,7 +260,14 @@ class GetDownload:
             DatabaseOperationError: If a database query fails.
         """
         await require_known_feed(self._config_store, self._feed_db, feed_id)
-        [download] = await require_downloads(self._download_db, feed_id, [download_id])
+        found = await self._download_db.get_shown_downloads(
+            feed_id,
+            [download_id],
+            editor_on=self._config_store.settings.editor_model is not None,
+        )
+        if download_id not in found:
+            await require_downloads(self._download_db, feed_id, [download_id])
+        download, status = found[download_id]
         return DownloadDetail(
             feed_id=feed_id,
             download_id=download_id,
@@ -264,7 +275,7 @@ class GetDownload:
             description=download.description or None,
             published=download.published,
             duration=format_time(download.duration, tenths=False),
-            status=download.status,
+            status=status,
             transcript=transcript_kind(download),
             source_url=download.source_url,
         )
@@ -287,7 +298,7 @@ class RemovedDownload(BaseModel):
     download_id: str
     title: str
     status: DownloadStatus
-    previous_status: DownloadStatus
+    previous_status: ShownStatus
     deleted_files: list[DownloadFile]
 
 
@@ -438,6 +449,16 @@ class RemoveDownloads:
             downloads = await require_downloads(
                 self._download_db, feed_id, list(dict.fromkeys(download_ids))
             )
+        previous = {
+            download_id: status
+            for download_id, (_, status) in (
+                await self._download_db.get_shown_downloads(
+                    feed_id,
+                    [download.id for download in downloads],
+                    editor_on=self._config_store.settings.editor_model is not None,
+                )
+            ).items()
+        }
 
         skipped: list[Download] = []
         for download in downloads:
@@ -468,7 +489,7 @@ class RemoveDownloads:
                     download_id=download.id,
                     title=download.title,
                     status=DownloadStatus.SKIPPED,
-                    previous_status=download.status,
+                    previous_status=previous[download.id],
                     deleted_files=deleted_files,
                 )
             )

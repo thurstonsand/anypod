@@ -332,6 +332,26 @@ class DataCoordinator:
         await self._rss_generator.update_feed(feed_id, feed)
         await self._feed_db.mark_rss_generated(feed_id)
 
+    async def release_held(self, feed_id: str | None) -> None:
+        """Write the RSS of each feed that leaves out a download no longer held.
+
+        A feed holds a new episode while it is processed; whatever ends that,
+        an outcome of the transcription or editor queue, a change of
+        ``editor_model``, or ``transcribe`` turned off, releases it at the
+        feed's next RSS write, which this makes now.
+
+        Args:
+            feed_id: Only this feed; None for every feed.
+
+        Raises:
+            RSSGenerationError: If generating an RSS fails.
+            FeedNotFoundError: If a feed is not in the database.
+            DatabaseOperationError: If a database operation fails.
+        """
+        feeds = await self._rss_generator.feeds_to_release()
+        for releasing in sorted(feeds if feed_id is None else feeds & {feed_id}):
+            await self.regenerate_rss(releasing)
+
     async def sync(
         self,
         feed_id: str,

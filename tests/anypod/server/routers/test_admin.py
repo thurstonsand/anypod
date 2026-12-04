@@ -204,6 +204,7 @@ async def test_status_reports_server_and_every_feed(client: httpx.AsyncClient) -
     assert feeds[SCHEDULED]["downloads"] == {
         "upcoming": 0,
         "queued": 0,
+        "processing": 0,
         "downloaded": 2,
         "error": 1,
         "skipped": 0,

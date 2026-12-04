@@ -302,6 +302,7 @@ def pruner(
 @pytest.fixture
 def rss_generator(
     download_db: DownloadDatabase,
+    config_store: ConfigStore,
     path_manager: PathManager,
 ) -> RSSFeedGenerator:
     """Provide an RSSFeedGenerator instance for the tests.
@@ -309,7 +310,7 @@ def rss_generator(
     Returns:
         RSSFeedGenerator instance configured with test components.
     """
-    return RSSFeedGenerator(download_db, path_manager)
+    return RSSFeedGenerator(download_db, config_store, path_manager)
 
 
 @pytest.fixture
@@ -494,7 +495,7 @@ def operations(
         clip_library=clip_library,
         ffprobe=ffprobe,
         transcription_queue=idle_transcription_queue(
-            download_db, LayerDatabase(db_core), config_store, path_manager
+            download_db, LayerDatabase(db_core), path_manager
         ),
         cookies_path=cookies_path,
     )
