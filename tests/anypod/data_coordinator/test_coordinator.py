@@ -34,6 +34,7 @@ from anypod.db.types import (
 from anypod.exceptions import (
     EnqueueError,
     MediaProcessingError,
+    RSSGenerationError,
     YtdlpApiError,
     describe_error,
 )
@@ -556,3 +557,48 @@ async def test_download_removed_while_its_fetch_fails_keeps_its_retry_state(
     )
     assert (tracker.run.downloaded_count, tracker.run.failed_count) == (0, 0)
     assert tracker.run.errors == []
+
+
+@pytest.mark.asyncio
+async def test_a_feed_whose_rss_fails_to_write_leaves_the_other_feeds_released(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """Releasing every feed writes each one, and still reports the one that failed."""
+    download_db = DownloadDatabase(core)
+    await FeedDatabase(core).upsert_feed(
+        Feed(
+            id="decoder",
+            is_enabled=True,
+            source_type=SourceType.PLAYLIST,
+            source_url="https://example.com/decoder",
+            last_successful_sync=NOW,
+        )
+    )
+    for feed_id in ("decoder", FEED_ID):
+        await seed_download(
+            download_db,
+            _download(f"{feed_id}-ep", DownloadStatus.DOWNLOADED).model_copy(
+                update={"feed_id": feed_id}
+            ),
+        )
+    rss_generator = RSSFeedGenerator(download_db, config_store_with_feeds({}), paths)
+    write_rss = rss_generator.update_feed
+
+    async def fail_decoder(feed_id: str, feed: Feed) -> None:
+        if feed_id == "decoder":
+            raise RSSGenerationError(
+                "Failed to persist RSS XML to disk.", feed_id=feed_id
+            )
+        await write_rss(feed_id, feed)
+
+    rss_generator.update_feed = fail_decoder
+
+    with pytest.raises(RSSGenerationError):
+        await _coordinator(
+            core, MagicMock(spec=Downloader), rss_generator
+        ).release_held(None)
+
+    assert await _feed_enclosures(paths) == [
+        "http://localhost/media/the-vergecast/the-vergecast-ep.mp4"
+    ]
+    assert await rss_generator.feeds_to_release() == {"decoder"}
