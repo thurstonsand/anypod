@@ -38,7 +38,13 @@ import pytest_asyncio
 from anypod.config import ConfigStore
 from anypod.config.types import EditorModel, EditorProvider
 from anypod.data_coordinator import DataCoordinator
-from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDatabase
+from anypod.db import (
+    DownloadDatabase,
+    EventDatabase,
+    FeedDatabase,
+    LayerDatabase,
+    events,
+)
 from anypod.db.layer_db import EpisodeVoice
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
@@ -1025,6 +1031,38 @@ async def test_a_failed_run_is_recorded_and_tried_again_at_the_next_start(
     with EDITOR.override(model=working.model):
         await _drain(_queue(core, edits, config_store))
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_edit_that_works_after_a_failed_one_asks_for_the_chapters_again(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+) -> None:
+    """The failure let the chapters be written from the transcript as transcribed; the edit that works at the next start has them written again."""
+    await _transcribe(core, paths)
+
+    async def missing() -> Sequence[ModelResponsePart]:
+        raise ModelNotFoundError(model_name="gpt-test", message="not found")
+
+    with EDITOR.override(model=Script(missing).model):
+        await _drain(_queue(core, edits, config_store))
+    download_db = DownloadDatabase(core)
+    taken = await download_db.next_for_chapters(editor_on=True)
+    assert taken is not None
+    assert await download_db.write_chapters(
+        taken,
+        [],
+        failed=True,
+        event=events.chapters_failed(taken, "openai:gpt-test", "down.", 0),
+    )
+
+    with EDITOR.override(model=Script([TextPart("None are left unnamed.")]).model):
+        await _drain(_queue(core, edits, config_store))
+
+    stored = await download_db.get_download_by_id(taken.feed_id, taken.id)
+    assert stored.chapters_queued_at is not None
 
 
 @pytest.mark.asyncio
