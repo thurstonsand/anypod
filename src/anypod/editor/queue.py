@@ -33,18 +33,16 @@ from datetime import UTC, datetime, timedelta
 import logging
 import time
 
-from pydantic_ai.exceptions import ModelNotFoundError
-
 from ..config import ConfigStore
 from ..config.types import EditorModel
 from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, FeedDatabase, events
 from ..db.types import Download
-from ..exceptions import TranscriptChangedError, describe_error
+from ..exceptions import TranscriptChangedError
 from ..metrics import MetricEvent, error_field
 from ..transcripts.edit import TranscriptEdits
 from .agent import run_editor
-from .models import api_key, chat_model
+from .models import api_key, chat_model, failure_reason
 from .prompt import EpisodeHeader
 
 logger = logging.getLogger(__name__)
@@ -142,13 +140,8 @@ class EditorQueue:
             )
 
     async def _header(self, download: Download) -> EpisodeHeader:
-        feed = await self._feed_db.get_feed_by_id(download.feed_id)
-        return EpisodeHeader(
-            podcast=feed.title or download.feed_id,
-            podcast_description=feed.description,
-            episode=download.title,
-            published=download.published.date(),
-            episode_description=download.description,
+        return EpisodeHeader.of(
+            await self._feed_db.get_feed_by_id(download.feed_id), download
         )
 
     async def _edit(self, download: Download, model: EditorModel) -> None:
@@ -233,7 +226,7 @@ class EditorQueue:
                 },
                 exc_info=e,
             )
-            await self._fail(download, model, _reason(model, e))
+            await self._fail(download, model, failure_reason(model, e))
             return
         usage = result.usage
         logger.info(
@@ -264,10 +257,3 @@ class EditorQueue:
                 "Episode changed while it was edited; its failure is not recorded.",
                 extra={"feed_id": download.feed_id, "download_id": download.id},
             )
-
-
-def _reason(model: EditorModel, error: Exception) -> str:
-    """Say why a run failed, as a clause ending in a full stop."""
-    if isinstance(error, ModelNotFoundError):
-        return f"{model.provider} has no model named {model.name}."
-    return describe_error(error)

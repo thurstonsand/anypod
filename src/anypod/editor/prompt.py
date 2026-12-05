@@ -11,6 +11,7 @@ from itertools import pairwise
 import math
 from typing import Any
 
+from ..db.types import Download, Feed
 from ..transcripts.edit import (
     MOVE_LIMIT,
     EditorView,
@@ -236,8 +237,19 @@ class EpisodeHeader:
     published: date
     episode_description: str | None
 
+    @classmethod
+    def of(cls, feed: Feed, download: Download) -> EpisodeHeader:
+        """Take what the first message says from the episode's feed and row."""
+        return cls(
+            podcast=feed.title or download.feed_id,
+            podcast_description=feed.description,
+            episode=download.title,
+            published=download.published.date(),
+            episode_description=download.description,
+        )
 
-def _clock(seconds: float) -> str:
+
+def clock(seconds: float) -> str:
     """Write a time as ``h:mm:ss``, hours always shown."""
     whole = math.floor(seconds)
     hours, rest = divmod(whole, 3600)
@@ -290,48 +302,80 @@ def part_starts(transcript: Transcript) -> list[float]:
     return starts
 
 
-def transcript_lines(transcript: Transcript, start: float, stop: float) -> list[str]:
+def transcript_lines(
+    transcript: Transcript,
+    start: float,
+    stop: float,
+    marks: Sequence[tuple[float, str]],
+) -> list[str]:
     """Write the words that start between two times one line per turn: its start, its label and what is said.
 
     Args:
         transcript: The episode as the edit shows it.
         start: The earliest a word may start, in seconds.
         stop: When the words stop, in seconds; a word starting then is left out.
+        marks: Lines to show between the words, each with its time: a mark
+            between ``start`` and ``stop`` is a line of its own before the
+            first word that starts at or after it, or after the last.
 
     Returns:
         One line for each run of sentences by one label, such as
-        ``[0:00:03] Speaker 2: Talk to Dan, talking to the client on that?``.
-        A line that starts inside a sentence starts at its first word.
+        ``[0:00:03] Speaker 2: Talk to Dan, talking to the client on that?``,
+        and the marks. A line that starts inside a sentence starts at its
+        first word.
     """
+    pending = sorted((m for m in marks if start <= m[0] < stop), key=lambda m: m[0])
     lines: list[str] = []
     speaker: str | None = None
     at = 0.0
     texts: list[str] = []
+
+    def flush() -> None:
+        if texts:
+            lines.append(f"[{clock(at)}] {speaker}: {' '.join(texts)}")
+            texts.clear()
+
     for sentence in transcript.sentences:
         timed = _timed(sentence)
         words = [word for word in timed if start <= word.start < stop]
         if not words:
             continue
         label = sentence.speaker or UNKNOWN_SPEAKER
-        if texts and label != speaker:
-            lines.append(f"[{_clock(at)}] {speaker}: {' '.join(texts)}")
-            texts = []
-        if not texts:
-            speaker = label
-            at = sentence.start if words[0] is timed[0] else words[0].start
-        texts.append(" ".join(word.text for word in words))
-    if texts:
-        lines.append(f"[{_clock(at)}] {speaker}: {' '.join(texts)}")
+        run: list[str] = []
+        for word in words:
+            if pending and word.start >= pending[0][0]:
+                if run:
+                    texts.append(" ".join(run))
+                    run = []
+                flush()
+                while pending and word.start >= pending[0][0]:
+                    lines.append(pending.pop(0)[1])
+            if texts and not run and label != speaker:
+                flush()
+            if not texts and not run:
+                speaker = label
+                at = sentence.start if word is timed[0] else word.start
+            run.append(word.text)
+        texts.append(" ".join(run))
+    flush()
+    lines.extend(line for _, line in pending)
     return lines
 
 
-def part_message(transcript: Transcript, starts: Sequence[float], part: int) -> str:
+def part_message(
+    transcript: Transcript,
+    starts: Sequence[float],
+    part: int,
+    marks: Sequence[tuple[float, str]],
+) -> str:
     """Write one part of the transcript as it reads now.
 
     Args:
         transcript: The episode as the edit shows it.
         starts: Where each part starts, as ``part_starts`` gives them.
         part: Which part, counting from 1.
+        marks: Lines to show between the words, as ``transcript_lines``
+            takes them.
 
     Returns:
         The part, under a line such as ``Part 3 of 26.``
@@ -339,7 +383,7 @@ def part_message(transcript: Transcript, starts: Sequence[float], part: int) -> 
     return "\n".join(
         [
             f"Part {part} of {len(starts) - 1}.",
-            *transcript_lines(transcript, starts[part - 1], starts[part]),
+            *transcript_lines(transcript, starts[part - 1], starts[part], marks),
         ]
     )
 
@@ -386,7 +430,7 @@ def first_message(
             f"Transcript: {words:,} words in {parts} {'part' if parts == 1 else 'parts'}, "
             'sent one at a time. "Speaker ?" marks words the diarizer gave to nobody.',
             "",
-            part_message(view.transcript, starts, 1),
+            part_message(view.transcript, starts, 1, ()),
         ]
     )
 
@@ -475,7 +519,7 @@ def move_reply(results: Sequence[MoveResult]) -> str:
                 assert result.start is not None and result.end is not None
                 words = "1 word" if result.words == 1 else f"{result.words} words"
                 lines.append(
-                    f"Moved {words}, {_clock(result.start)} to {_clock(result.end)}, "
+                    f"Moved {words}, {clock(result.start)} to {clock(result.end)}, "
                     f"to {result.label}."
                 )
             case MoveOutcome.ALREADY:

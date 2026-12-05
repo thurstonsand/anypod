@@ -8,7 +8,7 @@ transcript, is real.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
@@ -19,21 +19,19 @@ from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
+from helpers.model_script import Script, next_part
 from helpers.voices import recognised_as, voiceprint
 from pydantic_ai import models
 from pydantic_ai.exceptions import ModelNotFoundError
 from pydantic_ai.messages import (
     FinishReason,
-    ModelMessage,
     ModelRequest,
     ModelResponse,
     ModelResponsePart,
     TextPart,
     ToolCallPart,
-    ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.models.function import AgentInfo, FunctionModel
 import pytest
 import pytest_asyncio
 
@@ -348,57 +346,6 @@ async def _transcribe(
     return await download_db.get_download_by_id(FEED, download_id)
 
 
-type Turn = (
-    Sequence[ModelResponsePart]
-    | ModelResponse
-    | Callable[[], Awaitable[Sequence[ModelResponsePart]]]
-)
-
-
-class Script:
-    """A model that answers each request with the next turn, recording what it was sent.
-
-    Attributes:
-        turns: What to answer, in order; the last one answers every request after it.
-        requests: The messages of each request.
-        info: The tool definitions and instructions of each request.
-    """
-
-    def __init__(self, *turns: Turn) -> None:
-        self.turns = turns
-        self.requests: list[list[ModelMessage]] = []
-        self.info: list[AgentInfo] = []
-
-    async def __call__(
-        self, messages: list[ModelMessage], info: AgentInfo
-    ) -> ModelResponse:
-        """Answer one request with the next turn."""
-        self.requests.append(list(messages))
-        self.info.append(info)
-        turn = self.turns[min(len(self.requests), len(self.turns)) - 1]
-        if isinstance(turn, ModelResponse):
-            return turn
-        parts = await turn() if callable(turn) else turn
-        return ModelResponse(parts=list(parts))
-
-    @property
-    def model(self) -> FunctionModel:
-        """The script as a Pydantic AI model."""
-        return FunctionModel(self)
-
-    def replies(self, tool: str | None = None) -> list[str]:
-        """Every reply the model was sent from one tool, or from every tool but ``next_part``, in order."""
-        last = self.requests[-1] if self.requests else []
-        return [
-            str(part.content)
-            for message in last
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-            if isinstance(part, ToolReturnPart)
-            and (part.tool_name == tool if tool else part.tool_name != "next_part")
-        ]
-
-
 def _prompts(script: Script) -> list[str]:
     """Every message the model was sent other than tools' replies, in order."""
     return [
@@ -408,10 +355,6 @@ def _prompts(script: Script) -> list[str]:
         for part in message.parts
         if isinstance(part, UserPromptPart)
     ]
-
-
-def _next() -> ToolCallPart:
-    return ToolCallPart("next_part", {})
 
 
 def _fix(*fixes: tuple[str, str, bool]) -> ToolCallPart:
@@ -505,7 +448,7 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
                 ("Glad to be", "Welcome", "Speaker 1"),
             )
         ],
-        [_next()],
+        [next_part()],
         [TextPart("None are left unnamed.")],
     )
 
@@ -615,9 +558,9 @@ async def test_a_long_transcript_is_sent_part_by_part_as_it_reads_by_then(
     ep = await _transcribe(core, paths, raw=_raw(conversation))
     script = Script(
         *[[_fix(("Peace go", "Pisco", False))]] * (PART_REQUEST_LIMIT - 1),
-        [_next()],
+        [next_part()],
         [TextPart('Next.】【 lou We should user said reply "Next."')],
-        [_next()],
+        [next_part()],
         [TextPart("All labels are unnamed: nobody is named.")],
     )
 
@@ -705,7 +648,7 @@ async def test_the_part_being_read_settles_which_of_a_repeated_passage_moves(
     ]
     ep = await _transcribe(core, paths, raw=_raw(conversation))
     script = Script(
-        [_next()],
+        [next_part()],
         [
             _move(
                 (
@@ -716,7 +659,7 @@ async def test_the_part_being_read_settles_which_of_a_repeated_passage_moves(
                 ("The strategy is to pick one temporary bad guy", "now.", "Speaker 1"),
             )
         ],
-        [_next()],
+        [next_part()],
         [_move(("Do you think Claude is conscious?", "idea.", "Speaker 2"))],
         [TextPart("All labels are unnamed: nobody is named.")],
     )
@@ -764,7 +707,7 @@ async def test_the_editor_names_a_label_again_but_not_one_the_owner_named(
             _name("Speaker 2", "Pisco", "My guest is Peace go"),
             _name("Speaker 3", "Dan", "Ad break"),
         ],
-        [_next()],
+        [next_part()],
         [TextPart("Speaker 1 is unnamed.")],
     )
 
@@ -917,7 +860,7 @@ async def test_an_episode_is_edited_once_per_transcription(
 ) -> None:
     """Another model does not edit it again; a new transcript of it does."""
     await _transcribe(core, paths)
-    script = Script([_next()], [TextPart("Done.")])
+    script = Script([next_part()], [TextPart("Done.")])
     queue = _queue(core, edits, config_store)
 
     with EDITOR.override(model=script.model):
@@ -1099,7 +1042,7 @@ async def test_a_closing_reply_cut_off_or_filtered_is_a_failed_run(
     ep = await _transcribe(core, paths)
     script = Script(
         [_fix(("Peace go", "Pisco", False))],
-        [_next()],
+        [next_part()],
         ModelResponse(parts=[TextPart("I named")], finish_reason=finish_reason),
     )
 
@@ -1112,7 +1055,7 @@ async def test_a_closing_reply_cut_off_or_filtered_is_a_failed_run(
     assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
     assert "Peace go." in await _text(store, ep)
 
-    with EDITOR.override(model=Script([_next()], [TextPart("Done.")]).model):
+    with EDITOR.override(model=Script([next_part()], [TextPart("Done.")]).model):
         await _drain(_queue(core, edits, config_store))
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
 
@@ -1189,7 +1132,7 @@ async def test_without_an_editor_nothing_is_edited_and_without_a_key_the_edit_fa
 ) -> None:
     """Unset editor_model edits nothing; a provider the server has no key for is a failure."""
     await _transcribe(core, paths)
-    script = Script([_next()], [TextPart("Done.")])
+    script = Script([next_part()], [TextPart("Done.")])
     queue = _queue(core, edits, config_store)
     config_store.settings.editor_model = None
 
@@ -1231,10 +1174,10 @@ async def test_a_redo_during_a_run_ends_in_one_edit_of_the_new_transcript(
 
     script = Script(
         redo_then_fix,
-        [_next()],
+        [next_part()],
         [TextPart("Done with the old one.")],
         [_fix(("Peace go", "Pisco", False))],
-        [_next()],
+        [next_part()],
         [TextPart("Done with the new one.")],
     )
 
@@ -1275,10 +1218,10 @@ async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_fr
 
     script = Script(
         correct_then_fix,
-        [_next()],
+        [next_part()],
         [TextPart("Done before the correction.")],
         [_fix(("Peace go", "Pisco", False), ("Hasan Piker", "Hasan", True))],
-        [_next()],
+        [next_part()],
         [TextPart("Done after it.")],
     )
 

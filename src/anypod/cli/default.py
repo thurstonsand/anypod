@@ -16,6 +16,7 @@ from alembic.config import Config as AlembicConfig
 
 from alembic import command as alembic_command
 
+from ..chapters.queue import ChaptersQueue
 from ..clips import ClipLibrary, ClipPages
 from ..config import AppSettings, ConfigStore, MediaConversionPreset
 from ..config_applier import ConfigApplier
@@ -60,6 +61,7 @@ logger = logging.getLogger(__name__)
 CONFIG_WATCH_INTERVAL = timedelta(seconds=2)
 TRANSCRIPTION_POLL_INTERVAL = timedelta(seconds=15)
 EDITOR_POLL_INTERVAL = timedelta(seconds=15)
+CHAPTERS_POLL_INTERVAL = timedelta(seconds=15)
 MODEL_DOWNLOAD_RETRY = timedelta(minutes=15)
 
 
@@ -160,6 +162,7 @@ async def graceful_shutdown(
     clip_library: ClipLibrary | None,
     transcription_task: asyncio.Task[None] | None,
     editor_task: asyncio.Task[None] | None,
+    chapters_task: asyncio.Task[None] | None,
 ) -> None:
     """Perform graceful shutdown of all components in correct order.
 
@@ -176,6 +179,8 @@ async def graceful_shutdown(
             stays queued and is transcribed again at the next start.
         editor_task: The editor queue; the edit in progress writes nothing
             and is made again at the next start.
+        chapters_task: The chapters queue; the chapters in progress are
+            written again at the next start.
     """
     logger.info("Shutdown signal received.")
     started = time.monotonic()
@@ -187,6 +192,7 @@ async def graceful_shutdown(
         await clip_library.shutdown()
     await _cancel(transcription_task, "Transcription queue")
     await _cancel(editor_task, "Editor queue")
+    await _cancel(chapters_task, "Chapters queue")
 
     # Step 1: Stop scheduler (finish current jobs, no new ones)
     if scheduler:
@@ -270,6 +276,7 @@ async def _init(
     TranscriptStore,
     TranscriptionQueue,
     EditorQueue,
+    ChaptersQueue,
 ]:
     settings = config_store.settings
     _validate_runtime_paths(settings)
@@ -454,6 +461,14 @@ async def _init(
         voices_recognised=transcription_queue.voices_recognised,
         poll_interval=EDITOR_POLL_INTERVAL,
     )
+    chapters_queue = ChaptersQueue(
+        download_db=download_db,
+        feed_db=feed_db,
+        data_coordinator=data_coordinator,
+        store=transcript_store,
+        config_store=config_store,
+        poll_interval=CHAPTERS_POLL_INTERVAL,
+    )
     operations = Operations.create(
         config_store=config_store,
         feed_db=feed_db,
@@ -558,6 +573,7 @@ async def _init(
         transcript_store,
         transcription_queue,
         editor_queue,
+        chapters_queue,
     )
 
 
@@ -586,6 +602,7 @@ async def default(config_store: ConfigStore) -> None:
     clip_library: ClipLibrary | None = None
     transcription_task: asyncio.Task[None] | None = None
     editor_task: asyncio.Task[None] | None = None
+    chapters_task: asyncio.Task[None] | None = None
     try:
         (
             db_core,
@@ -602,6 +619,7 @@ async def default(config_store: ConfigStore) -> None:
             transcript_store,
             transcription_queue,
             editor_queue,
+            chapters_queue,
         ) = await _init(config_store)
 
         # Create HTTP server with shutdown callback
@@ -623,6 +641,7 @@ async def default(config_store: ConfigStore) -> None:
                 clip_library,
                 transcription_task,
                 editor_task,
+                chapters_task,
             ),
             include_admin=settings.single_server_mode,
         )
@@ -710,6 +729,9 @@ async def default(config_store: ConfigStore) -> None:
         # Edit transcribed episodes in the background, while an editor is set.
         editor_task = asyncio.create_task(editor_queue.run())
 
+        # Write each processed episode's chapters in the background.
+        chapters_task = asyncio.create_task(chapters_queue.run())
+
         # Will gracefully shutdown on SIGINT/SIGTERM
         await asyncio.gather(*(s.serve() for s in servers))
     except Exception as e:
@@ -724,4 +746,5 @@ async def default(config_store: ConfigStore) -> None:
             clip_library,
             transcription_task,
             editor_task,
+            chapters_task,
         )

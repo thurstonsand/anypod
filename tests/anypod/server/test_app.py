@@ -137,6 +137,7 @@ _SAMPLE_PARAMS = {
     "run_id": "run_0123456789",
     "ext": "mp4",
     "lang": "en",
+    "digest": "0123abcd",
 }
 
 

@@ -3,7 +3,7 @@
 from sqlalchemy.dialects.sqlite import insert
 
 from anypod.db import DownloadDatabase
-from anypod.db.types import Download
+from anypod.db.types import Download, DownloadStatus
 
 
 async def seed_download(download_db: DownloadDatabase, download: Download) -> None:
@@ -25,3 +25,23 @@ async def seed_download(download_db: DownloadDatabase, download: Download) -> No
             .on_conflict_do_update(index_elements=["feed_id", "id"], set_=update)
         )
         await session.commit()
+
+
+async def queue_untranscribed(download_db: DownloadDatabase, feed_id: str) -> int:
+    """Queue every downloaded episode of a feed that anypod has not transcribed and is not queued.
+
+    Args:
+        download_db: The database.
+        feed_id: The feed.
+
+    Returns:
+        How many episodes joined the queue.
+    """
+    waiting = [
+        d.id
+        for d in await download_db.get_downloads_by_status(
+            DownloadStatus.DOWNLOADED, feed_id
+        )
+        if d.transcribed_at is None and d.transcription_queued_at is None
+    ]
+    return await download_db.queue_transcriptions(feed_id, waiting)

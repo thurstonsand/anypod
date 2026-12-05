@@ -10,6 +10,7 @@ from sqlalchemy import Column, Enum, Index, Integer, text
 from sqlalchemy.sql.schema import FetchedValue
 from sqlmodel import Field, Relationship, SQLModel
 
+from .chapter import Chapter, ChaptersType
 from .download_status import DownloadStatus
 from .timezone_aware_datetime import SQLITE_DATETIME_NOW, TimezoneAwareDatetime
 from .transcript_source import TranscriptSource
@@ -57,6 +58,17 @@ class Download(SQLModel, table=True):
             edit_failed_at: When the editor last failed to edit it; a
                 failure later than ``transcribed_at`` failed on the
                 transcript it has now.
+
+        Chapters:
+            chapters: The chapters published with it, as the last chapters
+                run left them or the creator wrote them; None while none
+                were written.
+            chapters_queued_at: When its chapters were last asked for; set
+                while they wait to be written.
+            chapters_written_at: When its chapters were last written, unless
+                the last run failed.
+            chapters_failed_at: When the last chapters run failed, leaving
+                the creator's chapters alone; unset once a run succeeds.
 
         Publishing:
             released_at: When it first entered its feed's RSS. Once set, it
@@ -141,6 +153,19 @@ class Download(SQLModel, table=True):
         default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
     )
 
+    chapters: list[Chapter] | None = Field(
+        default=None, sa_column=Column(ChaptersType, nullable=True)
+    )
+    chapters_queued_at: datetime | None = Field(
+        default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
+    )
+    chapters_written_at: datetime | None = Field(
+        default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
+    )
+    chapters_failed_at: datetime | None = Field(
+        default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
+    )
+
     released_at: datetime | None = Field(
         default=None, sa_column=Column(TimezoneAwareDatetime, nullable=True)
     )
@@ -170,6 +195,7 @@ class Download(SQLModel, table=True):
         Index("idx_feed_status", "feed_id", "status"),
         Index("idx_feed_published", "feed_id", "published"),
         Index("idx_download_transcription_queued_at", "transcription_queued_at"),
+        Index("idx_download_chapters_queued_at", "chapters_queued_at"),
     )
 
     # --- Class Helpers -----------------------------------------------------

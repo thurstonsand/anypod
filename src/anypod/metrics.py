@@ -34,6 +34,7 @@ class MetricEvent(StrEnum):
     SPEECH_MODELS_DOWNLOAD = "speech_models_download"
     TRANSCRIPT_EDIT = "transcript_edit"
     EDITOR_PART = "editor_part"
+    CHAPTERS_WRITE = "chapters_write"
     CLIP_RENDER = "clip_render"
     SEARCH_INDEX_SYNC = "search_index_sync"
     CONFIG_CHANGE = "config_change"
