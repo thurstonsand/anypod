@@ -29,6 +29,7 @@ class MetricEvent(StrEnum):
     MEDIA_DOWNLOAD = "media_download"
     MEDIA_CONVERSION = "media_conversion"
     RSS_GENERATION = "rss_generation"
+    EPISODE_RELEASE = "episode_release"
     TRANSCRIPTION = "transcription"
     SPEECH_MODELS_DOWNLOAD = "speech_models_download"
     TRANSCRIPT_EDIT = "transcript_edit"
