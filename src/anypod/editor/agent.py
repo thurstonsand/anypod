@@ -52,6 +52,7 @@ from .prompt import (
     name_reply,
     part_message,
     part_starts,
+    uploaded_by,
 )
 
 logger = logging.getLogger(__name__)
@@ -85,7 +86,8 @@ class _Run:
         labels: The episode's numbered labels, in order.
         given: The words of each source a quote may come from other than the
             transcript as fixed so far: the transcript as the run opened on it,
-            and each title and description, as ``_words`` gives them.
+            each title and description, and the line saying who uploaded it, as
+            ``_words`` gives them.
         log_params: The episode and the editor model, for the log.
         reading: The part the model was last sent, from the time its words
             start at to the time they stop.
@@ -282,6 +284,8 @@ async def run_editor(
         header.podcast_description,
         header.episode,
         header.episode_description,
+        # As the first message shows it, so a quote of the whole line is found.
+        None if header.uploader is None else uploaded_by(header.uploader),
     )
     run = _Run(
         edit=edit,

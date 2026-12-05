@@ -22,6 +22,7 @@ HEADER = EpisodeHeader(
     episode="Ep",
     published=date(2026, 11, 1),
     episode_description=None,
+    uploader=None,
 )
 
 
