@@ -21,7 +21,7 @@ from ..transcripts.edit import (
     NameOutcome,
     NameResult,
 )
-from ..transcripts.transcript import Sentence, Transcript, Word
+from ..transcripts.transcript import Sentence, Transcript, Word, clock
 
 SYSTEM_PROMPT = """\
 You edit the machine transcript of one podcast episode before it is published. \
@@ -247,14 +247,6 @@ class EpisodeHeader:
             published=download.published.date(),
             episode_description=download.description,
         )
-
-
-def clock(seconds: float) -> str:
-    """Write a time as ``h:mm:ss``, hours always shown."""
-    whole = math.floor(seconds)
-    hours, rest = divmod(whole, 3600)
-    minutes, secs = divmod(rest, 60)
-    return f"{hours}:{minutes:02}:{secs:02}"
 
 
 def _and(items: Sequence[str]) -> str:

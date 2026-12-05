@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import Field
 
 from ...config import ConfigSource, ConfigStatus, Section
+from ...data_coordinator.types import Refresh
 from ...db.types import (
     CallOutcome,
     ClipCaptions,
@@ -129,7 +130,7 @@ class ListDownloadsArguments(Arguments):
         description=(
             "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to "
             "download), `PROCESSING` (downloaded; held out of the RSS until its "
-            "transcript is done), `DOWNLOADED` (in the RSS), `ERROR` (could not "
+            "transcript and chapters are done), `DOWNLOADED` (in the RSS), `ERROR` (could not "
             "complete the download), `SKIPPED` (removed on purpose), `ARCHIVED` "
             "(pruned by `keep_last` or `since`)."
         ),
@@ -427,13 +428,21 @@ class RefreshMetadataArguments(Arguments):
     """Arguments of refresh_metadata."""
 
     feed_id: str
-    download_ids: list[str]
-    include_transcript: bool = Field(
-        default=False,
+    download_ids: list[str] | None = Field(
+        description="`null` for every download in `DOWNLOADED`."
+    )
+    what: list[Refresh] = Field(
+        default=[Refresh.METADATA],
+        min_length=1,
         description=(
-            "`true` also redoes the transcript: fetches the source's captions again "
-            "and, on a feed with `transcribe` on, transcribes and edits the episode "
-            "again."
+            "`metadata` re-fetches what the source says about the episode; a "
+            "chapter list that changed in the description has the chapters written "
+            "again. `transcript` redoes the transcript: on a feed with `transcribe` "
+            "on, this server transcribes and edits the episode and writes its "
+            "chapters again; on any other feed, the source's captions are fetched "
+            "again. `chapters` writes the chapters again from the transcript as it "
+            "stands. Transcribing takes minutes for each episode, and each edit and "
+            "each set of chapters is billed by the editor's provider."
         ),
     )
 
@@ -563,8 +572,8 @@ GET_DOWNLOAD = Tool(
     name="get_download",
     description=(
         "Returns one download in full: its description as the source gives it, its "
-        "length, its status and a link to its source. Use to learn what an episode is "
-        "about, and to find the sections its description lists."
+        "chapters, its length, its status and a link to its source. Use to learn what "
+        "an episode is about and where each topic and ad starts."
     ),
     annotations=READ_ONLY,
     arguments=GetDownloadArguments,
@@ -574,6 +583,9 @@ GET_DOWNLOAD = Tool(
         download_id=STRING,
         title=STRING,
         description=NULLABLE_STRING,
+        chapters=array_of(
+            object_of(nullable=False, start=STRING, title=STRING, ad=BOOLEAN)
+        ),
         published=STRING,
         duration=STRING,
         status=enum_of(ShownStatus, nullable=False),
@@ -1075,8 +1087,10 @@ RETRY_DOWNLOADS = Tool(
 REFRESH_METADATA = Tool(
     name="refresh_metadata",
     description=(
-        "Re-fetches metadata for existing downloads without downloading the media "
-        "again. Use when the source changed it after the download."
+        "Refreshes existing downloads without downloading the media again: their "
+        "metadata from the source, their transcript, or their chapters. Use when the "
+        "source changed something after the download, or to transcribe episodes "
+        "downloaded before `transcribe` was on."
     ),
     annotations=WRITES_ONLINE,
     arguments=RefreshMetadataArguments,
@@ -1084,7 +1098,7 @@ REFRESH_METADATA = Tool(
     call=lambda operations, arguments: operations.refresh_metadata(
         arguments.feed_id,
         arguments.download_ids,
-        arguments.include_transcript,
+        frozenset(arguments.what),
         RunTrigger.MCP,
         HOLD_SECONDS,
     ),

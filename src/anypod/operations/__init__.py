@@ -158,7 +158,7 @@ class Operations:
         list_config_revisions: Lists the versions of feeds.yaml that took effect.
         sync_feed: Syncs a feed now.
         retry_downloads: Queues downloads to be fetched again.
-        refresh_metadata: Re-fetches downloads' metadata.
+        refresh_metadata: Refreshes downloads' metadata, transcripts or chapters.
         add_download: Adds one video or post to a feed by URL.
         list_downloads: Lists a feed's downloads.
         get_download: Reads one download in full.

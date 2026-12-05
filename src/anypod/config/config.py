@@ -494,11 +494,12 @@ class AppSettings(BaseSettings):
         default=None,
         validation_alias="EDITOR_MODEL",
         description=(
-            "The model that edits each new transcript: it fixes name spellings "
-            "and names the speakers. Written as `provider:model`, such as "
+            "The model that edits each new transcript and writes its chapters: it "
+            "fixes name spellings, names the speakers, and marks each topic and ad "
+            "as a chapter. Written as `provider:model`, such as "
             "`openai:gpt-6.2-sol`; the provider is `openai`, `anthropic` or "
-            "`google`. Unset means no editor, so speakers stay numbered and names "
-            "stay as heard."
+            "`google`. Unset means no editor, so speakers stay numbered, names stay "
+            "as heard, and chapters are inherited from the creator."
         ),
     )
 

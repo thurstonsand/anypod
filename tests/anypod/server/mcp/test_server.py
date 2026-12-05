@@ -525,7 +525,7 @@ async def test_a_null_argument_counts_as_omitting_it(
         )
         refreshed = await client.call_tool(
             "refresh_metadata",
-            {"feed_id": SCHEDULED, "download_ids": ["ep1"], "include_transcript": None},
+            {"feed_id": SCHEDULED, "download_ids": ["ep1"], "what": None},
         )
         listed = await client.call_tool("list_calls", {"limit": None})
 
@@ -537,9 +537,27 @@ async def test_a_null_argument_counts_as_omitting_it(
     assert coordinator.retry.await_args.args[3] is None
     assert refreshed.structured_content["kind"] == "refresh_metadata"
     assert [call["arguments"] for call in listed.structured_content["calls"]] == [
-        {"feed_id": SCHEDULED, "download_ids": ["ep1"], "include_transcript": None},
+        {"feed_id": SCHEDULED, "download_ids": ["ep1"], "what": None},
         {"feed_id": SCHEDULED, "download_ids": None},
     ]
+
+
+@pytest.mark.asyncio
+async def test_refresh_metadata_takes_null_downloads_but_not_none_at_all(
+    connect: Connect, coordinator: MagicMock
+) -> None:
+    """A whole feed is asked for with ``download_ids: null``, never by leaving it out."""
+    async with connect() as client:
+        whole = await client.call_tool(
+            "refresh_metadata",
+            {"feed_id": SCHEDULED, "download_ids": None, "what": ["chapters"]},
+        )
+        omitted = await client.call_tool(
+            "refresh_metadata", {"feed_id": SCHEDULED, "what": ["chapters"]}
+        )
+
+    assert (whole.is_error, omitted.is_error) == (False, True)
+    assert coordinator.refresh_metadata.await_count == 1
 
 
 @pytest.mark.asyncio

@@ -10,9 +10,10 @@ from datetime import datetime
 import logging
 from pathlib import Path
 
+from ..chapters.description import creator_chapters
 from ..config import FeedConfig
 from ..db import DownloadDatabase, FeedDatabase
-from ..db.types import DownloadStatus, QueueCause, RunPhase
+from ..db.types import Download, DownloadStatus, QueueCause, RunPhase
 from ..exceptions import (
     DatabaseOperationError,
     DownloadError,
@@ -30,6 +31,7 @@ from .downloader import Downloader
 from .enqueuer import Enqueuer
 from .pruner import Pruner
 from .run_tracker import RunTracker
+from .types import Refresh
 
 logger = logging.getLogger(__name__)
 
@@ -434,33 +436,162 @@ class DataCoordinator:
         await run.count(queued=1)
         await self._download_prune_and_publish(feed_id, feed_config, run, [])
 
+    async def _queue_chapters(
+        self, feed_config: FeedConfig, download: Download
+    ) -> str | None:
+        """Queue one episode's chapters to be written again from its transcript.
+
+        Returns:
+            Why they were not queued, as the run records it; None when they were.
+        """
+        if not feed_config.transcribe:
+            return (
+                "The chapters were not written: this feed does not have transcribe on."
+            )
+        if download.status != DownloadStatus.DOWNLOADED:
+            return (
+                "The chapters were not written: this episode's media is not "
+                f"stored. Its status is {download.status}."
+            )
+        if download.transcribed_at is None:
+            return (
+                "The chapters were not written: this server has not transcribed "
+                "this episode. Ask for transcript instead, which also writes the "
+                "chapters."
+            )
+        await self._download_db.queue_chapters(download.feed_id, [download.id])
+        return None
+
+    async def _refresh_from_source(
+        self,
+        feed_config: FeedConfig,
+        run: RunTracker,
+        download: Download,
+        what: frozenset[Refresh],
+        redoing: bool,
+        log_params: dict[str, str],
+    ) -> None:
+        """Re-fetch what ``what`` asks of the source for one download, recording what failed.
+
+        Args:
+            feed_config: The feed's configuration.
+            run: The run to record errors on.
+            download: The download, as read when its refresh started.
+            what: What the refresh redoes.
+            redoing: Whether anypod is transcribing it again.
+            log_params: The feed and download, for the log.
+        """
+        try:
+            if Refresh.METADATA in what:
+                (
+                    updated,
+                    changed_fields,
+                    thumbnail_url_changed,
+                    transcript_metadata_changed,
+                ) = await self._enqueuer.refresh_metadata(
+                    existing_download=download,
+                    yt_args=feed_config.yt_args,
+                    transcript_lang=feed_config.transcript_lang,
+                    transcript_source_priority=feed_config.transcript_source_priority,
+                    cookies_path=self._cookies_path,
+                    run_id=run.run_id,
+                )
+                # Checked before the artifacts, whose failure would leave the
+                # new description stored and the next refresh seeing no change.
+                if (
+                    feed_config.transcribe
+                    and not redoing
+                    and (
+                        download.chapters is not None
+                        or download.chapters_queued_at is not None
+                    )
+                    and creator_chapters(updated.description, updated.duration)
+                    != creator_chapters(download.description, download.duration)
+                ):
+                    await self._download_db.queue_chapters(
+                        download.feed_id, [download.id]
+                    )
+                    changed_fields = [*changed_fields, "chapters"]
+            else:
+                updated, changed_fields = download, []
+                thumbnail_url_changed = transcript_metadata_changed = False
+            (
+                _,
+                thumbnail_refreshed,
+                transcript_refreshed,
+            ) = await self._downloader.refresh_artifacts(
+                download=updated,
+                feed_config=feed_config,
+                thumbnail_url_changed=thumbnail_url_changed,
+                transcript_metadata_changed=transcript_metadata_changed,
+                force_transcript=Refresh.TRANSCRIPT in what
+                and not feed_config.transcribe,
+                cookies_path=self._cookies_path,
+            )
+        except DownloadStatusChangedError:
+            logger.info(
+                "Download changed status while it was refreshed; left alone.",
+                extra=log_params,
+            )
+            return
+        except (EnqueueError, DownloadError) as e:
+            await run.record_error(
+                f"{describe_error(e)} The transcript is still being redone, "
+                "from the stored media."
+                if redoing
+                else e,
+                download_id=download.id,
+            )
+            await run.count(failed=1)
+            return
+        if thumbnail_refreshed is False:
+            await run.record_error(
+                "The new thumbnail could not be downloaded.",
+                download_id=download.id,
+            )
+        if transcript_refreshed is False:
+            await run.record_error(
+                "The transcript could not be downloaded.",
+                download_id=download.id,
+            )
+        logger.info(
+            "Download metadata refreshed.",
+            extra={**log_params, "updated_fields": changed_fields},
+        )
+
     async def refresh_metadata(
         self,
         feed_id: str,
         feed_config: FeedConfig,
         run: RunTracker,
         download_ids: list[str],
-        include_transcript: bool,
+        what: frozenset[Refresh],
     ) -> None:
-        """Re-fetch downloads' metadata without their media, then write RSS.
+        """Refresh downloads without their media: their metadata, transcript or chapters, then write RSS.
 
-        A changed thumbnail URL fetches the thumbnail again, and changed
-        transcript metadata, or ``include_transcript``, fetches the transcript.
-        ``include_transcript`` on a feed that transcribes also queues the
-        episode to be transcribed again, from its stored media, even when its
-        metadata cannot be refreshed; the run's errors say so, and say when
-        the episode has no stored media to transcribe.
-        The downloads keep their status and media files; one whose status
-        changes during its refresh, such as by being removed, is left as it is.
+        ``METADATA`` re-fetches what the source says: a changed thumbnail URL
+        fetches the thumbnail again, changed transcript metadata fetches the
+        source's captions, and a chapter list that changed in the description
+        of an episode that has chapters, or waits for them, has them written
+        again.
+        ``TRANSCRIPT`` on a feed that transcribes queues the episode to be
+        transcribed again from its stored media, which also edits it and
+        writes its chapters, even when its metadata cannot be refreshed; on
+        any other feed it fetches the source's captions again. ``CHAPTERS``
+        queues the chapters to be written from the transcript as it stands.
+        The run's errors say what could not be done and why. The downloads
+        keep their status and media files; one whose status changes during
+        its refresh, such as by being removed, is left as it is.
 
         Args:
             feed_id: The feed identifier.
             feed_config: The feed's configuration.
             run: The run to record progress on.
             download_ids: The downloads to refresh.
-            include_transcript: Fetch each transcript even if its metadata is
-                unchanged, and transcribe it again on a feed that transcribes.
+            what: What to redo for each.
         """
+        transcribes = feed_config.transcribe
+        fetch_captions = Refresh.TRANSCRIPT in what and not transcribes
         await run.enter_phase(RunPhase.DOWNLOAD)
         for download_id in download_ids:
             log_params = {"feed_id": feed_id, "download_id": download_id}
@@ -476,7 +607,7 @@ class DataCoordinator:
             # Transcribing again needs only the media, so it is queued even
             # when the source can no longer be read.
             redoing = False
-            if include_transcript and feed_config.transcribe:
+            if Refresh.TRANSCRIPT in what and transcribes:
                 redoing = bool(
                     await self._download_db.queue_transcriptions(feed_id, [download_id])
                 )
@@ -487,61 +618,16 @@ class DataCoordinator:
                         download_id=download_id,
                     )
             await run.start_download(download)
-            try:
-                (
-                    updated_download,
-                    changed_fields,
-                    thumbnail_url_changed,
-                    transcript_metadata_changed,
-                ) = await self._enqueuer.refresh_metadata(
-                    existing_download=download,
-                    yt_args=feed_config.yt_args,
-                    transcript_lang=feed_config.transcript_lang,
-                    transcript_source_priority=feed_config.transcript_source_priority,
-                    cookies_path=self._cookies_path,
-                    run_id=run.run_id,
+            if Refresh.METADATA in what or fetch_captions:
+                await self._refresh_from_source(
+                    feed_config, run, download, what, redoing, log_params
                 )
-                (
-                    _,
-                    thumbnail_refreshed,
-                    transcript_refreshed,
-                ) = await self._downloader.refresh_artifacts(
-                    download=updated_download,
-                    feed_config=feed_config,
-                    thumbnail_url_changed=thumbnail_url_changed,
-                    transcript_metadata_changed=transcript_metadata_changed,
-                    force_transcript=include_transcript,
-                    cookies_path=self._cookies_path,
-                )
-            except DownloadStatusChangedError:
-                logger.info(
-                    "Download changed status while it was refreshed; left alone.",
-                    extra=log_params,
-                )
-            except (EnqueueError, DownloadError) as e:
-                await run.record_error(
-                    f"{describe_error(e)} The transcript is still being redone, "
-                    "from the stored media."
-                    if redoing
-                    else e,
-                    download_id=download_id,
-                )
-                await run.count(failed=1)
-            else:
-                if thumbnail_refreshed is False:
-                    await run.record_error(
-                        "The new thumbnail could not be downloaded.",
-                        download_id=download_id,
-                    )
-                if transcript_refreshed is False:
-                    await run.record_error(
-                        "The transcript could not be downloaded.",
-                        download_id=download_id,
-                    )
-                logger.info(
-                    "Download metadata refreshed.",
-                    extra={**log_params, "updated_fields": changed_fields},
-                )
+            # After the metadata, so the chapters read the description it
+            # stored; a transcript redone writes them again once it is stored.
+            if Refresh.CHAPTERS in what and not redoing:
+                refused = await self._queue_chapters(feed_config, download)
+                if refused is not None:
+                    await run.record_error(refused, download_id=download_id)
             await run.end_download()
 
         await self._generate_rss(feed_id, run)

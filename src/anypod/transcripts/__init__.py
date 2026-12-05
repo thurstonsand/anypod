@@ -11,6 +11,7 @@ from .transcript import (
     Transcript,
     TranscriptKind,
     Word,
+    clock,
     format_time,
     quantize,
 )
@@ -30,6 +31,7 @@ __all__ = [
     "TranscriptKind",
     "TranscriptStore",
     "Word",
+    "clock",
     "format_time",
     "parse_query",
     "quantize",
