@@ -10,6 +10,7 @@ from collections.abc import Set
 from datetime import UTC, date, datetime
 from typing import Any
 
+from ..editor.limits import EARLY_REPLY_LIMIT, PART_REQUEST_LIMIT, Stop
 from .types import (
     ArchiveRule,
     ConfigSource,
@@ -401,13 +402,25 @@ def transcript_failed(download: Download, error: str) -> Event:
     )
 
 
+def _stop_sentence(stopped: Stop) -> str:
+    """Say why the editor was stopped before its closing sentence."""
+    match stopped:
+        case Stop.REQUEST_LIMIT:
+            return f"The editor was stopped after {PART_REQUEST_LIMIT} requests on one part."
+        case Stop.EARLY_REPLIES:
+            return (
+                f"The editor was stopped after {EARLY_REPLY_LIMIT} replies before the "
+                "transcript had ended."
+            )
+
+
 def _edit_summary(
     spellings_fixed: int,
     spellings_remembered: int,
     speakers_named: int,
     passages_moved: int,
     note: str | None,
-    stopped_at: int | None,
+    stopped: Stop | None,
 ) -> str:
     """Say what an edit did, then the editor's own sentence, then whether it was stopped."""
     if not spellings_fixed:
@@ -435,10 +448,8 @@ def _edit_summary(
     sentences = [f"{fixed} {named} and {moved}."]
     if note:
         sentences.append(note)
-    if stopped_at is not None:
-        sentences.append(
-            f"The editor was stopped after {stopped_at} requests on one part."
-        )
+    if stopped is not None:
+        sentences.append(_stop_sentence(stopped))
     return " ".join(sentences)
 
 
@@ -446,7 +457,7 @@ def transcript_edited(
     download: Download,
     model: str,
     requests: int,
-    stopped_at: int | None,
+    stopped: Stop | None,
     spellings_fixed: int,
     spellings_remembered: int,
     speakers_named: int,
@@ -460,8 +471,8 @@ def transcript_edited(
         download: The download edited.
         model: The model that edited it, as ``editor_model`` names it.
         requests: How many requests the editor made of the model.
-        stopped_at: The limit of requests on one part it was stopped at;
-            None when it finished.
+        stopped: Why it was stopped before its closing sentence; None when
+            it finished.
         spellings_fixed: How many spellings it fixed.
         spellings_remembered: How many of them its podcast now remembers.
         speakers_named: How many speaker labels it named.
@@ -482,13 +493,13 @@ def transcript_edited(
             speakers_named,
             passages_moved,
             note,
-            stopped_at,
+            stopped,
         ),
         None,
         {
             "model": model,
             "requests": requests,
-            "stopped": stopped_at is not None,
+            "stopped": stopped is not None,
             "spellings_fixed": spellings_fixed,
             "spellings_remembered": spellings_remembered,
             "speakers_named": speakers_named,
