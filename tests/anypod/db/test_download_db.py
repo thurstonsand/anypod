@@ -23,6 +23,7 @@ from anypod.db.layer_db import EpisodeVoice
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     ArchiveRule,
+    Chapter,
     Download,
     DownloadStatus,
     EventType,
@@ -631,6 +632,71 @@ async def test_set_thumbnail_extension_nonexistent_download(
     """Setting thumbnail_ext on a nonexistent download raises DownloadNotFoundError."""
     with pytest.raises(DownloadNotFoundError):
         await download_db.set_thumbnail_extension("missing_feed", "missing_id", "jpg")
+
+
+_CHAPTER_LIST = "0:00 Intro\n0:20 Rockets\n0:40 Wrap"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "after", "queued"),
+    [
+        ("Rockets.", f"Rockets.\n\n{_CHAPTER_LIST}", True),
+        (_CHAPTER_LIST, f"New words.\n\n{_CHAPTER_LIST}", False),
+        (_CHAPTER_LIST, _CHAPTER_LIST.replace("Wrap", "Goodbye"), True),
+    ],
+)
+async def test_refreshed_metadata_queues_chapters_when_the_chapter_list_changed(
+    download_db: DownloadDatabase,
+    sample_download_queued: Download,
+    before: str,
+    after: str,
+    queued: bool,
+) -> None:
+    """A description whose chapter list changed has the chapters written again; other changes do not."""
+    chaptered = sample_download_queued.model_copy(
+        update={"duration": 60, "description": before, "chapters": []}
+    )
+    stored = await _seed_downloaded(download_db, chaptered, "a", 0)
+
+    requeued = await download_db.refresh_download_metadata(
+        stored.model_copy(update={"description": after}), ["description"], None
+    )
+
+    row = await download_db.get_download_by_id(stored.feed_id, stored.id)
+    assert (requeued, row.chapters_queued_at is not None) == (queued, queued)
+
+
+@pytest.mark.asyncio
+async def test_a_changed_chapter_list_is_judged_from_the_row_as_stored_when_the_metadata_is(
+    download_db: DownloadDatabase, sample_download_queued: Download
+) -> None:
+    """Read before its first chapters were queued, the episode's queue is renewed all the same, so the run that took the old description stores nothing."""
+    read = await _seed_downloaded(
+        download_db,
+        sample_download_queued.model_copy(
+            update={"duration": 60, "description": "Rockets."}
+        ),
+        "a",
+        0,
+    )
+    await download_db.queue_chapters(read.feed_id, [read.id])
+    taken = await download_db.get_download_by_id(read.feed_id, read.id)
+    assert taken.chapters_queued_at is not None
+
+    requeued = await download_db.refresh_download_metadata(
+        read.model_copy(update={"description": f"Rockets.\n\n{_CHAPTER_LIST}"}),
+        ["description"],
+        None,
+    )
+
+    assert requeued
+    assert not await download_db.write_chapters(
+        taken,
+        [],
+        failed=True,
+        event=events.chapters_failed(taken, "openai:gpt-test", "down.", 0),
+    )
 
 
 @pytest.mark.asyncio
@@ -1578,9 +1644,9 @@ async def test_replacing_or_removing_media_forgets_anypods_transcript(
     sample_download_queued: Download,
     change: Callable[[DownloadDatabase, Download], Awaitable[None]],
 ) -> None:
-    """A transcript of the old media no longer counts, and the episode leaves the transcription and chapters queues.
+    """A transcript of the old media no longer counts, the episode leaves the transcription and chapters queues, and its chapters go.
 
-    Its voices stay: they are the server's memory of those speakers.
+    It stays released. Its voices stay: they are the server's memory of those speakers.
     """
     download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
     await queue_untranscribed(download_db, download.feed_id)
@@ -1596,6 +1662,26 @@ async def test_replacing_or_removing_media_forgets_anypods_transcript(
         recognise=recognised_as([voice]),
         publish=AsyncMock(),
     )
+    waiting = await download_db.next_for_chapters(editor_on=False)
+    assert waiting is not None
+    await download_db.write_chapters(
+        waiting,
+        [
+            Chapter(
+                start=0,
+                title="Intro",
+                ad=False,
+                resumed=False,
+                creator_start=0,
+                creator_title="Intro",
+            )
+        ],
+        failed=True,
+        event=events.chapters_failed(waiting, "openai:gpt-test", "down.", 1),
+    )
+    await download_db.release(
+        download.feed_id, editor_on=False, publish=AsyncMock(return_value=1)
+    )
     await download_db.queue_transcriptions(download.feed_id, [download.id])
 
     await change(download_db, download)
@@ -1605,7 +1691,11 @@ async def test_replacing_or_removing_media_forgets_anypods_transcript(
         stored.transcribed_at,
         stored.transcription_queued_at,
         stored.chapters_queued_at,
-    ) == (None, None, None)
+        stored.chapters,
+        stored.chapters_written_at,
+        stored.chapters_failed_at,
+    ) == (None, None, None, None, None, None)
+    assert stored.released_at is not None
     assert [data for _, data in await stored_prints(db_core)] == [voice.voiceprint]
 
 
@@ -1978,6 +2068,41 @@ async def test_feeds_to_release_names_a_feed_once_its_held_episode_is_done(
         ["ep"],
         set(),
     )
+
+
+@pytest.mark.asyncio
+async def test_get_download_ids_by_status_lists_one_feeds_ids_in_that_status_newest_first(
+    download_db: DownloadDatabase,
+    feed_db: FeedDatabase,
+    sample_download_queued: Download,
+) -> None:
+    """Other statuses and other feeds are left out."""
+    await _seed_downloaded(download_db, sample_download_queued, "older", 0)
+    await _seed_downloaded(download_db, sample_download_queued, "newer", 2)
+    await seed_download(
+        download_db, sample_download_queued.model_copy(update={"id": "queued"})
+    )
+    await feed_db.upsert_feed(
+        Feed(
+            id="other",
+            is_enabled=True,
+            source_type=SourceType.CHANNEL,
+            source_url="http://example.com/other",
+            last_successful_sync=sample_download_queued.published,
+        )
+    )
+    await _seed_downloaded(
+        download_db,
+        sample_download_queued.model_copy(update={"feed_id": "other"}),
+        "elsewhere",
+        5,
+    )
+
+    ids = await download_db.get_download_ids_by_status(
+        sample_download_queued.feed_id, DownloadStatus.DOWNLOADED
+    )
+
+    assert ids == ["newer", "older"]
 
 
 @pytest.mark.asyncio
@@ -3227,6 +3352,7 @@ _NO_STATUS_CHANGE = {
     "get_download_by_id",
     "get_downloads_by_ids",
     "get_downloads_by_status",
+    "get_download_ids_by_status",
     "count_downloads_by_status",
     "list_downloads",
     "count_downloads_by_feed_and_status",

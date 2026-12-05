@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, exists, func, text, tuple_, update
+from sqlalchemy import case, delete, exists, func, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -943,13 +943,25 @@ class LayerDatabase:
         key = (feed_id, download_id)
         async with self._db.session() as session:
             # Writing first takes the database's write lock, so the episode
-            # cannot change between the checks below and the commit.
+            # cannot change between the checks below and the commit. An edit
+            # that works after one failed on this transcript asks for the
+            # chapters again: the failure let them be written from the
+            # transcript as transcribed.
             await session.execute(
                 update(Download)
                 .where(
                     col(Download.feed_id) == feed_id, col(Download.id) == download_id
                 )
-                .values(edited_at=now)
+                .values(
+                    edited_at=now,
+                    chapters_queued_at=case(
+                        (
+                            col(Download.edit_failed_at) > col(Download.transcribed_at),
+                            now,
+                        ),
+                        else_=col(Download.chapters_queued_at),
+                    ),
+                )
             )
             await _require_transcript(session, feed_id, download_id, transcribed_at)
             if (await read_layers(session, [key]))[key].digest() != opened:

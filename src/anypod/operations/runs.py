@@ -246,12 +246,9 @@ class RefreshMetadata:
                 self._config_store, self._feed_db, self._run_manager, feed_id
             )
             if download_ids is None:
-                unique_ids = [
-                    d.id
-                    for d in await self._download_db.get_downloads_by_status(
-                        DownloadStatus.DOWNLOADED, feed_id
-                    )
-                ]
+                unique_ids = await self._download_db.get_download_ids_by_status(
+                    feed_id, DownloadStatus.DOWNLOADED
+                )
             else:
                 unique_ids = list(dict.fromkeys(download_ids))
                 await require_downloads(self._download_db, feed_id, unique_ids)

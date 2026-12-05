@@ -20,7 +20,7 @@ from anypod.data_coordinator.downloader import Downloader
 from anypod.data_coordinator.enqueuer import Enqueuer
 from anypod.data_coordinator.pruner import Pruner
 from anypod.data_coordinator.types import Refresh
-from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, RunDatabase, events
+from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, RunDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     Download,
@@ -33,7 +33,6 @@ from anypod.db.types import (
     SourceType,
 )
 from anypod.exceptions import (
-    DownloadError,
     EnqueueError,
     MediaProcessingError,
     RSSGenerationError,
@@ -56,7 +55,6 @@ FEED_CONFIG = FeedConfig.model_validate(
 )
 TRANSCRIBING = FEED_CONFIG.model_copy(update={"transcribe": True})
 _METADATA = frozenset({Refresh.METADATA})
-_CHAPTER_LIST = "0:00 Intro\n0:20 Rockets\n0:40 Wrap"
 
 
 def _download(download_id: str, status: DownloadStatus) -> Download:
@@ -608,79 +606,6 @@ async def test_refreshing_chapters_queues_them_without_asking_the_source(
     assert (stored.chapters_queued_at is None) == (error is not None)
     assert not enqueuer.refresh_metadata.called
     assert not downloader.refresh_artifacts.called
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("before", "after", "queued"),
-    [
-        ("Rockets.", f"Rockets.\n\n{_CHAPTER_LIST}", True),
-        (_CHAPTER_LIST, f"New words.\n\n{_CHAPTER_LIST}", False),
-        (_CHAPTER_LIST, _CHAPTER_LIST.replace("Wrap", "Goodbye"), True),
-    ],
-)
-async def test_refreshed_metadata_queues_chapters_when_the_chapter_list_changed(
-    core: SqlalchemyCore, before: str, after: str, queued: bool
-) -> None:
-    """A description whose chapter list changed has the chapters written again; other changes do not."""
-    download_db = DownloadDatabase(core)
-    await seed_download(download_db, _chaptered(DownloadStatus.DOWNLOADED, before))
-    refreshed = _chaptered(DownloadStatus.DOWNLOADED, after)
-    tracker = await _started_run(core, RunKind.REFRESH_METADATA)
-
-    coordinator, _, _ = _refreshing(core, refreshed)
-    await coordinator.refresh_metadata(
-        FEED_ID, TRANSCRIBING, tracker, ["ep"], _METADATA
-    )
-
-    stored = await download_db.get_download_by_id(FEED_ID, "ep")
-    assert (stored.chapters_queued_at is not None) == queued
-    assert tracker.run.errors == []
-
-
-@pytest.mark.asyncio
-async def test_a_changed_chapter_list_outdates_chapters_being_written_though_the_artifacts_fail(
-    core: SqlalchemyCore,
-) -> None:
-    """An episode waiting for its first chapters is asked for them again, so a run that read the old description stores nothing."""
-    download_db = DownloadDatabase(core)
-    waiting = _chaptered(DownloadStatus.DOWNLOADED, "Rockets.").model_copy(
-        update={"chapters": None, "chapters_queued_at": NOW}
-    )
-    await seed_download(download_db, waiting)
-    taken = await download_db.get_download_by_id(FEED_ID, "ep")
-    coordinator, _, downloader = _refreshing(
-        core, _chaptered(DownloadStatus.DOWNLOADED, f"Rockets.\n\n{_CHAPTER_LIST}")
-    )
-    downloader.refresh_artifacts.side_effect = DownloadError(
-        "No thumbnail.", FEED_ID, "ep"
-    )
-    tracker = await _started_run(core, RunKind.REFRESH_METADATA)
-
-    await coordinator.refresh_metadata(
-        FEED_ID, TRANSCRIBING, tracker, ["ep"], _METADATA
-    )
-
-    stored = await download_db.get_download_by_id(FEED_ID, "ep")
-    assert stored.chapters_queued_at is not None and stored.chapters_queued_at > NOW
-    assert tracker.run.failed_count == 1
-    assert not await download_db.write_chapters(
-        taken,
-        [],
-        failed=False,
-        event=events.chapters_written(
-            taken,
-            model=None,
-            requests=0,
-            stopped=None,
-            chapters=0,
-            creators=0,
-            moved=0,
-            added=0,
-            sponsors=(),
-            note=None,
-        ),
-    )
 
 
 @pytest.mark.asyncio

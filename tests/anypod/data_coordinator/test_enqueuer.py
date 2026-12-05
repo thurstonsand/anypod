@@ -73,7 +73,7 @@ def mock_download_db() -> MagicMock:
     mock.get_download_by_id = AsyncMock()
     mock.insert_download_if_absent = AsyncMock(return_value=True)
     mock.update_download = AsyncMock()
-    mock.refresh_download_metadata = AsyncMock()
+    mock.refresh_download_metadata = AsyncMock(return_value=False)
     mock.mark_as_queued_from_upcoming = AsyncMock()
     mock.bump_retries = AsyncMock()
     return mock

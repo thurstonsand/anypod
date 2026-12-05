@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, select
 
+from ..chapters.description import creator_chapters
 from ..exceptions import (
     DatabaseOperationError,
     DownloadNotFoundError,
@@ -50,9 +51,14 @@ _MEDIA_GONE: dict[str, object] = {
     "transcribed_at": None,
     "transcription_queued_at": None,
     "chapters_queued_at": None,
+    "chapters": None,
+    "chapters_written_at": None,
+    "chapters_failed_at": None,
 }
 """What a transition that removes a download's media clears: anypod's transcript
-of it, and its places in the transcription and chapters queues."""
+of it, its places in the transcription and chapters queues, and the chapters
+timed against it. ``released_at`` stays: an episode once in the RSS is never
+held again."""
 
 
 class DownloadDatabase:
@@ -301,11 +307,16 @@ class DownloadDatabase:
         download: Download,
         changed: list[str],
         run_id: str | None,
-    ) -> None:
+    ) -> bool:
         """Store a download's re-fetched metadata, keeping its status.
 
         Writes ``metadata_refreshed`` even when nothing changed, since the
-        metadata was fetched again either way.
+        metadata was fetched again either way. When the creator's chapter
+        list in the description differs from the one stored, and the episode
+        has chapters or waits for them on a feed that transcribes, its
+        chapters are queued again in the same transaction, judged from the
+        row as stored then, so a run that took the old description writes
+        nothing.
 
         Args:
             download: The download with its re-fetched column values, in the
@@ -313,16 +324,49 @@ class DownloadDatabase:
             changed: The fields whose value changed.
             run_id: The run that re-fetched it, if any.
 
+        Returns:
+            Whether its chapters were queued again.
+
         Raises:
             DownloadNotFoundError: If the download does not exist.
             DownloadStatusChangedError: If the download's status changed while
                 its metadata was fetched; nothing is written.
             DatabaseOperationError: If the database operation fails.
         """
+        key = (
+            col(Download.feed_id) == download.feed_id,
+            col(Download.id) == download.id,
+        )
         async with self._db.session() as session:
+            # Writing first takes the database's write lock, so the row read
+            # next is the one the update replaces.
+            await session.execute(
+                update(Download).where(*key).values(updated_at=col(Download.updated_at))
+            )
+            stored = await session.get(Download, (download.feed_id, download.id))
+            chaptered = stored is not None and (
+                stored.chapters is not None or stored.chapters_queued_at is not None
+            )
+            creators = (
+                []
+                if stored is None
+                else creator_chapters(stored.description, stored.duration)
+            )
             updated = await self._update(session, download, download.status)
+            requeued = False
+            if (
+                chaptered
+                and creator_chapters(updated.description, updated.duration) != creators
+            ):
+                result = await session.execute(
+                    update(Download)
+                    .where(*key, self._feed_transcribes())
+                    .values(chapters_queued_at=datetime.now(UTC))
+                )
+                requeued = self._db.as_cursor_result(result).rowcount == 1
             session.add(events.metadata_refreshed(updated, changed, run_id))
             await session.commit()
+        return requeued
 
     # --- Status Transition Methods ---
 
@@ -522,9 +566,8 @@ class DownloadDatabase:
             "download_logs": download_logs,
             "thumbnail_ext": thumbnail_ext,
             # New media: anypod's transcript of the old one, and chapters
-            # written from it, no longer fit it.
-            "transcribed_at": None,
-            "chapters_queued_at": None,
+            # timed against it, no longer fit it.
+            **_MEDIA_GONE,
             "transcription_queued_at": datetime.now(UTC)
             if queue_transcription
             else None,
@@ -1649,6 +1692,30 @@ class DownloadDatabase:
                 download.id: (download, ShownStatus(status))
                 for download, status in result.all()
             }
+
+    @handle_feed_db_errors("get download IDs by status")
+    async def get_download_ids_by_status(
+        self, feed_id: str, status: DownloadStatus
+    ) -> list[str]:
+        """Return the IDs of a feed's downloads in one status, newest first.
+
+        Args:
+            feed_id: The feed identifier.
+            status: The status.
+
+        Returns:
+            Their IDs.
+
+        Raises:
+            DatabaseOperationError: If the database query fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(Download.id)
+                .where(col(Download.feed_id) == feed_id, col(Download.status) == status)
+                .order_by(col(Download.published).desc(), col(Download.id))
+            )
+            return list(result.scalars().all())
 
     @handle_feed_db_errors("get downloads by status")
     async def get_downloads_by_status(

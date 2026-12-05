@@ -879,7 +879,9 @@ class Enqueuer:
 
         Returns:
             A tuple of (updated_download, changed_fields, thumbnail_url_changed,
-            transcript_metadata_changed).
+            transcript_metadata_changed); changed_fields ends in ``chapters``
+            when the description's chapter list changed and the episode's
+            chapters were queued again.
 
         Raises:
             DownloadStatusChangedError: If the download's status changed while
@@ -944,9 +946,10 @@ class Enqueuer:
         )
 
         try:
-            await self._download_db.refresh_download_metadata(
+            if await self._download_db.refresh_download_metadata(
                 merged_download, changed_fields, run_id
-            )
+            ):
+                changed_fields = [*changed_fields, "chapters"]
         except (DownloadNotFoundError, DatabaseOperationError) as e:
             raise EnqueueError(
                 "Failed to persist refreshed metadata.",

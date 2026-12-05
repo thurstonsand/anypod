@@ -10,7 +10,6 @@ from datetime import datetime
 import logging
 from pathlib import Path
 
-from ..chapters.description import creator_chapters
 from ..config import FeedConfig
 from ..db import DownloadDatabase, FeedDatabase
 from ..db.types import Download, DownloadStatus, QueueCause, RunPhase
@@ -496,22 +495,6 @@ class DataCoordinator:
                     cookies_path=self._cookies_path,
                     run_id=run.run_id,
                 )
-                # Checked before the artifacts, whose failure would leave the
-                # new description stored and the next refresh seeing no change.
-                if (
-                    feed_config.transcribe
-                    and not redoing
-                    and (
-                        download.chapters is not None
-                        or download.chapters_queued_at is not None
-                    )
-                    and creator_chapters(updated.description, updated.duration)
-                    != creator_chapters(download.description, download.duration)
-                ):
-                    await self._download_db.queue_chapters(
-                        download.feed_id, [download.id]
-                    )
-                    changed_fields = [*changed_fields, "chapters"]
             else:
                 updated, changed_fields = download, []
                 thumbnail_url_changed = transcript_metadata_changed = False
