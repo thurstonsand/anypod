@@ -123,17 +123,18 @@ class ChaptersQueue:
         }
         metric = {**log_params, "event": MetricEvent.CHAPTERS_WRITE}
         if model is None or transcript_kind(download) != TranscriptKind.ANYPOD:
+            chapters = creator_only(creators, download.duration)
             stored = await self._download_db.write_chapters(
                 download,
-                creator_only(creators),
+                chapters,
                 failed=False,
                 event=events.chapters_written(
                     download,
                     model=None,
                     requests=0,
                     stopped=None,
-                    chapters=len(creators),
-                    creators=len(creators),
+                    chapters=len(chapters),
+                    creators=len(chapters),
                     moved=0,
                     added=0,
                     sponsors=(),
@@ -148,7 +149,7 @@ class ChaptersQueue:
                     **metric,
                     "outcome": "ok" if stored else "dropped",
                     "seconds": 0.0,
-                    "chapters": len(creators),
+                    "chapters": len(chapters),
                 },
             )
             return stored
@@ -250,7 +251,7 @@ class ChaptersQueue:
         """
         stored = await self._download_db.write_chapters(
             download,
-            creator_only(creators),
+            creator_only(creators, download.duration),
             failed=True,
             event=events.chapters_failed(download, str(model), error, len(creators)),
         )

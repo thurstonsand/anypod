@@ -13,7 +13,11 @@ sees from them each time they change:
 - Where an ad ends and no topic starts, the topic it interrupted resumes
   under its own title.
 - A chapter with no word starting in it is not published, and the first
-  published chapter starts at 0.
+  published chapter starts at 0, unless it is an ad with words before it.
+- What is published leaves out a chapter shorter than ``MIN_LENGTH``
+  seconds, other than the first, its time joining the chapter before it,
+  and puts talk no chapter covers, before an ad or after one with no topic
+  before it, under the episode's title.
 
 Every start the editor gives is the start of a word of the transcript, found
 by the words it begins with among the parts the editor has read.
@@ -33,6 +37,12 @@ from .description import CreatorChapter
 
 MIN_GAP = 10.0
 """How near, in seconds, the editor may start a topic to another topic's start."""
+
+MOVE_LIMIT = 60.0
+"""How far, in seconds, a creator's chapter may move from where the creator started it."""
+
+MIN_LENGTH = 10.0
+"""How long, in seconds, a published chapter other than the first must be."""
 
 AD_MIN = 10.0
 """How long, in seconds, an ad must be to be marked."""
@@ -130,6 +140,7 @@ class Outcome(StrEnum):
     IN_AD = "in_ad"
     TOO_CLOSE = "too_close"
     TOO_FAR = "too_far"
+    MOVED_TOO_FAR = "moved_too_far"
     TOO_SHORT = "too_short"
     OVERLAPS = "overlaps"
 
@@ -149,7 +160,10 @@ class Result:
             ``NO_SUCH_CHAPTER``.
         asked: The time asked for, for ``NO_SUCH_CHAPTER``.
         count: How many times the first words occur, for ``REPEATED``.
-        seconds: How long the ad is, for ``TOO_SHORT``.
+        seconds: How long the ad is, for ``TOO_SHORT``, or how far the
+            chapter would be from where the creator started it, for
+            ``MOVED_TOO_FAR``.
+        creator: The creator's chapter it would move, for ``MOVED_TOO_FAR``.
     """
 
     outcome: Outcome
@@ -161,6 +175,7 @@ class Result:
     asked: str | None = None
     count: int = 0
     seconds: int = 0
+    creator: CreatorChapter | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +221,8 @@ class ChapterDraft:
         _starting: Where each token starts a word, by token.
         _anywhere: Where each token is, by token.
         _duration: How long the episode is, in seconds.
+        _untitled: The topic talk no chapter covers is published under,
+            titled as the episode.
         _topics: The topics, in the order they were written.
         _ads: The ads, in the order they were marked.
     """
@@ -215,6 +232,7 @@ class ChapterDraft:
         transcript: Transcript,
         duration: float,
         creators: Sequence[CreatorChapter],
+        episode_title: str,
     ) -> None:
         self._words: list[Word] = [
             word for sentence in transcript.sentences for word in sentence.words or ()
@@ -236,6 +254,7 @@ class ChapterDraft:
             Topic(c.start, c.title, creator=c, changed=False) for c in creators
         ]
         self._ads: list[Ad] = []
+        self._untitled = Topic(0.0, episode_title, creator=None, changed=False)
 
     # --- What the listener sees ---
 
@@ -254,12 +273,8 @@ class ChapterDraft:
             return Whose.YOURS
         return Whose.CHANGED if topic.changed else Whose.CREATOR
 
-    def shown(self) -> list[Shown]:
-        """Work out every chapter, published or not, in the order they start.
-
-        Returns:
-            The chapters; ``published`` marks the ones a listener gets.
-        """
+    def _layout(self) -> list[Shown]:
+        """Work out every chapter, published or not, where each starts before the first is moved to 0."""
         ads = sorted(self._ads, key=lambda a: a.start)
         placed: list[tuple[float, int, float, Shown]] = []
         for written in self._topics:
@@ -287,21 +302,84 @@ class ChapterDraft:
                 listed.append(
                     replace(topic, start=ad.end, resumed=True, published=True)
                 )
+        return [
+            replace(
+                shown,
+                published=self._said(
+                    shown.start,
+                    listed[i + 1].start if i + 1 < len(listed) else math.inf,
+                ),
+            )
+            for i, shown in enumerate(listed)
+        ]
+
+    def shown(self) -> list[Shown]:
+        """Work out every chapter, published or not, in the order they start.
+
+        Returns:
+            The chapters; ``published`` marks the ones a listener gets.
+        """
+        shown = self._layout()
+        first = next((i for i, s in enumerate(shown) if s.published), None)
+        if first is not None and (
+            not shown[first].ad or not self._said(0.0, shown[first].start)
+        ):
+            shown[first] = replace(shown[first], start=0.0)
+        return shown
+
+    def _published(self) -> list[Shown]:
+        """The chapters a listener gets, talk no chapter covers under the episode's title, none too short."""
+        listed: list[Shown] = []
+        topic = False
+        shown = [s for s in self.shown() if s.published]
+        for i, s in enumerate(shown):
+            if not listed and s.start > 0:
+                listed.append(
+                    Shown(
+                        0.0,
+                        self._untitled.title,
+                        Whose.YOURS,
+                        self._untitled,
+                        False,
+                        True,
+                    )
+                )
+            listed.append(s)
+            topic = topic or not s.ad
+            if s.ad and not topic:
+                ad = s.source
+                assert isinstance(ad, Ad)
+                stop = shown[i + 1].start if i + 1 < len(shown) else math.inf
+                if self._said(ad.end, stop):
+                    listed.append(
+                        Shown(
+                            ad.end,
+                            self._untitled.title,
+                            Whose.YOURS,
+                            self._untitled,
+                            True,
+                            True,
+                        )
+                    )
+        keep = long_enough([s.start for s in listed], self._duration)
         published: list[Shown] = []
-        for i, shown in enumerate(listed):
-            stop = listed[i + 1].start if i + 1 < len(listed) else math.inf
-            spoken = self._said(shown.start, stop)
-            if spoken and not any(s.published for s in published):
-                shown = replace(shown, start=0.0)
-            published.append(replace(shown, published=spoken))
+        topic_before: Shown | None = None
+        for chapter, kept in zip(listed, keep, strict=True):
+            if not kept:
+                continue
+            # A chapter resumes only the topic published before the ad it follows.
+            resumes = chapter.resumed and (
+                topic_before is not None and topic_before.source is chapter.source
+            )
+            published.append(replace(chapter, resumed=resumes))
+            if not chapter.ad:
+                topic_before = chapter
         return published
 
     def chapters(self) -> list[Chapter]:
         """The published chapters, as they are stored."""
         stored: list[Chapter] = []
-        for shown in self.shown():
-            if not shown.published:
-                continue
+        for shown in self._published():
             source = shown.source
             creator = (
                 source.replaced
@@ -324,7 +402,7 @@ class ChapterDraft:
 
     def counts(self) -> Counts:
         """Count the published chapters of each kind."""
-        published = [s for s in self.shown() if s.published]
+        published = self._published()
         topics = [s for s in published if not s.ad]
         creators = [
             s
@@ -481,24 +559,46 @@ class ChapterDraft:
         for ad in self._ads:
             if ad is not replacing and ad.start <= start < ad.end:
                 return Result(Outcome.IN_AD, near=ad)
-        # Judged against the chapters as they stand without the replaced one:
-        # without a replaced ad, the chapters it pushed go back to their starts.
+        # Judged against where the chapters start without the replaced one, before
+        # the first moves to 0: without a replaced ad, the chapters it pushed go back
+        # to their starts.
         topics, ads = list(self._topics), list(self._ads)
         self._remove(replaced)
-        shown = self.shown()
-        for s in shown:
-            if s.resumed and s.published and s.start < start < s.start + MIN_GAP:
-                start = s.start
-        for s in shown:
-            if (
-                s.published
+        layout = self._layout()
+        creator = replacing.creator if isinstance(replacing, Topic) else None
+        if (
+            isinstance(replacing, Topic)
+            and replaced is not None
+            and start == replaced.start
+        ):
+            # A retitle in place keeps where the chapter was written, so an ad
+            # that pushed it still does.
+            start = replacing.start
+        else:
+            for s in layout:
+                if s.resumed and s.published and s.start < start < s.start + MIN_GAP:
+                    start = s.start
+        if creator is not None and abs(start - creator.start) > MOVE_LIMIT:
+            self._topics, self._ads = topics, ads
+            return Result(
+                Outcome.MOVED_TOO_FAR,
+                seconds=math.ceil(abs(start - creator.start)),
+                creator=creator,
+            )
+        near = next(
+            (
+                s
+                for s in layout
+                if s.published
                 and not s.ad
                 and not s.resumed
                 and abs(s.start - start) < MIN_GAP
-            ):
-                self._topics, self._ads = topics, ads
-                return Result(Outcome.TOO_CLOSE, near=s)
-        creator = replacing.creator if isinstance(replacing, Topic) else None
+            ),
+            None,
+        )
+        if near is not None:
+            self._topics, self._ads = topics, ads
+            return Result(Outcome.TOO_CLOSE, near=near)
         topic = Topic(start, title, creator=creator, changed=creator is not None)
         self._topics.append(topic)
         now = next(s for s in self.shown() if s.source is topic and not s.resumed)
@@ -582,15 +682,41 @@ class ChapterDraft:
         )
 
 
-def creator_only(creators: Sequence[CreatorChapter]) -> list[Chapter]:
+def long_enough(starts: Sequence[float], duration: float) -> list[bool]:
+    """Say which chapters are published by length: the first, and each at least ``MIN_LENGTH`` seconds long.
+
+    A chapter's length runs to the next published one, so each is judged
+    from the last back.
+
+    Args:
+        starts: When each chapter starts, in order.
+        duration: How long the episode is, in seconds.
+
+    Returns:
+        Whether each is published.
+    """
+    keep = [True] * len(starts)
+    stop = duration
+    for i in range(len(starts) - 1, 0, -1):
+        # Rounded so a chapter of exactly MIN_LENGTH between float times is kept.
+        keep[i] = round(stop - starts[i], 6) >= MIN_LENGTH
+        if keep[i]:
+            stop = starts[i]
+    return keep
+
+
+def creator_only(creators: Sequence[CreatorChapter], duration: float) -> list[Chapter]:
     """Store the creator's chapters as they are, for an episode the editor does not chapter.
 
     Args:
         creators: The creator's chapters.
+        duration: How long the episode is, in seconds.
 
     Returns:
-        Them, as stored.
+        Them, as stored, leaving out any but the first shorter than
+        ``MIN_LENGTH`` seconds.
     """
+    keep = long_enough([c.start for c in creators], duration)
     return [
         Chapter(
             start=c.start,
@@ -600,5 +726,6 @@ def creator_only(creators: Sequence[CreatorChapter]) -> list[Chapter]:
             creator_start=c.start,
             creator_title=c.title,
         )
-        for c in creators
+        for c, kept in zip(creators, keep, strict=True)
+        if kept
     ]

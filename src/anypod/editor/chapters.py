@@ -371,7 +371,7 @@ async def run_chapters(
         EditorReplyIncompleteError: If the closing reply was cut off or filtered.
         Exception: Whatever the model's provider or Pydantic AI raised.
     """
-    draft = ChapterDraft(transcript, duration, creators)
+    draft = ChapterDraft(transcript, duration, creators, header.episode)
     starts = part_starts(transcript)
     run = _Run(
         draft=draft,
