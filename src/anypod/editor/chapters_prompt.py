@@ -13,6 +13,7 @@ from ..chapters.draft import (
     AD_LIMIT,
     AD_MIN,
     MIN_GAP,
+    MOVE_LIMIT,
     Ad,
     Outcome,
     Result,
@@ -35,8 +36,8 @@ to skip an ad with one tap."""
 
 _CREATOR_CHAPTERS = """\
 - The creator's chapters are already in place, at the times the creator wrote. Where \
-one starts before or after its topic does, replace it to start at the topic's first \
-word, keeping its title.
+one starts up to a minute before or after its topic does, replace it to start at the \
+topic's first word, keeping its title.
 - Inside a creator's chapter, add a chapter only where the conversation turns to a \
 separate topic its title does not cover."""
 
@@ -336,6 +337,14 @@ def chapter_reply(results: Sequence[Result]) -> str:
                     f"Not added: those first words occur {result.count} times; copy "
                     "more of them."
                 )
+            case Outcome.MOVED_TOO_FAR:
+                assert result.creator is not None
+                lines.append(
+                    f"Not added: that is {result.seconds} seconds from "
+                    f"{clock(result.creator.start)}, where the creator started "
+                    f'"{result.creator.title}". A creator\'s chapter moves at most '
+                    f"{MOVE_LIMIT:g} seconds."
+                )
             case Outcome.TOO_FAR | Outcome.TOO_SHORT | Outcome.OVERLAPS:
                 raise AssertionError(f"a chapter cannot be {result.outcome}")
     return "\n".join(lines)
@@ -384,6 +393,6 @@ def ad_reply(results: Sequence[Result]) -> str:
             case Outcome.OVERLAPS:
                 assert isinstance(result.near, Ad)
                 lines.append(f"Not marked: that overlaps {_span(result.near)}.")
-            case Outcome.TOO_CLOSE | Outcome.IN_AD:
+            case Outcome.TOO_CLOSE | Outcome.IN_AD | Outcome.MOVED_TOO_FAR:
                 raise AssertionError(f"an ad cannot be {result.outcome}")
     return "\n".join(lines)
