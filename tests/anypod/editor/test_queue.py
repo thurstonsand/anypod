@@ -10,7 +10,9 @@ transcript, is real.
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
+import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from helpers.admin_seed import make_download
@@ -465,8 +467,12 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
     edits: TranscriptEdits,
     store: TranscriptStore,
     config_store: ConfigStore,
+    metric_events: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
 ) -> None:
-    """The model gets the contract's prompt, tools and replies; readers get its edit."""
+    """The model gets the contract's prompt, tools and replies; readers get its edit.
+
+    Its metric event counts what it did, without the model's closing note.
+    """
     ep = await _transcribe(core, paths)
     script = Script(
         [
@@ -556,6 +562,14 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
             },
         )
     ]
+    _, in_file = metric_events()
+    [metric] = [e for e in in_file if e["event"] == "transcript_edit"]
+    assert (metric["outcome"], metric["requests"], metric["passages_moved"]) == (
+        "ok",
+        5,
+        1,
+    )
+    assert "left unnamed" not in json.dumps(in_file)
     assert await _text(store, ep) == (
         "Welcome back to Decoder. I am Nilay. My guest is Pisco. Thanks Nilay. "
         "Glad to be here with Hasan. Hasan says hello. Ad break."
@@ -1096,6 +1110,7 @@ async def test_without_an_editor_nothing_is_edited_and_without_a_key_the_edit_fa
     paths: PathManager,
     edits: TranscriptEdits,
     config_store: ConfigStore,
+    metric_events: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
 ) -> None:
     """Unset editor_model edits nothing; a provider the server has no key for is a failure."""
     await _transcribe(core, paths)
@@ -1116,6 +1131,12 @@ async def test_without_an_editor_nothing_is_edited_and_without_a_key_the_edit_fa
         "The editor could not run: this server has no key for google. "
         "The transcript is published as transcribed."
     )
+    _, in_file = metric_events()
+    assert [
+        (e["outcome"], e["editor_model"])
+        for e in in_file
+        if e["event"] == "transcript_edit"
+    ] == [("failed", "google:gemini-test")]
 
 
 @pytest.mark.asyncio

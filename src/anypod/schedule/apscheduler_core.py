@@ -7,7 +7,9 @@ while isolating the rest of the codebase from direct APScheduler dependencies.
 
 import asyncio
 from collections.abc import Callable
+import contextvars
 from datetime import UTC, datetime, timedelta, tzinfo
+from functools import wraps
 import logging
 from typing import Any
 
@@ -26,6 +28,21 @@ from apscheduler.triggers.interval import IntervalTrigger  # type: ignore
 from ..config.types import CronExpression
 
 logger = logging.getLogger(__name__)
+
+
+def _outside_context[**P, R](method: Callable[P, R]) -> Callable[P, R]:
+    """Run a call that may wake the scheduler in a fresh context.
+
+    APScheduler arms its next wakeup, and starts the jobs that wakeup runs,
+    in the context of the call that woke it, so a call made inside a run
+    would make every later job log as that run.
+    """
+
+    @wraps(method)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        return contextvars.Context().run(method, *args, **kwargs)
+
+    return wrapper
 
 
 class APSchedulerCore:
@@ -165,6 +182,7 @@ class APSchedulerCore:
             EVENT_JOB_MISSED,  # type: ignore
         )
 
+    @_outside_context
     def schedule_job[**P, R](
         self,
         job_id: str,
@@ -211,6 +229,7 @@ class APSchedulerCore:
         if run_immediately:
             job.modify(next_run_time=datetime.now(UTC))  # type: ignore
 
+    @_outside_context
     def schedule_interval_job[**P, R](
         self,
         job_id: str,
@@ -309,10 +328,12 @@ class APSchedulerCore:
             self._scheduler.remove_listener(error_listener, EVENT_JOB_ERROR)  # type: ignore
             raise
 
+    @_outside_context
     def start(self) -> None:
         """Start the scheduler."""
         self._scheduler.start()  # type: ignore
 
+    @_outside_context
     def pause_job(self, job_id: str) -> None:
         """Pause a scheduled job.
 
@@ -321,6 +342,7 @@ class APSchedulerCore:
         """
         self._scheduler.pause_job(job_id)  # type: ignore
 
+    @_outside_context
     def resume_job(self, job_id: str) -> None:
         """Resume a paused job.
 
@@ -329,6 +351,7 @@ class APSchedulerCore:
         """
         self._scheduler.resume_job(job_id)  # type: ignore
 
+    @_outside_context
     def advance_job(self, job_id: str) -> None:
         """Make a scheduled job's next invocation run now.
 
@@ -337,6 +360,7 @@ class APSchedulerCore:
         """
         self._scheduler.modify_job(job_id, next_run_time=datetime.now(UTC))  # type: ignore
 
+    @_outside_context
     def remove_job(self, job_id: str) -> None:
         """Remove a scheduled job.
 

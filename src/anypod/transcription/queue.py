@@ -181,6 +181,7 @@ class TranscriptionQueue:
             await asyncio.sleep(self._poll_interval.total_seconds())
             return
         log_params = {"feed_id": download.feed_id, "download_id": download.id}
+        started = time.monotonic()
         try:
             await ensure_models(self._paths.models_dir)
         except ModelDownloadError as e:
@@ -204,8 +205,20 @@ class TranscriptionQueue:
             reason = _MODELS_UNAVAILABLE
         else:
             self._current = download
+            started = time.monotonic()
             try:
                 reason = await self._transcribe(download, log_params)
+            except asyncio.CancelledError:
+                logger.info(
+                    "Transcription interrupted; the episode stays queued.",
+                    extra={
+                        **log_params,
+                        "event": MetricEvent.TRANSCRIPTION,
+                        "outcome": "interrupted",
+                        "seconds": round(time.monotonic() - started, 1),
+                    },
+                )
+                raise
             except Exception as e:
                 logger.error(
                     "Could not transcribe episode.", extra=log_params, exc_info=e
@@ -220,6 +233,7 @@ class TranscriptionQueue:
                     **log_params,
                     "event": MetricEvent.TRANSCRIPTION,
                     "outcome": "failed",
+                    "seconds": round(time.monotonic() - started, 1),
                     "error": error_field(reason),
                 },
             )
@@ -306,7 +320,12 @@ class TranscriptionQueue:
         ):
             logger.info(
                 "Episode changed while it was transcribed; its transcript is discarded.",
-                extra=log_params,
+                extra={
+                    **log_params,
+                    "event": MetricEvent.TRANSCRIPTION,
+                    "outcome": "dropped",
+                    "seconds": round(seconds, 1),
+                },
             )
             return None
         self._index.request_sync()

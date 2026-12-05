@@ -27,7 +27,7 @@ from pydantic_ai.tools import ToolDefinition, ToolPrepareFunc
 from pydantic_ai.usage import RunUsage
 
 from ..exceptions import EditorReplyIncompleteError
-from ..metrics import MetricEvent
+from ..metrics import MetricEvent, ended_by
 from ..transcripts.edit import EpisodeEdit, FixResult, Passage, SpellingFix, tokens
 from ..transcripts.transcript import Transcript
 from .prompt import (
@@ -330,10 +330,29 @@ async def run_editor(
                         **at,
                         **_usage_fields(agent_run.usage),
                         "event": MetricEvent.EDITOR_PART,
+                        "outcome": "ok",
                         "stopped": True,
                     },
                 )
                 return EditorRun(stopped=True, note=None, usage=usage + agent_run.usage)
+            except BaseException as e:
+                # The requests that were answered are spent all the same.
+                level, ended = ended_by(e)
+                logger.log(
+                    level,
+                    "The editor did not finish a part."
+                    if part <= parts
+                    else "The editor did not close.",
+                    extra={
+                        **log_params,
+                        **at,
+                        **_usage_fields(agent_run.usage),
+                        "event": MetricEvent.EDITOR_PART,
+                        **ended,
+                        "stopped": False,
+                    },
+                )
+                raise
         usage = usage + agent_run.usage
         result = agent_run.result
         assert result is not None
@@ -344,6 +363,7 @@ async def run_editor(
                 **at,
                 **_usage_fields(agent_run.usage),
                 "event": MetricEvent.EDITOR_PART,
+                "outcome": "ok",
                 "stopped": False,
             },
         )
