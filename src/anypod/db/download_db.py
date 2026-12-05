@@ -23,6 +23,7 @@ from ..exceptions import (
     DownloadStatusChangedError,
     NotFoundError,
 )
+from ..metrics import MetricEvent
 from . import events
 from .decorators import (
     handle_db_errors,
@@ -1479,7 +1480,11 @@ class DownloadDatabase:
         if released:
             logger.info(
                 "Released held episodes into the RSS.",
-                extra={"feed_id": feed_id, "released": released},
+                extra={
+                    "event": MetricEvent.EPISODE_RELEASE,
+                    "feed_id": feed_id,
+                    "released": released,
+                },
             )
         return published
 

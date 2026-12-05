@@ -1825,12 +1825,16 @@ _HOLD_CASES: list[tuple[str, dict[str, datetime], ShownStatus, ShownStatus]] = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize("editor_on", [False, True])
 async def test_a_transcribing_feed_holds_an_episode_until_its_processing_ends(
-    feed_db: FeedDatabase, download_db: DownloadDatabase, editor_on: bool
+    feed_db: FeedDatabase,
+    download_db: DownloadDatabase,
+    editor_on: bool,
+    metric_events: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
 ) -> None:
     """Release lets in every episode whose transcript is done, and only those.
 
     The same columns on a feed that does not transcribe hold nothing, and an
     episode once released stays in the RSS when the editor is turned on.
+    Each release counts the episodes it let in, not those already in.
     """
     for feed_id, transcribe in (("hold", True), ("plain", False)):
         await feed_db.upsert_feed(
@@ -1872,6 +1876,12 @@ async def test_a_transcribing_feed_holds_an_episode_until_its_processing_ends(
     )
     assert await _shown(download_db, "hold", names, editor_on) == expected
     assert sorted(plain) == sorted(names)
+    _, in_file = metric_events()
+    assert [
+        (e["feed_id"], e["released"])
+        for e in in_file
+        if e["event"] == "episode_release"
+    ] == [("hold", len(published) - 1), ("plain", len(names) - 1)]
     assert await download_db.feeds_to_release(editor_on) == set()
     held_after_editor_turned_on = {
         name

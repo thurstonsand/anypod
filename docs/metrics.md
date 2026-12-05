@@ -114,6 +114,10 @@ One per media file ffmpeg or the custom hook converted, or tried to. A file that
 
 One per attempt to write a feed's RSS: `feed_id`, `outcome`, `seconds`, and `episodes` it lists or the `error`.
 
+### `episode_release`
+
+One per RSS write that let held episodes into a feed's RSS: `feed_id` and how many it `released`. On a feed with `transcribe` on, a new episode stays out of the RSS until its transcript, and its edit when `editor_model` is set, is done or has failed; this is when it enters. A sync, a transcription or edit, the boot apply and a config change can each release, so it carries `run_id` only when a run released.
+
 ## Transcripts
 
 ### `transcription`
@@ -212,6 +216,12 @@ Did a client come back for an episode's transcript after it changed: its transcr
 ```
 
 A correction by the owner is an `http_request` to `/admin/feeds/{feed_id}/downloads/{download_id}/speakers` or `/admin/feeds/{feed_id}/spellings`, or a `tool_call`; add `or route=~"/admin/.*"` to see those too.
+
+When held episodes entered a feed's RSS, and how many each time:
+
+```logql
+{service_name="anypod"} | event="episode_release" | feed_id="decoder"
+```
 
 Was an episode's media downloaded: copies of each episode sent, per client, over 30 days. 1 is one whole copy, whether in one request or in ranges; an abandoned download adds the part it sent:
 
