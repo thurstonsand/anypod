@@ -448,6 +448,40 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
 
 
 @pytest.mark.asyncio
+async def test_a_metadata_refresh_stores_the_uploader_of_an_episode_that_had_none(
+    core: SqlalchemyCore,
+) -> None:
+    """An episode stored before uploaders were kept gets the one its source names now."""
+    download_db = DownloadDatabase(core)
+    await seed_download(download_db, _download("ep", DownloadStatus.DOWNLOADED))
+    fetched = _download("ep", DownloadStatus.QUEUED).model_copy(
+        update={"uploader": "David Imel"}
+    )
+    ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
+    ytdlp_wrapper.fetch_new_downloads_metadata = AsyncMock(return_value=[fetched])
+    downloader = MagicMock(spec=Downloader)
+    downloader.refresh_artifacts = AsyncMock(return_value=(fetched, None, None))
+    coordinator = DataCoordinator(
+        Enqueuer(FeedDatabase(core), download_db, EventDatabase(core), ytdlp_wrapper),
+        downloader,
+        MagicMock(spec=Pruner),
+        MagicMock(spec=RSSFeedGenerator),
+        download_db,
+        FeedDatabase(core),
+        MagicMock(spec=TranscriptIndex),
+    )
+    tracker = await _started_run(core, RunKind.REFRESH_METADATA)
+
+    await coordinator.refresh_metadata(
+        FEED_ID, FEED_CONFIG, tracker, download_ids=["ep"], what=_METADATA
+    )
+
+    stored = await download_db.get_download_by_id(FEED_ID, "ep")
+    assert (stored.status, stored.uploader) == (DownloadStatus.DOWNLOADED, "David Imel")
+    assert tracker.run.errors == []
+
+
+@pytest.mark.asyncio
 async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_source_fails(
     core: SqlalchemyCore,
 ) -> None:

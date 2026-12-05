@@ -133,6 +133,7 @@ async def test_extract_download_metadata_success_with_duration(
     assert download.duration == valid_video_entry_data["duration"]
     ffprobe_mock.get_duration_seconds_from_url.assert_not_called()
     assert download.source_url == valid_video_entry_data["webpage_url"]
+    assert download.uploader == "Creator Channel"
 
 
 @pytest.mark.asyncio
