@@ -79,6 +79,7 @@ async def test_generic_handler_extract_download_metadata_with_fallbacks() -> Non
             "webpage_url": "https://soundcloud.com/artist/track-42",
             "ext": "mp3",
             "epoch": 1700000000,
+            "uploader": "artist",
         }
     )
 
@@ -88,6 +89,7 @@ async def test_generic_handler_extract_download_metadata_with_fallbacks() -> Non
     assert dl.mime_type == "audio/mpeg"
     assert dl.duration == 1
     assert dl.filesize == 1
+    assert dl.uploader == "artist"
     assert dl.status == DownloadStatus.QUEUED
 
 

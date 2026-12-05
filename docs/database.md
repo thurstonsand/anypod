@@ -74,6 +74,7 @@ Stores download information, status, and media metadata.
 | `remote_thumbnail_url` | TEXT     | YES      | NULL                | Original thumbnail URL                         |
 | `thumbnail_ext`        | TEXT     | YES      | NULL                | Hosted thumbnail extension                     |
 | `description`          | TEXT     | YES      | NULL                | Episode description                            |
+| `uploader`             | TEXT     | YES      | NULL                | Who the source says uploaded it, such as the channel; NULL when it gave none or before a sync or metadata refresh fetched it |
 | `quality_info`         | TEXT     | YES      | NULL                | Quality information                            |
 | `playlist_index`       | INTEGER  | YES      | NULL                | 1-based index in multi-attachment posts        |
 | `retries`              | INTEGER  | NO       | `0`                 | Retry attempt count                            |

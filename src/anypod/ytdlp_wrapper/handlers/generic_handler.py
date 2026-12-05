@@ -422,6 +422,7 @@ class GenericHandler:
             status=status,
             remote_thumbnail_url=entry.thumbnail,
             description=entry.description,
+            uploader=entry.uploader,
             quality_info=entry.quality_info,
             playlist_index=entry.playlist_index,
             transcript_source=transcript_source,

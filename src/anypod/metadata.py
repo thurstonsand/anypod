@@ -114,6 +114,12 @@ def merge_download_metadata(
     if updated.description != existing.description:
         changed.append("description")
 
+    updated.uploader = (
+        fetched.uploader if fetched.uploader is not None else existing.uploader
+    )
+    if updated.uploader != existing.uploader:
+        changed.append("uploader")
+
     updated.quality_info = (
         fetched.quality_info
         if fetched.quality_info is not None

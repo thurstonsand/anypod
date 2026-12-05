@@ -1091,19 +1091,21 @@ def test_thumbnail_property_preserves_query_parameters(youtube_handler: YoutubeH
 
 
 @pytest.mark.parametrize(
-    ("download_id", "source_url", "published", "duration"),
+    ("download_id", "source_url", "published", "duration", "uploader"),
     [
         (
             "fa4l_jhT_zE",
             "https://www.youtube.com/watch?v=fa4l_jhT_zE",
             datetime(2026, 11, 25, 20, 30, 15, tzinfo=UTC),
             5484,
+            "Lemonade Stand",
         ),
         (
             "i5mxp19n7m8",
             "https://www.youtube.com/watch?v=i5mxp19n7m8",
             datetime(2026, 11, 28, 3, 30, 54, tzinfo=UTC),
             13221,
+            "WAN Show",
         ),
     ],
 )
@@ -1114,6 +1116,7 @@ async def test_extract_download_metadata_from_snapshot(
     source_url: str,
     published: datetime,
     duration: int,
+    uploader: str,
 ) -> None:
     """Real yt-dlp output for a regular upload and a finished livestream parses."""
     snapshot = Path(__file__).parent / "snapshots" / "youtube_videos.jsonl"
@@ -1129,5 +1132,6 @@ async def test_extract_download_metadata_from_snapshot(
     assert download.source_url == source_url
     assert download.published == published
     assert download.duration == duration
+    assert download.uploader == uploader
     assert download.mime_type == "video/webm"
     assert download.status == DownloadStatus.QUEUED

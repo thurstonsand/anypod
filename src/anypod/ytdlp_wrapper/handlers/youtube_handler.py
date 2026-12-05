@@ -843,6 +843,7 @@ class YoutubeHandler:
             status=status,
             remote_thumbnail_url=entry.thumbnail,
             description=entry.description,
+            uploader=entry.uploader,
             quality_info=entry.quality_info,
             transcript_source=transcript_source,
         )
