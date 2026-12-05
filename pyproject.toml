@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "anypod"
-version = "2.0.0rc4"
+version = "2.0.0rc5"
 description = "Thin yt-dlp -> podcast solution"
 readme = "README.md"
 requires-python = ">=3.14"
