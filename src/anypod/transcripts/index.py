@@ -42,7 +42,7 @@ from .transcript import Sentence, Transcript, TranscriptKind
 
 logger = logging.getLogger(__name__)
 
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 """Bump when the schema, the tokenizer or how transcripts are chunked changes."""
 
 CHUNK_SECONDS = 40.0
@@ -66,6 +66,10 @@ CREATE TABLE sentence (
     position INTEGER NOT NULL,
     start REAL NOT NULL,
     "end" REAL NOT NULL,
+    -- Unrounded, from its earliest word to its latest; start and end when
+    -- the transcript does not time its words.
+    words_start REAL NOT NULL,
+    words_end REAL NOT NULL,
     speaker TEXT,
     text TEXT NOT NULL,
     PRIMARY KEY (episode_id, position)
@@ -327,10 +331,20 @@ class TranscriptIndex:
             )
             episode_id = cursor.lastrowid
             connection.executemany(
-                'INSERT INTO sentence (episode_id, position, start, "end", speaker, '
-                "text) VALUES (?, ?, ?, ?, ?, ?)",
+                'INSERT INTO sentence (episode_id, position, start, "end", '
+                "words_start, words_end, speaker, text) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 [
-                    (episode_id, i, s.start, s.end, s.speaker, s.text)
+                    (
+                        episode_id,
+                        i,
+                        s.start,
+                        s.end,
+                        min(word.start for word in s.words or (s,)),
+                        max(word.end for word in s.words or (s,)),
+                        s.speaker,
+                        s.text,
+                    )
                     for i, s in enumerate(sentences)
                 ],
             )
@@ -714,4 +728,76 @@ class TranscriptIndex:
                 for key, tenths, passages in found
             ],
             total=total,
+        )
+
+    def _said(
+        self,
+        fingerprints: dict[tuple[str, str], str],
+        spans: list[tuple[tuple[str, str], float, float]],
+    ) -> list[list[str] | None]:
+        """Read what is said in each span, in one read snapshot; see ``said``."""
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            current: dict[tuple[str, str], int] = {}
+            for key, fingerprint in fingerprints.items():
+                found = connection.execute(
+                    "SELECT id FROM episode WHERE feed_id = ? AND download_id = ? "
+                    "AND fingerprint = ?",
+                    (*key, fingerprint),
+                ).fetchone()
+                if found is not None:
+                    current[key] = found[0]
+            return [
+                [
+                    text
+                    for (text,) in connection.execute(
+                        "SELECT text FROM sentence WHERE episode_id = ? "
+                        "AND words_end > ? AND words_start < ? ORDER BY position",
+                        (current[key], start, end),
+                    )
+                ]
+                if key in current
+                else None
+                for key, start, end in spans
+            ]
+
+    async def said(
+        self, spans: Sequence[tuple[Download, float, float]]
+    ) -> list[list[str] | None]:
+        """Read the sentences said in spans of episodes, as indexed.
+
+        Answers only once the first sync since the server started has
+        finished, and only for an episode indexed at its transcript's current
+        fingerprint, so a transcript changed since it was indexed, as by a
+        correction, is never read as it was. It never waits for a sync.
+
+        Args:
+            spans: Each span's episode, and where it starts and ends, in
+                seconds.
+
+        Returns:
+            For each span, in order, the text of every sentence whose words,
+            from its earliest to its latest, overlap it, or, in a transcript
+            that does not time its words, of every sentence that overlaps it;
+            None where the index cannot answer.
+
+        Raises:
+            DatabaseOperationError: If reading the layers fails.
+            sqlite3.Error: If the index cannot be read.
+        """
+        if not self._synced:
+            return [None] * len(spans)
+        with_transcript = {
+            (download.feed_id, download.id): download
+            for download, _, _ in spans
+            if transcript_kind(download) != TranscriptKind.NONE
+        }
+        fingerprints = await self._store.fingerprints(list(with_transcript.values()))
+        return await asyncio.to_thread(
+            self._said,
+            fingerprints,
+            [
+                ((download.feed_id, download.id), start, end)
+                for download, start, end in spans
+            ],
         )

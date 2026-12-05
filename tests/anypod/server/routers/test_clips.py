@@ -45,7 +45,7 @@ from anypod.ffmpeg import (
 from anypod.ffprobe import MediaStreamInfo
 from anypod.path_manager import PathManager
 from anypod.server.routers.clips import router
-from anypod.transcripts import RawTurn, RawWord, TranscriptStore
+from anypod.transcripts import RawTurn, RawWord, TranscriptIndex, TranscriptStore
 
 QUOTAS = {
     "feed_id": SCHEDULED,
@@ -550,21 +550,29 @@ async def test_what_is_said_in_a_clip_leaves_out_sentences_that_only_touch_it(
     public: httpx.AsyncClient,
     core: SqlalchemyCore,
     path_manager: PathManager,
+    transcript_index: TranscriptIndex,
+    mocker: MockerFixture,
 ) -> None:
     """A sentence reported to end after the cut starts, or start before it ends, with no word in it, is not said in it.
 
     The cut runs from the end of "attention." to just short of "Well", inside
-    the times those sentences are reported at.
+    the times those sentences are reported at. A listing reads it from the
+    search index, which holds the transcript as it is, without loading it.
     """
     await _transcribed(core, path_manager, "quick", QUICK_WORDS)
 
     clip = await _cut(client, download_id="quick", start="0:34.5", end="0:35.6")
     page = (await public.get(f"/clips/{clip['clip_id']}")).text
+    await transcript_index.sync()
+    load = mocker.spy(TranscriptStore, "load_with_fingerprint")
+    listed = (await client.get("/clips", params={"clip_id": clip["clip_id"]})).json()
 
     assert (clip["start"], clip["end"]) == ("0:34.5", "0:35.6")
     assert clip["first_sentence"] == clip["last_sentence"] == "The deal holds up."
     assert "The deal holds up." in page
     assert "attention." not in page and "Well then." not in page
+    assert listed["clips"] == [clip]
+    assert load.call_count == 0
 
 
 @pytest.mark.asyncio
@@ -849,19 +857,58 @@ async def test_removing_a_clip_while_a_call_holds_for_it_refuses_that_call(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("indexed", [False, True], ids=["transcripts", "index"])
 async def test_list_clips_query_matches_the_title_or_what_is_said_in_the_clip(
     client: httpx.AsyncClient,
+    transcript_index: TranscriptIndex,
+    mocker: MockerFixture,
+    indexed: bool,
 ) -> None:
-    """A word in the title or in the clip's sentences matches; -word excludes either."""
+    """A word in the title or in the clip's sentences matches; -word excludes either.
+
+    Before the search index's first sync the listing reads the transcripts;
+    after it, the index alone.
+    """
     await _cut(client, start="0:00", end="0:10", title="Opening")
     await _cut(client, start="0:58", end="1:10", title="Dairy follow-up")
     await _cut(client, start="2:58", end="3:10", title="Goodbye")
+    if indexed:
+        await transcript_index.sync()
+    load = mocker.spy(TranscriptStore, "load_with_fingerprint")
 
     assert await _listed(client, q="dairy") == ["Dairy follow-up", "Opening"]
     assert await _listed(client, q="quota") == ["Dairy follow-up"]
     assert await _listed(client, q="dairy -quota") == ["Opening"]
     assert await _listed(client, q='"start with dairy"') == ["Opening"]
     assert await _listed(client) == ["Goodbye", "Dairy follow-up", "Opening"]
+    assert (load.call_count == 0) == indexed
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("interview")
+async def test_a_correction_shows_in_the_listing_before_the_index_reads_it(
+    client: httpx.AsyncClient,
+    transcript_index: TranscriptIndex,
+    mocker: MockerFixture,
+) -> None:
+    """A listing reads a transcript the index holds at an older version, so a fix shows at once."""
+    clip = await _cut(client, download_id="interview", start="0:12.6", end="0:14")
+    await transcript_index.sync()
+    mocker.patch.object(transcript_index, "request_sync")
+
+    fixed = await client.post(
+        f"/feeds/{SCHEDULED}/spellings",
+        json={
+            "wrong": "Quotas came",
+            "right": "Tariffs came",
+            "download_id": "interview",
+        },
+    )
+    listed = (await client.get("/clips", params={"q": "tariffs"})).json()["clips"]
+
+    assert fixed.status_code == 200, fixed.text
+    assert clip["first_sentence"] == "Quotas came first."
+    assert [c["first_sentence"] for c in listed] == ["Tariffs came first."]
 
 
 @pytest.mark.asyncio
