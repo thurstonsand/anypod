@@ -439,6 +439,27 @@ class PathManager:
             raise ValueError("download_id cannot be empty or whitespace-only")
         return f"{self._base_url}/transcripts/{feed_id}/{download_id}/anypod.vtt"
 
+    def chapters_url(self, feed_id: str, download_id: str, digest: str) -> str:
+        """Return the HTTP URL of one version of a download's chapters file.
+
+        Args:
+            feed_id: Unique identifier for the feed.
+            download_id: Unique identifier for the download.
+            digest: The digest of the chapters it serves, so the URL changes
+                whenever they do.
+
+        Returns:
+            Complete URL of the chapters file.
+
+        Raises:
+            ValueError: If feed_id or download_id is empty or whitespace-only.
+        """
+        if not feed_id or not feed_id.strip():
+            raise ValueError("feed_id cannot be empty or whitespace-only")
+        if not download_id or not download_id.strip():
+            raise ValueError("download_id cannot be empty or whitespace-only")
+        return f"{self._base_url}/chapters/{feed_id}/{download_id}/{digest}.json"
+
     def feed_url(self, feed_id: str) -> str:
         """Return the full URL for a feed's RSS XML.
 

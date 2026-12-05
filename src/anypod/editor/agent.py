@@ -78,7 +78,7 @@ class _Run(PartReader):
     async def part(self, part: int) -> str:
         """Write one part as the transcript reads with the edit so far."""
         now = await asyncio.to_thread(self.edit.view)
-        return part_message(now.transcript, self.starts, part)
+        return part_message(now.transcript, self.starts, part, ())
 
     async def end(self) -> str:
         """Say the transcript has ended."""

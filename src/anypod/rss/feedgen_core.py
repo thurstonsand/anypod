@@ -11,6 +11,7 @@ import logging
 
 from feedgen.feed import FeedGenerator  # type: ignore
 
+from ..chapters.publish import MEDIA_TYPE as CHAPTERS_TYPE, chapters_digest
 from ..db.types import Download, Feed, SourceType
 from ..exceptions import RSSGenerationError
 from ..mimetypes import mimetypes
@@ -219,6 +220,16 @@ class FeedgenCore:
             fe.podcast.itunes_duration(self._format_duration(download.duration))  # type: ignore
             # Always set episode type to full for now
             fe.podcast.itunes_episode_type("full")  # type: ignore
+
+            if download.chapters:
+                fe.podcast.chapters(  # type: ignore
+                    url=self._paths.chapters_url(
+                        download.feed_id,
+                        download.id,
+                        chapters_digest(download.chapters),
+                    ),
+                    type=CHAPTERS_TYPE,
+                )
 
             # Add transcript if available: anypod's own once it has one, with
             # each cue's speaker, otherwise the source's captions.

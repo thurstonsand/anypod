@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
-from helpers.downloads import seed_download
+from helpers.downloads import queue_untranscribed, seed_download
 from helpers.voices import recognised_as, stored_prints, voiceprint
 import pytest
 import pytest_asyncio
@@ -133,7 +133,7 @@ async def test_the_queue_leaves_episodes_of_a_feed_that_no_longer_transcribes(
 ) -> None:
     """An episode queued before its feed's applied config stopped transcribing is not transcribed."""
     download_db = DownloadDatabase(core)
-    await download_db.queue_untranscribed(FEED)
+    await queue_untranscribed(download_db, FEED)
     queued_before = await download_db.count_queued_transcriptions(excluding=None)
     await FeedDatabase(core).retire_feed(FEED, None)
 
@@ -153,7 +153,7 @@ async def test_an_episode_whose_media_is_gone_fails_and_leaves_the_queue(
 ) -> None:
     """A missing media file is a failure that says so, not a retry loop."""
     download_db = DownloadDatabase(core)
-    await download_db.queue_untranscribed(FEED)
+    await queue_untranscribed(download_db, FEED)
     queue = _queue(core, paths)
 
     async def failed() -> bool:
@@ -169,10 +169,10 @@ async def test_an_episode_whose_media_is_gone_fails_and_leaves_the_queue(
 
 
 @pytest.mark.asyncio
-async def test_unfetchable_models_release_a_held_episode_and_keep_a_published_one_queued(
+async def test_unfetchable_models_send_a_held_episode_to_its_chapters_and_keep_a_published_one_queued(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
-    """An outage of the model host fails a held episode, which frees it, and only delays one already in the RSS."""
+    """An outage of the model host fails a held episode, which then waits only for its chapters, and only delays one already in the RSS."""
     download_db = DownloadDatabase(core)
     published = await download_db.get_download_by_id(FEED, "ep")
     published.released_at = datetime(2026, 11, 1, 1, tzinfo=UTC)
@@ -187,7 +187,7 @@ async def test_unfetchable_models_release_a_held_episode_and_keep_a_published_on
             FEED,
         ),
     )
-    await download_db.queue_untranscribed(FEED)
+    await queue_untranscribed(download_db, FEED)
     queue = _queue(core, paths)
 
     async def failed() -> bool:
@@ -203,7 +203,8 @@ async def test_unfetchable_models_release_a_held_episode_and_keep_a_published_on
     assert await _failures(core, "new") == [
         "Transcription failed: the speech models could not be downloaded."
     ]
-    assert shown["new"][1] == ShownStatus.DOWNLOADED
+    assert shown["new"][1] == ShownStatus.PROCESSING
+    assert (await download_db.next_for_chapters(editor_on=False)).id == "new"
     coordinator = queue._data_coordinator
     assert isinstance(coordinator, MagicMock)
     coordinator.release_held.assert_awaited_with(FEED)
@@ -258,7 +259,7 @@ async def test_a_worker_that_cannot_decode_the_media_reports_why(
     media = await paths.media_file_path(FEED, "ep", "mp4")
     media.parent.mkdir(parents=True)
     write_media(media)
-    await download_db.queue_untranscribed(FEED)
+    await queue_untranscribed(download_db, FEED)
     queue = _queue(core, paths)
 
     async def failed() -> bool:
@@ -344,7 +345,7 @@ async def test_a_transcribed_episode_is_published_and_its_feed_rewritten(
     """The worker's transcript is put in place, recorded, and the feed's RSS written again."""
     download_db = DownloadDatabase(core)
     await _write_media(paths, "ep", "speech")
-    await download_db.queue_untranscribed(FEED)
+    await queue_untranscribed(download_db, FEED)
     queue = _queue(core, paths)
 
     async def transcribed() -> bool:
@@ -380,7 +381,7 @@ async def test_a_voice_heard_before_is_recognised_as_the_same_speaker(
     )
     for download_id in ("ep", "ep2"):
         await _write_media(paths, download_id, "speech")
-    await download_db.queue_untranscribed(FEED)
+    await queue_untranscribed(download_db, FEED)
     queue = _queue(core, paths)
 
     async def both_transcribed() -> bool:
@@ -657,7 +658,7 @@ async def _transcribed_before_speakers(
             voices=[RawVoice(label="v1", words=1, voiceprint=voiceprint(0.6, 0.8))],
         ).model_dump_json()
     )
-    await download_db.queue_untranscribed(FEED)
+    await queue_untranscribed(download_db, FEED)
     taken = await download_db.next_transcription()
     assert taken is not None
     await download_db.finish_transcription(
@@ -743,7 +744,7 @@ async def test_an_episode_that_cannot_be_published_fails_and_the_queue_moves_on(
     blocked = paths.raw_transcript_path(FEED, "ep").parent
     blocked.parent.mkdir(parents=True)
     blocked.write_text("a file where the feed's folder goes")
-    await download_db.queue_untranscribed(FEED)
+    await queue_untranscribed(download_db, FEED)
     queue = _queue(core, paths)
 
     async def both_failed() -> bool:
@@ -764,7 +765,7 @@ async def test_stopping_the_queue_mid_episode_stops_the_worker_and_keeps_it_queu
     """Cancelling kills the worker's whole process group and empties its scratch space."""
     download_db = DownloadDatabase(core)
     await _write_media(paths, "ep", "hang")
-    await download_db.queue_untranscribed(FEED)
+    await queue_untranscribed(download_db, FEED)
     queue = _queue(core, paths)
     task = asyncio.create_task(queue.run())
     worker, child = await _hung_worker(paths)
@@ -787,7 +788,7 @@ async def test_a_killed_worker_fails_its_episode_and_leaves_nothing_behind(
     """A worker killed from outside, as the kernel does on running out of memory, fails the episode."""
     download_db = DownloadDatabase(core)
     await _write_media(paths, "ep", "hang")
-    await download_db.queue_untranscribed(FEED)
+    await queue_untranscribed(download_db, FEED)
     queue = _queue(core, paths)
 
     async def failed() -> bool:

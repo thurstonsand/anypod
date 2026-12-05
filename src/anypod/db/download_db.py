@@ -34,8 +34,10 @@ from .layer_db import Recogniser, replace_voices
 from .sqlalchemy_core import SqlalchemyCore
 from .types import (
     ArchiveRule,
+    Chapter,
     Download,
     DownloadStatus,
+    Event,
     Feed,
     QueueCause,
     ShownStatus,
@@ -47,9 +49,10 @@ logger = logging.getLogger(__name__)
 _MEDIA_GONE: dict[str, object] = {
     "transcribed_at": None,
     "transcription_queued_at": None,
+    "chapters_queued_at": None,
 }
 """What a transition that removes a download's media clears: anypod's transcript
-of it, and its place in the transcription queue."""
+of it, and its places in the transcription and chapters queues."""
 
 
 class DownloadDatabase:
@@ -223,6 +226,10 @@ class DownloadDatabase:
         data.pop("transcribed_at", None)
         data.pop("edited_at", None)
         data.pop("edit_failed_at", None)
+        data.pop("chapters", None)
+        data.pop("chapters_queued_at", None)
+        data.pop("chapters_written_at", None)
+        data.pop("chapters_failed_at", None)
         data.pop("released_at", None)
         return await self._guarded_update(
             session, download.feed_id, download.id, from_status, data
@@ -514,8 +521,10 @@ class DownloadDatabase:
             "duration": duration,
             "download_logs": download_logs,
             "thumbnail_ext": thumbnail_ext,
-            # New media: anypod's transcript of the old one no longer fits it.
+            # New media: anypod's transcript of the old one, and chapters
+            # written from it, no longer fit it.
             "transcribed_at": None,
+            "chapters_queued_at": None,
             "transcription_queued_at": datetime.now(UTC)
             if queue_transcription
             else None,
@@ -1046,33 +1055,6 @@ class DownloadDatabase:
     # is DOWNLOADED and its feed's applied config transcribes. The newest
     # request goes first; episodes queued together go newest published first.
 
-    @handle_feed_db_errors("queue untranscribed downloads")
-    async def queue_untranscribed(self, feed_id: str) -> int:
-        """Queue every downloaded episode of a feed that anypod has not transcribed.
-
-        Args:
-            feed_id: The feed identifier.
-
-        Returns:
-            How many episodes joined the queue.
-
-        Raises:
-            DatabaseOperationError: If the database operation fails.
-        """
-        async with self._db.session() as session:
-            result = await session.execute(
-                update(Download)
-                .where(
-                    col(Download.feed_id) == feed_id,
-                    col(Download.status) == DownloadStatus.DOWNLOADED,
-                    col(Download.transcribed_at).is_(None),
-                    col(Download.transcription_queued_at).is_(None),
-                )
-                .values(transcription_queued_at=datetime.now(UTC))
-            )
-            await session.commit()
-        return self._db.as_cursor_result(result).rowcount
-
     @handle_feed_db_errors("queue transcriptions")
     async def queue_transcriptions(self, feed_id: str, download_ids: list[str]) -> int:
         """Queue downloaded episodes to be transcribed, again if they were before.
@@ -1229,7 +1211,7 @@ class DownloadDatabase:
         recognise: Recogniser,
         publish: Callable[[], Awaitable[None]],
     ) -> bool:
-        """Record that anypod made its own transcript of an episode, and publish it.
+        """Record that anypod made its own transcript of an episode, publish it, and queue its chapters.
 
         Args:
             download: The episode, as read when its transcription started.
@@ -1253,8 +1235,9 @@ class DownloadDatabase:
             DatabaseOperationError: If the database operation fails.
         """
         async with self._db.session() as session:
+            now = datetime.now(UTC)
             if not await self._end_transcription(
-                session, download, {"transcribed_at": datetime.now(UTC)}
+                session, download, {"transcribed_at": now, "chapters_queued_at": now}
             ):
                 return False
             await replace_voices(session, download.feed_id, download.id, recognise)
@@ -1271,7 +1254,9 @@ class DownloadDatabase:
         download_id_from="download.id",
     )
     async def fail_transcription(self, download: Download, error: str) -> bool:
-        """Record that an episode's transcription failed; it is not retried.
+        """Record that an episode's transcription failed, and queue its chapters; it is not retried.
+
+        Its chapters are then the creator's alone.
 
         Args:
             download: The episode, as read when its transcription started.
@@ -1285,7 +1270,9 @@ class DownloadDatabase:
             DatabaseOperationError: If the database operation fails.
         """
         async with self._db.session() as session:
-            if not await self._end_transcription(session, download, {}):
+            if not await self._end_transcription(
+                session, download, {"chapters_queued_at": datetime.now(UTC)}
+            ):
                 return False
             session.add(events.transcript_failed(download, error))
             await session.commit()
@@ -1382,6 +1369,125 @@ class DownloadDatabase:
             await session.commit()
         return True
 
+    # --- Chapters ---
+    #
+    # An episode waits for its chapters while chapters_queued_at is set, it is
+    # DOWNLOADED, its feed transcribes, and it waits for no transcript and, with
+    # an editor set, for no edit. Writing them, or a failed run, clears it.
+
+    def _waiting_for_chapters(self, editor_on: bool) -> list[ColumnElement[bool]]:
+        clauses = [
+            col(Download.status) == DownloadStatus.DOWNLOADED,
+            col(Download.chapters_queued_at).is_not(None),
+            col(Download.transcription_queued_at).is_(None),
+            self._feed_transcribes(),
+        ]
+        if editor_on:
+            clauses.append(
+                ~and_(*self._waiting_for_editor(), ~self._edit_failed_since(None))
+            )
+        return clauses
+
+    @handle_feed_db_errors("queue chapters")
+    async def queue_chapters(self, feed_id: str, download_ids: list[str]) -> int:
+        """Queue downloaded episodes to have their chapters written again.
+
+        Args:
+            feed_id: The feed identifier.
+            download_ids: The episodes; those not DOWNLOADED are left alone.
+
+        Returns:
+            How many episodes joined the queue.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                update(Download)
+                .where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.id).in_(download_ids),
+                    col(Download.status) == DownloadStatus.DOWNLOADED,
+                )
+                .values(chapters_queued_at=datetime.now(UTC))
+            )
+            await session.commit()
+        return self._db.as_cursor_result(result).rowcount
+
+    @handle_db_errors("read the episodes waiting for chapters")
+    async def next_for_chapters(self, editor_on: bool) -> Download | None:
+        """Return the newest published episode waiting for its chapters.
+
+        Args:
+            editor_on: Whether ``editor_model`` is set, so an episode waits
+                for its edit first.
+
+        Returns:
+            The episode, or None when none waits.
+
+        Raises:
+            DatabaseOperationError: If the database query fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(Download)
+                .where(*self._waiting_for_chapters(editor_on))
+                .order_by(col(Download.published).desc(), col(Download.id))
+                .limit(1)
+            )
+            return result.scalars().first()
+
+    @handle_download_db_errors(
+        "record chapters",
+        feed_id_from="download.feed_id",
+        download_id_from="download.id",
+    )
+    async def write_chapters(
+        self, download: Download, chapters: list[Chapter], failed: bool, event: Event
+    ) -> bool:
+        """Store an episode's chapters and take it out of the chapters queue.
+
+        Only the request the chapters answer is ended: an episode asked for
+        its chapters again meanwhile, transcribed again or that lost its
+        media, which renews or clears ``chapters_queued_at``, keeps waiting
+        and nothing is stored.
+
+        Args:
+            download: The episode, as read when its chapters were started.
+            chapters: Its chapters.
+            failed: Whether the run failed, so these are the creator's alone.
+            event: The ``chapters_written`` or ``chapters_failed`` event.
+
+        Returns:
+            Whether the chapters were stored.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        now = datetime.now(UTC)
+        async with self._db.session() as session:
+            result = await session.execute(
+                update(Download)
+                .where(
+                    col(Download.feed_id) == download.feed_id,
+                    col(Download.id) == download.id,
+                    col(Download.status) == DownloadStatus.DOWNLOADED,
+                    col(Download.chapters_queued_at) == download.chapters_queued_at,
+                )
+                .values(
+                    chapters=chapters,
+                    chapters_queued_at=None,
+                    chapters_written_at=None if failed else now,
+                    chapters_failed_at=now if failed else None,
+                )
+            )
+            if self._db.as_cursor_result(result).rowcount != 1:
+                return False
+            session.add(event)
+            await session.commit()
+        return True
+
     # --- Holding new episodes ---
     #
     # On a feed with transcribe on, a DOWNLOADED episode that has never been
@@ -1396,7 +1502,8 @@ class DownloadDatabase:
 
         Each step is a queue the episode is in: transcription, then, while an
         editor is set, the editor's, unless the edit already failed on its
-        transcript. A failed transcription leaves both.
+        transcript, then the chapters'. A failed transcription leaves the
+        first two and joins the last; a failed chapters run leaves it.
 
         Args:
             editor_on: Whether ``editor_model`` is set.
@@ -1406,6 +1513,7 @@ class DownloadDatabase:
             steps.append(
                 and_(*self._waiting_for_editor(), ~self._edit_failed_since(None))
             )
+        steps.append(col(Download.chapters_queued_at).is_not(None))
         return or_(*steps)
 
     def _held(self, editor_on: bool) -> ColumnElement[bool]:

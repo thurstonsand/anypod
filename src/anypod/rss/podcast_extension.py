@@ -3,6 +3,7 @@
 This module provides custom podcast extensions for feedgen, including:
 - Modern iTunes explicit values ("true"/"false")
 - Podcasting 2.0 transcript support via <podcast:transcript> tag
+- Podcasting 2.0 chapters support via <podcast:chapters> tag
 """
 
 from typing import Any
@@ -101,10 +102,11 @@ class Podcast(BasePodcastExtension):  # type: ignore[misc]
 
 
 class PodcastEntryExtension(BasePodcastEntryExtension):  # type: ignore[misc]
-    """Custom podcast entry extension with transcript support.
+    """Custom podcast entry extension with transcript and chapters support.
 
     Extends the base podcast entry extension to add Podcasting 2.0
-    transcript support via the <podcast:transcript> tag.
+    transcripts and chapters via the <podcast:transcript> and
+    <podcast:chapters> tags.
     """
 
     def __init__(self) -> None:
@@ -113,6 +115,8 @@ class PodcastEntryExtension(BasePodcastEntryExtension):  # type: ignore[misc]
         self._transcript_type: str | None = None
         self._transcript_language: str | None = None
         self._transcript_rel: str | None = None
+        self._chapters_url: str | None = None
+        self._chapters_type: str | None = None
 
     def transcript(
         self,
@@ -134,8 +138,18 @@ class PodcastEntryExtension(BasePodcastEntryExtension):  # type: ignore[misc]
         self._transcript_language = language
         self._transcript_rel = rel
 
+    def chapters(self, url: str, type: str) -> None:
+        """Set the podcast:chapters tag for this entry.
+
+        Args:
+            url: Full URL to the chapters file.
+            type: Its MIME type, ``application/json+chapters``.
+        """
+        self._chapters_url = url
+        self._chapters_type = type
+
     def extend_rss(self, entry: Any) -> Any:
-        """Extend RSS entry with podcast elements including transcript.
+        """Extend RSS entry with podcast elements including transcript and chapters.
 
         Args:
             entry: The RSS item element to extend.
@@ -160,5 +174,14 @@ class PodcastEntryExtension(BasePodcastEntryExtension):  # type: ignore[misc]
                 transcript_elem.set("language", self._transcript_language)  # type: ignore[reportUnknownMemberType]
             if self._transcript_rel:
                 transcript_elem.set("rel", self._transcript_rel)  # type: ignore[reportUnknownMemberType]
+
+        if self._chapters_url and self._chapters_type:
+            chapters_elem = SubElement(  # type: ignore[reportUnknownMemberType]
+                entry,
+                f"{{{PODCAST_NS}}}chapters",
+                nsmap={None: PODCAST_NS},  # type: ignore[arg-type]
+            )
+            chapters_elem.set("url", self._chapters_url)  # type: ignore[reportUnknownMemberType]
+            chapters_elem.set("type", self._chapters_type)  # type: ignore[reportUnknownMemberType]
 
         return entry  # type: ignore[reportUnknownVariableType]

@@ -496,18 +496,18 @@ async def test_handle_existing_feed_disable(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("turned_on", [True, False])
-async def test_handle_existing_feed_transcribe_change_fills_or_empties_the_queue(
+async def test_handle_existing_feed_transcribe_change_empties_the_queue_only_when_off(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
     mock_download_db: MagicMock,
     base_feed_config: FeedConfig,
     turned_on: bool,
 ) -> None:
-    """Turning transcribe on queues the downloaded episodes; off takes them out."""
+    """Turning transcribe on leaves the downloaded episodes alone; off takes queued ones out."""
     existing_feed = deepcopy(MOCK_FEED)
     existing_feed.transcribe = not turned_on
     config = base_feed_config.model_copy(update={"transcribe": turned_on})
-    mock_download_db.queue_untranscribed = AsyncMock(return_value=3)
+    mock_download_db.reset_mock()
     mock_download_db.dequeue_transcriptions = AsyncMock(return_value=3)
 
     result = await state_reconciler._handle_existing_feed(
@@ -516,10 +516,8 @@ async def test_handle_existing_feed_transcribe_change_fills_or_empties_the_queue
 
     assert result is True
     assert mock_feed_db.upsert_feed.call_args[0][0].transcribe is turned_on
-    queued = mock_download_db.queue_untranscribed.await_args_list
-    dequeued = mock_download_db.dequeue_transcriptions.await_args_list
-    assert (queued, dequeued) == (
-        ([call(FEED_ID)], []) if turned_on else ([], [call(FEED_ID)])
+    assert mock_download_db.mock_calls == (
+        [] if turned_on else [call.dequeue_transcriptions(FEED_ID)]
     )
 
 

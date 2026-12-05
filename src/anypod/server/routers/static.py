@@ -6,6 +6,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
+from ...chapters.publish import MEDIA_TYPE as CHAPTERS_TYPE, chapters_file
 from ...db.types import DownloadStatus
 from ...exceptions import (
     DatabaseOperationError,
@@ -451,5 +452,44 @@ async def serve_anypod_transcript(
     return Response(
         content=to_webvtt(transcript),
         media_type="text/vtt",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@router.api_route(
+    "/chapters/{feed_id}/{download_id}/{digest}.json", methods=["GET", "HEAD"]
+)
+async def serve_chapters(
+    feed_id: ValidatedFeedId,
+    download_id: ValidatedFilename,
+    digest: ValidatedFilename,
+    download_database: DownloadDatabaseDep,
+) -> Response:
+    """Serve a download's chapters as a JSON chapters file.
+
+    The digest in the path names the version the RSS linked; whichever
+    version a link names, the chapters the download has now are served.
+
+    Args:
+        feed_id: The unique identifier for the feed.
+        download_id: The download identifier.
+        digest: The version of the chapters the link was written for.
+        download_database: The download database dependency.
+
+    Returns:
+        The chapters file.
+
+    Raises:
+        HTTPException: If the download is not in the RSS or has no chapters.
+    """
+    try:
+        download = await download_database.get_download_by_id(feed_id, download_id)
+    except DownloadNotFoundError as e:
+        raise HTTPException(status_code=404, detail="Chapters not found") from e
+    if download.status != DownloadStatus.DOWNLOADED or not download.chapters:
+        raise HTTPException(status_code=404, detail="Chapters not found")
+    return Response(
+        content=chapters_file(download.chapters),
+        media_type=CHAPTERS_TYPE,
         headers={"Cache-Control": "public, max-age=3600"},
     )

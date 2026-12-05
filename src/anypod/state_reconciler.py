@@ -1050,11 +1050,11 @@ class StateReconciler:
         config_transcribe: bool,
         log_params: dict[str, Any],
     ) -> None:
-        """Queue or dequeue a feed's episodes when ``transcribe`` turns on or off.
+        """Empty a feed's part of the transcription queue when ``transcribe`` turns off.
 
-        Turning it on queues every downloaded episode anypod has not
-        transcribed, newest first; turning it off empties the feed's part of
-        the queue. Transcripts already made stay.
+        Turning it on queues nothing: it applies to episodes downloaded from
+        then on, and ``refresh_metadata`` transcribes earlier ones on
+        request. Transcripts already made stay.
 
         Args:
             feed_id: The feed identifier.
@@ -1065,25 +1065,18 @@ class StateReconciler:
         Raises:
             StateReconciliationError: If the database operation fails.
         """
-        if db_transcribe == config_transcribe:
+        if config_transcribe or not db_transcribe:
             return
         try:
-            if config_transcribe:
-                count = await self._download_db.queue_untranscribed(feed_id)
-                logger.info(
-                    "Transcription turned on; queued the downloaded episodes.",
-                    extra={**log_params, "queued": count},
-                )
-            else:
-                count = await self._download_db.dequeue_transcriptions(feed_id)
-                logger.info(
-                    "Transcription turned off; emptied the feed's queue.",
-                    extra={**log_params, "dequeued": count},
-                )
+            count = await self._download_db.dequeue_transcriptions(feed_id)
         except DatabaseOperationError as e:
             raise StateReconciliationError(
                 "Failed to change the feed's transcription queue.", feed_id=feed_id
             ) from e
+        logger.info(
+            "Transcription turned off; emptied the feed's queue.",
+            extra={**log_params, "dequeued": count},
+        )
 
     async def _handle_existing_feed(
         self,

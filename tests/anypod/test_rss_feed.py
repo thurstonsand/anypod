@@ -18,7 +18,7 @@ from anypod.config.types import (
     PodcastType,
 )
 from anypod.db import DownloadDatabase
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType
+from anypod.db.types import Chapter, Download, DownloadStatus, Feed, SourceType
 from anypod.exceptions import DatabaseOperationError, RSSGenerationError
 from anypod.path_manager import PathManager
 from anypod.rss.rss_feed import RSSFeedGenerator
@@ -813,6 +813,55 @@ async def test_anypods_transcript_replaces_the_captions_in_the_feed(
         ],
         [],
     ]
+
+
+@pytest.mark.asyncio
+async def test_chapters_link_names_their_version_and_changes_with_them(
+    rss_generator: RSSFeedGenerator,
+    mock_download_db: MagicMock,
+    test_feed: Feed,
+    sample_downloads: list[Download],
+    capture_rss_write: dict[str, bytes],
+):
+    """An episode with chapters links them under a digest that changes when they do; one without has no tag."""
+    podcast_ns = {"podcast": "https://podcastindex.org/namespace/1.0"}
+
+    async def links(titles: list[str] | None) -> list[list[dict[str, str]]]:
+        sample_downloads[0].chapters = (
+            None
+            if titles is None
+            else [
+                Chapter(
+                    start=i * 60.0,
+                    title=t,
+                    ad=False,
+                    resumed=False,
+                    creator_start=None,
+                    creator_title=None,
+                )
+                for i, t in enumerate(titles)
+            ]
+        )
+        mock_download_db.release.side_effect = _publishing(sample_downloads)
+        await rss_generator.update_feed(TEST_FEED_ID, test_feed)
+        root = ET.fromstring(capture_rss_write["data"])
+        return [
+            [dict(c.attrib) for c in item.findall("podcast:chapters", podcast_ns)]
+            for item in root.findall("channel/item")
+        ]
+
+    first = await links(["Intro", "Rockets"])
+    second = await links(["Intro", "Rockets and more"])
+    empty = await links([])
+
+    prefix = f"{TEST_BASE_URL}/chapters/{TEST_FEED_ID}/video1/"
+    assert [len(found) for found in first] == [1, 0]
+    [tag] = first[0]
+    assert tag["type"] == "application/json+chapters"
+    assert tag["url"].startswith(prefix) and tag["url"].endswith(".json")
+    [changed] = second[0]
+    assert changed["url"].startswith(prefix) and changed["url"] != tag["url"]
+    assert empty == [[], []]
 
 
 @pytest.mark.asyncio

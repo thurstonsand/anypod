@@ -12,6 +12,7 @@ import os
 from anthropic import AsyncAnthropic, NotFoundError as AnthropicNotFound
 from google.genai.errors import ClientError as GoogleClientError
 from openai import AsyncOpenAI, NotFoundError as OpenAINotFound
+from pydantic_ai.exceptions import ModelNotFoundError
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.google import GoogleModel
@@ -128,3 +129,10 @@ def _unreachable(model: EditorModel, error: Exception) -> OperationRefusedError:
         f"{model.provider} could not be reached to check the model, so nothing was "
         f"changed: {describe_error(error)}"
     )
+
+
+def failure_reason(model: EditorModel, error: Exception) -> str:
+    """Say why an editor run failed, as a clause ending in a full stop."""
+    if isinstance(error, ModelNotFoundError):
+        return f"{model.provider} has no model named {model.name}."
+    return describe_error(error)
