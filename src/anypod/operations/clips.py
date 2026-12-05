@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 from pydantic import BaseModel
 
-from ..clips import ClipLibrary, media_ext, said_in
+from ..clips import ClipLibrary, media_ext, said_in, said_in_each
 from ..config import ConfigStore
 from ..db import ClipDatabase, DownloadDatabase, FeedDatabase
 from ..db.types import Clip, ClipCaptions, ClipStatus, Download, DownloadStatus
@@ -29,6 +29,7 @@ from ..path_manager import PathManager
 from ..transcripts import (
     SearchQuery,
     Transcript,
+    TranscriptIndex,
     TranscriptKind,
     TranscriptStore,
     Word,
@@ -290,15 +291,14 @@ def _note(library: ClipLibrary, clip: Clip) -> str | None:
     )
 
 
-async def _result(
+def _result(
     clip: Clip,
     download: Download,
-    store: TranscriptStore,
+    said: list[str],
     library: ClipLibrary,
     paths: PathManager,
 ) -> ClipResult:
-    """Describe a clip as the tools return it, with what is said in it now."""
-    said = await said_in(store, download, clip)
+    """Describe a clip as the tools return it, with the sentences said in it now."""
     return ClipResult(
         clip_id=clip.id,
         title=clip.title,
@@ -315,8 +315,8 @@ async def _result(
         url=paths.clip_url(clip.id, None),
         file_url=paths.clip_url(clip.id, clip.ext),
         source_url_at_start=source_url_at(download.source_url, clip.start),
-        first_sentence=said[0].text if said else None,
-        last_sentence=said[-1].text if said else None,
+        first_sentence=said[0] if said else None,
+        last_sentence=said[-1] if said else None,
         created=clip.created_at,
     )
 
@@ -527,8 +527,8 @@ class CreateClip:
         held = await self._clip_db.get_clip(clip.id)
         if held is None:
             raise UnknownClipError(f'No clip "{clip.id}".', clip_id=clip.id)
-        clip = held
-        return await _result(clip, download, self._store, self._library, self._paths)
+        said = [s.text for s in await said_in(self._store, download, held)]
+        return _result(held, download, said, self._library, self._paths)
 
 
 def _matches(query: SearchQuery, *texts: str) -> bool:
@@ -550,7 +550,8 @@ class ListClips:
         _feed_db: Feed database.
         _download_db: Download database.
         _clip_db: Clip database.
-        _store: Loads transcripts.
+        _store: Loads transcripts the search index does not hold as they are.
+        _index: The search index, which keeps every transcript's sentences.
         _library: Estimates how long rendering clips have left.
         _paths: Builds clips' URLs.
     """
@@ -562,6 +563,7 @@ class ListClips:
         download_db: DownloadDatabase,
         clip_db: ClipDatabase,
         store: TranscriptStore,
+        index: TranscriptIndex,
         library: ClipLibrary,
         paths: PathManager,
     ) -> None:
@@ -570,6 +572,7 @@ class ListClips:
         self._download_db = download_db
         self._clip_db = clip_db
         self._store = store
+        self._index = index
         self._library = library
         self._paths = paths
 
@@ -611,22 +614,30 @@ class ListClips:
             key = (clip.feed_id, clip.download_id)
             if key not in downloads:
                 downloads[key] = await self._download_db.get_download_by_id(*key)
+        read = [
+            (clip, downloads[(clip.feed_id, clip.download_id)])
+            for clip in (clips if query is not None else clips[:LIST_LIMIT])
+        ]
+        said = {
+            clip.id: texts
+            for (clip, _), texts in zip(
+                read, await said_in_each(self._store, self._index, read), strict=True
+            )
+        }
         if query is not None:
             search = parse_query(query)
-            matched: list[Clip] = []
-            for clip in clips:
-                download = downloads[(clip.feed_id, clip.download_id)]
-                said = await said_in(self._store, download, clip)
-                spoken = " ".join(sentence.text for sentence in said)
-                if search.required and _matches(search, clip.title, spoken):
-                    matched.append(clip)
-            clips = matched
+            clips = [
+                clip
+                for clip in clips
+                if search.required
+                and _matches(search, clip.title, " ".join(said[clip.id]))
+            ]
         return ClipList(
             clips=[
-                await _result(
+                _result(
                     clip,
                     downloads[(clip.feed_id, clip.download_id)],
-                    self._store,
+                    said[clip.id],
                     self._library,
                     self._paths,
                 )

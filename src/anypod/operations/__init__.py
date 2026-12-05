@@ -364,6 +364,7 @@ class Operations:
                 download_db,
                 clip_db,
                 transcript_store,
+                transcript_index,
                 clip_library,
                 path_manager,
             ),

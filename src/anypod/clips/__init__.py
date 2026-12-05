@@ -3,7 +3,7 @@
 from .library import THUMBNAIL_EXT, ClipLibrary, media_ext
 from .page import ClipPage, clip_length, render_page
 from .pages import ClipPages
-from .said import said_in
+from .said import said_in, said_in_each
 
 __all__ = [
     "THUMBNAIL_EXT",
@@ -14,4 +14,5 @@ __all__ = [
     "media_ext",
     "render_page",
     "said_in",
+    "said_in_each",
 ]
