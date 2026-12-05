@@ -48,8 +48,9 @@ Speakers
 the transcript or the descriptions give it, otherwise the first name or handle they \
 are called by.
 - A name needs evidence that this label is that person: they introduce themselves, \
-someone addresses them by name and they answer, or the descriptions name a role only \
-they fill. A person who is talked about is not thereby a speaker.
+someone addresses them by name and they answer, the descriptions name a role only \
+they fill, or a person, not a show or a company, uploaded the episode and this label \
+presents it. A person who is talked about is not thereby a speaker.
 - The diarizer sometimes splits one person across multiple labels. Give all the same \
 name.
 - A label that is a played recording (a news clip, an advert, another show) is named \
@@ -217,6 +218,7 @@ class EpisodeHeader:
         episode: The episode's title.
         published: The day it was published.
         episode_description: Its description as the source gives it, if any.
+        uploader: Who the source says uploaded it, if it says.
     """
 
     podcast: str
@@ -224,6 +226,7 @@ class EpisodeHeader:
     episode: str
     published: date
     episode_description: str | None
+    uploader: str | None
 
     @classmethod
     def of(cls, feed: Feed, download: Download) -> EpisodeHeader:
@@ -234,7 +237,13 @@ class EpisodeHeader:
             episode=download.title,
             published=download.published.date(),
             episode_description=download.description,
+            uploader=download.uploader,
         )
+
+
+def uploaded_by(uploader: str | None) -> str:
+    """Write the first message's line that says who uploaded the episode."""
+    return f"Uploaded by: {uploader or 'unknown'}"
 
 
 def _and(items: Sequence[str]) -> str:
@@ -398,6 +407,7 @@ def first_message(
             f"Podcast: {header.podcast}",
             f"Podcast description: {header.podcast_description or 'none'}",
             f"Episode: {header.episode} ({header.published.isoformat()})",
+            uploaded_by(header.uploader),
             "Episode description:",
             header.episode_description or "none",
             "",
