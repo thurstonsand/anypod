@@ -209,19 +209,21 @@ def test_prepare_methods_return_unchanged(twitter_handler: TwitterHandler) -> No
 
 
 @pytest.mark.parametrize(
-    ("download_id", "source_url", "published", "duration"),
+    ("download_id", "source_url", "published", "duration", "uploader"),
     [
         (
             "1993734577089884160",
             "https://x.com/mitchellh/status/1993735559341121941",
             datetime(2025, 11, 26, 17, 36, 13, tzinfo=UTC),
             342,
+            "Mitchell Hashimoto",
         ),
         (
             "1yoKMPVVEONxQ",
             "https://twitter.com/i/broadcasts/1yoKMPVVEONxQ",
             datetime(2025, 12, 8, 16, 0, 19, tzinfo=UTC),
             1,
+            "Thorsten Ball",
         ),
     ],
 )
@@ -232,6 +234,7 @@ async def test_extract_download_metadata_from_snapshot(
     source_url: str,
     published: datetime,
     duration: int,
+    uploader: str,
 ) -> None:
     """Real yt-dlp output for a status video and a replayed broadcast parses."""
     snapshot = Path(__file__).parent / "snapshots" / "x_videos.jsonl"
@@ -247,5 +250,6 @@ async def test_extract_download_metadata_from_snapshot(
     assert download.source_url == source_url
     assert download.published == published
     assert download.duration == duration
+    assert download.uploader == uploader
     assert download.mime_type == "video/mp4"
     assert download.status == DownloadStatus.QUEUED

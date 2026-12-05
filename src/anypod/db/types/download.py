@@ -40,6 +40,9 @@ class Download(SQLModel, table=True):
             remote_thumbnail_url: Optional original thumbnail URL.
             thumbnail_ext: Optional hosted thumbnail file extension.
             description: Optional description of the download.
+            uploader: Who the source says uploaded it, such as a channel's
+                name; None when the source gave none, or the row predates
+                anypod keeping it.
             quality_info: Optional quality information for the download.
             playlist_index: Optional 1-based index of item within a multi-attachment post.
 
@@ -128,6 +131,7 @@ class Download(SQLModel, table=True):
     remote_thumbnail_url: str | None = None
     thumbnail_ext: str | None = None
     description: str | None = None
+    uploader: str | None = None
     quality_info: str | None = None
     playlist_index: int | None = None
 
