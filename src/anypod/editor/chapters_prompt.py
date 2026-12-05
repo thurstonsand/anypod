@@ -9,7 +9,15 @@ from collections.abc import Sequence
 from typing import Any
 
 from ..chapters.description import CreatorChapter
-from ..chapters.draft import AD_LIMIT, AD_MIN, MIN_GAP, Ad, Outcome, Result, Shown
+from ..chapters.draft import (
+    AD_LIMIT,
+    AD_MIN,
+    MIN_GAP,
+    Ad,
+    Outcome,
+    Result,
+    Shown,
+)
 from ..transcripts.transcript import Transcript, clock
 from .prompt import EpisodeHeader, part_message
 
@@ -74,6 +82,20 @@ def system_prompt(creator_gave: bool) -> str:
         )
     return "\n".join([_OPENING, _NO_CREATOR_CHAPTERS, "", _ADS, _ADS_END])
 
+
+NEXT_PART = "next_part"
+NEXT_PART_DESCRIPTION = (
+    "Returns the next part of the transcript. Call it when the part you have read "
+    "needs nothing more."
+)
+NEXT_PART_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": False,
+}
+
+NOT_ENDED = "The transcript has not ended; next_part returns the next part."
+"""The answer to a reply the model gives before the transcript has ended."""
 
 ADD_CHAPTER = "add_chapter"
 ADD_CHAPTER_DESCRIPTION = (

@@ -29,12 +29,12 @@ Speech recognition wrote the words and misspells names. A diarizer split the voi
 into speaker labels and does not know who they are. Correct the misspelled names with \
 fix_spelling, say who each unrecognised label is with name_speaker, and give passages \
 the diarizer put under the wrong label to the right one with move_passage. The \
-transcript comes in parts, in order. Finish each part, then read the next with \
-next_part: correct its spellings, move its misplaced passages, and name a speaker as \
-soon as a part settles who they are. When a later part shows that a name you gave is \
-wrong, name that label again. When the transcript has ended and nothing is left to \
-fix, reply with one sentence that says which labels you left unnamed and why, or that \
-none are.
+transcript comes in parts, in order. Finish each part before you read the next: \
+correct its spellings, move its misplaced passages, and name a speaker as soon as a \
+part settles who they are. When a later part shows that a name you gave is wrong, \
+name that label again. When a part needs nothing more, reply "Next." When nothing \
+is left to fix, reply with one sentence that says which labels you left unnamed and \
+why, or that none are.
 
 Spelling
 - Fix the names of people, organisations, products and places, and technical terms. \
@@ -201,22 +201,10 @@ UNKNOWN_SPEAKER = "Speaker ?"
 PART_WORDS = 3_000
 """About how many words of the transcript one message sends."""
 
-NEXT_PART = "next_part"
-NEXT_PART_DESCRIPTION = (
-    "Returns the next part of the transcript. Call it when the part you have read "
-    "needs nothing more."
+TRANSCRIPT_ENDED = (
+    "The transcript has ended. When nothing is left to fix, reply with your closing "
+    "sentence."
 )
-NEXT_PART_PARAMETERS: dict[str, Any] = {
-    "type": "object",
-    "properties": {},
-    "additionalProperties": False,
-}
-
-NOT_ENDED = "The transcript has not ended; next_part returns the next part."
-"""The answer to a reply the model gives before the transcript has ended."""
-
-CORRECTIONS_ENDED = "The transcript has ended."
-"""What ``next_part`` returns after the corrections run's last part."""
 
 
 @dataclass(frozen=True, slots=True)

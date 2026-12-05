@@ -19,7 +19,7 @@ from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
-from helpers.model_script import Script, next_part
+from helpers.model_script import Script
 from helpers.voices import recognised_as, voiceprint
 from pydantic_ai import models
 from pydantic_ai.exceptions import ModelNotFoundError
@@ -448,14 +448,18 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
                 ("Glad to be", "Welcome", "Speaker 1"),
             )
         ],
-        [next_part()],
+        [TextPart("Next.")],
         [TextPart("None are left unnamed.")],
     )
 
     with EDITOR.override(model=script.model):
         await _drain(_queue(core, edits, config_store))
 
-    assert _prompts(script) == [_FIRST_MESSAGE]
+    assert _prompts(script) == [
+        _FIRST_MESSAGE,
+        "The transcript has ended. When nothing is left to fix, reply with your "
+        "closing sentence.",
+    ]
     assert script.info[0].instructions == SYSTEM_PROMPT
     assert [
         (t.name, t.description, t.parameters_json_schema)
@@ -468,12 +472,6 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
             "Gives passages of this episode to another speaker label, for words the "
             "diarizer put under the wrong one.",
             _MOVE_PARAMETERS,
-        ),
-        (
-            "next_part",
-            "Returns the next part of the transcript. Call it when the part you have "
-            "read needs nothing more.",
-            {"type": "object", "properties": {}, "additionalProperties": False},
         ),
     ]
     assert script.replies() == [
@@ -495,7 +493,6 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
         'Not moved: "the tariff schedule" is not in the transcript.\n'
         'Not moved: "Welcome" is not within 400 words after "Glad to be".',
     ]
-    assert script.replies("next_part") == ["The transcript has ended."]
     edited = await _events(core, EventType.TRANSCRIPT_EDITED)
     assert [(e.summary, e.detail) for e in edited] == [
         (
@@ -542,10 +539,7 @@ async def test_a_long_transcript_is_sent_part_by_part_as_it_reads_by_then(
     store: TranscriptStore,
     config_store: ConfigStore,
 ) -> None:
-    """Parts end at a sentence, a short last one joins the part before, each part shows earlier fixes, and the limit counts one part's requests.
-
-    A reply before the end is sent back to ``next_part``.
-    """
+    """Parts end at a sentence, a short last one joins the part before, each part shows earlier fixes, and the limit counts one part's requests."""
     # 650 sentences of 10 words: parts after 3,000 and 6,000 words, the last 500 joined.
     conversation = [
         (
@@ -557,22 +551,17 @@ async def test_a_long_transcript_is_sent_part_by_part_as_it_reads_by_then(
     ]
     ep = await _transcribe(core, paths, raw=_raw(conversation))
     script = Script(
-        *[[_fix(("Peace go", "Pisco", False))]] * (PART_REQUEST_LIMIT - 1),
-        [next_part()],
+        [_fix(("Peace go", "Pisco", False))],
+        *[[_fix(("Peace go", "Pisco", False))]] * (PART_REQUEST_LIMIT - 2),
         [TextPart('Next.】【 lou We should user said reply "Next."')],
-        [next_part()],
+        [TextPart("Next.")],
         [TextPart("All labels are unnamed: nobody is named.")],
     )
 
     with EDITOR.override(model=script.model):
         await _drain(_queue(core, edits, config_store))
 
-    assert _prompts(script) == [
-        _prompts(script)[0],
-        "The transcript has not ended; next_part returns the next part.",
-    ]
-    first = _prompts(script)[0]
-    second, closing = script.replies("next_part")
+    first, second, closing = _prompts(script)
     part_one = first.split("\n\n")[-1].splitlines()
     part_two = second.splitlines()
     assert (
@@ -590,38 +579,11 @@ async def test_a_long_transcript_is_sent_part_by_part_as_it_reads_by_then(
         "[0:54:05] Speaker 2: We said sentence 649 with a few more words here.",
     )
     assert "Speaker 1: Pisco sentence 400 with a few more words here." in second
-    assert closing == "The transcript has ended."
+    assert closing.startswith("The transcript has ended.")
     [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
-    assert (edited.detail["requests"], edited.detail["stopped"]) == (13, False)
+    assert (edited.detail["requests"], edited.detail["stopped"]) == (12, False)
     assert edited.detail["note"] == "All labels are unnamed: nobody is named."
     assert "Pisco sentence 1 " in await _text(store, ep)
-
-
-@pytest.mark.asyncio
-async def test_a_run_may_make_more_requests_than_one_part_allows_in_all(
-    core: SqlalchemyCore,
-    paths: PathManager,
-    edits: TranscriptEdits,
-    config_store: ConfigStore,
-) -> None:
-    """Only one part's requests are limited: six parts of nine fixes each run to the end."""
-    conversation = [
-        (
-            "v1" if i % 2 == 0 else "v2",
-            f"We said sentence {i} with a few more words here.",
-        )
-        for i in range(1850)
-    ]
-    await _transcribe(core, paths, raw=_raw(conversation))
-    part = [[_fix(("Peace go", "Pisco", False))]] * (PART_REQUEST_LIMIT - 1)
-    script = Script(*[*part, [next_part()]] * 6, [TextPart("Nothing was left.")])
-
-    with EDITOR.override(model=script.model):
-        await _drain(_queue(core, edits, config_store))
-
-    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
-    assert (edited.detail["requests"], edited.detail["stopped"]) == (61, False)
-    assert script.replies("next_part")[-1] == "The transcript has ended."
 
 
 @pytest.mark.asyncio
@@ -648,7 +610,7 @@ async def test_the_part_being_read_settles_which_of_a_repeated_passage_moves(
     ]
     ep = await _transcribe(core, paths, raw=_raw(conversation))
     script = Script(
-        [next_part()],
+        [TextPart("Next.")],
         [
             _move(
                 (
@@ -659,7 +621,7 @@ async def test_the_part_being_read_settles_which_of_a_repeated_passage_moves(
                 ("The strategy is to pick one temporary bad guy", "now.", "Speaker 1"),
             )
         ],
-        [next_part()],
+        [TextPart("Next.")],
         [_move(("Do you think Claude is conscious?", "idea.", "Speaker 2"))],
         [TextPart("All labels are unnamed: nobody is named.")],
     )
@@ -707,7 +669,7 @@ async def test_the_editor_names_a_label_again_but_not_one_the_owner_named(
             _name("Speaker 2", "Pisco", "My guest is Peace go"),
             _name("Speaker 3", "Dan", "Ad break"),
         ],
-        [next_part()],
+        [TextPart("Next.")],
         [TextPart("Speaker 1 is unnamed.")],
     )
 
@@ -860,7 +822,7 @@ async def test_an_episode_is_edited_once_per_transcription(
 ) -> None:
     """Another model does not edit it again; a new transcript of it does."""
     await _transcribe(core, paths)
-    script = Script([next_part()], [TextPart("Done.")])
+    script = Script([TextPart("Done.")])
     queue = _queue(core, edits, config_store)
 
     with EDITOR.override(model=script.model):
@@ -988,37 +950,6 @@ async def test_a_run_stopped_at_the_request_limit_keeps_what_it_did(
 
 
 @pytest.mark.asyncio
-async def test_three_replies_before_the_end_stop_the_run_and_keep_what_it_did(
-    core: SqlalchemyCore,
-    paths: PathManager,
-    edits: TranscriptEdits,
-    store: TranscriptStore,
-    config_store: ConfigStore,
-) -> None:
-    """Each early reply is sent back to ``next_part``; the third in a row stops the run."""
-    ep = await _transcribe(core, paths)
-    script = Script(
-        [_fix(("Peace go", "Pisco", False)), TextPart("Done.")],
-        [TextPart("Done.")],
-    )
-
-    with EDITOR.override(model=script.model):
-        await _drain(_queue(core, edits, config_store))
-
-    assert (
-        _prompts(script)[1:]
-        == ["The transcript has not ended; next_part returns the next part."] * 2
-    )
-    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
-    assert edited.summary == (
-        "Fixed 1 spelling, named no speakers and moved no passages. "
-        "The editor was stopped after 3 replies before the transcript had ended."
-    )
-    assert (edited.detail["requests"], edited.detail["stopped"]) == (4, True)
-    assert "My guest is Pisco." in await _text(store, ep)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("finish_reason", "error"),
     [
@@ -1042,20 +973,20 @@ async def test_a_closing_reply_cut_off_or_filtered_is_a_failed_run(
     ep = await _transcribe(core, paths)
     script = Script(
         [_fix(("Peace go", "Pisco", False))],
-        [next_part()],
+        ModelResponse(parts=[TextPart("Next. lou")], finish_reason=finish_reason),
         ModelResponse(parts=[TextPart("I named")], finish_reason=finish_reason),
     )
 
     with EDITOR.override(model=script.model):
         await _drain(_queue(core, edits, config_store))
 
-    assert script.replies("next_part") == ["The transcript has ended."]
+    assert _prompts(script)[-1].startswith("The transcript has ended.")
     [failed] = await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)
     assert failed.detail == {"model": "openai:gpt-test", "error": error}
     assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
     assert "Peace go." in await _text(store, ep)
 
-    with EDITOR.override(model=Script([next_part()], [TextPart("Done.")]).model):
+    with EDITOR.override(model=Script([TextPart("Done.")]).model):
         await _drain(_queue(core, edits, config_store))
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
 
@@ -1132,7 +1063,7 @@ async def test_without_an_editor_nothing_is_edited_and_without_a_key_the_edit_fa
 ) -> None:
     """Unset editor_model edits nothing; a provider the server has no key for is a failure."""
     await _transcribe(core, paths)
-    script = Script([next_part()], [TextPart("Done.")])
+    script = Script([TextPart("Done.")])
     queue = _queue(core, edits, config_store)
     config_store.settings.editor_model = None
 
@@ -1174,10 +1105,10 @@ async def test_a_redo_during_a_run_ends_in_one_edit_of_the_new_transcript(
 
     script = Script(
         redo_then_fix,
-        [next_part()],
+        [TextPart("Next.")],
         [TextPart("Done with the old one.")],
         [_fix(("Peace go", "Pisco", False))],
-        [next_part()],
+        [TextPart("Next.")],
         [TextPart("Done with the new one.")],
     )
 
@@ -1218,10 +1149,10 @@ async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_fr
 
     script = Script(
         correct_then_fix,
-        [next_part()],
+        [TextPart("Next.")],
         [TextPart("Done before the correction.")],
         [_fix(("Peace go", "Pisco", False), ("Hasan Piker", "Hasan", True))],
-        [next_part()],
+        [TextPart("Next.")],
         [TextPart("Done after it.")],
     )
 
@@ -1271,7 +1202,7 @@ async def test_a_podcast_that_remembers_no_spellings_offers_no_remember(
     with EDITOR.override(model=script.model):
         await _queue(core, edits, config_store)._step()
 
-    [tool, _, _, _] = script.info[0].function_tools
+    [tool, _, _] = script.info[0].function_tools
     fixes = tool.parameters_json_schema["properties"]["fixes"]["items"]
     assert list(fixes["properties"]) == ["wrong", "right"]
     assert fixes["required"] == ["wrong", "right"]

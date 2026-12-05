@@ -42,6 +42,7 @@ from ..exceptions import TranscriptChangedError
 from ..metrics import MetricEvent, error_field
 from ..transcripts.edit import TranscriptEdits
 from .agent import run_editor
+from .limits import PART_REQUEST_LIMIT
 from .models import api_key, chat_model, failure_reason
 from .prompt import EpisodeHeader
 
@@ -182,7 +183,7 @@ class EditorQueue:
                     download,
                     model=str(model),
                     requests=result.usage.requests,
-                    stopped=result.stopped,
+                    stopped_at=PART_REQUEST_LIMIT if result.stopped else None,
                     spellings_fixed=counts.spellings_fixed,
                     spellings_remembered=counts.spellings_remembered,
                     speakers_named=counts.speakers_named,
@@ -237,7 +238,7 @@ class EditorQueue:
                 "outcome": "ok",
                 "seconds": round(time.monotonic() - started, 1),
                 "requests": usage.requests,
-                "stopped": result.stopped is not None,
+                "stopped": result.stopped,
                 "input_tokens": usage.input_tokens,
                 "cache_read_tokens": usage.cache_read_tokens,
                 "cache_write_tokens": usage.cache_write_tokens,

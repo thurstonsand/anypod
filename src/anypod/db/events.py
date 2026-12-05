@@ -420,7 +420,7 @@ def _edit_summary(
     speakers_named: int,
     passages_moved: int,
     note: str | None,
-    stopped: Stop | None,
+    stopped_at: int | None,
 ) -> str:
     """Say what an edit did, then the editor's own sentence, then whether it was stopped."""
     if not spellings_fixed:
@@ -448,8 +448,10 @@ def _edit_summary(
     sentences = [f"{fixed} {named} and {moved}."]
     if note:
         sentences.append(note)
-    if stopped is not None:
-        sentences.append(_stop_sentence(stopped))
+    if stopped_at is not None:
+        sentences.append(
+            f"The editor was stopped after {stopped_at} requests on one part."
+        )
     return " ".join(sentences)
 
 
@@ -457,7 +459,7 @@ def transcript_edited(
     download: Download,
     model: str,
     requests: int,
-    stopped: Stop | None,
+    stopped_at: int | None,
     spellings_fixed: int,
     spellings_remembered: int,
     speakers_named: int,
@@ -471,8 +473,8 @@ def transcript_edited(
         download: The download edited.
         model: The model that edited it, as ``editor_model`` names it.
         requests: How many requests the editor made of the model.
-        stopped: Why it was stopped before its closing sentence; None when
-            it finished.
+        stopped_at: The limit of requests on one part it was stopped at;
+            None when it finished.
         spellings_fixed: How many spellings it fixed.
         spellings_remembered: How many of them its podcast now remembers.
         speakers_named: How many speaker labels it named.
@@ -493,13 +495,13 @@ def transcript_edited(
             speakers_named,
             passages_moved,
             note,
-            stopped,
+            stopped_at,
         ),
         None,
         {
             "model": model,
             "requests": requests,
-            "stopped": stopped is not None,
+            "stopped": stopped_at is not None,
             "spellings_fixed": spellings_fixed,
             "spellings_remembered": spellings_remembered,
             "speakers_named": speakers_named,
