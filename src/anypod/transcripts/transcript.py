@@ -3,7 +3,9 @@
 Whatever produced a transcript, the tools that read it and the search index
 see the same shape. Times are seconds, already rounded to the transcript's
 resolution, and written for callers in one form: ``h:mm:ss``, or ``m:ss``
-under an hour, with tenths when the transcript has them.
+under an hour, with tenths when the transcript has them. Chapters, and the
+editor's view of a transcript, write whole seconds with the hours always
+shown (``clock``).
 """
 
 from dataclasses import dataclass
@@ -121,3 +123,18 @@ def format_time(seconds: float, tenths: bool) -> str:
     minutes, secs = divmod(rest, 60)
     text = f"{hours}:{minutes:02}:{secs:02}" if hours else f"{minutes}:{secs:02}"
     return f"{text}.{tenth}" if tenths else text
+
+
+def clock(seconds: float) -> str:
+    """Write a time as ``h:mm:ss``, hours always shown and the seconds rounded down.
+
+    Args:
+        seconds: The time in seconds.
+
+    Returns:
+        The time, such as ``0:02:16``.
+    """
+    whole = math.floor(seconds)
+    hours, rest = divmod(whole, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02}:{secs:02}"

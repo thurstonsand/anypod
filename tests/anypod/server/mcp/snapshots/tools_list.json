@@ -301,7 +301,7 @@
               "ARCHIVED"
             ],
             "type": "string",
-            "description": "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to download), `PROCESSING` (downloaded; held out of the RSS until its transcript is done), `DOWNLOADED` (in the RSS), `ERROR` (could not complete the download), `SKIPPED` (removed on purpose), `ARCHIVED` (pruned by `keep_last` or `since`)."
+            "description": "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to download), `PROCESSING` (downloaded; held out of the RSS until its transcript and chapters are done), `DOWNLOADED` (in the RSS), `ERROR` (could not complete the download), `SKIPPED` (removed on purpose), `ARCHIVED` (pruned by `keep_last` or `since`)."
           },
           "query": {
             "description": "Case-insensitive substring of the title.",
@@ -388,7 +388,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Returns one download in full: its description as the source gives it, its length, its status and a link to its source. Use to learn what an episode is about, and to find the sections its description lists.",
+      "description": "Returns one download in full: its description as the source gives it, its chapters, its length, its status and a link to its source. Use to learn what an episode is about and where each topic and ad starts.",
       "inputSchema": {
         "properties": {
           "feed_id": {
@@ -422,6 +422,23 @@
               "string",
               "null"
             ]
+          },
+          "chapters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "start": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "ad": {
+                  "type": "boolean"
+                }
+              }
+            }
           },
           "published": {
             "type": "string"
@@ -1205,6 +1222,8 @@
                 "transcript_edited",
                 "transcript_failed",
                 "transcript_edit_failed",
+                "chapters_written",
+                "chapters_failed",
                 "cursor_moved",
                 "config_applied",
                 "feed_retired",
@@ -1278,6 +1297,8 @@
                     "transcript_edited",
                     "transcript_failed",
                     "transcript_edit_failed",
+                    "chapters_written",
+                    "chapters_failed",
                     "cursor_moved",
                     "config_applied",
                     "feed_retired",
@@ -2377,22 +2398,37 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Re-fetches metadata for existing downloads without downloading the media again. Use when the source changed it after the download.",
+      "description": "Refreshes existing downloads without downloading the media again: their metadata from the source, their transcript, or their chapters. Use when the source changed something after the download, or to transcribe episodes downloaded before `transcribe` was on.",
       "inputSchema": {
         "properties": {
           "feed_id": {
             "type": "string"
           },
           "download_ids": {
+            "description": "`null` for every download in `DOWNLOADED`.",
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": [
+              "array",
+              "null"
+            ]
           },
-          "include_transcript": {
-            "default": false,
-            "description": "`true` also redoes the transcript: fetches the source's captions again and, on a feed with `transcribe` on, transcribes and edits the episode again.",
-            "type": "boolean"
+          "what": {
+            "default": [
+              "metadata"
+            ],
+            "description": "`metadata` re-fetches what the source says about the episode; a chapter list that changed in the description has the chapters written again. `transcript` redoes the transcript: on a feed with `transcribe` on, this server transcribes and edits the episode and writes its chapters again; on any other feed, the source's captions are fetched again. `chapters` writes the chapters again from the transcript as it stands. Transcribing takes minutes for each episode, and each edit and each set of chapters is billed by the editor's provider.",
+            "items": {
+              "enum": [
+                "metadata",
+                "transcript",
+                "chapters"
+              ],
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           }
         },
         "required": [

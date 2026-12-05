@@ -206,7 +206,11 @@ Add `transcript_lang` to a feed (or `defaults:`) to fetch subtitles/transcripts 
 
 Control preference with `transcript_source_priority` (defaults to `['creator', 'auto']`).
 
-Set `transcribe: true` on a feed to have Anypod transcribe each episode itself, on the server's CPU, with a time for every word and a numbered speaker for every stretch. Its transcript, served from `/transcripts/{feed_id}/{download_id}/anypod.vtt` with each cue's speaker, replaces the source's captions in the RSS. A new episode stays out of the RSS, as `PROCESSING`, until its transcript is done, so a podcast app never caches it with a transcript about to change. The models (about 700 MB) are downloaded the first time an episode is transcribed. With `editor_model` set, such as `openai:gpt-6.2-sol`, a language model then reads each new transcript once, fixes the names it misspells and names the speakers it does not recognise. A new episode waits for this edit too. One whose transcription or edit fails is published as it is. See [docs/configuration.md](docs/configuration.md#transcription).
+Set `transcribe: true` on a feed to have Anypod transcribe each new episode itself, on the server's CPU, with a time for every word and a numbered speaker for every stretch. Its transcript, served from `/transcripts/{feed_id}/{download_id}/anypod.vtt` with each cue's speaker, replaces the source's captions in the RSS. The models (about 700 MB) are downloaded the first time an episode is transcribed. With `editor_model` set, such as `openai:gpt-6.2-sol`, a language model then reads each new transcript once, fixes the names it misspells and names the speakers it does not recognise.
+
+Each transcribed episode also gets chapters, linked from its RSS item with a `<podcast:chapters>` tag. The creator's chapters, read from the timestamps in the episode's description, are the starting list. With `editor_model` set, the same model then reads the transcript again, moves a creator's chapter that starts before or after its topic, adds chapters where the creator gave none or where a chapter covers two topics, and marks each sponsor's ad as a chapter of its own, titled `Ad: <sponsor>`, so a listener skips it with one tap. Without it, the creator's chapters are published as written. A new episode stays out of the RSS, as `PROCESSING`, until its transcript, its edit and its chapters are done, so a podcast app never caches it with a transcript or chapters about to change. One whose transcription, edit or chapters fail is published as it is.
+
+Turning `transcribe` on applies to episodes downloaded from then on. `refresh_metadata` with `what: ["transcript"]` transcribes, edits and chapters episodes downloaded earlier, and `what: ["chapters"]` writes an episode's chapters again from the transcript it has. See [docs/configuration.md](docs/configuration.md#transcription).
 
 Stored transcripts are searchable: the `search_transcripts` and `read_transcript` MCP tools, and `GET /admin/transcripts/search` and `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript`, find what was said in every episode and read it as sentences with their times.
 
@@ -263,10 +267,10 @@ Interactive Swagger UI is available at `http://127.0.0.1:8025/docs`.
 - `POST /admin/feeds/{feed_id}/preview` – Test what a feed's config, or an edit to it, selects from its source. Query: `wait`. Body: `set`, `unset`, `yaml`, `limit`, `recapture`, `show`.
 - `POST /admin/feeds/{feed_id}/sync` – Sync a feed now: fetch and download its new entries from the source. Query: `wait`. Body: `since`.
 - `POST /admin/feeds/{feed_id}/retry` – Queue downloads to be fetched again, whatever their status. Query: `wait`. Body: `download_ids`.
-- `POST /admin/feeds/{feed_id}/refresh-metadata` – Re-fetch downloads' metadata without downloading their media again. Query: `wait`. Body: `download_ids`, `include_transcript`.
+- `POST /admin/feeds/{feed_id}/refresh-metadata` – Refresh downloads without downloading their media again: metadata, transcript or chapters. Query: `wait`. Body: `download_ids`, `what`.
 - `GET /admin/feeds/{feed_id}/downloads` – List a feed's downloads (its episodes), newest first. Query: `status`, `q`, `published_after`, `published_before`, `limit`, `offset`.
 - `POST /admin/feeds/{feed_id}/downloads` – Add one video or post by URL to a feed, scheduled or manual. Query: `wait`. Body: `url`.
-- `GET /admin/feeds/{feed_id}/downloads/{download_id}` – Return one download in full: its description as the source gives it, its length, its status and a link to its source.
+- `GET /admin/feeds/{feed_id}/downloads/{download_id}` – Return one download in full: its description as the source gives it, its chapters, its length, its status and a link to its source.
 - `DELETE /admin/feeds/{feed_id}/downloads/{download_id}` – Remove a download from its feed and RSS, delete its media, and keep it skipped. Query: `reason`.
 - `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript` – Return one episode's transcript from `start`, up to 2,000 words. Query: `start`, `end`.
 - `POST /admin/feeds/{feed_id}/downloads/{download_id}/speakers` – Name, rename or unname a speaker one episode's transcript shows. Body: `speaker`, `name`, `dry_run`.
@@ -350,7 +354,7 @@ The tools:
 - `get_status` – Reports the state of the server and of every feed: feed IDs, sync state, failures, and what is running now. Start here when you do not know a feed's ID or what is wrong.
 - `get_feed` – Returns one feed in full: its raw YAML, the effective config after defaults, the sync cursor, the schedule, recent runs and download counts. Use before changing a feed and to check how it is doing.
 - `list_downloads` – Lists a feed's downloads (its episodes), newest first. Use to find a download_id, to see what is queued or failing, or to spot duplicates. It shows only what anypod stored; for entries anypod saw in the source and did not take, use get_history.
-- `get_download` – Returns one download in full: its description as the source gives it, its length, its status and a link to its source. Use to learn what an episode is about, and to find the sections its description lists.
+- `get_download` – Returns one download in full: its description as the source gives it, its chapters, its length, its status and a link to its source. Use to learn what an episode is about and where each topic and ad starts.
 - `search_transcripts` – Searches what was said in every episode that has a transcript. Returns matching episodes, best first, each with up to three passages, their times and a link that opens the source at that moment. Use to find where something was said.
 - `read_transcript` – Returns one episode's transcript from `start`, as sentences with their times and speakers, up to 2,000 words a call. Use to read around a search passage and to choose where a clip starts and ends.
 - `create_clip` – Cuts a clip from an episode and returns a link to its page, which has a player and the clip's transcript, and a link to the media file. The same arguments return the same clip.
@@ -370,7 +374,7 @@ The tools:
 - `sync_feed` – Syncs a feed now: fetches and downloads its new entries from the source.
 - `add_download` – Adds one video or post by URL to a feed. Use for manual feeds, and when a scheduled feed's source does not list an episode that exists. The feed's `since` and `keep_last` still apply: an episode outside them is archived by the same run.
 - `retry_downloads` – Queues downloads to be fetched again. Use to retry failed downloads, replace a bad file, or restore a removed download.
-- `refresh_metadata` – Re-fetches metadata for existing downloads without downloading the media again. Use when the source changed it after the download.
+- `refresh_metadata` – Refreshes existing downloads without downloading the media again: their metadata from the source, their transcript, or their chapters. Use when the source changed something after the download, or to transcribe episodes downloaded before `transcribe` was on.
 - `remove_downloads` – Removes downloads from a feed and its RSS, deletes their media, and keeps later syncs from fetching them again. Use for duplicates and unwanted episodes; retry_downloads restores one.
 - `list_calls` – Lists recorded calls to anypod's tools and admin API, newest first. Use to find patterns in how tools are used.
 <!-- END GENERATED: mcp-tools -->
@@ -501,9 +505,8 @@ Tracked in [GitHub Issues](https://github.com/thurstonsand/anypod/issues). Plann
 
 - Web Admin Dashboard
 - AI transcription fallback (Whisper) when a source has no subtitles
-- Chapter marker generation from video descriptions/timestamps
 - Global disk-usage cap across all feeds
-- SponsorBlock integration (cut segments or add chapter markers)
+- SponsorBlock integration (cut segments)
 
 ## FAQ / Troubleshooting
 

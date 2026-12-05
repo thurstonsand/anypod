@@ -19,6 +19,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 import yaml
 
 from ...config import Section
+from ...data_coordinator.types import Refresh
 from ...db.types import (
     CallInterface,
     CallOutcome,
@@ -320,15 +321,16 @@ async def retry_downloads(
 
 
 class RefreshMetadataRequest(_Request):
-    """Body of a metadata refresh request.
+    """Body of a refresh request.
 
     Attributes:
-        download_ids: The downloads to refresh.
-        include_transcript: Fetch each transcript even if its metadata is unchanged.
+        download_ids: The downloads to refresh; null for every download in
+            DOWNLOADED.
+        what: What to redo for each: metadata, transcript or chapters.
     """
 
-    download_ids: list[str]
-    include_transcript: bool = False
+    download_ids: list[str] | None
+    what: list[Refresh] = Field(default=[Refresh.METADATA], min_length=1)
 
 
 @router.post("/feeds/{feed_id}/refresh-metadata")
@@ -339,11 +341,11 @@ async def refresh_metadata(
     operations: OperationsDep,
     wait: Wait = 0,
 ) -> RunResult:
-    """Re-fetch downloads' metadata without downloading their media again."""
+    """Refresh downloads without downloading their media again: metadata, transcript or chapters."""
     run = await operations.refresh_metadata(
         feed_id,
         payload.download_ids,
-        payload.include_transcript,
+        frozenset(payload.what),
         RunTrigger.API,
         wait,
     )
@@ -380,7 +382,7 @@ async def list_downloads(
 async def get_download(
     feed_id: str, download_id: str, operations: OperationsDep
 ) -> DownloadDetail:
-    """Return one download in full: its description as the source gives it, its length, its status and a link to its source."""
+    """Return one download in full: its description as the source gives it, its chapters, its length, its status and a link to its source."""
     return await operations.get_download(feed_id, download_id)
 
 

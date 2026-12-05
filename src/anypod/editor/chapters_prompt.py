@@ -10,8 +10,8 @@ from typing import Any
 
 from ..chapters.description import CreatorChapter
 from ..chapters.draft import AD_LIMIT, AD_MIN, MIN_GAP, Ad, Outcome, Result, Shown
-from ..transcripts.transcript import Transcript
-from .prompt import EpisodeHeader, clock, part_message
+from ..transcripts.transcript import Transcript, clock
+from .prompt import EpisodeHeader, part_message
 
 _OPENING = """\
 You mark the chapters of one podcast episode before it is published. Each line of the \

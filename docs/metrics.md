@@ -136,6 +136,10 @@ One per run of the editor on an episode: `feed_id`, `download_id`, `editor_model
 
 One per part of the transcript an editor run read, from the request that read it to the `next_part` that asked for the next one (`part`, `parts`), and one for the rest of the run after the transcript ended (neither). `feed_id`, `download_id`, `editor_model`, `run` (`corrections` or `chapters`), `outcome`, `stopped`, and the `requests` and tokens of that stretch alone. A stretch whose request failed is `failed`, with the tokens its answered requests spent, so the sums of `editor_part` are what the editor spent, including on runs that failed; a run that worked has the same sums on its `transcript_edit` or `chapters_write`.
 
+### `chapters_write`
+
+One per episode whose chapters the chapters queue wrote: `feed_id`, `download_id`, `editor_model` (null when there is none), `outcome` (`ok`; `failed`, with `error`, including a provider the server has no key for, when the creator's chapters were published instead; `interrupted`; `dropped` when the episode was asked for again meanwhile and these chapters were thrown away), `seconds`, and `chapters`, how many were published. With no editor, or no transcript of anypod's own, the creator's chapters are written without a model call and that is all. When a run worked: `requests` and the tokens of the whole run (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`), `stopped` when one of its limits stopped it, and how the chapters stand (`creators`, the creator's, counting one resumed after an ad; `moved`, those of them that start elsewhere than the creator wrote; `added`, the editor's own; `ads`). The model's closing note is in the `chapters_written` history event, not here.
+
 ### `search_index_sync`
 
 One per sync of the transcript search index: `outcome`, `seconds`; `indexed` and `removed` episodes and the `episodes` it holds, or `error`.
@@ -208,11 +212,11 @@ When did Pocket Casts last fetch a feed (newest first):
   | json | user_agent=~"(?i)pocket ?casts.*"
 ```
 
-Did a client come back for an episode's transcript after it changed: its transcription and edits, and every fetch of its transcript, in one timeline:
+Did a client come back for an episode's transcript and chapters after they changed: its transcription, edits and chapters, and every fetch of its transcript and chapters file, in one timeline:
 
 ```logql
 {service_name="anypod"} | download_id="dOwqsYtXp6k" | json
-  | event=~"transcription|transcript_edit" or route="/transcripts/{feed_id}/{download_id}/anypod.vtt"
+  | event=~"transcription|transcript_edit|chapters_write" or route=~"/transcripts/{feed_id}/{download_id}/anypod.vtt|/chapters/.*"
 ```
 
 A correction by the owner is an `http_request` to `/admin/feeds/{feed_id}/downloads/{download_id}/speakers` or `/admin/feeds/{feed_id}/spellings`, or a `tool_call`; add `or route=~"/admin/.*"` to see those too.
