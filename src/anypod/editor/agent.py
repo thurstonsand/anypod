@@ -1,15 +1,8 @@
-"""One run of the editor on one episode: one conversation that reads the transcript part by part.
+"""One run of the editor's corrections on one episode, on the loop ``parts`` runs.
 
-The first message sends the first part. Each time the model replies without
-calling a tool, the next part is sent, as the transcript reads by then, and
-after the last part a message that asks for the closing sentence. That
-closing reply is the editor's note; one the provider cut off or filtered
-fails the run. What the model says on ending a part is not used. Pydantic AI
-runs each message's tool calls; a message still calling tools after
-``PART_REQUEST_LIMIT`` requests stops the run, keeping what it did. Each
-message extends the conversation before it, so the provider's cache serves
-every earlier part again. The tools work on an ``EpisodeEdit`` held in
-memory, which the caller commits.
+The first message sends the first part; ``next_part`` sends each next one as
+the transcript reads by then, with every fix and move so far. The tools work
+on an ``EpisodeEdit`` held in memory, which the caller commits.
 """
 
 import asyncio
@@ -18,19 +11,21 @@ from dataclasses import asdict, dataclass, replace
 import logging
 from typing import Any
 
-import pydantic_ai
-from pydantic_ai import Agent, AgentRunResult, RunContext, Tool, UsageLimits
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai import Agent, RunContext, Tool
 from pydantic_ai.models import Model
-from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition, ToolPrepareFunc
-from pydantic_ai.usage import RunUsage
 
-from ..exceptions import EditorReplyIncompleteError
-from ..metrics import MetricEvent, ended_by
 from ..transcripts.edit import EpisodeEdit, FixResult, Passage, SpellingFix, tokens
 from ..transcripts.transcript import Transcript
+from .parts import (
+    NEXT_PART_TOOL,
+    TOOL_RETRIES,
+    PartReader,
+    PartsRun,
+    read_in_parts,
+)
 from .prompt import (
+    CORRECTIONS_ENDED,
     FIX_SPELLING,
     FIX_SPELLING_DESCRIPTION,
     FIX_SPELLING_PARAMETERS,
@@ -43,7 +38,6 @@ from .prompt import (
     NAME_SPEAKER_PARAMETERS,
     QUOTE_NOT_FOUND,
     SYSTEM_PROMPT,
-    TRANSCRIPT_ENDED,
     EpisodeHeader,
     first_message,
     fix_reply,
@@ -55,19 +49,6 @@ from .prompt import (
 
 logger = logging.getLogger(__name__)
 
-# anypod's logs are its own output; the banner Pydantic AI prints on a first run is not.
-pydantic_ai.BANNER_ENABLED = False
-
-PART_REQUEST_LIMIT = 10
-"""The most requests the model is sent for one part, or for the closing sentence."""
-
-TOOL_RETRIES = 3
-"""How often a tool call with malformed arguments is sent back to be made again."""
-
-SETTINGS = ModelSettings(max_tokens=32_000, thinking=True, cache=True)
-"""Every request of a run sends the whole conversation so far again, so the
-provider is asked to cache it; Anthropic caches only when asked."""
-
 
 def _words(text: str) -> str:
     """Reduce text to its words in lower case, each between spaces, for finding a quote."""
@@ -78,9 +59,9 @@ def _spoken(transcript: Transcript) -> str:
     return " ".join(sentence.text for sentence in transcript.sentences)
 
 
-@dataclass(slots=True)
-class _Run:
-    """What one run's tools work on.
+@dataclass(kw_only=True)
+class _Run(PartReader):
+    """What one corrections run's tools work on.
 
     Attributes:
         edit: The edit the tools make.
@@ -88,16 +69,20 @@ class _Run:
         given: The words of each source a quote may come from other than the
             transcript as fixed so far: the transcript as the run opened on it,
             and each title and description, as ``_words`` gives them.
-        log_params: The episode and the editor model, for the log.
-        reading: The part the model was last sent, from the time its words
-            start at to the time they stop.
     """
 
     edit: EpisodeEdit
     labels: tuple[str, ...]
     given: tuple[str, ...]
-    log_params: dict[str, str]
-    reading: tuple[float, float]
+
+    async def part(self, part: int) -> str:
+        """Write one part as the transcript reads with the edit so far."""
+        now = await asyncio.to_thread(self.edit.view)
+        return part_message(now.transcript, self.starts, part)
+
+    async def end(self) -> str:
+        """Say the transcript has ended."""
+        return CORRECTIONS_ENDED
 
 
 def _log_call(run: _Run, tool: str, arguments: object, reply: str) -> None:
@@ -195,7 +180,6 @@ def _fix_spelling_parameters(run: _Run) -> dict[str, Any]:
 EDITOR: Agent[_Run, str] = Agent(
     deps_type=_Run,
     output_type=str,
-    instructions=SYSTEM_PROMPT,
     tools=[
         Tool(
             fix_spelling,
@@ -222,36 +206,10 @@ EDITOR: Agent[_Run, str] = Agent(
                 MOVE_PASSAGE_DESCRIPTION, lambda _: MOVE_PASSAGE_PARAMETERS
             ),
         ),
+        NEXT_PART_TOOL,
     ],
 )
 """The editor. Tests replace its model with ``EDITOR.override``."""
-
-
-@dataclass(frozen=True, slots=True)
-class EditorRun:
-    """How one run of the editor went.
-
-    Attributes:
-        stopped: Whether it was stopped at ``PART_REQUEST_LIMIT`` on one message.
-        note: Its closing sentence; None when it was stopped, or ended with
-            no text.
-        usage: The requests and tokens it used.
-    """
-
-    stopped: bool
-    note: str | None
-    usage: RunUsage
-
-
-def _usage_fields(usage: RunUsage) -> dict[str, int]:
-    """Return what one message's requests used, as an ``editor_part`` metric event's fields."""
-    return {
-        "requests": usage.requests,
-        "input_tokens": usage.input_tokens,
-        "cache_read_tokens": usage.cache_read_tokens,
-        "cache_write_tokens": usage.cache_write_tokens,
-        "output_tokens": usage.output_tokens,
-    }
 
 
 async def run_editor(
@@ -259,8 +217,8 @@ async def run_editor(
     header: EpisodeHeader,
     model: Model,
     log_params: dict[str, str],
-) -> EditorRun:
-    """Run the editor on one episode, leaving what it did in ``edit``.
+) -> PartsRun:
+    """Run the editor's corrections on one episode, leaving what it did in ``edit``.
 
     Args:
         edit: The edit, freshly opened.
@@ -273,12 +231,10 @@ async def run_editor(
 
     Raises:
         EditorReplyIncompleteError: If the closing reply was cut off or filtered.
-        Exception: Whatever the model's provider or Pydantic AI raised, other
-            than reaching the request limit.
+        Exception: Whatever the model's provider or Pydantic AI raised.
     """
     view = await asyncio.to_thread(edit.view)
     starts = part_starts(view.transcript)
-    parts = len(starts) - 1
     descriptions: Sequence[str | None] = (
         header.podcast,
         header.podcast_description,
@@ -286,6 +242,8 @@ async def run_editor(
         header.episode_description,
     )
     run = _Run(
+        starts=starts,
+        log_params={**log_params, "run": "corrections"},
         edit=edit,
         labels=tuple(label.label for label in view.labels),
         given=tuple(
@@ -293,88 +251,7 @@ async def run_editor(
             for source in (_spoken(view.transcript), *descriptions)
             if source
         ),
-        log_params=log_params,
-        reading=(starts[0], starts[1]),
     )
-    usage = RunUsage()
-    result: AgentRunResult[str] | None = None
-    for part in range(1, parts + 2):
-        if part == 1:
-            message = first_message(header, view, starts)
-        elif part <= parts:
-            now = await asyncio.to_thread(edit.view)
-            message = part_message(now.transcript, starts, part)
-        else:
-            message = TRANSCRIPT_ENDED
-        # The closing message sends no part, so the last part is still the one read.
-        run.reading = (starts[min(part, parts) - 1], starts[min(part, parts)])
-        at = {"part": part, "parts": parts} if part <= parts else {}
-        async with EDITOR.iter(
-            message,
-            message_history=None if result is None else result.all_messages(),
-            model=model,
-            deps=run,
-            model_settings=SETTINGS,
-            usage_limits=UsageLimits(request_limit=PART_REQUEST_LIMIT),
-        ) as agent_run:
-            try:
-                async for _ in agent_run:
-                    pass
-            except UsageLimitExceeded:
-                logger.info(
-                    "The editor was stopped on a part."
-                    if part <= parts
-                    else "The editor was stopped closing.",
-                    extra={
-                        **log_params,
-                        **at,
-                        **_usage_fields(agent_run.usage),
-                        "event": MetricEvent.EDITOR_PART,
-                        "outcome": "ok",
-                        "stopped": True,
-                    },
-                )
-                return EditorRun(stopped=True, note=None, usage=usage + agent_run.usage)
-            except BaseException as e:
-                # The requests that were answered are spent all the same.
-                level, ended = ended_by(e)
-                logger.log(
-                    level,
-                    "The editor did not finish a part."
-                    if part <= parts
-                    else "The editor did not close.",
-                    extra={
-                        **log_params,
-                        **at,
-                        **_usage_fields(agent_run.usage),
-                        "event": MetricEvent.EDITOR_PART,
-                        **ended,
-                        "stopped": False,
-                    },
-                )
-                raise
-        usage = usage + agent_run.usage
-        result = agent_run.result
-        assert result is not None
-        logger.info(
-            "The editor read a part." if part <= parts else "The editor closed.",
-            extra={
-                **log_params,
-                **at,
-                **_usage_fields(agent_run.usage),
-                "event": MetricEvent.EDITOR_PART,
-                "outcome": "ok",
-                "stopped": False,
-            },
-        )
-    assert result is not None
-    finish = result.response.finish_reason
-    if finish == "length":
-        raise EditorReplyIncompleteError(
-            "the model's closing reply was cut off at its length limit"
-        )
-    if finish == "content_filter":
-        raise EditorReplyIncompleteError(
-            "the provider's content filter stopped the model's closing reply"
-        )
-    return EditorRun(stopped=False, note=result.output.strip() or None, usage=usage)
+    return await read_in_parts(
+        EDITOR, run, SYSTEM_PROMPT, first_message(header, view, starts), model
+    )
