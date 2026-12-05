@@ -130,11 +130,11 @@ One each time the speech models are fetched, which is the first time an episode 
 
 ### `transcript_edit`
 
-One per run of the editor on an episode: `feed_id`, `download_id`, `editor_model`, `outcome` (`ok`; `failed`, with `error`, including a provider the server has no key for; `interrupted`; `dropped` when the episode or a speaker changed meanwhile and the edit was thrown away), `seconds`. When it worked: `requests` and the tokens of the whole run (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`), `stopped` when the request limit stopped it, and what it changed (`spellings_fixed`, `spellings_remembered`, `speakers_named`, `speakers_unnamed`, `passages_moved`). The model's closing note is in the `transcript_edited` history event, not here.
+One per run of the editor on an episode: `feed_id`, `download_id`, `editor_model`, `outcome` (`ok`; `failed`, with `error`, including a provider the server has no key for; `interrupted`; `dropped` when the episode or a speaker changed meanwhile and the edit was thrown away), `seconds`. When it worked: `requests` and the tokens of the whole run (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`), `stopped` when one of its limits stopped it, and what it changed (`spellings_fixed`, `spellings_remembered`, `speakers_named`, `speakers_unnamed`, `passages_moved`). The model's closing note is in the `transcript_edited` history event, not here.
 
 ### `editor_part`
 
-One per message of an editor run: each part of the transcript it read (`part`, `parts`), and the closing message (neither). `feed_id`, `download_id`, `editor_model`, `outcome`, `stopped`, and the `requests` and tokens of that message alone. A message whose request failed is `failed`, with the tokens its answered requests spent, so the sums of `editor_part` are what the editor spent, including on runs that failed; a run that worked has the same sums on its `transcript_edit`.
+One per part of the transcript an editor run read, from the request that read it to the `next_part` that asked for the next one (`part`, `parts`), and one for the rest of the run after the transcript ended (neither). `feed_id`, `download_id`, `editor_model`, `run` (`corrections` or `chapters`), `outcome`, `stopped`, and the `requests` and tokens of that stretch alone. A stretch whose request failed is `failed`, with the tokens its answered requests spent, so the sums of `editor_part` are what the editor spent, including on runs that failed; a run that worked has the same sums on its `transcript_edit` or `chapters_write`.
 
 ### `search_index_sync`
 
