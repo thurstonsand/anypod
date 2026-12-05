@@ -46,6 +46,10 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
+    # rc.5 cannot read a history page that holds an event type it does not know.
+    op.execute(
+        "DELETE FROM event WHERE type IN ('chapters_written', 'chapters_failed')"
+    )
     op.drop_index("idx_download_chapters_queued_at", table_name="download")
     for column in (
         "chapters_failed_at",

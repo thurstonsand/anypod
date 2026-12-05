@@ -1,7 +1,9 @@
-"""Tests for the migration that added chapters: which episodes it queues, and that the queue can finish them."""
+"""Tests for the migration that added chapters: which episodes it queues, that the queue can finish them, and that a downgrade leaves rc.5 a history it reads."""
 
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+import sqlite3
 
 from helpers.admin_seed import make_download
 from helpers.alembic import downgrade_migrations, run_migrations
@@ -16,11 +18,19 @@ FEED = "decoder"
 BEFORE_CHAPTERS = "ad4348f73c4f"
 
 
+def _event_types(db_path: Path) -> list[str]:
+    with closing(sqlite3.connect(db_path)) as db:
+        return [t for (t,) in db.execute("SELECT type FROM event")]
+
+
 @pytest.mark.asyncio
 async def test_upgrading_queues_the_chapters_of_held_transcribed_episodes_alone(
     tmp_path: Path,
 ) -> None:
-    """A held episode with a transcript goes on through its chapters; the rest wait to be asked, and the queue can finish it."""
+    """A held episode with a transcript goes on through its chapters; the rest wait to be asked, and the queue can finish it.
+
+    Downgrading again deletes the chapters events.
+    """
     db_path = tmp_path / "anypod.db"
     run_migrations(db_path)
     core = SqlalchemyCore(db_dir=tmp_path)
@@ -85,6 +95,8 @@ async def test_upgrading_queues_the_chapters_of_held_transcribed_episodes_alone(
     )
     after = await download_db.next_for_chapters(editor_on=False)
     await core.close()
+    recorded = _event_types(db_path)
+    downgrade_migrations(db_path, BEFORE_CHAPTERS)
 
     assert [i for i, d in stored.items() if d.chapters_queued_at is not None] == [
         "held"
@@ -92,3 +104,5 @@ async def test_upgrading_queues_the_chapters_of_held_transcribed_episodes_alone(
     assert taken.id == "held"
     assert written
     assert after is None
+    assert recorded == ["chapters_written"]
+    assert _event_types(db_path) == []
