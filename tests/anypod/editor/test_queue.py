@@ -82,6 +82,7 @@ _FIRST_MESSAGE = """\
 Podcast: Decoder
 Podcast description: Big ideas from tech.
 Episode: Ep (2026-11-01)
+Uploaded by: Nilay Patel
 Episode description:
 With Pisco.
 
@@ -331,7 +332,9 @@ async def _transcribe(
                 "Ep",
                 datetime(2026, 11, 1, tzinfo=UTC),
                 FEED,
-            ).model_copy(update={"description": "With Pisco."}),
+            ).model_copy(
+                update={"description": "With Pisco.", "uploader": "Nilay Patel"}
+            ),
         )
     raw = _raw() if raw is None else raw
     path = paths.raw_transcript_path(FEED, download_id)
@@ -750,14 +753,16 @@ async def test_a_quote_must_be_in_one_source_not_across_two(
     edits: TranscriptEdits,
     config_store: ConfigStore,
 ) -> None:
-    """The transcript, each title and each description are checked apart, so no quote spans two."""
+    """The transcript, each title, each description and the uploader are checked apart, so no quote spans two."""
     await _transcribe(core, paths)
     script = Script(
         [
             _name("Speaker 2", "Pisco", "Ad break. Decoder"),
             _name("Speaker 2", "Pisco", "from tech. Ep"),
             _name("Speaker 2", "Pisco", "Ep. With Pisco"),
+            _name("Speaker 1", "Nilay Patel", "With Pisco. Nilay Patel"),
             _name("Speaker 2", "Pisco", "With Pisco"),
+            _name("Speaker 1", "Nilay Patel", "Uploaded by: Nilay Patel"),
         ],
         [TextPart("Done.")],
     )
@@ -769,7 +774,14 @@ async def test_a_quote_must_be_in_one_source_not_across_two(
         "Not named: those words are not in the transcript or the descriptions as "
         "one passage. Copy the quote from one place."
     )
-    assert script.replies() == [refused, refused, refused, "Speaker 2 is Pisco."]
+    assert script.replies() == [
+        refused,
+        refused,
+        refused,
+        refused,
+        "Speaker 2 is Pisco.",
+        "Speaker 1 is Nilay Patel.",
+    ]
 
 
 @pytest.mark.asyncio
@@ -805,7 +817,7 @@ async def test_the_next_episode_opens_with_the_names_and_spellings_the_last_one_
     assert isinstance(first, ModelRequest)
     prompt = next(p.content for p in first.parts if isinstance(p, UserPromptPart))
     assert isinstance(prompt, str)
-    assert prompt.split("\n")[6:12] == [
+    assert prompt.split("\n")[7:13] == [
         "Names this podcast has used before: Nilay Patel, Hasan, Pisco",
         "",
         "Speaker labels:",
