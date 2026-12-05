@@ -17,7 +17,7 @@ from fastapi.routing import iter_route_contexts
 # from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import Headers
 from starlette.responses import Response
-from starlette.routing import BaseRoute, Route, compile_path
+from starlette.routing import BaseRoute, Mount, Route, compile_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..clips import ClipPages
@@ -98,33 +98,63 @@ class RequestMetrics:
     the end of the body shows as ``complete: false``. The query string is
     left out, so nothing a client puts in it reaches the log.
 
-    The route is found by matching the path against every route's template
-    in the order the app declares them, rather than read from what routing
-    leaves on the scope, which FastAPI leaves only for its own routes.
+    The route is found as Starlette's router finds it: the first route
+    whose template matches the path and allows the method, or else the
+    first whose template matches the path alone, which answers 405. It is
+    matched here rather than read from what routing leaves on the scope,
+    which FastAPI leaves only for its own routes. A mounted app is one
+    route, named by its mount's path, for every path under it.
 
     Attributes:
         _app: The app being wrapped.
         _routes: The app's routes, read at the first request, when all are added.
-        _templates: Each route's template and the pattern of the paths it matches.
+        _templates: Each route's template, the patterns of the paths it
+            matches, and the methods it allows; None allows every method.
     """
 
     def __init__(self, app: ASGIApp, routes: list[BaseRoute]) -> None:
         self._app = app
         self._routes = routes
-        self._templates: list[tuple[str, re.Pattern[str]]] | None = None
+        self._templates: (
+            list[tuple[str, list[re.Pattern[str]], set[str] | None]] | None
+        ) = None
 
-    def _match(self, path: str) -> tuple[str | None, dict[str, str]]:
-        """Return the template of the first route matching a path, and its values."""
+    def _compile(self) -> list[tuple[str, list[re.Pattern[str]], set[str] | None]]:
+        """Return each route's template, the patterns of its paths, and its methods."""
+        templates: list[tuple[str, list[re.Pattern[str]], set[str] | None]] = []
+        for route in iter_route_contexts(self._routes):
+            if route.path is None:
+                continue
+            if isinstance(route.original_route, Mount):
+                patterns = [
+                    compile_path(route.path)[0],
+                    compile_path(route.path.rstrip("/") + "/{path:path}")[0],
+                ]
+                templates.append((route.path, patterns, None))
+            else:
+                templates.append(
+                    (route.path, [compile_path(route.path)[0]], route.methods)
+                )
+        return templates
+
+    def _match(self, method: str, path: str) -> tuple[str | None, dict[str, str]]:
+        """Return the template of the route a request reaches, and the values its path gives."""
         if self._templates is None:
-            self._templates = [
-                (route.path, compile_path(route.path)[0])
-                for route in iter_route_contexts(self._routes)
-                if route.path is not None
-            ]
-        for template, pattern in self._templates:
-            if match := pattern.match(path):
-                return template, match.groupdict()
-        return None, {}
+            self._templates = self._compile()
+        partial: tuple[str, dict[str, str]] | None = None
+        for template, patterns, methods in self._templates:
+            for pattern in patterns:
+                if match := pattern.match(path):
+                    params = {
+                        name: value
+                        for name, value in match.groupdict().items()
+                        if f"{{{name}" in template
+                    }
+                    if methods is None or method in methods:
+                        return template, params
+                    partial = partial or (template, params)
+                    break
+        return partial or (None, {})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Serve the request and log its metric event.
@@ -170,7 +200,7 @@ class RequestMetrics:
         finally:
             _log_request(
                 scope,
-                *self._match(scope["path"]),
+                *self._match(scope["method"], scope["path"]),
                 status,
                 response_headers,
                 sent,

@@ -20,7 +20,7 @@ from .config.types import MediaConversionPreset
 from .exceptions import FFmpegError, FFProbeError, MediaProcessingError
 from .ffmpeg import FFmpeg
 from .ffprobe import FFProbe, MediaStreamInfo
-from .metrics import MetricEvent, error_field
+from .metrics import MetricEvent, ended_by
 
 logger = logging.getLogger(__name__)
 
@@ -660,14 +660,15 @@ class MediaProcessor:
                 embed_thumbnail=embed_thumbnail,
                 thumbnail_path=thumbnail_path,
             )
-        except MediaProcessingError as e:
-            logger.warning(
-                "Media conversion failed.",
+        except BaseException as e:
+            level, ended = ended_by(e)
+            logger.log(
+                level,
+                "Media conversion did not finish.",
                 extra={
                     **fields,
-                    "outcome": "failed",
+                    **ended,
                     "seconds": round(time.monotonic() - started, 3),
-                    "error": error_field(e),
                 },
             )
             raise

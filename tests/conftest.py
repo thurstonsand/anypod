@@ -1,7 +1,12 @@
 # pyright: reportPrivateUsage=false
 """Global pytest configuration for the test suite."""
 
+from collections.abc import Callable, Iterator
+import io
+import json
+import logging
 from pathlib import Path
+from typing import Any, TextIO, cast
 
 from _pytest.config import Config
 from _pytest.config.argparsing import Parser
@@ -58,3 +63,32 @@ def pytest_collection_modifyitems(config: Config, items: list[Item]) -> None:
                 item.add_marker(skip_integration)
         else:
             item.add_marker(pytest.mark.unit)
+
+
+def _console() -> logging.StreamHandler[TextIO]:
+    """The handler that writes anypod's log to stdout."""
+    return cast(logging.StreamHandler[TextIO], logging.getLogger("anypod").handlers[0])
+
+
+@pytest.fixture
+def metric_events(
+    tmp_path: Path,
+) -> Iterator[Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]]]:
+    """Log as JSON to a buffer standing in for stdout, and to a metrics file.
+
+    Yields:
+        A function returning what was logged so far, as read from the log
+        and from the metrics file.
+    """
+    metrics_file = tmp_path / "metrics.jsonl"
+    stdout = io.StringIO()
+    setup_logging("json", "INFO", include_stacktrace=False, metrics_file=metrics_file)
+    _console().setStream(stdout)
+
+    def read() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        logged = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        in_file = [json.loads(line) for line in metrics_file.read_text().splitlines()]
+        return logged, in_file
+
+    yield read
+    setup_logging("human", "INFO", include_stacktrace=False, metrics_file=None)

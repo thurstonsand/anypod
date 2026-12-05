@@ -33,7 +33,7 @@ from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..file_manager import FileManager
 from ..media_processor import MediaProcessor
-from ..metrics import MetricEvent, error_field
+from ..metrics import MetricEvent, ended_by, error_field
 from ..ytdlp_wrapper import YtdlpWrapper
 from .types import ArtifactDownloadResult, DownloadArtifact
 
@@ -984,17 +984,30 @@ class Downloader:
         Raises:
             DownloadError: If the media could not be downloaded.
         """
+        metric = {
+            "event": MetricEvent.MEDIA_DOWNLOAD,
+            "feed_id": download.feed_id,
+            "download_id": download.id,
+        }
         try:
             result = await self.download_artifacts(
                 download, feed_config, DownloadArtifact.ALL, cookies_path, run_id
             )
         except DownloadStatusChangedError:
+            logger.info(
+                "Download changed status while it was fetched; it is left alone.",
+                extra={**metric, "outcome": "dropped"},
+            )
             return None
         except DownloadError as e:
             if not await self._handle_download_failure(
                 download, feed_config, e, run_id
             ):
                 return None
+            raise
+        except BaseException as e:
+            level, ended = ended_by(e)
+            logger.log(level, "Download did not finish.", extra={**metric, **ended})
             raise
 
         if result.media_downloaded:

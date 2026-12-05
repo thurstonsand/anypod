@@ -35,7 +35,7 @@ import time
 from ..db import DownloadDatabase
 from ..db.types import Download, DownloadStatus
 from ..exceptions import TranscriptReadError
-from ..metrics import MetricEvent, error_field
+from ..metrics import MetricEvent, ended_by
 from .query import SearchQuery, words_of
 from .store import TranscriptStore, transcript_kind
 from .transcript import Sentence, Transcript, TranscriptKind
@@ -394,20 +394,10 @@ class TranscriptIndex:
         """Sync until no sync is asked for."""
         while self._requested:
             self._requested = False
-            started = time.monotonic()
             try:
                 await self.sync()
             except Exception as e:
-                logger.error(
-                    "Indexing transcripts for search failed.",
-                    extra={
-                        "event": MetricEvent.SEARCH_INDEX_SYNC,
-                        "outcome": "failed",
-                        "seconds": round(time.monotonic() - started, 3),
-                        "error": error_field(e),
-                    },
-                    exc_info=e,
-                )
+                logger.error("Indexing transcripts for search failed.", exc_info=e)
 
     async def shutdown(self) -> None:
         """Stop the background sync, if one runs; the next start syncs again."""
@@ -437,8 +427,42 @@ class TranscriptIndex:
         }
 
     async def _sync(self) -> None:
-        """Bring the index up to date; the caller holds the lock."""
+        """Bring the index up to date and log its metric event; the caller holds the lock."""
+        metric = {"event": MetricEvent.SEARCH_INDEX_SYNC}
         started = time.monotonic()
+        try:
+            indexed, removed, episodes = await self._update()
+        except BaseException as e:
+            level, ended = ended_by(e)
+            logger.log(
+                level,
+                "Transcript search index not updated.",
+                extra={
+                    **metric,
+                    **ended,
+                    "seconds": round(time.monotonic() - started, 3),
+                },
+            )
+            raise
+        logger.info(
+            "Transcript search index up to date.",
+            extra={
+                **metric,
+                "outcome": "ok",
+                "seconds": round(time.monotonic() - started, 3),
+                "indexed": indexed,
+                "removed": removed,
+                "episodes": episodes,
+            },
+        )
+
+    async def _update(self) -> tuple[int, int, int]:
+        """Index what changed since the last sync.
+
+        Returns:
+            How many episodes it indexed and removed, and how many the
+            index holds.
+        """
         downloads = await self._transcribed()
         fingerprints = await self._store.fingerprints(list(downloads.values()))
         if gone := len(downloads) - len(fingerprints):
@@ -480,18 +504,7 @@ class TranscriptIndex:
         if removed:
             await asyncio.to_thread(self._remove, removed)
         self._synced = True
-        if removed or added:
-            logger.info(
-                "Updated the transcript search index.",
-                extra={
-                    "event": MetricEvent.SEARCH_INDEX_SYNC,
-                    "outcome": "ok",
-                    "seconds": round(time.monotonic() - started, 3),
-                    "indexed": added,
-                    "removed": len(removed),
-                    "episodes": len(fingerprints),
-                },
-            )
+        return added, len(removed), len(fingerprints)
 
     def _search(
         self,
