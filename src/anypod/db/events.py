@@ -6,7 +6,7 @@ their transitions cause in the same transaction; other code records one with
 ``EventDatabase.record``.
 """
 
-from collections.abc import Set
+from collections.abc import Sequence, Set
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -528,6 +528,112 @@ def transcript_edit_failed(download: Download, model: str, error: str) -> Event:
         f"The editor could not run: {error} The transcript is published as transcribed.",
         None,
         {"model": model, "error": error},
+    )
+
+
+def _chapters_summary(
+    chapters: int,
+    creators: int,
+    moved: int,
+    added: int,
+    sponsors: Sequence[str],
+) -> str:
+    """Say how many chapters an episode has, of each kind, leaving out a kind it has none of."""
+    if not chapters:
+        return "No chapters."
+    parts: list[str] = []
+    if creators:
+        parts.append(
+            f"{creators:,} the creator's"
+            + (f", {moved:,} of them moved" if moved else "")
+        )
+    if added:
+        parts.append(f"{added:,} added")
+    if sponsors:
+        parts.append(f"{_count(len(sponsors), 'ad')} ({', '.join(sponsors)})")
+    return f"{_count(chapters, 'chapter')}: {'; '.join(parts)}."
+
+
+def chapters_written(
+    download: Download,
+    model: str | None,
+    requests: int,
+    stopped: Stop | None,
+    chapters: int,
+    creators: int,
+    moved: int,
+    added: int,
+    sponsors: Sequence[str],
+    note: str | None,
+) -> Event:
+    """Build the event for an episode's chapters being written.
+
+    Args:
+        download: The episode.
+        model: The model that wrote them, as ``editor_model`` names it;
+            None when they are the creator's, with no editor.
+        requests: How many requests the editor made of the model.
+        stopped: Why the run was stopped before its closing sentence; None
+            when it finished, or with no editor.
+        chapters: How many chapters it has.
+        creators: How many of them are the creator's, counting a chapter
+            that resumes after an ad with the one it resumes.
+        moved: How many of the creator's start elsewhere than the creator wrote.
+        added: How many are the editor's own.
+        sponsors: Each ad's sponsor, in order.
+        note: The editor's closing sentence, if it wrote one.
+
+    Returns:
+        The event.
+    """
+    sentences = [_chapters_summary(chapters, creators, moved, added, sponsors)]
+    if note:
+        sentences.append(note)
+    if stopped is not None:
+        sentences.append(_stop_sentence(stopped))
+    return _download_event(
+        EventType.CHAPTERS_WRITTEN,
+        download,
+        " ".join(sentences),
+        None,
+        {
+            "model": model,
+            "requests": requests,
+            "stopped": stopped is not None,
+            "chapters": chapters,
+            "creators": creators,
+            "moved": moved,
+            "added": added,
+            "ads": list(sponsors),
+            "note": note,
+        },
+    )
+
+
+def chapters_failed(download: Download, model: str, error: str, creators: int) -> Event:
+    """Build the event for a chapters run that failed, leaving the creator's chapters.
+
+    Args:
+        download: The episode.
+        model: The model it ran on, as ``editor_model`` names it.
+        error: Why, as a clause ending in a full stop, such as ``openai has
+            no model named gpt-6.2-sol.``
+        creators: How many chapters the creator gave.
+
+    Returns:
+        The event.
+    """
+    left = (
+        "The episode is published with the creator's chapters alone."
+        if creators
+        else "The episode is published without chapters."
+    )
+    return _download_event(
+        EventType.CHAPTERS_FAILED,
+        download,
+        f"The editor could not write the chapters: {error} {left}",
+        None,
+        {"model": model, "error": error, "creators": creators},
     )
 
 

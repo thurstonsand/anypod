@@ -11,14 +11,14 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 from helpers.alembic import run_migrations
-from helpers.downloads import seed_download
+from helpers.downloads import queue_untranscribed, seed_download
 from helpers.voices import recognised_as, stored_prints, voiceprint
 import pytest
 import pytest_asyncio
 from sqlalchemy import update
 from sqlmodel import col
 
-from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
+from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, events
 from anypod.db.layer_db import EpisodeVoice
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
@@ -1393,7 +1393,7 @@ async def test_transcription_queue_takes_the_newest_request_then_the_newest_epis
         await _seed_downloaded(download_db, sample_download_queued, download_id, day)
     await seed_download(download_db, sample_download_queued)
 
-    queued = await download_db.queue_untranscribed(feed_id)
+    queued = await queue_untranscribed(download_db, feed_id)
     first = await download_db.next_transcription()
     await download_db.mark_as_downloaded(
         feed_id,
@@ -1427,7 +1427,7 @@ async def test_an_episode_stays_next_until_its_transcription_is_recorded(
     feed_id = sample_download_queued.feed_id
     await _seed_downloaded(download_db, sample_download_queued, "a", 0)
     await _seed_downloaded(download_db, sample_download_queued, "b", 1)
-    await download_db.queue_untranscribed(feed_id)
+    await queue_untranscribed(download_db, feed_id)
 
     taken = await download_db.next_transcription()
     assert taken is not None
@@ -1457,7 +1457,7 @@ async def test_an_episode_stays_next_until_its_transcription_is_recorded(
             "Transcribed 1:02:14 of audio in 4m 31s: 9,812 words, 3 speakers.",
         )
     ]
-    assert await download_db.queue_untranscribed(feed_id) == 0
+    assert await queue_untranscribed(download_db, feed_id) == 0
 
 
 @pytest.mark.asyncio
@@ -1468,7 +1468,7 @@ async def test_a_failed_transcription_leaves_the_queue_and_says_why(
 ) -> None:
     """A failure is recorded once and the episode is not taken again by itself."""
     download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
-    await download_db.queue_untranscribed(download.feed_id)
+    await queue_untranscribed(download_db, download.feed_id)
     taken = await download_db.next_transcription()
     assert taken is not None
 
@@ -1493,7 +1493,7 @@ async def test_an_episode_queued_again_while_it_is_transcribed_stays_queued(
 ) -> None:
     """A transcript made before a newer request is not published; the newer request stays."""
     download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
-    await download_db.queue_untranscribed(download.feed_id)
+    await queue_untranscribed(download_db, download.feed_id)
     taken = await download_db.next_transcription()
     assert taken is not None
 
@@ -1578,12 +1578,12 @@ async def test_replacing_or_removing_media_forgets_anypods_transcript(
     sample_download_queued: Download,
     change: Callable[[DownloadDatabase, Download], Awaitable[None]],
 ) -> None:
-    """A transcript of the old media no longer counts, and the episode leaves the queue.
+    """A transcript of the old media no longer counts, and the episode leaves the transcription and chapters queues.
 
     Its voices stay: they are the server's memory of those speakers.
     """
     download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
-    await download_db.queue_untranscribed(download.feed_id)
+    await queue_untranscribed(download_db, download.feed_id)
     taken = await download_db.next_transcription()
     assert taken is not None
     voice = EpisodeVoice("v1", encode(voiceprint(1.0)), None, None)
@@ -1601,7 +1601,11 @@ async def test_replacing_or_removing_media_forgets_anypods_transcript(
     await change(download_db, download)
 
     stored = await download_db.get_download_by_id(download.feed_id, download.id)
-    assert (stored.transcribed_at, stored.transcription_queued_at) == (None, None)
+    assert (
+        stored.transcribed_at,
+        stored.transcription_queued_at,
+        stored.chapters_queued_at,
+    ) == (None, None, None)
     assert [data for _, data in await stored_prints(db_core)] == [voice.voiceprint]
 
 
@@ -1611,7 +1615,7 @@ async def test_media_downloaded_again_on_a_transcribing_feed_is_queued_again(
 ) -> None:
     """New media on a feed that transcribes waits for a transcript of its own."""
     download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
-    await download_db.queue_untranscribed(download.feed_id)
+    await queue_untranscribed(download_db, download.feed_id)
     taken = await download_db.next_transcription()
     assert taken is not None
     await download_db.finish_transcription(
@@ -1641,7 +1645,7 @@ async def test_a_transcription_of_media_since_replaced_or_removed_is_not_recorde
 ) -> None:
     """A worker that finishes after its episode changed publishes nothing and records nothing."""
     download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
-    await download_db.queue_untranscribed(download.feed_id)
+    await queue_untranscribed(download_db, download.feed_id)
     taken = await download_db.next_transcription()
     assert taken is not None
 
@@ -1677,8 +1681,8 @@ async def test_count_queued_transcriptions_leaves_out_only_the_episode_named(
     await _seed_downloaded(download_db, sample_download_queued, "a", 0)
     other = sample_download_queued.model_copy(update={"feed_id": "other"})
     await _seed_downloaded(download_db, other, "b", 0)
-    await download_db.queue_untranscribed(test_feed.id)
-    await download_db.queue_untranscribed("other")
+    await queue_untranscribed(download_db, test_feed.id)
+    await queue_untranscribed(download_db, "other")
     current = await download_db.next_transcription()
     assert current is not None
 
@@ -1717,8 +1721,8 @@ async def test_dequeue_transcriptions_empties_only_that_feeds_part_of_the_queue(
     await _seed_downloaded(download_db, sample_download_queued, "a", 0)
     other = sample_download_queued.model_copy(update={"feed_id": "other"})
     await _seed_downloaded(download_db, other, "b", 0)
-    await download_db.queue_untranscribed(test_feed.id)
-    await download_db.queue_untranscribed("other")
+    await queue_untranscribed(download_db, test_feed.id)
+    await queue_untranscribed(download_db, "other")
 
     dequeued = await download_db.dequeue_transcriptions(test_feed.id)
 
@@ -1736,7 +1740,7 @@ async def test_a_sync_writing_a_stale_row_keeps_the_transcription_state(
     download = await _seed_downloaded(download_db, sample_download_queued, "a", 0)
     stale = await download_db.get_download_by_id(download.feed_id, download.id)
     await _release(download_db, download.feed_id, editor_on=False)
-    await download_db.queue_untranscribed(download.feed_id)
+    await queue_untranscribed(download_db, download.feed_id)
 
     await download_db.update_download(
         stale.model_copy(update={"title": "Renamed"}),
@@ -1811,6 +1815,18 @@ _HOLD_CASES: list[tuple[str, dict[str, datetime], ShownStatus, ShownStatus]] = [
         {"transcribed_at": _LATER, "edit_failed_at": _T0},
         ShownStatus.DOWNLOADED,
         ShownStatus.PROCESSING,
+    ),
+    (
+        "chapters_queued",
+        {"transcribed_at": _T0, "edited_at": _LATER, "chapters_queued_at": _LATER},
+        ShownStatus.PROCESSING,
+        ShownStatus.PROCESSING,
+    ),
+    (
+        "chapters_written",
+        {"transcribed_at": _T0, "edited_at": _LATER, "chapters_written_at": _LATER},
+        ShownStatus.DOWNLOADED,
+        ShownStatus.DOWNLOADED,
     ),
     ("transcription_failed", {}, ShownStatus.DOWNLOADED, ShownStatus.DOWNLOADED),
     (
@@ -1891,9 +1907,9 @@ async def test_a_transcribing_feed_holds_an_episode_until_its_processing_ends(
         if status == ShownStatus.PROCESSING
     }
     assert held_after_editor_turned_on == (
-        {"queued", "transcribed", "edit_failed_on_older_transcript"}
+        {"queued", "transcribed", "edit_failed_on_older_transcript", "chapters_queued"}
         if editor_on
-        else {"queued"}
+        else {"queued", "chapters_queued"}
     )
 
 
@@ -1901,7 +1917,7 @@ async def test_a_transcribing_feed_holds_an_episode_until_its_processing_ends(
 async def test_feeds_to_release_names_a_feed_once_its_held_episode_is_done(
     feed_db: FeedDatabase, download_db: DownloadDatabase
 ) -> None:
-    """A held episode whose transcription failed makes its feed one to release.
+    """A held episode whose transcription failed makes its feed one to release once its chapters are stored.
 
     The feed stays one to release until an RSS write with it succeeds.
     """
@@ -1932,6 +1948,15 @@ async def test_feeds_to_release_names_a_feed_once_its_held_episode_is_done(
     before = await download_db.feeds_to_release(editor_on=True)
 
     assert await download_db.fail_transcription(held, "the media file has no audio.")
+    waiting = await download_db.next_for_chapters(editor_on=True)
+    assert waiting is not None
+    before_chapters = await download_db.feeds_to_release(editor_on=True)
+    assert await download_db.write_chapters(
+        waiting,
+        [],
+        failed=False,
+        event=events.chapters_written(waiting, None, 0, None, 0, 0, 0, 0, (), None),
+    )
 
     after_failure = await download_db.feeds_to_release(editor_on=True)
 
@@ -1943,7 +1968,12 @@ async def test_feeds_to_release_names_a_feed_once_its_held_episode_is_done(
     after_failed_write = await download_db.feeds_to_release(editor_on=True)
     listed = await _release(download_db, "hold", editor_on=True)
 
-    assert (before, after_failure, after_failed_write) == (set(), {"hold"}, {"hold"})
+    assert (before, before_chapters, after_failure, after_failed_write) == (
+        set(),
+        set(),
+        {"hold"},
+        {"hold"},
+    )
     assert (listed, await download_db.feeds_to_release(editor_on=True)) == (
         ["ep"],
         set(),
@@ -3200,7 +3230,6 @@ _NO_STATUS_CHANGE = {
     "count_downloads_by_status",
     "list_downloads",
     "count_downloads_by_feed_and_status",
-    "queue_untranscribed",
     "queue_transcriptions",
     "dequeue_transcriptions",
     "next_transcription",
@@ -3209,6 +3238,9 @@ _NO_STATUS_CHANGE = {
     "fail_transcription",
     "next_for_editor",
     "fail_edit",
+    "queue_chapters",
+    "next_for_chapters",
+    "write_chapters",
     "release",
     "feeds_to_release",
     "get_shown_downloads",

@@ -16,7 +16,14 @@ from helpers.test_client import (
 import pytest
 
 from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
-from anypod.db.types import AS_TRANSCRIBED, Download, DownloadStatus, Feed, SourceType
+from anypod.db.types import (
+    AS_TRANSCRIBED,
+    Chapter,
+    Download,
+    DownloadStatus,
+    Feed,
+    SourceType,
+)
 from anypod.exceptions import (
     DatabaseOperationError,
     FileOperationError,
@@ -1302,5 +1309,73 @@ def test_serve_anypod_transcript_of_an_untranscribed_episode_is_not_found(
     )
 
     response = client.get("/transcripts/test_feed/ep/anypod.vtt")
+
+    assert response.status_code == 404
+
+
+def test_serve_chapters_as_a_json_chapters_file(
+    client: TestClient, mock_download_database: Mock
+) -> None:
+    """Any version a link names serves the chapters the episode has now, title and start alone."""
+    download = _transcribed_download(True).model_copy(
+        update={
+            "chapters": [
+                Chapter(
+                    start=0,
+                    title="Intro",
+                    ad=False,
+                    resumed=False,
+                    creator_start=0,
+                    creator_title="Intro",
+                ),
+                Chapter(
+                    start=95.25,
+                    title="Ad: Squarespace",
+                    ad=True,
+                    resumed=False,
+                    creator_start=None,
+                    creator_title=None,
+                ),
+            ]
+        }
+    )
+    mock_download_database.get_download_by_id.return_value = download
+
+    response = client.get("/chapters/test_feed/ep/0123abcd.json")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json+chapters"
+    assert response.json() == {
+        "version": "1.2.0",
+        "chapters": [
+            {"startTime": 0, "title": "Intro"},
+            {"startTime": 95.2, "title": "Ad: Squarespace"},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "update",
+    [{"chapters": None}, {"chapters": []}, {"status": DownloadStatus.ARCHIVED}],
+)
+def test_serve_chapters_of_an_episode_without_them_is_not_found(
+    client: TestClient, mock_download_database: Mock, update: dict[str, object]
+) -> None:
+    """No chapters, or no media in the RSS, is a 404."""
+    chapters = [
+        Chapter(
+            start=0,
+            title="Intro",
+            ad=False,
+            resumed=False,
+            creator_start=0,
+            creator_title="Intro",
+        )
+    ]
+    mock_download_database.get_download_by_id.return_value = _transcribed_download(
+        True
+    ).model_copy(update={"chapters": chapters, **update})
+
+    response = client.get("/chapters/test_feed/ep/0123abcd.json")
 
     assert response.status_code == 404

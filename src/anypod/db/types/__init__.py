@@ -2,6 +2,7 @@
 
 from .app_state import AppState
 from .call import Call, CallInterface, CallOutcome
+from .chapter import Chapter, ChaptersType
 from .clip import Clip, ClipCaptions, ClipStatus
 from .config_revision import ConfigRevision
 from .config_source import ConfigSource
@@ -33,6 +34,8 @@ __all__ = [
     "Call",
     "CallInterface",
     "CallOutcome",
+    "Chapter",
+    "ChaptersType",
     "Clip",
     "ClipCaptions",
     "ClipStatus",
