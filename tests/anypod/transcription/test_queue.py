@@ -204,7 +204,8 @@ async def test_unfetchable_models_send_a_held_episode_to_its_chapters_and_keep_a
         "Transcription failed: the speech models could not be downloaded."
     ]
     assert shown["new"][1] == ShownStatus.PROCESSING
-    assert (await download_db.next_for_chapters(editor_on=False)).id == "new"
+    chapters_next = await download_db.next_for_chapters(editor_on=False)
+    assert chapters_next is not None and chapters_next.id == "new"
     coordinator = queue._data_coordinator
     assert isinstance(coordinator, MagicMock)
     coordinator.release_held.assert_awaited_with(FEED)

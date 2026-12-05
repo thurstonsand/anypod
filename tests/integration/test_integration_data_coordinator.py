@@ -23,6 +23,7 @@ from anypod.data_coordinator import (
     Pruner,
     RunTracker,
 )
+from anypod.data_coordinator.types import Refresh
 from anypod.db import DownloadDatabase, FeedDatabase, RunDatabase
 from anypod.db.types import (
     Download,
@@ -705,7 +706,7 @@ async def test_refresh_metadata_with_thumbnail_refresh(
         feed_config,
         tracker,
         [BIG_BUCK_BUNNY_VIDEO_ID],
-        include_transcript=False,
+        what=frozenset({Refresh.METADATA}),
     )
 
     # A thumbnail or transcript that failed to download is recorded as an error
@@ -763,7 +764,7 @@ async def test_refresh_metadata_thumbnail_unchanged(
         feed_config,
         refresh_tracker,
         [BIG_BUCK_BUNNY_VIDEO_ID],
-        include_transcript=False,
+        what=frozenset({Refresh.METADATA}),
     )
 
     assert refresh_tracker.run.errors == []

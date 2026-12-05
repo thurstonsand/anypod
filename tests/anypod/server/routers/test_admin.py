@@ -36,9 +36,10 @@ from anypod.config import AppSettings, FeedConfig
 from anypod.config.config import load_settings_from_text
 from anypod.config.types import FeedMetadataOverrides
 from anypod.data_coordinator import RunTracker
+from anypod.data_coordinator.types import Refresh
 from anypod.db import DownloadDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, RunPhase
+from anypod.db.types import Chapter, Download, DownloadStatus, RunPhase
 from anypod.exceptions import ManualSubmissionUnsupportedURLError
 from anypod.path_manager import PathManager
 from anypod.transcripts import TranscriptIndex
@@ -110,8 +111,8 @@ async def test_unknown_feed_lists_the_feed_ids(
         (
             "POST",
             f"/feeds/{SCHEDULED}/refresh-metadata",
-            {"json": {"include_transcript": True}},
-            "download_ids is required. Parameters: download_ids, include_transcript.",
+            {"json": {"what": ["chapters"]}},
+            "download_ids is required. Parameters: download_ids, what.",
         ),
         (
             "POST",
@@ -489,16 +490,55 @@ async def test_unknown_download_ids_are_refused_by_name(
 async def test_refresh_metadata_runs_on_the_named_downloads(
     client: httpx.AsyncClient, coordinator: MagicMock
 ) -> None:
-    """A refresh run gets the downloads and whether to fetch transcripts."""
+    """A refresh run gets the downloads and what to redo; metadata alone when unsaid."""
+    asked = await client.post(
+        f"/feeds/{SCHEDULED}/refresh-metadata",
+        params={"wait": 5},
+        json={"download_ids": ["ep3"], "what": ["transcript", "chapters"]},
+    )
+    asked_args = coordinator.refresh_metadata.call_args.args[3:]
+    unsaid = await client.post(
+        f"/feeds/{SCHEDULED}/refresh-metadata",
+        params={"wait": 5},
+        json={"download_ids": ["ep3"]},
+    )
+
+    assert asked.status_code == 200
+    assert asked.json()["kind"] == "refresh_metadata"
+    assert asked_args == (
+        ["ep3"],
+        frozenset({Refresh.TRANSCRIPT, Refresh.CHAPTERS}),
+    )
+    assert unsaid.status_code == 200
+    assert coordinator.refresh_metadata.call_args.args[3:] == (
+        ["ep3"],
+        frozenset({Refresh.METADATA}),
+    )
+
+
+@pytest.mark.asyncio
+async def test_refresh_metadata_of_null_downloads_runs_on_every_downloaded_one(
+    client: httpx.AsyncClient, core: SqlalchemyCore, coordinator: MagicMock
+) -> None:
+    """``download_ids: null`` names the feed's downloads in DOWNLOADED, and no other."""
+    download_db = DownloadDatabase(core)
+    downloaded = {
+        d.id
+        for d in await download_db.get_downloads_by_status(
+            DownloadStatus.DOWNLOADED, SCHEDULED
+        )
+    }
+
     response = await client.post(
         f"/feeds/{SCHEDULED}/refresh-metadata",
         params={"wait": 5},
-        json={"download_ids": ["ep3"], "include_transcript": True},
+        json={"download_ids": None, "what": ["chapters"]},
     )
 
     assert response.status_code == 200
-    assert response.json()["kind"] == "refresh_metadata"
-    assert coordinator.refresh_metadata.call_args.args[3:] == (["ep3"], True)
+    ids, what = coordinator.refresh_metadata.call_args.args[3:]
+    assert downloaded and set(ids) == downloaded
+    assert what == frozenset({Refresh.CHAPTERS})
 
 
 # --- Adding a download by URL ---
@@ -691,13 +731,38 @@ async def test_list_downloads_says_how_to_narrow_a_truncated_page(
 
 
 @pytest.mark.asyncio
-async def test_get_download_returns_its_description_length_status_and_source(
+async def test_get_download_returns_its_description_chapters_length_status_and_source(
     client: httpx.AsyncClient, core: SqlalchemyCore
 ) -> None:
-    """A description is returned as stored, and one the source left empty as null."""
+    """A description is returned as stored, one the source left empty as null, and chapters with hours shown."""
+    chapters = [
+        Chapter(
+            start=963.7,
+            title="Politics vs. culture",
+            ad=False,
+            resumed=False,
+            creator_start=960,
+            creator_title="Politics vs. culture",
+        ),
+        Chapter(
+            start=1191,
+            title="Ad: Comcast Business",
+            ad=True,
+            resumed=False,
+            creator_start=None,
+            creator_title=None,
+        ),
+    ]
     async with core.session() as session:
         for download_id, values in (
-            ("ep2", {"description": "11:35 John Higgins, TVs", "duration": 3734}),
+            (
+                "ep2",
+                {
+                    "description": "11:35 John Higgins, TVs",
+                    "duration": 3734,
+                    "chapters": chapters,
+                },
+            ),
             ("ep3", {"description": ""}),
         ):
             await session.execute(
@@ -719,6 +784,10 @@ async def test_get_download_returns_its_description_length_status_and_source(
         "download_id": "ep2",
         "title": "Episode Two",
         "description": "11:35 John Higgins, TVs",
+        "chapters": [
+            {"start": "0:16:03", "title": "Politics vs. culture", "ad": False},
+            {"start": "0:19:51", "title": "Ad: Comcast Business", "ad": True},
+        ],
         "published": "2026-11-05T23:00:00Z",
         "duration": "1:02:14",
         "status": "ERROR",
@@ -726,6 +795,7 @@ async def test_get_download_returns_its_description_length_status_and_source(
         "source_url": "https://example.com/ep2",
     }
     assert empty.json()["description"] is None
+    assert empty.json()["chapters"] == []
     assert unknown.status_code == 404
 
 

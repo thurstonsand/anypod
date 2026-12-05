@@ -28,7 +28,7 @@ import math
 
 from ..db.types import Chapter
 from ..transcripts.edit import tokens
-from ..transcripts.transcript import Transcript, Word
+from ..transcripts.transcript import Transcript, Word, clock
 from .description import CreatorChapter
 
 MIN_GAP = 10.0
@@ -433,7 +433,7 @@ class ChapterDraft:
         return Result(
             Outcome.NO_SUCH_CHAPTER,
             near=nearest,
-            asked=replaces.strip() if asked is None else _clock(asked),
+            asked=replaces.strip() if asked is None else clock(asked),
         )
 
     def _remove(self, replaced: Shown | None) -> None:
@@ -580,14 +580,6 @@ class ChapterDraft:
         return Result(
             Outcome.ADDED, start=start, end=end, replaced=replaced, pushed=pushed
         )
-
-
-def _clock(seconds: float) -> str:
-    """Write a time as ``h:mm:ss``, hours always shown."""
-    whole = math.floor(seconds)
-    hours, rest = divmod(whole, 3600)
-    minutes, secs = divmod(rest, 60)
-    return f"{hours}:{minutes:02}:{secs:02}"
 
 
 def creator_only(creators: Sequence[CreatorChapter]) -> list[Chapter]:

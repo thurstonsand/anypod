@@ -14,7 +14,7 @@ from ..db import DownloadDatabase, EventDatabase, FeedDatabase
 from ..db.types import Download, DownloadStatus, ShownStatus
 from ..exceptions import InvalidArgumentsError
 from ..file_manager import FileManager
-from ..transcripts import TranscriptKind, format_time, transcript_kind
+from ..transcripts import TranscriptKind, clock, format_time, transcript_kind
 from .feed_checks import refusals_recorded, require_downloads, require_known_feed
 
 logger = logging.getLogger(__name__)
@@ -198,6 +198,20 @@ class ListDownloads:
         )
 
 
+class ChapterLine(BaseModel):
+    """One chapter of a download, as an agent reads it.
+
+    Attributes:
+        start: When it starts, such as ``0:16:03``.
+        title: Its title; an ad's is ``Ad: <sponsor>``.
+        ad: Whether it is an ad.
+    """
+
+    start: str
+    title: str
+    ad: bool
+
+
 class DownloadDetail(BaseModel):
     """One download in full.
 
@@ -207,6 +221,7 @@ class DownloadDetail(BaseModel):
         title: Episode title.
         description: Its description as the source gives it; None when it has
             none.
+        chapters: Its chapters as published; empty when it has none.
         published: When the source published it.
         duration: How long it is, such as ``1:02:14``.
         status: Where the download is in its lifecycle.
@@ -218,6 +233,7 @@ class DownloadDetail(BaseModel):
     download_id: str
     title: str
     description: str | None
+    chapters: list[ChapterLine]
     published: datetime
     duration: str
     status: ShownStatus
@@ -245,7 +261,7 @@ class GetDownload:
         self._download_db = download_db
 
     async def __call__(self, feed_id: str, download_id: str) -> DownloadDetail:
-        """Return the download with its description, length, status and source link.
+        """Return the download with its description, chapters, length, status and source link.
 
         Args:
             feed_id: The feed identifier.
@@ -273,6 +289,10 @@ class GetDownload:
             download_id=download_id,
             title=download.title,
             description=download.description or None,
+            chapters=[
+                ChapterLine(start=clock(c.start), title=c.title, ad=c.ad)
+                for c in download.chapters or ()
+            ],
             published=download.published,
             duration=format_time(download.duration, tenths=False),
             status=status,

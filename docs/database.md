@@ -84,6 +84,10 @@ Stores download information, status, and media metadata.
 | `transcript_lang`      | TEXT     | YES      | NULL                | Transcript language code (e.g., "en")          |
 | `transcript_source`    | ENUM     | YES      | NULL                | Transcript origin: `CREATOR`, `AUTO`, or `NOT_AVAILABLE` |
 | `edit_failed_at`       | DATETIME | YES      | NULL                | When the editor last failed to edit it (UTC)   |
+| `chapters`             | JSON     | YES      | NULL                | Its published chapters: each one's start, title, whether it is an ad, whether it resumes after an ad, and the creator's start and title it came from; NULL until written |
+| `chapters_queued_at`   | DATETIME | YES      | NULL                | Set while its chapters wait to be written (UTC) |
+| `chapters_written_at`  | DATETIME | YES      | NULL                | When its chapters were last written, unless the last run failed (UTC) |
+| `chapters_failed_at`   | DATETIME | YES      | NULL                | When the last chapters run failed, leaving the creator's (UTC) |
 | `released_at`          | DATETIME | YES      | NULL                | When it first entered its feed's RSS (UTC); never cleared |
 
 **Indexes:**
@@ -93,6 +97,7 @@ Stores download information, status, and media metadata.
 | PRIMARY KEY          | `(feed_id, id)`        | Composite unique lookup   |
 | `idx_feed_status`    | `(feed_id, status)`    | Filter by feed + status   |
 | `idx_feed_published` | `(feed_id, published)` | Order by publication date |
+| `idx_download_chapters_queued_at` | `chapters_queued_at` | Find episodes waiting for chapters |
 
 ---
 
@@ -175,7 +180,7 @@ The pruner archives any status but `SKIPPED`. Removing a download (also a `DOWNL
 | `SKIPPED`    | Removed; a retry run can queue it again        |
 | `ARCHIVED`   | Pruned by retention policy, excluded from RSS  |
 
-The admin API and MCP tools show and count a download as `PROCESSING` (`ShownStatus`) while it is `DOWNLOADED` on a feed with `transcribe` on, has no `released_at`, and waits for transcription or, while `editor_model` is set, for the editor. Nothing stores `PROCESSING`: `DownloadDatabase` derives it from the queues' own conditions, and the RSS writer sets `released_at` on every `DOWNLOADED` download no longer held. See "Holding new episodes" in `DESIGN_DOC.md`.
+The admin API and MCP tools show and count a download as `PROCESSING` (`ShownStatus`) while it is `DOWNLOADED` on a feed with `transcribe` on, has no `released_at`, and waits for transcription, for the editor while `editor_model` is set, or for its chapters. Nothing stores `PROCESSING`: `DownloadDatabase` derives it from the queues' own conditions, and the RSS writer sets `released_at` on every `DOWNLOADED` download no longer held. See "Holding new episodes" in `DESIGN_DOC.md`.
 
 ### `SourceType`
 

@@ -154,11 +154,11 @@ class FeedConfig(BaseModel):
     transcribe: bool = Field(
         default=False,
         description=(
-            "Transcribe each episode on this server, with a time for every word and "
-            "a name or number for every speaker. The result replaces the source's "
-            "captions in the RSS. A new episode enters the RSS once its transcript "
-            "is done. Turning it on also transcribes the episodes already "
-            "downloaded, newest first."
+            "Transcribe each new episode on this server, with a time for every word "
+            "and a name or number for every speaker. The result replaces the "
+            "source's captions in the RSS, and the episode gets chapters. Episodes "
+            "downloaded earlier are transcribed when `refresh_metadata` is asked "
+            "for their transcript."
         ),
     )
     remember_spellings: bool = Field(

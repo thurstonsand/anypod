@@ -19,7 +19,8 @@ from anypod.data_coordinator import DataCoordinator, RunTracker
 from anypod.data_coordinator.downloader import Downloader
 from anypod.data_coordinator.enqueuer import Enqueuer
 from anypod.data_coordinator.pruner import Pruner
-from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, RunDatabase
+from anypod.data_coordinator.types import Refresh
+from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, RunDatabase, events
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     Download,
@@ -32,6 +33,7 @@ from anypod.db.types import (
     SourceType,
 )
 from anypod.exceptions import (
+    DownloadError,
     EnqueueError,
     MediaProcessingError,
     RSSGenerationError,
@@ -52,6 +54,9 @@ NOW = datetime(2026, 11, 20, tzinfo=UTC)
 FEED_CONFIG = FeedConfig.model_validate(
     {"url": "https://example.com/vergecast", "schedule": "0 * * * *"}
 )
+TRANSCRIBING = FEED_CONFIG.model_copy(update={"transcribe": True})
+_METADATA = frozenset({Refresh.METADATA})
+_CHAPTER_LIST = "0:00 Intro\n0:20 Rockets\n0:40 Wrap"
 
 
 def _download(download_id: str, status: DownloadStatus) -> Download:
@@ -435,7 +440,7 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
     tracker = await _started_run(core, RunKind.REFRESH_METADATA)
 
     await coordinator.refresh_metadata(
-        FEED_ID, FEED_CONFIG, tracker, download_ids=["ep"], include_transcript=False
+        FEED_ID, FEED_CONFIG, tracker, download_ids=["ep"], what=_METADATA
     )
 
     stored = await download_db.get_download_by_id(FEED_ID, "ep")
@@ -448,7 +453,7 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
 async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_source_fails(
     core: SqlalchemyCore,
 ) -> None:
-    """``include_transcript`` on a transcribing feed retries transcription from the media, and its error says so."""
+    """``transcript`` on a transcribing feed retries transcription from the media, and its error says so."""
     download_db = DownloadDatabase(core)
     await seed_download(download_db, _download("ep", DownloadStatus.DOWNLOADED))
     unavailable = EnqueueError("Video unavailable.", FEED_ID, None, "ep")
@@ -470,7 +475,7 @@ async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_sour
         FEED_CONFIG.model_copy(update={"transcribe": True}),
         tracker,
         download_ids=["ep"],
-        include_transcript=True,
+        what=frozenset({Refresh.METADATA, Refresh.TRANSCRIPT}),
     )
 
     queued = await download_db.next_transcription()
@@ -513,7 +518,7 @@ async def test_refreshing_the_transcript_of_an_episode_without_media_says_it_was
         FEED_CONFIG.model_copy(update={"transcribe": True}),
         tracker,
         download_ids=["ep"],
-        include_transcript=True,
+        what=frozenset({Refresh.METADATA, Refresh.TRANSCRIPT}),
     )
 
     assert await download_db.next_transcription() is None
@@ -522,6 +527,180 @@ async def test_refreshing_the_transcript_of_an_episode_without_media_says_it_was
         "The transcript was not redone: this episode's media is not stored. "
         "Its status is ERROR."
     ]
+
+
+def _refreshing(
+    core: SqlalchemyCore, refreshed: Download | None
+) -> tuple[DataCoordinator, MagicMock, MagicMock]:
+    """A coordinator whose source answers a metadata refresh with ``refreshed``, with its enqueuer and downloader."""
+    enqueuer = MagicMock(spec=Enqueuer)
+    enqueuer.refresh_metadata = AsyncMock(return_value=(refreshed, [], False, False))
+    downloader = MagicMock(spec=Downloader)
+    downloader.refresh_artifacts = AsyncMock(return_value=(refreshed, None, None))
+    coordinator = DataCoordinator(
+        enqueuer,
+        downloader,
+        MagicMock(spec=Pruner),
+        MagicMock(spec=RSSFeedGenerator),
+        DownloadDatabase(core),
+        FeedDatabase(core),
+        MagicMock(spec=TranscriptIndex),
+    )
+    return coordinator, enqueuer, downloader
+
+
+def _chaptered(status: DownloadStatus, description: str | None) -> Download:
+    return _download("ep", status).model_copy(
+        update={
+            "duration": 60,
+            "description": description,
+            "transcribed_at": NOW,
+            "chapters": [],
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("config", "download", "error"),
+    [
+        (
+            TRANSCRIBING,
+            _chaptered(DownloadStatus.DOWNLOADED, None),
+            None,
+        ),
+        (
+            FEED_CONFIG,
+            _chaptered(DownloadStatus.DOWNLOADED, None),
+            "The chapters were not written: this feed does not have transcribe on.",
+        ),
+        (
+            TRANSCRIBING,
+            _chaptered(DownloadStatus.ARCHIVED, None),
+            "The chapters were not written: this episode's media is not stored. "
+            "Its status is ARCHIVED.",
+        ),
+        (
+            TRANSCRIBING,
+            _chaptered(DownloadStatus.DOWNLOADED, None).model_copy(
+                update={"transcribed_at": None}
+            ),
+            "The chapters were not written: this server has not transcribed this "
+            "episode. Ask for transcript instead, which also writes the chapters.",
+        ),
+    ],
+)
+async def test_refreshing_chapters_queues_them_without_asking_the_source(
+    core: SqlalchemyCore, config: FeedConfig, download: Download, error: str | None
+) -> None:
+    """``chapters`` alone queues a transcribed episode's chapters, or says why not, and reads nothing from the source."""
+    download_db = DownloadDatabase(core)
+    await seed_download(download_db, download)
+    coordinator, enqueuer, downloader = _refreshing(core, None)
+    tracker = await _started_run(core, RunKind.REFRESH_METADATA)
+
+    await coordinator.refresh_metadata(
+        FEED_ID, config, tracker, ["ep"], frozenset({Refresh.CHAPTERS})
+    )
+
+    stored = await download_db.get_download_by_id(FEED_ID, "ep")
+    assert [e.message for e in tracker.run.errors] == ([] if error is None else [error])
+    assert (stored.chapters_queued_at is None) == (error is not None)
+    assert not enqueuer.refresh_metadata.called
+    assert not downloader.refresh_artifacts.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "after", "queued"),
+    [
+        ("Rockets.", f"Rockets.\n\n{_CHAPTER_LIST}", True),
+        (_CHAPTER_LIST, f"New words.\n\n{_CHAPTER_LIST}", False),
+        (_CHAPTER_LIST, _CHAPTER_LIST.replace("Wrap", "Goodbye"), True),
+    ],
+)
+async def test_refreshed_metadata_queues_chapters_when_the_chapter_list_changed(
+    core: SqlalchemyCore, before: str, after: str, queued: bool
+) -> None:
+    """A description whose chapter list changed has the chapters written again; other changes do not."""
+    download_db = DownloadDatabase(core)
+    await seed_download(download_db, _chaptered(DownloadStatus.DOWNLOADED, before))
+    refreshed = _chaptered(DownloadStatus.DOWNLOADED, after)
+    tracker = await _started_run(core, RunKind.REFRESH_METADATA)
+
+    coordinator, _, _ = _refreshing(core, refreshed)
+    await coordinator.refresh_metadata(
+        FEED_ID, TRANSCRIBING, tracker, ["ep"], _METADATA
+    )
+
+    stored = await download_db.get_download_by_id(FEED_ID, "ep")
+    assert (stored.chapters_queued_at is not None) == queued
+    assert tracker.run.errors == []
+
+
+@pytest.mark.asyncio
+async def test_a_changed_chapter_list_outdates_chapters_being_written_though_the_artifacts_fail(
+    core: SqlalchemyCore,
+) -> None:
+    """An episode waiting for its first chapters is asked for them again, so a run that read the old description stores nothing."""
+    download_db = DownloadDatabase(core)
+    waiting = _chaptered(DownloadStatus.DOWNLOADED, "Rockets.").model_copy(
+        update={"chapters": None, "chapters_queued_at": NOW}
+    )
+    await seed_download(download_db, waiting)
+    taken = await download_db.get_download_by_id(FEED_ID, "ep")
+    coordinator, _, downloader = _refreshing(
+        core, _chaptered(DownloadStatus.DOWNLOADED, f"Rockets.\n\n{_CHAPTER_LIST}")
+    )
+    downloader.refresh_artifacts.side_effect = DownloadError(
+        "No thumbnail.", FEED_ID, "ep"
+    )
+    tracker = await _started_run(core, RunKind.REFRESH_METADATA)
+
+    await coordinator.refresh_metadata(
+        FEED_ID, TRANSCRIBING, tracker, ["ep"], _METADATA
+    )
+
+    stored = await download_db.get_download_by_id(FEED_ID, "ep")
+    assert stored.chapters_queued_at is not None and stored.chapters_queued_at > NOW
+    assert tracker.run.failed_count == 1
+    assert not await download_db.write_chapters(
+        taken,
+        [],
+        failed=False,
+        event=events.chapters_written(
+            taken,
+            model=None,
+            requests=0,
+            stopped=None,
+            chapters=0,
+            creators=0,
+            moved=0,
+            added=0,
+            sponsors=(),
+            note=None,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_refreshing_the_transcript_of_a_feed_that_does_not_transcribe_fetches_the_captions(
+    core: SqlalchemyCore,
+) -> None:
+    """``transcript`` alone fetches the source's captions again and leaves the metadata alone."""
+    download_db = DownloadDatabase(core)
+    download = _download("ep", DownloadStatus.DOWNLOADED)
+    await seed_download(download_db, download)
+    coordinator, enqueuer, downloader = _refreshing(core, download)
+    tracker = await _started_run(core, RunKind.REFRESH_METADATA)
+
+    await coordinator.refresh_metadata(
+        FEED_ID, FEED_CONFIG, tracker, ["ep"], frozenset({Refresh.TRANSCRIPT})
+    )
+
+    assert not enqueuer.refresh_metadata.called
+    assert downloader.refresh_artifacts.await_args.kwargs["force_transcript"] is True
+    assert await download_db.next_transcription() is None
 
 
 @pytest.mark.asyncio

@@ -73,11 +73,22 @@ class _InputSchema(GenerateJsonSchema):
         return json_schema
 
     def nullable_schema(self, schema: core_schema.NullableSchema) -> JsonSchemaValue:
-        """Describe an optional argument by its value's type; omitting it means none."""
-        return self.generate_inner(schema["schema"])
+        """Describe a required argument that takes null with null among its types."""
+        json_schema = self.generate_inner(schema["schema"])
+        kind = json_schema.get("type")
+        if isinstance(kind, str):
+            return json_schema | {"type": [kind, "null"]}
+        return {"anyOf": [json_schema, {"type": "null"}]}
 
     def default_schema(self, schema: core_schema.WithDefaultSchema) -> JsonSchemaValue:
-        """Keep a default only when it is a value, not the absence of one."""
+        """Describe an optional argument by its value's type, since omitting it means none.
+
+        A default is kept only when it is a value, not the absence of one.
+        """
+        inner = schema["schema"]
+        if inner["type"] == "nullable":
+            schema = schema.copy()
+            schema["schema"] = cast(core_schema.NullableSchema, inner)["schema"]
         json_schema = super().default_schema(schema)
         if "default" in json_schema and json_schema["default"] is None:
             del json_schema["default"]

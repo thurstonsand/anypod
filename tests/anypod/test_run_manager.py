@@ -16,6 +16,7 @@ import pytest_asyncio
 
 from anypod.config import FeedConfig
 from anypod.data_coordinator import DataCoordinator, RunTracker
+from anypod.data_coordinator.types import Refresh
 from anypod.db import EventDatabase, RunDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
@@ -176,7 +177,7 @@ async def test_run_with_recorded_error_fails_and_unexpected_error_is_recorded(
 
     retry = await run_manager.start_retry(FEED_ID, RunTrigger.API, ["vid1"])
     refresh = await run_manager.start_refresh_metadata(
-        FEED_ID, RunTrigger.API, ["vid1"], include_transcript=False
+        FEED_ID, RunTrigger.API, ["vid1"], frozenset({Refresh.METADATA})
     )
     retry_done = await run_manager.wait(retry.id, timeout=5)
     refresh_done = await run_manager.wait(refresh.id, timeout=5)

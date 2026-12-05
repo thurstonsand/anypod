@@ -12,8 +12,9 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from ..config import ConfigStore
+from ..data_coordinator.types import Refresh
 from ..db import DownloadDatabase, EventDatabase, FeedDatabase, RunDatabase
-from ..db.types import QueueCause, RunKind, RunStatus, RunTrigger
+from ..db.types import DownloadStatus, QueueCause, RunKind, RunStatus, RunTrigger
 from ..exceptions import (
     InvalidArgumentsError,
     ManualSubmissionUnavailableError,
@@ -186,7 +187,7 @@ class RetryDownloads:
 
 
 class RefreshMetadata:
-    """Re-fetch downloads' metadata without downloading their media again.
+    """Refresh downloads without downloading their media again: metadata, transcript or chapters.
 
     Attributes:
         _config_store: Source of every feed's configuration.
@@ -213,17 +214,18 @@ class RefreshMetadata:
     async def __call__(
         self,
         feed_id: str,
-        download_ids: list[str],
-        include_transcript: bool,
+        download_ids: list[str] | None,
+        what: frozenset[Refresh],
         trigger: RunTrigger,
         wait_seconds: float,
     ) -> RunResult:
-        """Start a metadata refresh of the named downloads.
+        """Start a refresh of the named downloads, or of every download in DOWNLOADED.
 
         Args:
             feed_id: The feed whose downloads to refresh.
-            download_ids: The downloads to refresh.
-            include_transcript: Fetch each transcript even if its metadata is unchanged.
+            download_ids: The downloads to refresh; None for every download
+                in DOWNLOADED.
+            what: What to redo for each.
             trigger: What asked for the refresh.
             wait_seconds: Seconds to hold for the run to finish.
 
@@ -237,17 +239,25 @@ class RefreshMetadata:
             OperationRefusedError: If the feed cannot run now.
             DatabaseOperationError: If a database operation fails.
         """
-        if not download_ids:
+        if download_ids == []:
             raise InvalidArgumentsError("download_ids has 0 items; the minimum is 1.")
         async with refusals_recorded(self._event_db, feed_id, "refresh_metadata", None):
             await require_runnable_feed(
                 self._config_store, self._feed_db, self._run_manager, feed_id
             )
-            unique_ids = list(dict.fromkeys(download_ids))
-            await require_downloads(self._download_db, feed_id, unique_ids)
+            if download_ids is None:
+                unique_ids = [
+                    d.id
+                    for d in await self._download_db.get_downloads_by_status(
+                        DownloadStatus.DOWNLOADED, feed_id
+                    )
+                ]
+            else:
+                unique_ids = list(dict.fromkeys(download_ids))
+                await require_downloads(self._download_db, feed_id, unique_ids)
 
         run = await self._run_manager.start_refresh_metadata(
-            feed_id, trigger, unique_ids, include_transcript
+            feed_id, trigger, unique_ids, what
         )
         return await run_result(
             self._event_db, await self._run_manager.wait(run.id, wait_seconds)

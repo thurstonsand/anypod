@@ -17,6 +17,7 @@ import string
 
 from .config import ConfigStore, FeedConfig
 from .data_coordinator import DataCoordinator, RunTracker
+from .data_coordinator.types import Refresh
 from .db import EventDatabase, RunDatabase, events
 from .db.types import Run, RunKind, RunStatus, RunTrigger
 from .exceptions import OperationRefusedError, describe_error
@@ -574,15 +575,15 @@ class RunManager:
         feed_id: str,
         trigger: RunTrigger,
         download_ids: list[str],
-        include_transcript: bool,
+        what: frozenset[Refresh],
     ) -> Run:
-        """Start a run that re-fetches downloads' metadata.
+        """Start a run that refreshes downloads without their media.
 
         Args:
             feed_id: The feed whose downloads to refresh.
             trigger: What asked for the refresh.
             download_ids: The downloads to refresh.
-            include_transcript: Fetch each transcript even if its metadata is unchanged.
+            what: What to redo for each.
 
         Returns:
             The run, still queued.
@@ -594,7 +595,7 @@ class RunManager:
         async def work(run: RunTracker) -> None:
             if (feed_config := await self._feed_config(feed_id, run)) is not None:
                 await self._data_coordinator.refresh_metadata(
-                    feed_id, feed_config, run, download_ids, include_transcript
+                    feed_id, feed_config, run, download_ids, what
                 )
 
         return await self._start(
