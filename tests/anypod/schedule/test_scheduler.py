@@ -10,6 +10,7 @@ graceful error handling, and proper lifecycle management.
 import asyncio
 from asyncio import Semaphore
 from datetime import UTC, datetime, timedelta
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -21,6 +22,7 @@ from pytest_mock import MockerFixture
 from anypod.config import FeedConfig
 from anypod.config.types import FeedMetadataOverrides
 from anypod.db.types import Run, RunKind, RunStatus, RunTrigger
+from anypod.logging_config import RunContextFilter, set_run_context
 from anypod.run_manager import RunManager
 from anypod.schedule import apscheduler_core, scheduler
 from anypod.schedule.scheduler import FeedScheduler
@@ -188,6 +190,44 @@ async def test_schedule_maintenance_job_dispatches_without_warning(
         await feed_scheduler.stop(wait_for_jobs=True)
 
     warning_spy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_job_scheduled_inside_a_run_does_not_log_as_that_run(
+    mock_run_manager: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+):
+    """A job a run hands to the scheduler logs without the run's ids."""
+    caplog.handler.addFilter(RunContextFilter())
+    job_logger = logging.getLogger("anypod.test_scheduler_context")
+    ran = asyncio.Event()
+
+    async def maintenance_cb() -> bool:
+        job_logger.warning("Maintenance job ran.")
+        ran.set()
+        return True
+
+    feed_scheduler = _scheduler(mock_run_manager, {})
+    await feed_scheduler.start()
+
+    async def schedule_inside_run() -> None:
+        set_run_context("run_0123456789", "test_feed")
+        feed_scheduler.schedule_maintenance_job(
+            job_id="retention",
+            interval=timedelta(days=1),
+            callback=maintenance_cb,
+            run_immediately=True,
+        )
+
+    try:
+        await asyncio.create_task(schedule_inside_run())
+        await asyncio.wait_for(ran.wait(), timeout=2.0)
+    finally:
+        await feed_scheduler.stop(wait_for_jobs=True)
+
+    [record] = [r for r in caplog.records if r.name == job_logger.name]
+    assert not hasattr(record, "run_id")
+    assert not hasattr(record, "feed_id")
 
 
 # --- Tests for get_scheduled_feed_ids ---

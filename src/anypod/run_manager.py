@@ -21,7 +21,7 @@ from .db import EventDatabase, RunDatabase, events
 from .db.types import Run, RunKind, RunStatus, RunTrigger
 from .exceptions import OperationRefusedError, describe_error
 from .logging_config import set_run_context
-from .metrics import MetricEvent
+from .metrics import MetricEvent, error_field
 
 logger = logging.getLogger(__name__)
 
@@ -320,9 +320,18 @@ class RunManager:
                 },
             )
             raise
-        except Exception:
+        except Exception as e:
             # The row could not be finished and stays as it is until the next
             # boot; waiters are released to read it rather than wait forever.
+            logger.warning(
+                "Run could not be recorded as finished.",
+                extra={
+                    **log_params,
+                    "event": MetricEvent.RUN_FINISHED,
+                    "outcome": RunStatus.FAILED,
+                    "error": error_field(e),
+                },
+            )
             self._release_waiters(run_id)
             raise
         else:

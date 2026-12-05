@@ -15,7 +15,7 @@ import aiofiles
 import aiofiles.os
 import httpx
 
-from ..metrics import MetricEvent
+from ..metrics import MetricEvent, ended_by
 
 logger = logging.getLogger(__name__)
 
@@ -207,18 +207,35 @@ async def ensure_models(models_dir: Path) -> ModelPaths:
                 "bytes": sum(file.size for file in missing),
             },
         )
+        metric = {
+            "event": MetricEvent.SPEECH_MODELS_DOWNLOAD,
+            "files": len(missing),
+            "bytes": sum(file.size for file in missing),
+        }
         started = time.monotonic()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
-            for file in missing:
-                target = models_dir / file.path
-                await aiofiles.os.makedirs(target.parent, exist_ok=True)
-                await _fetch(client, file, target)
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
+                for file in missing:
+                    target = models_dir / file.path
+                    await aiofiles.os.makedirs(target.parent, exist_ok=True)
+                    await _fetch(client, file, target)
+        except BaseException as e:
+            level, ended = ended_by(e)
+            logger.log(
+                level,
+                "Speech models not downloaded.",
+                extra={
+                    **metric,
+                    **ended,
+                    "seconds": round(time.monotonic() - started, 3),
+                },
+            )
+            raise
         logger.info(
             "Speech models downloaded.",
             extra={
-                "event": MetricEvent.SPEECH_MODELS_DOWNLOAD,
-                "files": len(missing),
-                "bytes": sum(file.size for file in missing),
+                **metric,
+                "outcome": "ok",
                 "seconds": round(time.monotonic() - started, 3),
             },
         )

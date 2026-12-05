@@ -15,7 +15,7 @@ from ..config import ConfigStore
 from ..db import DownloadDatabase
 from ..db.types import Download, Feed
 from ..exceptions import DatabaseOperationError, RSSGenerationError
-from ..metrics import MetricEvent
+from ..metrics import MetricEvent, ended_by
 from ..path_manager import PathManager
 from .feedgen_core import FeedgenCore
 
@@ -76,17 +76,31 @@ class RSSFeedGenerator:
             "Generating RSS feed XML.",
             extra={"feed_id": feed_id},
         )
+        metric = {"event": MetricEvent.RSS_GENERATION, "feed_id": feed_id}
         started = time.monotonic()
-        # Without the lock, a run's generation that read the downloads before
-        # a removal or a release could publish after that one's own, putting
-        # the removed episode back or leaving the released one out.
-        async with self._feed_locks[feed_id]:
-            episodes = await self._write_feed(feed_id, feed)
+        try:
+            # Without the lock, a run's generation that read the downloads
+            # before a removal or a release could publish after that one's own,
+            # putting the removed episode back or leaving the released one out.
+            async with self._feed_locks[feed_id]:
+                episodes = await self._write_feed(feed_id, feed)
+        except BaseException as e:
+            level, ended = ended_by(e)
+            logger.log(
+                level,
+                "RSS feed not generated.",
+                extra={
+                    **metric,
+                    **ended,
+                    "seconds": round(time.monotonic() - started, 3),
+                },
+            )
+            raise
         logger.info(
             "RSS feed generated and saved.",
             extra={
-                "event": MetricEvent.RSS_GENERATION,
-                "feed_id": feed_id,
+                **metric,
+                "outcome": "ok",
                 "seconds": round(time.monotonic() - started, 3),
                 "episodes": episodes,
             },

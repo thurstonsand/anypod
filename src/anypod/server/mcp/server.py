@@ -12,6 +12,7 @@ and failure is a tool result marked as an error, with one sentence in
 anypod's words.
 """
 
+import asyncio
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
@@ -223,6 +224,18 @@ class McpServer:
             else:
                 try:
                     value = await tool.call(self._operations, parsed)
+                except asyncio.CancelledError:
+                    logger.info(
+                        "Tool call interrupted.",
+                        extra={
+                            "event": MetricEvent.TOOL_CALL,
+                            "tool": params.name,
+                            "outcome": "interrupted",
+                            "seconds": round(time.monotonic() - started, 4),
+                            "client": _client(ctx),
+                        },
+                    )
+                    raise
                 except Exception as e:
                     outcome, error = _failure(e)
                     result = _error_result(error)

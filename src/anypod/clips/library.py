@@ -38,7 +38,7 @@ from ..ffmpeg import (
     StillPicture,
 )
 from ..ffprobe import FFProbe
-from ..metrics import MetricEvent, error_field
+from ..metrics import MetricEvent, ended_by, error_field
 from ..path_manager import PathManager
 from ..transcripts import TranscriptKind, TranscriptStore, transcript_kind
 from .captions import FONTS_DIR, caption_script
@@ -329,6 +329,10 @@ class ClipLibrary:
             )
             return None
         except asyncio.CancelledError:
+            logger.info(
+                "Clip render interrupted; it renders again at the next start.",
+                extra={**log_params, **metric, "outcome": "interrupted"},
+            )
             for path in (part, self._script_path(clip)):
                 with contextlib.suppress(OSError):
                     await aiofiles.os.remove(path)
@@ -354,6 +358,12 @@ class ClipLibrary:
                     exc_info=cleanup,
                 )
             return e
+        except Exception as e:
+            logger.error(
+                "Rendering a clip failed.",
+                extra={**log_params, **metric, **ended_by(e)[1]},
+            )
+            raise
         finally:
             if self._renders.get(clip.id) is render:
                 del self._renders[clip.id]

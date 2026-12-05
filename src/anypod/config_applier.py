@@ -32,7 +32,7 @@ from .exceptions import (
     YtdlpError,
 )
 from .file_manager import FileManager
-from .metrics import MetricEvent
+from .metrics import MetricEvent, ended_by, error_field
 from .run_manager import RunManager
 from .schedule import FeedScheduler
 from .state_reconciler import FeedReconcileOutcome, StateReconciler
@@ -198,11 +198,25 @@ class ConfigApplier:
         Raises:
             DatabaseOperationError: If recording the revision or a run fails.
         """
-        await self.record(change, reason)
         diff = change.diff
         feed_ids = sorted(
             diff.feeds_added | diff.feeds_removed | diff.feeds_changed.keys()
         )
+        try:
+            await self.record(change, reason)
+        except Exception as e:
+            logger.warning(
+                "Config change not recorded.",
+                extra={
+                    "event": MetricEvent.CONFIG_CHANGE,
+                    "outcome": "failed",
+                    "source": change.source,
+                    "feeds": len(feed_ids),
+                    "feed_ids": feed_ids,
+                    "error": error_field(e),
+                },
+            )
+            raise
         logger.info(
             "Config change taking effect.",
             extra={
@@ -234,17 +248,31 @@ class ConfigApplier:
             DatabaseOperationError: If recording or reading a run fails.
         """
         began = time.monotonic()
-        started = [
-            await self.start_apply(feed_id, RunTrigger.BOOT, purge=False)
-            for feed_id in sorted(self._config_store.feeds)
-        ]
-        finished = [
-            await self._run_manager.wait(apply.run.id, timeout=None)
-            for apply in started
-        ]
+        try:
+            started = [
+                await self.start_apply(feed_id, RunTrigger.BOOT, purge=False)
+                for feed_id in sorted(self._config_store.feeds)
+            ]
+            finished = [
+                await self._run_manager.wait(apply.run.id, timeout=None)
+                for apply in started
+            ]
+        except BaseException as e:
+            level, ended = ended_by(e)
+            logger.log(
+                level,
+                "Boot config not applied.",
+                extra={
+                    "event": MetricEvent.BOOT_APPLY,
+                    **ended,
+                    "seconds": round(time.monotonic() - began, 3),
+                },
+            )
+            raise
         failed = [run.feed_id for run in finished if run.status != RunStatus.SUCCEEDED]
         log_params = {
             "event": MetricEvent.BOOT_APPLY,
+            "outcome": "ok",
             "seconds": round(time.monotonic() - began, 3),
             "feeds": len(finished),
             "failed": len(failed),

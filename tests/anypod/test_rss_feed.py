@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
+from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock
 from xml.etree import ElementTree as ET
 
@@ -207,8 +208,9 @@ async def test_update_feed_database_error(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
     test_feed: Feed,
+    metric_events: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
 ):
-    """Test feed generation with database error."""
+    """Test feed generation with database error; the attempt still logs its metric event."""
     feed_id = TEST_FEED_ID
     mock_download_db.release.side_effect = DatabaseOperationError(
         "Database connection failed"
@@ -219,6 +221,10 @@ async def test_update_feed_database_error(
 
     assert "Failed to retrieve downloads for feed" in str(exc_info.value)
     assert exc_info.value.feed_id == feed_id
+    _, in_file = metric_events()
+    assert [
+        (e["feed_id"], e["outcome"]) for e in in_file if e["event"] == "rss_generation"
+    ] == [(feed_id, "failed")]
 
 
 # --- Tests for RSS XML content ---

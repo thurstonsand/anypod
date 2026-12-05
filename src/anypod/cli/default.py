@@ -40,7 +40,7 @@ from ..file_manager import FileManager
 from ..image_downloader import ImageDownloader
 from ..manual_submission_service import ManualSubmissionService
 from ..media_processor import MediaProcessor
-from ..metrics import MetricEvent
+from ..metrics import MetricEvent, ended_by
 from ..operations import Operations
 from ..operations.status import anypod_version
 from ..path_manager import PathManager
@@ -495,25 +495,41 @@ async def _init(
     ):
 
         async def prune_records() -> bool:
+            metric = {"event": MetricEvent.RETENTION_SWEEP}
             started = time.monotonic()
             swept: dict[str, object] = {}
-            if call_retention is not None:
-                swept["deleted_calls"] = await call_db.delete_calls_before(
-                    datetime.now(UTC) - call_retention
+            try:
+                if call_retention is not None:
+                    swept["deleted_calls"] = await call_db.delete_calls_before(
+                        datetime.now(UTC) - call_retention
+                    )
+                    swept["call_retention"] = str(call_retention)
+                if history_retention is not None:
+                    cutoff = datetime.now(UTC) - history_retention
+                    swept["deleted_runs"] = await run_db.delete_finished_before(cutoff)
+                    swept["deleted_events"] = await event_db.delete_before(cutoff)
+                    swept["history_retention"] = str(history_retention)
+                if clip_retention is not None:
+                    swept["deleted_clips"] = await clip_library.expire(clip_retention)
+                    swept["clip_retention"] = str(clip_retention)
+            except BaseException as e:
+                level, ended = ended_by(e)
+                logger.log(
+                    level,
+                    "Retention sweep did not finish.",
+                    extra={
+                        **metric,
+                        **ended,
+                        "seconds": round(time.monotonic() - started, 3),
+                        **swept,
+                    },
                 )
-                swept["call_retention"] = str(call_retention)
-            if history_retention is not None:
-                cutoff = datetime.now(UTC) - history_retention
-                swept["deleted_runs"] = await run_db.delete_finished_before(cutoff)
-                swept["deleted_events"] = await event_db.delete_before(cutoff)
-                swept["history_retention"] = str(history_retention)
-            if clip_retention is not None:
-                swept["deleted_clips"] = await clip_library.expire(clip_retention)
-                swept["clip_retention"] = str(clip_retention)
+                raise
             logger.info(
                 "Deleted records past their retention.",
                 extra={
-                    "event": MetricEvent.RETENTION_SWEEP,
+                    **metric,
+                    "outcome": "ok",
                     "seconds": round(time.monotonic() - started, 3),
                     **swept,
                 },

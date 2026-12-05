@@ -2,6 +2,7 @@
 """Tests for low-level yt-dlp subprocess handling."""
 
 import asyncio
+from collections.abc import Callable
 import contextlib
 import json
 from pathlib import Path
@@ -111,25 +112,37 @@ async def test_extract_downloads_info_ignores_generic_non_network_ytdlp_errors(
             "failed",
             "rate_limit",
         ),
+        (
+            "download",
+            1,
+            b"ERROR: [youtube] abc123: This video is not available yet. Try again later.",
+            "failed",
+            None,
+        ),
         ("download", 0, b"", "ok", None),
+        ("listing", 101, b"", "ok", None),
+        ("download", 101, b"", "failed", None),
     ],
 )
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_each_ytdlp_call_logs_its_outcome_and_whether_the_source_blocked_it(
     mock_create_subprocess_exec: AsyncMock,
-    caplog: pytest.LogCaptureFixture,
+    metric_events: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
     call: str,
     returncode: int,
     stderr: bytes,
     outcome: str,
     blocked: str | None,
 ):
-    """A bot check or rate limit shows on the call's metric event, whatever its exit."""
+    """A bot check or rate limit shows on the call's metric event, whatever its exit.
+
+    The event names the URL's host, not the URL, whose query can carry anything.
+    """
     mock_proc = MagicMock()
     mock_proc.returncode = returncode
     mock_proc.communicate = AsyncMock(return_value=(b"", stderr))
     mock_create_subprocess_exec.return_value = mock_proc
-    url = "https://youtube.com/watch?v=abc123"
+    url = "https://www.youtube.com/watch?v=abc123&signature=sentinel"
 
     with contextlib.suppress(YtdlpApiError):
         if call == "listing":
@@ -137,15 +150,16 @@ async def test_each_ytdlp_call_logs_its_outcome_and_whether_the_source_blocked_i
         else:
             await YtdlpCore.download(YtdlpArgs(), url)
 
-    [event] = [
-        vars(r) for r in caplog.records if getattr(r, "event", None) == "ytdlp_call"
-    ]
-    assert (event["kind"], event["outcome"], event["blocked"], event["exit_code"]) == (
-        call,
-        outcome,
-        blocked,
-        returncode,
-    )
+    _, in_file = metric_events()
+    [event] = [e for e in in_file if e["event"] == "ytdlp_call"]
+    assert (
+        event["kind"],
+        event["host"],
+        event["outcome"],
+        event["blocked"],
+        event["exit_code"],
+    ) == (call, "www.youtube.com", outcome, blocked, returncode)
+    assert "sentinel" not in json.dumps(in_file)
 
 
 @pytest.mark.parametrize(

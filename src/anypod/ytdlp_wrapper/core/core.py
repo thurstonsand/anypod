@@ -14,6 +14,7 @@ import secrets
 import signal
 import time
 from typing import Any, Literal, cast
+from urllib.parse import urlparse
 
 from ...exceptions import YtdlpApiError, YtdlpDataError, YtdlpProcessError
 from ...metrics import MetricEvent, error_field
@@ -242,12 +243,25 @@ type YtdlpCallKind = Literal[
     "playlist", "listing", "replay", "entries", "download", "version", "update"
 ]
 
+# The kinds whose callers read a listing a break filter ended (exit 101) as done.
+_LISTING_KINDS = ("playlist", "listing", "replay", "entries")
+
 # What YouTube says when it stops answering a client it takes for a bot, and
 # what sources say when they slow one down.
 _BOT_CHECK = re.compile(r"confirm you.re not a bot", re.IGNORECASE)
-_RATE_LIMIT = re.compile(
-    r"HTTP Error 429|Too Many Requests|rate.limit|try again later", re.IGNORECASE
-)
+_RATE_LIMIT = re.compile(r"HTTP Error 429|Too Many Requests|rate.limit", re.IGNORECASE)
+
+
+def _host(url: str | None) -> str | None:
+    """Return the host a yt-dlp call asked, which is what a block is counted by.
+
+    Args:
+        url: The URL it processed, if any.
+
+    Returns:
+        The URL's host, such as ``www.youtube.com``; None without a URL.
+    """
+    return None if url is None else urlparse(url).hostname
 
 
 def _log_call(
@@ -260,7 +274,9 @@ def _log_call(
     """Log one yt-dlp process's ``ytdlp_call`` metric event.
 
     A listing whose failures all belong to entries, as when a video is
-    private, is ``partial``; every other call either worked or ``failed``.
+    private, is ``partial``; every other call either worked or ``failed``,
+    as its caller judges it: a listing that a break filter ended worked,
+    while a download, version check or update fails on any nonzero exit.
 
     Args:
         kind: Which of YtdlpCore's calls ran it.
@@ -270,7 +286,7 @@ def _log_call(
         stderr: What it printed on stderr.
     """
     errors = [line.strip() for line in stderr.splitlines() if line.startswith("ERROR:")]
-    if returncode in (0, _CANCELLED):
+    if returncode == 0 or (returncode == _CANCELLED and kind in _LISTING_KINDS):
         outcome = "ok"
     elif (
         kind in ("listing", "replay", "entries")
@@ -292,7 +308,7 @@ def _log_call(
         extra={
             "event": MetricEvent.YTDLP_CALL,
             "kind": kind,
-            "url": url,
+            "host": _host(url),
             "outcome": outcome,
             "exit_code": returncode,
             "seconds": round(seconds, 3),
@@ -338,6 +354,18 @@ async def _ytdlp_process(
             process_group=0,
         )
     except FileNotFoundError as e:
+        logger.warning(
+            "yt-dlp call failed to start.",
+            extra={
+                "event": MetricEvent.YTDLP_CALL,
+                "kind": kind,
+                "host": _host(url),
+                "outcome": "failed",
+                "exit_code": None,
+                "seconds": 0.0,
+                "error": "yt-dlp executable not found",
+            },
+        )
         raise YtdlpApiError(
             message="yt-dlp executable not found. Please ensure yt-dlp is installed and in PATH.",
             url=url,
@@ -361,7 +389,7 @@ async def _ytdlp_process(
                 extra={
                     "event": MetricEvent.YTDLP_CALL,
                     "kind": kind,
-                    "url": url,
+                    "host": _host(url),
                     "outcome": "interrupted",
                     "exit_code": proc.returncode,
                     "seconds": round(time.monotonic() - started, 3),
@@ -585,7 +613,7 @@ class YtdlpCore:
                     "yt-dlp completed with errors and extracted no entries.",
                     extra={
                         "exit_code": returncode,
-                        "url": url,
+                        "host": _host(url),
                     },
                 )
 

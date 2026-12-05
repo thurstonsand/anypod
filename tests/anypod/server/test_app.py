@@ -2,14 +2,12 @@
 
 """Tests for the FastAPI application factory."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from importlib.metadata import version
-import io
 import json
-import logging
 from pathlib import Path
 import re
-from typing import Any, TextIO, cast
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 from fastapi import FastAPI
@@ -18,6 +16,10 @@ from fastapi.testclient import TestClient
 from helpers.test_client import ClientProtocol, create_test_client
 import httpx
 import pytest
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
+from starlette.routing import Mount, Route
 
 from anypod.clips import ClipLibrary, ClipPages
 from anypod.db import ClipDatabase, LayerDatabase
@@ -25,7 +27,6 @@ from anypod.db.download_db import DownloadDatabase
 from anypod.db.feed_db import FeedDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.file_manager import FileManager
-from anypod.logging_config import setup_logging
 from anypod.metrics import MetricEvent
 from anypod.operations import Operations
 from anypod.path_manager import PathManager
@@ -139,33 +140,12 @@ _SAMPLE_PARAMS = {
 }
 
 
-def _console() -> logging.StreamHandler[TextIO]:
-    """The handler that writes anypod's log to stdout."""
-    return cast(logging.StreamHandler[TextIO], logging.getLogger("anypod").handlers[0])
+def _answer() -> str:
+    return ""
 
 
-@pytest.fixture
-def metric_events(
-    tmp_path: Path,
-) -> Iterator[Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]]]:
-    """Log as JSON to a buffer standing in for stdout, and to a metrics file.
-
-    Yields:
-        A function returning what was logged so far, as read from the log
-        and from the metrics file.
-    """
-    metrics_file = tmp_path / "metrics.jsonl"
-    stdout = io.StringIO()
-    setup_logging("json", "INFO", include_stacktrace=False, metrics_file=metrics_file)
-    _console().setStream(stdout)
-
-    def read() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        logged = [json.loads(line) for line in stdout.getvalue().splitlines()]
-        in_file = [json.loads(line) for line in metrics_file.read_text().splitlines()]
-        return logged, in_file
-
-    yield read
-    setup_logging("human", "INFO", include_stacktrace=False, metrics_file=None)
+def _mounted_child(_: Request) -> PlainTextResponse:
+    return PlainTextResponse("")
 
 
 @pytest.mark.asyncio
@@ -194,6 +174,11 @@ async def test_every_route_logs_one_http_request_event_to_the_log_and_the_file(
         transcript_store=transcript_store,
         include_admin=True,
     )
+    # A parameterised route declared before a fixed one of another method,
+    # and a mounted app, as a later endpoint could add them.
+    public_app.add_api_route("/extra/{feed_id}", _answer, methods=["GET"])
+    public_app.add_api_route("/extra/preview", _answer, methods=["POST"])
+    public_app.mount("/mounted", Starlette(routes=[Route("/child", _mounted_child)]))
     expected: list[tuple[str, str]] = []
     for app in (public_app, admin_app):
         async with (
@@ -208,6 +193,10 @@ async def test_every_route_logs_one_http_request_event_to_the_log_and_the_file(
                 path = re.sub(
                     r"{(\w+)}", lambda m: _SAMPLE_PARAMS[m.group(1)], route.path
                 )
+                if isinstance(route.original_route, Mount):
+                    await client.get(f"{path}/child")
+                    expected.append(("GET", route.path))
+                    continue
                 for method in sorted(route.methods or {"POST"}):
                     await client.request(method, path)
                     expected.append((method, route.path))
@@ -217,7 +206,7 @@ async def test_every_route_logs_one_http_request_event_to_the_log_and_the_file(
     assert len(expected) > 60
     for lines in (logged, in_file):
         requests = [e for e in lines if e.get("event") == "http_request"]
-        assert sorted((e["method"], e["route"]) for e in requests) == sorted(expected)
+        assert [(e["method"], e["route"]) for e in requests] == expected
     # The file keeps metric events only; the log keeps everything else too.
     assert {e["event"] for e in in_file} <= set(MetricEvent)
     assert any("event" not in e for e in logged)

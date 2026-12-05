@@ -20,6 +20,8 @@ Metric events are INFO records, or WARNING and ERROR when what they report faile
 
 The same quantity has the same name everywhere: `seconds` is how long the thing took, `media_seconds` how long the audio or video it handled lasts, `bytes` a size in bytes, `outcome` how it ended, `error` what failed.
 
+An operation that has a metric event logs it on every exit, so a count of its events counts its attempts. Its `outcome` is `ok`; `failed`, with `error`, at WARNING or ERROR; `interrupted` when the shutdown cancelled it; or `dropped` when what it worked on changed meanwhile and its result was thrown away. Some events have outcomes of their own, listed with them.
+
 ## Requests
 
 ### `http_request`
@@ -34,7 +36,7 @@ One per HTTP request to either server, public or admin, logged once its response
 | `status`         | The response's status; `500` when the handler failed before a response started, with `bytes: 0` and `complete: false` |
 | `seconds`        | From the request's arrival to the last of its body sent; work the app does after that, such as recording an admin call, is not in it |
 | `bytes`          | Body bytes the server sent; 0 for `HEAD`                                                                  |
-| `complete`       | Whether the whole body was sent: false when the client went away before the end, as a player that stops half way through an episode does |
+| `complete`       | Whether anypod handed the whole body to its server: false when the client went away before the end, as a player that stops half way through an episode does |
 | `range_request`  | Whether the client asked for a byte range                                                                 |
 | `range_start`, `range_end` | The bytes a `206` response sent, inclusive                                                      |
 | `resource_bytes` | The whole file's size: the total of a `206`'s range, or the length of a `200`                             |
@@ -44,7 +46,7 @@ One per HTTP request to either server, public or admin, logged once its response
 
 Nothing a client sends besides its method, path and these two headers is logged: no query string, cookie, other header or body.
 
-`bytes` counts what the server handed to its connection, not what the client read: a client that hangs up leaves some bytes in buffers between them, so an abandoned download shows `complete: false` and more `bytes` than the client kept.
+`bytes` and `complete` are what anypod handed to its HTTP server, not what the client received. A client that hangs up during a large body shows `complete: false` with somewhat more `bytes` than it kept, since some were still in buffers between them. A small response whose client is already gone can still show `complete: true`, because the server accepts the body without saying the client left.
 
 A podcast app fetches an episode in one of three ways, and each shows differently:
 
@@ -61,7 +63,7 @@ One per MCP tool call, including calls refused before the tool ran. The MCP endp
 | Field     | Meaning                                                        |
 | --------- | -------------------------------------------------------------- |
 | `tool`    | The tool's name                                                |
-| `outcome` | `ok`, `invalid_arguments`, `refused` or `error`                |
+| `outcome` | `ok`, `invalid_arguments`, `refused`, `error`, or `interrupted` when the client or the shutdown cancelled it |
 | `seconds` | How long the call took                                         |
 | `client`  | The MCP client's name and version, or its `User-Agent`         |
 | `run_id`  | The run the call started or returned, if any                   |
@@ -78,13 +80,13 @@ One per yt-dlp process: every listing, download, capture, version check and self
 | Field       | Meaning                                                                                                    |
 | ----------- | ---------------------------------------------------------------------------------------------------------- |
 | `kind`      | `playlist` (a source's listing in one object, as feed discovery reads it), `listing` (a source's entries), `replay` (a stored capture, offline), `entries` (a stored listing's entries, offline), `download`, `version` or `update` |
-| `url`       | The URL it processed, if any                                                                               |
-| `outcome`   | `ok`; `partial` when a listing worked but yt-dlp printed an error for some entries, as for a private video; `failed`; `interrupted` when anypod killed it, on shutdown or when a run failed while it ran, which logs only `kind`, `url`, `exit_code` and `seconds` beside it |
+| `host`      | The host of the URL it processed, such as `www.youtube.com`, if any; the feed and run it worked for are `feed_id` and `run_id` |
+| `outcome`   | `ok`; `partial` when a listing worked but yt-dlp printed an error for some entries, as for a private video; `failed`, as the caller judges it: a listing a break filter ended (exit 101) worked, while a download, version check or update fails on any nonzero exit, and so does a yt-dlp that is not installed; `interrupted` when anypod killed it, on shutdown or when a run failed while it ran, which logs only `kind`, `host`, `exit_code` and `seconds` beside it |
 | `exit_code` | yt-dlp's exit code, negative for a signal                                                                  |
 | `seconds`   | How long it ran                                                                                            |
 | `errors`    | How many `ERROR:` lines it printed                                                                         |
 | `error`     | The first of them                                                                                          |
-| `blocked`   | `bot_check` when YouTube asked it to sign in to prove it is not a bot, `rate_limit` on HTTP 429 or a request to try later; null otherwise |
+| `blocked`   | `bot_check` when YouTube asked it to sign in to prove it is not a bot, `rate_limit` on HTTP 429, "Too Many Requests" or "rate limit"; null otherwise. yt-dlp's "try again later" is not a rate limit: it says it for a video that is not out yet and for a server error |
 
 A bot check can stop a whole listing or come back for each entry of one, so watch `blocked`, not only `outcome`.
 
@@ -98,56 +100,56 @@ A run is one operation on a feed (see the run table in `DESIGN_DOC.md`). Each ca
 | -------------- | ---------------------------------------------------------------------------------------------------------- |
 | `run_queued`   | Only those                                                                                                 |
 | `run_started`  | `wait_seconds`: how long it waited for the lock every exclusive run shares                                 |
-| `run_finished` | `outcome` (`succeeded`, `failed`, `interrupted`), `seconds` from start to end, `wait_seconds`, the seconds spent in each phase it entered (`enqueue_seconds`, `download_seconds`, `prune_seconds`, `rss_seconds`), and its counts: `seen`, `queued`, `downloaded`, `failed`, `archived` and `errors`. A run the shutdown interrupts has only `outcome` |
+| `run_finished` | `outcome` (`succeeded`, `failed`, `interrupted`), `seconds` from start to end, `wait_seconds`, the seconds spent in each phase it entered (`enqueue_seconds`, `download_seconds`, `prune_seconds`, `rss_seconds`), and its counts: `seen`, `queued`, `downloaded`, `failed`, `archived` and `errors`. A run the shutdown interrupts has only `outcome`; one whose end could not be recorded is `failed`, with `error` |
 
 ### `media_download`
 
-One per media file a run fetched, or failed to: ERROR when it failed. `feed_id`, `download_id`, `outcome` (`ok`, `failed`); when it worked, `seconds` for the whole attempt with conversion, `bytes` of the file served, `media_seconds` and `ext`; when it failed, `error`. Thumbnails and captions fetched beside it are `ytdlp_call` events of kind `download`.
+One per media file a run tried to fetch: ERROR when it failed. `feed_id`, `download_id`, `outcome` (`ok`, `failed`, `interrupted`, or `dropped` when the download changed status meanwhile and the file was discarded); when it worked, `seconds` for the whole attempt with conversion, `bytes` of the file served, `media_seconds` and `ext`; when it failed, `error`. Thumbnails and captions fetched beside it are `ytdlp_call` events of kind `download`.
 
 ### `media_conversion`
 
-One per media file ffmpeg or the custom hook converted, or failed to: WARNING when it failed. A file that already matched its preset logs none. `feed_id`, `download_id`, `preset`, `source_bytes`, `outcome`, `seconds`, and `bytes` of the result or the `error`.
+One per media file ffmpeg or the custom hook converted, or tried to. A file that already matched its preset logs none, since nothing ran. `feed_id`, `download_id`, `preset`, `source_bytes`, `outcome`, `seconds`, and `bytes` of the result or the `error`.
 
 ### `rss_generation`
 
-One per feed RSS written: `feed_id`, `seconds`, `episodes`.
+One per attempt to write a feed's RSS: `feed_id`, `outcome`, `seconds`, and `episodes` it lists or the `error`.
 
 ## Transcripts
 
 ### `transcription`
 
-One per episode transcribed, or that failed to be: `feed_id`, `download_id`, `outcome`; when it worked, `seconds` the worker took, `media_seconds` of audio, `words` and `speakers`; when it failed, `error`.
+One per episode the queue tried to transcribe: `feed_id`, `download_id`, `outcome` (`ok`, `failed`, `interrupted`, or `dropped` when the episode changed meanwhile and its transcript was discarded), `seconds`; when it worked, `media_seconds` of audio, `words` and `speakers`; when it failed, `error`, as when the speech models could not be fetched.
 
 ### `speech_models_download`
 
-One each time the speech models are fetched, which is the first time an episode is transcribed: `files`, `bytes`, `seconds`.
+One each time the speech models are fetched, which is the first time an episode is transcribed: `outcome`, `files`, `bytes`, `seconds`, and `error` when it failed.
 
 ### `transcript_edit`
 
-One per run of the editor on an episode: `feed_id`, `download_id`, `editor_model`, `outcome` (`ok`; `failed`, with `error`; `dropped` when the episode or a speaker changed meanwhile and the edit was thrown away), `seconds`. When it worked: `requests` and the tokens of the whole run (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`), `stopped` when the request limit stopped it, what it changed (`spellings_fixed`, `spellings_remembered`, `speakers_named`, `speakers_unnamed`, `passages_moved`) and its closing `note`.
+One per run of the editor on an episode: `feed_id`, `download_id`, `editor_model`, `outcome` (`ok`; `failed`, with `error`, including a provider the server has no key for; `interrupted`; `dropped` when the episode or a speaker changed meanwhile and the edit was thrown away), `seconds`. When it worked: `requests` and the tokens of the whole run (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`), `stopped` when the request limit stopped it, and what it changed (`spellings_fixed`, `spellings_remembered`, `speakers_named`, `speakers_unnamed`, `passages_moved`). The model's closing note is in the `transcript_edited` history event, not here.
 
 ### `editor_part`
 
-One per message of an editor run: each part of the transcript it read (`part`, `parts`), and the closing message (neither). `feed_id`, `download_id`, `editor_model`, `stopped`, and the `requests` and tokens of that message alone. Their sums are the run's `transcript_edit`.
+One per message of an editor run: each part of the transcript it read (`part`, `parts`), and the closing message (neither). `feed_id`, `download_id`, `editor_model`, `outcome`, `stopped`, and the `requests` and tokens of that message alone. A message whose request failed is `failed`, with the tokens its answered requests spent, so the sums of `editor_part` are what the editor spent, including on runs that failed; a run that worked has the same sums on its `transcript_edit`.
 
 ### `search_index_sync`
 
-One per sync of the transcript search index that changed it, or failed: `outcome`, `seconds`; `indexed` and `removed` episodes and the `episodes` it holds, or `error`.
+One per sync of the transcript search index: `outcome`, `seconds`; `indexed` and `removed` episodes and the `episodes` it holds, or `error`.
 
 ## Clips
 
 ### `clip_render`
 
-One per clip rendered, or that failed: `clip_id`, `feed_id`, `download_id`, `media_seconds` of the clip, `video`, `captions`, `outcome`, and `seconds` or `error`. Opening a clip's page or file is an `http_request`.
+One per clip render: `clip_id`, `feed_id`, `download_id`, `media_seconds` of the clip, `video`, `captions`, `outcome`, and `seconds` or `error`. Opening a clip's page or file is an `http_request`.
 
 ## Config, schedule and the process
 
 | Event             | When, and its fields                                                                                    |
 | ----------------- | ------------------------------------------------------------------------------------------------------- |
-| `config_change`   | A change of `feeds.yaml` takes effect (`outcome: ok`, `revision`, `source`: `api`, `mcp` or `file`, `feeds` changed and their `feed_ids`), or a hand edit is refused as invalid (`outcome: invalid`, `source: file`, `config_file`, `error`) |
+| `config_change`   | A change of `feeds.yaml` takes effect (`outcome: ok`, `revision`, `source`: `api`, `mcp` or `file`, `feeds` changed and their `feed_ids`), could not be recorded (`outcome: failed`, `error`), or a hand edit is refused as invalid (`outcome: invalid`, `source: file`, `config_file`, `error`). A change the admin API or MCP refuses is its `http_request` or `tool_call` |
 | `scheduled_job`   | A scheduled job failed (`outcome: failed`, `error`) or missed its time (`outcome: missed`); `job_id`, `feed_id`, `scheduled_run_time`. A scheduled sync that ran is a run with `trigger: schedule` |
-| `retention_sweep` | The daily retention job deleted old records: `seconds`, and for each retention that is set, its counts (`deleted_calls`; `deleted_runs` and `deleted_events`; `deleted_clips`) beside the retention itself |
-| `boot_apply`      | Every feed has been applied at boot: `seconds`, `feeds`, `failed` and `failed_feed_ids`                  |
+| `retention_sweep` | The daily retention job deleted old records: `outcome`, `seconds`, and for each retention that is set, its counts (`deleted_calls`; `deleted_runs` and `deleted_events`; `deleted_clips`) beside the retention itself |
+| `boot_apply`      | Every feed has been applied at boot (`outcome: ok`, `seconds`, `feeds`, `failed` and `failed_feed_ids`), or the boot apply itself failed or was interrupted |
 | `startup`         | The servers are about to listen: `version`, `feeds`, `single_server_mode`, `server_host`, `server_port`, `admin_port` |
 | `shutdown`        | Shutdown finished: `seconds` it took                                                                     |
 
@@ -252,7 +254,7 @@ sum(sum_over_time({service_name="anypod"} | event="transcription" | json | outco
 Editor tokens per day, by model; repeat with `cache_read_tokens`, `cache_write_tokens` and `output_tokens`, and multiply each by the provider's price per token for the spend:
 
 ```logql
-sum by (editor_model) (sum_over_time({service_name="anypod"} | event="transcript_edit" | json | outcome="ok" | unwrap input_tokens [1d]))
+sum by (editor_model) (sum_over_time({service_name="anypod"} | event="editor_part" | json | unwrap input_tokens [1d]))
 ```
 
 How long runs take, by feed and kind; `unwrap download_seconds`, or another phase, splits it by phase:

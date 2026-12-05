@@ -160,9 +160,18 @@ class EditorQueue:
         }
         key = api_key(model.provider)
         if key is None:
-            await self._fail(
-                download, model, f"this server has no key for {model.provider}."
+            error = f"this server has no key for {model.provider}."
+            logger.warning(
+                "Could not edit transcript.",
+                extra={
+                    **log_params,
+                    "event": MetricEvent.TRANSCRIPT_EDIT,
+                    "outcome": "failed",
+                    "seconds": 0.0,
+                    "error": error_field(error),
+                },
             )
+            await self._fail(download, model, error)
             return
         logger.info("Editing transcript.", extra=log_params)
         started = time.monotonic()
@@ -189,6 +198,17 @@ class EditorQueue:
                     note=result.note,
                 )
             )
+        except asyncio.CancelledError:
+            logger.info(
+                "Edit interrupted; the episode is edited again at the next start.",
+                extra={
+                    **log_params,
+                    "event": MetricEvent.TRANSCRIPT_EDIT,
+                    "outcome": "interrupted",
+                    "seconds": round(time.monotonic() - started, 1),
+                },
+            )
+            raise
         except TranscriptChangedError:
             logger.info(
                 "Episode, or a speaker the edit names, changed while it was "
@@ -234,7 +254,6 @@ class EditorQueue:
                 "speakers_named": counts.speakers_named,
                 "speakers_unnamed": counts.speakers_unnamed,
                 "passages_moved": counts.passages_moved,
-                "note": result.note,
             },
         )
 

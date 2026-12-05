@@ -8,7 +8,9 @@ when ``metrics_file`` is set, to that file too (see ``logging_config``).
 ``docs/metrics.md`` lists each one with its fields.
 """
 
+import asyncio
 from enum import StrEnum
+import logging
 
 from .exceptions import describe_error
 
@@ -53,3 +55,21 @@ def error_field(error: BaseException | str) -> str:
     """
     text = error if isinstance(error, str) else describe_error(error)
     return " ".join(text.split())[:_ERROR_CHARS]
+
+
+def ended_by(error: BaseException) -> tuple[int, dict[str, object]]:
+    """Return the level and fields of a metric event whose operation raised.
+
+    Every operation with a metric event logs it on every exit: one the
+    shutdown cancelled is ``interrupted``, at INFO; one that failed is
+    ``failed``, at WARNING, with its ``error``.
+
+    Args:
+        error: What ended the operation.
+
+    Returns:
+        The level to log at, and the event's ``outcome`` and ``error``.
+    """
+    if isinstance(error, asyncio.CancelledError):
+        return logging.INFO, {"outcome": "interrupted"}
+    return logging.WARNING, {"outcome": "failed", "error": error_field(error)}
