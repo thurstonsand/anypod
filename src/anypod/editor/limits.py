@@ -3,10 +3,13 @@
 from enum import StrEnum
 
 PART_REQUEST_LIMIT = 10
-"""The most requests the model is sent for one part, counted from one ``next_part`` to the next."""
+"""The most requests the model is sent for one part, or for the corrections run's closing sentence.
+
+The chapters run counts them from one ``next_part`` to the next.
+"""
 
 EARLY_REPLY_LIMIT = 3
-"""How many replies in a row before the transcript has ended stop the run."""
+"""How many replies in a row before the transcript has ended stop a chapters run."""
 
 
 class Stop(StrEnum):
