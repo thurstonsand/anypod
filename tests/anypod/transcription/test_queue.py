@@ -26,9 +26,17 @@ from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDataba
 from anypod.db.events import transcript_edited
 from anypod.db.layer_db import EpisodeVoice, MergeSpeaker, NameSpeaker
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, EventType, Feed, SourceType
+from anypod.db.types import (
+    Download,
+    DownloadStatus,
+    EventType,
+    Feed,
+    ShownStatus,
+    SourceType,
+)
 from anypod.exceptions import DatabaseOperationError
 from anypod.path_manager import PathManager
+from anypod.transcription.models import ModelDownloadError
 from anypod.transcription.queue import TranscriptionQueue
 from anypod.transcripts import TranscriptIndex
 from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
@@ -158,6 +166,50 @@ async def test_an_episode_whose_media_is_gone_fails_and_leaves_the_queue(
         "Transcription failed: the media file is not on disk."
     ]
     assert await download_db.next_transcription() is None
+
+
+@pytest.mark.asyncio
+async def test_unfetchable_models_release_a_held_episode_and_keep_a_published_one_queued(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """An outage of the model host fails a held episode, which frees it, and only delays one already in the RSS."""
+    download_db = DownloadDatabase(core)
+    published = await download_db.get_download_by_id(FEED, "ep")
+    published.released_at = datetime(2026, 11, 1, 1, tzinfo=UTC)
+    await seed_download(download_db, published)
+    await seed_download(
+        download_db,
+        make_download(
+            "new",
+            DownloadStatus.DOWNLOADED,
+            "New",
+            datetime(2026, 11, 2, tzinfo=UTC),
+            FEED,
+        ),
+    )
+    await download_db.queue_untranscribed(FEED)
+    queue = _queue(core, paths)
+
+    async def failed() -> bool:
+        return bool(await _failures(core, "new"))
+
+    with patch(
+        "anypod.transcription.queue.ensure_models",
+        new=AsyncMock(side_effect=ModelDownloadError("unreachable")),
+    ):
+        await _run_until(queue, failed)
+
+    shown = await download_db.get_shown_downloads(FEED, ["new", "ep"], editor_on=False)
+    assert await _failures(core, "new") == [
+        "Transcription failed: the speech models could not be downloaded."
+    ]
+    assert shown["new"][1] == ShownStatus.DOWNLOADED
+    coordinator = queue._data_coordinator
+    assert isinstance(coordinator, MagicMock)
+    coordinator.release_held.assert_awaited_with(FEED)
+    assert await _failures(core) == []
+    queued = await download_db.next_transcription()
+    assert queued is not None and queued.id == "ep"
 
 
 def _not_media(path: Path) -> None:

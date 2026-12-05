@@ -49,6 +49,9 @@ _OUTPUT_LINES = 20
 _EXIT_POLL_SECONDS = 0.2
 """How often a running worker is checked for having exited."""
 
+_MODELS_UNAVAILABLE = "the speech models could not be downloaded."
+"""Why a held episode failed when the speech models could not be fetched."""
+
 _WORKER = (sys.executable, "-m", "anypod.transcription.worker")
 """The command that starts a worker, before its arguments."""
 
@@ -139,11 +142,14 @@ class TranscriptionQueue:
 
         An empty queue is checked again every ``poll_interval``. The queue
         holds only episodes of feeds whose applied config transcribes, so a
-        config change takes the feed's episodes out when it applies. An episode that cannot be transcribed gets a
-        ``transcript_failed`` event and the queue moves on; a failure every
-        episode would share, such as models that cannot be fetched, makes the
-        queue wait and try again. Cancelling stops the episode in progress,
-        which stays queued and is transcribed again at the next start.
+        config change takes the feed's episodes out when it applies. An
+        episode that cannot be transcribed gets a ``transcript_failed`` event
+        and the queue moves on; a failure every episode would share, such as
+        models that cannot be fetched, makes the queue wait and try again,
+        except that an episode held out of the RSS fails instead, so the
+        outage does not keep it out. Cancelling stops the episode in
+        progress, which stays queued and is transcribed again at the next
+        start.
 
         First, the voices of episodes transcribed before speakers were
         recognised are recognised, oldest transcription first; then
@@ -173,25 +179,39 @@ class TranscriptionQueue:
         if download is None:
             await asyncio.sleep(self._poll_interval.total_seconds())
             return
+        log_params = {"feed_id": download.feed_id, "download_id": download.id}
         try:
             await ensure_models(self._paths.models_dir)
         except ModelDownloadError as e:
+            # A held episode would stay out of the RSS for as long as the
+            # model host is unreachable, so it fails, which releases it; one
+            # already in the RSS waits. New episodes come before a backfill
+            # in the queue.
+            if download.released_at is not None:
+                logger.error(
+                    "Could not fetch the speech models; the queue waits and tries again.",
+                    extra={"retry_in": str(self._model_retry)},
+                    exc_info=e,
+                )
+                await asyncio.sleep(self._model_retry.total_seconds())
+                return
             logger.error(
-                "Could not fetch the speech models; the queue waits and tries again.",
-                extra={"retry_in": str(self._model_retry)},
+                "Could not fetch the speech models; the held episode fails.",
+                extra=log_params,
                 exc_info=e,
             )
-            await asyncio.sleep(self._model_retry.total_seconds())
-            return
-        log_params = {"feed_id": download.feed_id, "download_id": download.id}
-        self._current = download
-        try:
-            reason = await self._transcribe(download, log_params)
-        except Exception as e:
-            logger.error("Could not transcribe episode.", extra=log_params, exc_info=e)
-            reason = describe_error(e)
-        finally:
-            self._current = None
+            reason = _MODELS_UNAVAILABLE
+        else:
+            self._current = download
+            try:
+                reason = await self._transcribe(download, log_params)
+            except Exception as e:
+                logger.error(
+                    "Could not transcribe episode.", extra=log_params, exc_info=e
+                )
+                reason = describe_error(e)
+            finally:
+                self._current = None
         if reason is not None:
             logger.warning(
                 "Transcription failed.", extra={**log_params, "reason": reason}
