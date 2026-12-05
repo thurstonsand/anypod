@@ -747,19 +747,25 @@ class TranscriptIndex:
                 ).fetchone()
                 if found is not None:
                     current[key] = found[0]
-            return [
-                [
-                    text
-                    for (text,) in connection.execute(
-                        "SELECT text FROM sentence WHERE episode_id = ? "
-                        "AND words_end > ? AND words_start < ? ORDER BY position",
-                        (current[key], start, end),
-                    )
-                ]
-                if key in current
-                else None
-                for key, start, end in spans
-            ]
+            said: list[list[str] | None] = []
+            for key, start, end in spans:
+                if key not in current:
+                    said.append(None)
+                    continue
+                found = connection.execute(
+                    "SELECT words_start, words_end, text FROM sentence "
+                    "WHERE episode_id = ? AND words_end > ? AND words_start < ? "
+                    "ORDER BY position",
+                    (current[key], start, end),
+                ).fetchall()
+                # A sentence whose words span the whole span may have none in
+                # it, as when another speaker's sentence interleaves with it;
+                # only its words could tell.
+                ambiguous = len(found) > 1 and any(
+                    first <= start and last >= end for first, last, _ in found
+                )
+                said.append(None if ambiguous else [text for _, _, text in found])
+            return said
 
     async def said(
         self, spans: Sequence[tuple[Download, float, float]]
@@ -779,7 +785,9 @@ class TranscriptIndex:
             For each span, in order, the text of every sentence whose words,
             from its earliest to its latest, overlap it, or, in a transcript
             that does not time its words, of every sentence that overlaps it;
-            None where the index cannot answer.
+            None where the index cannot answer, which includes a span that
+            several sentences overlap, one of them from before it starts to
+            after it ends.
 
         Raises:
             DatabaseOperationError: If reading the layers fails.

@@ -866,8 +866,8 @@ async def test_list_clips_query_matches_the_title_or_what_is_said_in_the_clip(
 ) -> None:
     """A word in the title or in the clip's sentences matches; -word excludes either.
 
-    Before the search index's first sync the listing reads the transcripts;
-    after it, the index alone.
+    Before the search index's first sync each listing loads the episode's
+    transcript once for its three clips; after it, the index alone answers.
     """
     await _cut(client, start="0:00", end="0:10", title="Opening")
     await _cut(client, start="0:58", end="1:10", title="Dairy follow-up")
@@ -881,7 +881,7 @@ async def test_list_clips_query_matches_the_title_or_what_is_said_in_the_clip(
     assert await _listed(client, q="dairy -quota") == ["Opening"]
     assert await _listed(client, q='"start with dairy"') == ["Opening"]
     assert await _listed(client) == ["Goodbye", "Dairy follow-up", "Opening"]
-    assert (load.call_count == 0) == indexed
+    assert load.call_count == (0 if indexed else 5)
 
 
 @pytest.mark.asyncio
@@ -891,8 +891,10 @@ async def test_a_correction_shows_in_the_listing_before_the_index_reads_it(
     transcript_index: TranscriptIndex,
     mocker: MockerFixture,
 ) -> None:
-    """A listing reads a transcript the index holds at an older version, so a fix shows at once."""
+    """A listing loads a transcript the index holds at an older version, once for all its clips, so a fix shows at once."""
+    await _cut(client, download_id="interview", start="0:10", end="0:14", title="A")
     clip = await _cut(client, download_id="interview", start="0:12.6", end="0:14")
+    await _cut(client, download_id="interview", start="0:17", end="0:18", title="C")
     await transcript_index.sync()
     mocker.patch.object(transcript_index, "request_sync")
 
@@ -904,11 +906,70 @@ async def test_a_correction_shows_in_the_listing_before_the_index_reads_it(
             "download_id": "interview",
         },
     )
-    listed = (await client.get("/clips", params={"q": "tariffs"})).json()["clips"]
+    load = mocker.spy(TranscriptStore, "load_with_fingerprint")
+    listed = (await client.get("/clips")).json()["clips"]
 
     assert fixed.status_code == 200, fixed.text
     assert clip["first_sentence"] == "Quotas came first."
-    assert [c["first_sentence"] for c in listed] == ["Tariffs came first."]
+    assert [(c["first_sentence"], c["last_sentence"]) for c in listed] == [
+        ("Then trade.", "Then trade."),
+        ("Tariffs came first.", "Tariffs came first."),
+        ("So, tell me about dairy.", "Tariffs came first."),
+    ]
+    assert load.call_count == 1
+
+
+INTERLEAVED_WORDS = [
+    (10.0, 13.6, "Yes."),
+    (10.4, 10.6, "Red"),
+    (14.0, 14.4, "fox."),
+]
+"""One speaker's long "Yes." spans another's "Red fox.", whose words fall either side of 0:11.7 to 0:12.4."""
+
+
+@pytest.mark.asyncio
+async def test_a_sentence_spanning_a_clip_with_no_word_in_it_is_not_said_in_it(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    transcript_index: TranscriptIndex,
+) -> None:
+    """Listed from the transcript or the index, a clip inside interleaved sentences holds only the one with a word in it."""
+    episode = make_download(
+        "crosstalk",
+        DownloadStatus.DOWNLOADED,
+        "Crosstalk",
+        datetime(2026, 11, 3, tzinfo=UTC),
+    ).model_copy(update={"duration": 60})
+    await store_raw_transcript(
+        DownloadDatabase(core),
+        path_manager,
+        episode,
+        [
+            RawWord(start=start, end=end, text=text)
+            for start, end, text in INTERLEAVED_WORDS
+        ],
+        [
+            RawTurn(start=9.9, end=10.39, label="a"),
+            RawTurn(start=10.35, end=10.65, label="b"),
+            RawTurn(start=10.61, end=13.7, label="a"),
+            RawTurn(start=13.9, end=14.5, label="b"),
+        ],
+    )
+    clip = await _cut(client, download_id="crosstalk", start="0:11.7", end="0:12.4")
+
+    before = (await client.get("/clips")).json()["clips"]
+    before_fox = await _listed(client, q="fox")
+    await transcript_index.sync()
+    after = (await client.get("/clips")).json()["clips"]
+    after_fox = await _listed(client, q="fox")
+
+    assert (clip["start"], clip["end"]) == ("0:11.7", "0:12.4")
+    assert [(c["first_sentence"], c["last_sentence"]) for c in before] == [
+        ("Yes.", "Yes.")
+    ]
+    assert after == before
+    assert before_fox == after_fox == []
 
 
 @pytest.mark.asyncio
