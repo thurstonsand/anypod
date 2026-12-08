@@ -137,6 +137,36 @@ async def test_extract_download_metadata_success_with_duration(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("download_id", "expected_uploader"),
+    [
+        # A single-attachment post, listed from the campaign.
+        ("176338089", "Lemonade Stand"),
+        # A multi-attachment post is its own playlist; the campaign is not given.
+        ("176337435", None),
+    ],
+)
+async def test_extract_download_metadata_uploader_is_campaign_not_poster(
+    patreon_handler: PatreonHandler,
+    ffprobe_mock: MagicMock,
+    download_id: str,
+    expected_uploader: str | None,
+) -> None:
+    """A post's uploader is its campaign's name from the listing, never the person who posted it."""
+    snapshot = Path(__file__).parent / "snapshots" / "patreon_newest.jsonl"
+    entries = [json.loads(line) for line in snapshot.read_text().splitlines()]
+    entry = next(e for e in entries if e["id"] == download_id)
+    ffprobe_mock.get_duration_seconds_from_url = AsyncMock(return_value=60)
+
+    download = await patreon_handler.extract_download_metadata(
+        FEED_ID, YtdlpInfo(entry)
+    )
+
+    assert entry["uploader"] == "Abderraheem Abdellaoui"
+    assert download.uploader == expected_uploader
+
+
+@pytest.mark.asyncio
 async def test_extract_download_metadata_uses_placeholder_when_filesize_missing(
     patreon_handler: PatreonHandler,
     valid_video_entry_data: dict[str, Any],
