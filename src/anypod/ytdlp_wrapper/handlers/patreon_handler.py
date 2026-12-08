@@ -199,11 +199,25 @@ class PatreonEntry:
             return self._ytdlp_info.get("description", str)
 
     @property
-    def uploader(self) -> str | None:
+    def author(self) -> str | None:
         """Get the campaign/channel name (primary) with individual uploader as fallback."""
         with self._annotate_exceptions():
             return self._ytdlp_info.get("channel", str) or self._ytdlp_info.get(
                 "uploader", str
+            )
+
+    @property
+    def campaign(self) -> str | None:
+        """Get the name of the campaign the post belongs to, never the person who posted it.
+
+        yt-dlp's post extractor leaves ``channel`` unset, so the name usually
+        comes from the campaign listing a post was listed from, as
+        ``playlist_channel``. A post with several attachments is a playlist of
+        its own, so its entries' ``playlist_channel`` is the post's ``channel``.
+        """
+        with self._annotate_exceptions():
+            return self._ytdlp_info.get("channel", str) or self._ytdlp_info.get(
+                "playlist_channel", str
             )
 
     @property
@@ -507,7 +521,7 @@ class PatreonHandler:
 
         p = PatreonEntry(ytdlp_info, feed_id)
 
-        author = p.uploader
+        author = p.author
         title = p.title
         description = p.description
         image_url = p.thumbnail
@@ -770,7 +784,7 @@ class PatreonHandler:
             status=DownloadStatus.QUEUED,
             remote_thumbnail_url=entry.thumbnail,
             description=entry.description,
-            uploader=entry.uploader,
+            uploader=entry.campaign,
             quality_info=entry.quality_info,
             playlist_index=entry.playlist_index,
             transcript_source=transcript_source,
