@@ -73,6 +73,7 @@ class RunManager:
         _tasks: Background task of each unfinished run, by run ID.
         _finished: Event set when each unfinished run finishes or is
             interrupted, by run ID.
+        _running_id: The run that holds the feed lock, if a run holds it.
     """
 
     def __init__(
@@ -93,6 +94,16 @@ class RunManager:
         self._reapply: FeedApply | None = None
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._finished: dict[str, asyncio.Event] = {}
+        self._running_id: str | None = None
+
+    @property
+    def running_id(self) -> str | None:
+        """Return the run that holds the feed lock, which queued runs wait behind.
+
+        None while no run holds it, including while a maintenance job does. A
+        capture never holds it.
+        """
+        return self._running_id
 
     def use_applier(self, apply: FeedApply) -> None:
         """Set how a run applies its feed's config when the feed's last apply failed.
@@ -286,6 +297,8 @@ class RunManager:
                     self._run_db,
                     await self._run_db.start_run(run_id, self._config_store.revision),
                 )
+                if exclusive:
+                    self._running_id = run_id
                 started = tracker.run.started_at
                 assert started is not None
                 wait_seconds = round((started - queued.queued_at).total_seconds(), 3)
@@ -358,6 +371,9 @@ class RunManager:
                 },
             )
         finally:
+            # A run cancelled while queued must not clear the holder's id.
+            if self._running_id == run_id:
+                self._running_id = None
             self._tasks.pop(run_id, None)
 
     def _release_waiters(self, run_id: str) -> None:

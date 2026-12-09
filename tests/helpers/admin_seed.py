@@ -12,11 +12,12 @@ RETIRED = "old-show"
 CURSOR = datetime(2026, 11, 20, tzinfo=UTC)
 
 
-def running_note(run_id: str) -> str:
-    """Return the note a run still going carries."""
-    return (
-        f"This run is still going. get_run with run_id {run_id} returns its progress."
-    )
+RUNNING_NOTE = "This run is still going."
+
+
+def queued_note(running_id: str) -> str:
+    """Return the note a run queued behind the running run ``running_id`` carries."""
+    return f"Not started: runs go one at a time, and {running_id} is running now."
 
 
 def make_download(

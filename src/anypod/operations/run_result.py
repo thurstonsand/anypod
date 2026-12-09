@@ -13,6 +13,27 @@ from .history import EventResult
 RUN_EVENTS_LIMIT = 50
 
 
+def _note(run: Run, running_id: str | None) -> str | None:
+    """Return what a caller is told about a run still going, or None once it finished.
+
+    A capture never waits for the run slot, and a run read as queued an
+    instant before it took the slot does not wait behind itself.
+    """
+    match run.status:
+        case RunStatus.QUEUED if (
+            running_id not in (None, run.id) and run.kind is not RunKind.CAPTURE
+        ):
+            return (
+                f"Not started: runs go one at a time, and {running_id} is running now."
+            )
+        case RunStatus.QUEUED:
+            return "Not started yet."
+        case RunStatus.RUNNING:
+            return "This run is still going."
+        case _:
+            return None
+
+
 class CurrentDownload(BaseModel):
     """The download a run is working on.
 
@@ -76,7 +97,8 @@ class RunResult(BaseModel):
         started_at: When the run started working.
         finished_at: When the run ended.
         elapsed_seconds: Seconds the run has worked, or worked in total.
-        note: For a run still queued or running, how to follow it.
+        note: For a run still queued, what it waits for; for a run running,
+            that it is still going.
         events: For a finished run, its newest events, newest first; null
             while it is still going.
     """
@@ -100,13 +122,17 @@ class RunResult(BaseModel):
     events: list[EventResult] | None
 
     @classmethod
-    def from_run(cls, run: Run, events: Sequence[Event] | None) -> RunResult:
+    def from_run(
+        cls, run: Run, events: Sequence[Event] | None, running_id: str | None
+    ) -> RunResult:
         """Build the result from a run's row.
 
         Args:
             run: The run's database row.
             events: The run's newest events once it has finished; None while
                 it is still going.
+            running_id: The run that holds the run slot now, which a queued
+                run waits behind; None when no run holds it.
 
         Returns:
             The run as callers see it.
@@ -128,11 +154,6 @@ class RunResult(BaseModel):
             )
             if run.started_at is not None
             else None
-        )
-        note = (
-            None
-            if run.status.finished
-            else f"This run is still going. get_run with run_id {run.id} returns its progress."
         )
         return cls(
             run_id=run.id,
@@ -158,19 +179,23 @@ class RunResult(BaseModel):
             started_at=run.started_at,
             finished_at=run.finished_at,
             elapsed_seconds=elapsed_seconds,
-            note=note,
+            note=_note(run, running_id),
             events=None
             if events is None
             else [EventResult.from_event(event) for event in events],
         )
 
 
-async def run_results(event_db: EventDatabase, runs: Sequence[Run]) -> list[RunResult]:
+async def run_results(
+    event_db: EventDatabase, runs: Sequence[Run], running_id: str | None
+) -> list[RunResult]:
     """Build the results of runs, each finished one with its newest events.
 
     Args:
         event_db: Event database.
         runs: The runs' database rows.
+        running_id: The run that holds the run slot now; see
+            ``RunResult.from_run``.
 
     Returns:
         The runs as callers see them, in the order given.
@@ -181,15 +206,19 @@ async def run_results(event_db: EventDatabase, runs: Sequence[Run]) -> list[RunR
     events = await event_db.events_of_runs(
         [run.id for run in runs if run.status.finished], RUN_EVENTS_LIMIT
     )
-    return [RunResult.from_run(run, events.get(run.id)) for run in runs]
+    return [RunResult.from_run(run, events.get(run.id), running_id) for run in runs]
 
 
-async def run_result(event_db: EventDatabase, run: Run) -> RunResult:
+async def run_result(
+    event_db: EventDatabase, run: Run, running_id: str | None
+) -> RunResult:
     """Build the result of one run, with its newest events once finished.
 
     Args:
         event_db: Event database.
         run: The run's database row.
+        running_id: The run that holds the run slot now; see
+            ``RunResult.from_run``.
 
     Returns:
         The run as callers see it.
@@ -197,4 +226,4 @@ async def run_result(event_db: EventDatabase, run: Run) -> RunResult:
     Raises:
         DatabaseOperationError: If reading the events fails.
     """
-    return (await run_results(event_db, [run]))[0]
+    return (await run_results(event_db, [run], running_id))[0]

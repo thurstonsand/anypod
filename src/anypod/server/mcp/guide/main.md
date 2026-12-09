@@ -22,7 +22,7 @@ When a filter needs explaining to the next reader, send the block as `yaml` with
 
 ## When the work is done
 
-An episode is delivered when its download is `DOWNLOADED`. A run that is `queued` or `running` has delivered nothing yet; tell the user it is running and check it later.
+An episode is delivered when its download is `DOWNLOADED`. A run that is `queued` or `running` has delivered nothing yet; tell the user what it waits for or is doing, and check it later.
 
 ## An episode is missing, extra, late or failing
 

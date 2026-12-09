@@ -16,7 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
-from helpers.admin_seed import CURSOR, MANUAL, SCHEDULED, make_download, running_note
+from helpers.admin_seed import CURSOR, MANUAL, RUNNING_NOTE, SCHEDULED, make_download
 from helpers.transcripts import captions, store_captions
 import httpx2
 from mcp import Client
@@ -352,7 +352,7 @@ async def test_a_run_still_going_after_the_hold_returns_with_a_note(
         finished = await client.call_tool("get_run", {"run_id": run_id})
 
     assert started.structured_content["status"] == "running"
-    assert started.structured_content["note"] == running_note(run_id)
+    assert started.structured_content["note"] == RUNNING_NOTE
     assert still_going.structured_content["status"] == "running"
     assert finished.structured_content["status"] == "succeeded"
     assert finished.structured_content["note"] is None

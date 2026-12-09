@@ -564,7 +564,7 @@ class PreviewFeed:
             # The feed was purged with its runs; nothing is left to pick up.
             run = None
         if run is not None and not run.status.finished:
-            return RunResult.from_run(run, None)
+            return RunResult.from_run(run, None, self._run_manager.running_id)
         async with self._lock:
             if self._started.get(source_url) == run_id:
                 del self._started[source_url]
