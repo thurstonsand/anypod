@@ -88,7 +88,8 @@ class RunResult(BaseModel):
         trigger: What asked for the run.
         status: Where the run is in its lifecycle.
         phase: The phase the run is in, or last reached once finished.
-        current: The download being worked on during ``download``.
+        current: The download being worked on during ``download`` and
+            ``convert``.
         counts: What the run has counted so far.
         errors: Errors the run hit, in the order they happened.
         config_revision: The config revision the run used.

@@ -17,7 +17,7 @@ import aiofiles.os
 
 from ..config import FeedConfig
 from ..db.download_db import DownloadDatabase
-from ..db.types import Download, DownloadStatus, TranscriptSource
+from ..db.types import Download, DownloadStatus, RunPhase, TranscriptSource
 from ..exceptions import (
     DatabaseOperationError,
     DownloadError,
@@ -35,6 +35,7 @@ from ..file_manager import FileManager
 from ..media_processor import MediaProcessor
 from ..metrics import MetricEvent, ended_by, error_field
 from ..ytdlp_wrapper import YtdlpWrapper
+from .run_tracker import RunTracker
 from .types import ArtifactDownloadResult, DownloadArtifact
 
 logger = logging.getLogger(__name__)
@@ -707,7 +708,7 @@ class Downloader:
         feed_config: FeedConfig,
         artifacts: DownloadArtifact,
         cookies_path: Path | None,
-        run_id: str | None,
+        run: RunTracker | None,
     ) -> ArtifactDownloadResult:
         """Download selected artifacts for a download.
 
@@ -721,7 +722,9 @@ class Downloader:
             feed_config: The configuration for the feed.
             artifacts: Which artifacts to download.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
-            run_id: The run downloading them, if any.
+            run: The run downloading them, if any. It is in ``convert`` while
+                the media converts, and stays there when the conversion fails,
+                so the error it records next says so.
 
         Returns:
             ArtifactDownloadResult with success/failure for each requested artifact.
@@ -801,6 +804,8 @@ class Downloader:
                 except FileNotFoundError, FileOperationError:
                     thumb_path = None
 
+                if run is not None:
+                    await run.enter_phase(RunPhase.CONVERT)
                 try:
                     processed = await self._media_processor.process(
                         feed_id=download.feed_id,
@@ -837,6 +842,8 @@ class Downloader:
                         errors=[processing_error],
                     )
 
+                if run is not None:
+                    await run.enter_phase(RunPhase.DOWNLOAD)
                 final_media_path = processed.file_path
                 if processed.logs:
                     combined_logs = (
@@ -851,7 +858,7 @@ class Downloader:
                     combined_logs,
                     round(time.monotonic() - started),
                     feed_config.transcribe,
-                    run_id,
+                    run.run_id if run is not None else None,
                 )
                 logger.debug(
                     "Media artifact downloaded successfully.", extra=log_params
@@ -961,7 +968,7 @@ class Downloader:
         download: Download,
         feed_config: FeedConfig,
         cookies_path: Path | None,
-        run_id: str | None,
+        run: RunTracker | None,
     ) -> ArtifactDownloadResult | None:
         """Download one download's media, thumbnail and transcript.
 
@@ -974,7 +981,7 @@ class Downloader:
             download: The download, as read just before it is fetched.
             feed_config: The configuration for the download's feed.
             cookies_path: Path to cookies.txt file for yt-dlp authentication.
-            run_id: The run downloading it, if any.
+            run: The run downloading it, if any; see ``download_artifacts``.
 
         Returns:
             The artifacts fetched, once it is downloaded; None if it changed
@@ -989,9 +996,10 @@ class Downloader:
             "feed_id": download.feed_id,
             "download_id": download.id,
         }
+        run_id = run.run_id if run is not None else None
         try:
             result = await self.download_artifacts(
-                download, feed_config, DownloadArtifact.ALL, cookies_path, run_id
+                download, feed_config, DownloadArtifact.ALL, cookies_path, run
             )
         except DownloadStatusChangedError:
             logger.info(

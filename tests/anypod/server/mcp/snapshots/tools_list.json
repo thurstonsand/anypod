@@ -102,6 +102,7 @@
                 "enum": [
                   "enqueue",
                   "download",
+                  "convert",
                   "prune",
                   "rss",
                   null
@@ -255,6 +256,7 @@
                   "enum": [
                     "enqueue",
                     "download",
+                    "convert",
                     "prune",
                     "rss",
                     null
@@ -1449,6 +1451,7 @@
             "enum": [
               "enqueue",
               "download",
+              "convert",
               "prune",
               "rss",
               null
@@ -1575,6 +1578,7 @@
                 "enum": [
                   "enqueue",
                   "download",
+                  "convert",
                   "prune",
                   "rss",
                   null
@@ -1883,6 +1887,7 @@
                 "enum": [
                   "enqueue",
                   "download",
+                  "convert",
                   "prune",
                   "rss",
                   null
@@ -2002,6 +2007,7 @@
                   "enum": [
                     "enqueue",
                     "download",
+                    "convert",
                     "prune",
                     "rss",
                     null
@@ -2108,6 +2114,7 @@
                 "enum": [
                   "enqueue",
                   "download",
+                  "convert",
                   "prune",
                   "rss",
                   null
@@ -2199,6 +2206,7 @@
             "enum": [
               "enqueue",
               "download",
+              "convert",
               "prune",
               "rss",
               null
@@ -2282,6 +2290,7 @@
             "enum": [
               "enqueue",
               "download",
+              "convert",
               "prune",
               "rss",
               null
@@ -2372,6 +2381,7 @@
             "enum": [
               "enqueue",
               "download",
+              "convert",
               "prune",
               "rss",
               null
@@ -2476,6 +2486,7 @@
             "enum": [
               "enqueue",
               "download",
+              "convert",
               "prune",
               "rss",
               null
