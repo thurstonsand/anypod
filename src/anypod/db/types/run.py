@@ -64,10 +64,15 @@ class RunStatus(StrEnum):
 
 
 class RunPhase(StrEnum):
-    """The step of feed processing a run is in."""
+    """The step of feed processing a run is in.
+
+    DOWNLOAD transfers an episode's media and CONVERT runs ffmpeg or the
+    custom hook on it; a run moves between the two once per episode.
+    """
 
     ENQUEUE = "enqueue"
     DOWNLOAD = "download"
+    CONVERT = "convert"
     PRUNE = "prune"
     RSS = "rss"
 
@@ -120,7 +125,8 @@ class Run(SQLModel, table=True):
         trigger: What asked for the run.
         status: Where the run is in its lifecycle.
         phase: The phase the run is in, or last reached once finished.
-        current_download_id: The download being worked on during ``download``.
+        current_download_id: The download being worked on during ``download``
+            and ``convert``.
         current_title: Title of the download being worked on.
         current_started_at: When work on the current download began (UTC).
         seen_count: Entries the sync saw in the source.
