@@ -355,7 +355,7 @@ CREATE TABLE run (
   kind                 TEXT NOT NULL,               -- sync, apply, import, retry, refresh_metadata, capture
   trigger              TEXT NOT NULL,               -- schedule, mcp, api, file, boot
   status               TEXT NOT NULL,               -- queued, running, succeeded, failed, interrupted
-  phase                TEXT,                        -- enqueue, download, prune, rss
+  phase                TEXT,                        -- enqueue, download, convert, prune, rss
   current_download_id  TEXT,                        -- the download being worked on
   current_title        TEXT,
   current_started_at   TEXT,
@@ -724,6 +724,7 @@ The `Scheduler` starts a sync run, and the `RunManager` has the `DataCoordinator
 2.  **Download Phase**: The `Downloader` processes queued downloads:
 
     - Downloads media files to temporary locations via `YtdlpWrapper`
+    - Converts each file with the feed's `media_conversion` preset via `MediaProcessor`; the run is in the `convert` phase while it does, and back in `download` for the next file
     - Moves completed files to permanent storage via `FileManager`
     - Updates database with DOWNLOADED status and final metadata
 

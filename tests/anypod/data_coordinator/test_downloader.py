@@ -15,6 +15,7 @@ import pytest
 
 from anypod.config import FeedConfig
 from anypod.config.types import FeedMetadataOverrides
+from anypod.data_coordinator import RunTracker
 from anypod.data_coordinator.downloader import Downloader
 from anypod.data_coordinator.types import ArtifactDownloadResult, DownloadArtifact
 from anypod.db import DownloadDatabase
@@ -130,6 +131,14 @@ def mock_ffmpeg() -> MagicMock:
     """Provides a mock FFmpeg."""
     mock = MagicMock(spec=FFmpeg)
     mock.embed_subtitles = AsyncMock()
+    return mock
+
+
+@pytest.fixture
+def run_tracker() -> MagicMock:
+    """Provides a mock RunTracker of the run downloading."""
+    mock = MagicMock(spec=RunTracker)
+    mock.run_id = RUN_ID
     return mock
 
 
@@ -391,6 +400,7 @@ async def test_download_artifacts_all_success_flow(
     mock_ytdlp_wrapper: MagicMock,
     sample_download: Download,
     sample_feed_config: FeedConfig,
+    run_tracker: MagicMock,
 ):
     """Tests the success path of download_artifacts with ALL artifacts and no transcript configured."""
     downloaded_path = Path("/final/video.mp4")
@@ -407,7 +417,7 @@ async def test_download_artifacts_all_success_flow(
     mock_time.monotonic.side_effect = [100.0, 142.4]
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.ALL, None, RUN_ID
+        sample_download, sample_feed_config, DownloadArtifact.ALL, None, run_tracker
     )
 
     assert result.media_downloaded is True
@@ -436,6 +446,7 @@ async def test_download_artifacts_all_downloads_transcript_through_shared_path(
     mock_ffmpeg: MagicMock,
     sample_download: Download,
     sample_feed_config: FeedConfig,
+    run_tracker: MagicMock,
     tmp_path: Path,
 ):
     """ALL downloads media then falls through to transcript download, MP4 embed, and persistence."""
@@ -465,7 +476,7 @@ async def test_download_artifacts_all_downloads_transcript_through_shared_path(
     mock_ffmpeg.embed_subtitles.side_effect = grow_file_on_embed
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.ALL, None, RUN_ID
+        sample_download, sample_feed_config, DownloadArtifact.ALL, None, run_tracker
     )
 
     assert result.media_downloaded is True
@@ -634,6 +645,7 @@ async def test_download_artifacts_all_transcript_not_applicable_is_none(
     mock_ytdlp_wrapper: MagicMock,
     sample_download: Download,
     sample_feed_config: FeedConfig,
+    run_tracker: MagicMock,
     transcript_source: TranscriptSource | None,
 ):
     """Returns None for transcript_downloaded when transcript is not applicable."""
@@ -652,7 +664,7 @@ async def test_download_artifacts_all_transcript_not_applicable_is_none(
     mock_handle_success.side_effect = set_thumbnail_ext
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.ALL, None, RUN_ID
+        sample_download, sample_feed_config, DownloadArtifact.ALL, None, run_tracker
     )
 
     assert result.media_downloaded is True
@@ -667,6 +679,7 @@ async def test_download_artifacts_all_ytdlp_failure_returns_failure(
     mock_ytdlp_wrapper: MagicMock,
     sample_download: Download,
     sample_feed_config: FeedConfig,
+    run_tracker: MagicMock,
 ):
     """Tests that YtdlpApiError during download returns failure result."""
     original_ytdlp_error = YtdlpApiError(
@@ -678,7 +691,7 @@ async def test_download_artifacts_all_ytdlp_failure_returns_failure(
     mock_ytdlp_wrapper.download_media_to_file.side_effect = original_ytdlp_error
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.ALL, None, RUN_ID
+        sample_download, sample_feed_config, DownloadArtifact.ALL, None, run_tracker
     )
 
     assert result.all_succeeded is False

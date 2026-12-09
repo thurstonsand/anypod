@@ -2,8 +2,9 @@
 
 This module defines the DataCoordinator class, which carries out each kind
 of run (sync, import, retry, metadata refresh) as a sequence of phases:
-enqueue, download, prune, and RSS generation. Every step is reported to the
-run's RunTracker as it happens.
+enqueue, download (and convert, while an episode's media converts), prune,
+and RSS generation. Every step is reported to the run's RunTracker as it
+happens.
 """
 
 from datetime import datetime
@@ -228,7 +229,7 @@ class DataCoordinator:
             await run.start_download(download)
             try:
                 result = await self._downloader.download_one(
-                    download, feed_config, self._cookies_path, run.run_id
+                    download, feed_config, self._cookies_path, run
                 )
             except DownloadError as e:
                 await run.record_error(e, download_id=download.id)
@@ -238,6 +239,9 @@ class DataCoordinator:
                     await run.count(downloaded=1)
                     if result.superseded_media_ext is not None:
                         superseded.append((download.id, result.superseded_media_ext))
+            # A failed conversion leaves the run in convert until its error is
+            # recorded; the run is back in download once it leaves the episode.
+            await run.enter_phase(RunPhase.DOWNLOAD)
             await run.end_download()
         return superseded
 

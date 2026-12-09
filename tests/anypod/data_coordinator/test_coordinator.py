@@ -28,6 +28,7 @@ from anypod.db.types import (
     Feed,
     Run,
     RunKind,
+    RunPhase,
     RunStatus,
     RunTrigger,
     SourceType,
@@ -249,6 +250,9 @@ async def test_failed_retry_of_a_downloaded_episode_keeps_it_in_the_feed(
 
     assert (tracker.run.failed_count, len(tracker.run.errors)) == (1, 1)
     assert tracker.run.errors[0].download_id == "ep"
+    assert tracker.run.errors[0].phase == (
+        RunPhase.CONVERT if failing_step == "conversion" else RunPhase.DOWNLOAD
+    )
     assert await download_db.get_download_by_id(FEED_ID, "ep") == before
     assert served.read_bytes() == b"original"
     assert neighbour.read_bytes() == b"neighbour"
@@ -261,6 +265,68 @@ async def test_failed_retry_of_a_downloaded_episode_keeps_it_in_the_feed(
         "http://localhost/media/the-vergecast/ep.mp4",
     ]
     assert await _staging_leftovers(paths) == []
+
+
+@pytest.mark.asyncio
+async def test_a_run_reports_convert_while_each_episode_converts(
+    core: SqlalchemyCore, paths: PathManager
+) -> None:
+    """Readers see download during each transfer and convert during each conversion, naming the episode."""
+    download_db = DownloadDatabase(core)
+    run_db = RunDatabase(core)
+    for download_id, published in (
+        ("new", NOW),
+        ("old", datetime(2026, 11, 1, tzinfo=UTC)),
+    ):
+        await seed_download(
+            download_db,
+            _download(download_id, DownloadStatus.QUEUED).model_copy(
+                update={"published": published}
+            ),
+        )
+    seen: list[tuple[str, RunPhase | None, str | None]] = []
+
+    async def record(step: str) -> None:
+        run = await run_db.get_run("run_1")
+        seen.append((step, run.phase, run.current_download_id))
+
+    async def fetch(
+        download: Download, _yt_args: object, target_dir: Path, **_kwargs: object
+    ) -> DownloadedMedia:
+        await record("fetch")
+        (target_dir / f"{download.id}.mp4").write_bytes(b"media")
+        return DownloadedMedia(file_path=target_dir / f"{download.id}.mp4", logs="")
+
+    async def convert(
+        *, download_id: str, media_path: Path, **_kwargs: object
+    ) -> ProcessedMediaResult:
+        await record("convert")
+        if download_id == "new":
+            raise MediaProcessingError("ffmpeg exited 1.")
+        return ProcessedMediaResult(file_path=media_path, converted=True)
+
+    ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
+    ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
+    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor.process = AsyncMock(side_effect=convert)
+    tracker = await _started_run(core, RunKind.RETRY)
+
+    await _coordinator(
+        core,
+        _real_downloader(core, paths, ytdlp_wrapper, media_processor),
+        RSSFeedGenerator(download_db, config_store_with_feeds({}), paths),
+    ).retry(FEED_ID, FEED_CONFIG, tracker, download_ids=None)
+
+    assert seen == [
+        ("fetch", RunPhase.DOWNLOAD, "new"),
+        ("convert", RunPhase.CONVERT, "new"),
+        ("fetch", RunPhase.DOWNLOAD, "old"),
+        ("convert", RunPhase.CONVERT, "old"),
+    ]
+    assert [(e.phase, e.download_id) for e in tracker.run.errors] == [
+        (RunPhase.CONVERT, "new")
+    ]
+    assert tracker.run.downloaded_count == 1
 
 
 @pytest.mark.asyncio

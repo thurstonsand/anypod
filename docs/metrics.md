@@ -100,7 +100,7 @@ A run is one operation on a feed (see the run table in `DESIGN_DOC.md`). Each ca
 | -------------- | ---------------------------------------------------------------------------------------------------------- |
 | `run_queued`   | Only those                                                                                                 |
 | `run_started`  | `wait_seconds`: how long it waited for the lock every exclusive run shares                                 |
-| `run_finished` | `outcome` (`succeeded`, `failed`, `interrupted`), `seconds` from start to end, `wait_seconds`, the seconds spent in each phase it entered (`enqueue_seconds`, `download_seconds`, `prune_seconds`, `rss_seconds`), and its counts: `seen`, `queued`, `downloaded`, `failed`, `archived` and `errors`. A run the shutdown interrupts has only `outcome`; one whose end could not be recorded is `failed`, with `error` |
+| `run_finished` | `outcome` (`succeeded`, `failed`, `interrupted`), `seconds` from start to end, `wait_seconds`, the seconds spent in each phase it entered (`enqueue_seconds`, `download_seconds`, `convert_seconds`, `prune_seconds`, `rss_seconds`; `download_seconds` counts transferring media and `convert_seconds` converting it), and its counts: `seen`, `queued`, `downloaded`, `failed`, `archived` and `errors`. A run the shutdown interrupts has only `outcome`; one whose end could not be recorded is `failed`, with `error` |
 
 ### `media_download`
 
