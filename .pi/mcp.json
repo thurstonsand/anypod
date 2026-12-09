@@ -1,0 +1,8 @@
+{
+  "$schema": "https://raw.githubusercontent.com/earendil-works/pi/v1.8.0/packages/coding-agent/schemas/mcp.schema.json",
+  "mcpServers": {
+    "executor": {
+      "url": "https://mcp.executor.sh/mcp?connection=df51b5d7-a122-4790-a92a-a038a0b32c0a"
+    }
+  }
+}
