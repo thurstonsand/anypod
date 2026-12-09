@@ -108,7 +108,9 @@ class SyncFeed:
 
         run = await self._run_manager.start_sync(feed_id, trigger, since=cursor)
         return await run_result(
-            self._event_db, await self._run_manager.wait(run.id, wait_seconds)
+            self._event_db,
+            await self._run_manager.wait(run.id, wait_seconds),
+            self._run_manager.running_id,
         )
 
 
@@ -182,7 +184,9 @@ class RetryDownloads:
 
         run = await self._run_manager.start_retry(feed_id, trigger, unique_ids)
         return await run_result(
-            self._event_db, await self._run_manager.wait(run.id, wait_seconds)
+            self._event_db,
+            await self._run_manager.wait(run.id, wait_seconds),
+            self._run_manager.running_id,
         )
 
 
@@ -257,7 +261,9 @@ class RefreshMetadata:
             feed_id, trigger, unique_ids, what
         )
         return await run_result(
-            self._event_db, await self._run_manager.wait(run.id, wait_seconds)
+            self._event_db,
+            await self._run_manager.wait(run.id, wait_seconds),
+            self._run_manager.running_id,
         )
 
 
@@ -388,7 +394,9 @@ class AddDownload:
                 feed_id, trigger, run_id
             )
         return AddDownloadResult(
-            **(await run_result(self._event_db, finished)).model_dump(),
+            **(
+                await run_result(self._event_db, finished, self._run_manager.running_id)
+            ).model_dump(),
             download_id=download.id,
             new=new,
         )
@@ -424,7 +432,7 @@ class GetRun:
             run = await self._run_manager.wait(run_id, wait_seconds)
         except RunNotFoundError as e:
             raise UnknownRunError(f'No run "{run_id}".', run_id=run_id) from e
-        return await run_result(self._event_db, run)
+        return await run_result(self._event_db, run, self._run_manager.running_id)
 
 
 class RunList(BaseModel):
@@ -445,6 +453,7 @@ class ListRuns:
         _feed_db: Feed database.
         _run_db: Run database.
         _event_db: Event database.
+        _run_manager: Says which run holds the run slot.
     """
 
     def __init__(
@@ -453,11 +462,13 @@ class ListRuns:
         feed_db: FeedDatabase,
         run_db: RunDatabase,
         event_db: EventDatabase,
+        run_manager: RunManager,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
         self._run_db = run_db
         self._event_db = event_db
+        self._run_manager = run_manager
 
     async def __call__(
         self,
@@ -488,4 +499,6 @@ class ListRuns:
         runs = await self._run_db.list_runs(
             feed_id=feed_id, kind=kind, status=status, since=since, limit=limit
         )
-        return RunList(runs=await run_results(self._event_db, runs))
+        return RunList(
+            runs=await run_results(self._event_db, runs, self._run_manager.running_id)
+        )

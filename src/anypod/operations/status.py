@@ -311,7 +311,7 @@ class GetStatus:
                 writable=store.writable,
                 restart_required=list(store.restart_pending),
             ),
-            running=RunResult.from_run(running[0], None) if running else None,
+            running=RunResult.from_run(running[0], None, None) if running else None,
             queued_runs=await self._run_db.count_runs(RunStatus.QUEUED),
             transcription=TranscriptionState(
                 queued=transcription.queued,

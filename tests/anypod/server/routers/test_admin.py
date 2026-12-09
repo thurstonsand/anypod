@@ -18,9 +18,10 @@ from helpers.admin_seed import (
     DISABLED,
     MANUAL,
     RETIRED,
+    RUNNING_NOTE,
     SCHEDULED,
     make_download,
-    running_note,
+    queued_note,
     seeded_feed_configs,
 )
 from helpers.downloads import seed_download
@@ -42,6 +43,7 @@ from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Chapter, Download, DownloadStatus, RunPhase
 from anypod.exceptions import ManualSubmissionUnsupportedURLError
 from anypod.path_manager import PathManager
+from anypod.run_manager import RunManager
 from anypod.transcripts import TranscriptIndex
 
 
@@ -280,9 +282,9 @@ async def test_run_queues_behind_another_reports_progress_and_finishes(
     ).json()
 
     assert second["status"] == "queued"
-    assert first["note"] == running_note(first["run_id"])
     assert (first["kind"], first["trigger"]) == ("sync", "api")
     assert progress["status"] == "running"
+    assert progress["note"] == RUNNING_NOTE
     assert progress["phase"] == "download"
     assert progress["current"]["download_id"] == "ep9"
     assert progress["current"]["title"] == "Episode Nine"
@@ -294,11 +296,24 @@ async def test_run_queues_behind_another_reports_progress_and_finishes(
         "archived": 0,
     }
     assert waiting["status"] == "queued"
-    assert waiting["note"] == running_note(second["run_id"])
+    assert waiting["note"] == queued_note(first["run_id"])
     assert finished["status"] == "succeeded"
     assert finished["note"] is None
     assert finished["current"] is None
     assert finished["finished_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_run_queued_while_no_run_holds_the_slot_names_none(
+    client: httpx.AsyncClient, run_manager: RunManager
+) -> None:
+    """A run waiting while a maintenance job holds the feed lock names no other run."""
+    async with run_manager._feed_lock:
+        queued = (await client.post(f"/feeds/{SCHEDULED}/sync")).json()
+        waiting = (await client.get(f"/runs/{queued['run_id']}")).json()
+
+    assert waiting["status"] == "queued"
+    assert waiting["note"] == "Not started yet."
 
 
 @pytest.mark.asyncio

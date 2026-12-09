@@ -345,7 +345,7 @@ async def test_a_capture_is_picked_up_reused_and_taken_again_when_asked(
 
     assert first["status"] == "capturing"
     assert first["run"]["kind"] == "capture"
-    assert first["run"]["note"].startswith("This run is still going.")
+    assert first["run"]["note"] in ("Not started yet.", "This run is still going.")
     assert picked_up["status"] == "ready"
     assert picked_up["capture"]["limit"] == 1
     assert [e["download_id"] for e in picked_up["entries"]] == ["fa4l_jhT_zE"]
