@@ -157,9 +157,8 @@ async def wait_for_runs(
     results: list[RunResult] = []
     for run in runs:
         remaining = max(0.0, deadline - loop.time())
-        results.append(
-            await run_result(event_db, await run_manager.wait(run.id, remaining))
-        )
+        finished = await run_manager.wait(run.id, remaining)
+        results.append(await run_result(event_db, finished, run_manager.running_id))
     return results
 
 

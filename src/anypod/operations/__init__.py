@@ -289,7 +289,9 @@ class Operations:
                 config_store, list_feeds, run_db, ytdlp_wrapper, transcription_queue
             ),
             list_feeds=list_feeds,
-            get_feed=GetFeed(config_store, feed_db, run_db, event_db, list_feeds),
+            get_feed=GetFeed(
+                config_store, feed_db, run_db, event_db, list_feeds, run_manager
+            ),
             set_feed=SetFeed(config_store, event_db, config_applier, run_manager),
             remove_feed=RemoveFeed(
                 config_store, feed_db, event_db, config_applier, run_manager
@@ -337,7 +339,7 @@ class Operations:
                 captures,
                 SourceCapturer(ytdlp_wrapper, captures, cookies_path),
             ),
-            list_runs=ListRuns(config_store, feed_db, run_db, event_db),
+            list_runs=ListRuns(config_store, feed_db, run_db, event_db, run_manager),
             get_history=GetHistory(config_store, feed_db, event_db),
             record_call=RecordCall(call_db),
             list_calls=ListCalls(call_db),

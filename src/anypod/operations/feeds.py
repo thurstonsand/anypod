@@ -175,6 +175,7 @@ class GetFeed:
         _run_db: Run database.
         _event_db: Event database.
         _list_feeds: Reports every feed's state.
+        _run_manager: Says which run holds the run slot.
     """
 
     def __init__(
@@ -184,12 +185,14 @@ class GetFeed:
         run_db: RunDatabase,
         event_db: EventDatabase,
         list_feeds: ListFeeds,
+        run_manager: RunManager,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
         self._run_db = run_db
         self._event_db = event_db
         self._list_feeds = list_feeds
+        self._run_manager = run_manager
 
     async def __call__(self, feed_id: str) -> FeedDetail:
         """Return the feed, configured or retired.
@@ -235,7 +238,9 @@ class GetFeed:
             sync_cursor=row.last_successful_sync if row else None,
             schedule=status.schedule,
             next_run_at=status.next_run_at,
-            recent_runs=await run_results(self._event_db, runs),
+            recent_runs=await run_results(
+                self._event_db, runs, self._run_manager.running_id
+            ),
             downloads=status.downloads,
             rss_url=status.rss_url,
             title=status.title,
@@ -307,7 +312,7 @@ class SetFeed:
             revision=change.revision,
             previous_revision=change.previous_revision,
             diff=unified_diff(change.previous.config_text, change.current.config_text),
-            run=await run_result(self._event_db, run),
+            run=await run_result(self._event_db, run, self._run_manager.running_id),
             warnings=new_warnings(change),
         )
 
@@ -403,7 +408,7 @@ class RemoveFeed:
             revision=revision,
             previous_revision=previous_revision,
             diff=diff,
-            run=await run_result(self._event_db, run),
+            run=await run_result(self._event_db, run, self._run_manager.running_id),
             warnings=warnings,
             purged=purged,
         )
