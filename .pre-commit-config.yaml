@@ -1,7 +1,7 @@
 repos:
   - repo: https://github.com/astral-sh/uv-pre-commit
     # uv version.
-    rev: 0.13.7
+    rev: 0.13.14
     hooks:
       - id: uv-lock
   - repo: local
@@ -28,7 +28,7 @@ repos:
         name: biome check (Markdown)
         entry: biome check --write --no-errors-on-unmatched
         language: node
-        additional_dependencies: ["@biomejs/biome@2.6.9"]
+        additional_dependencies: ["@biomejs/biome@2.6.10"]
         types: [markdown]
 
       - id: alembic-migration-check
