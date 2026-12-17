@@ -537,7 +537,7 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
         ("Pisco", "Hasan says hello."),
         ("Nilay Patel", "Ad break."),
     ]
-    assert await DownloadDatabase(core).next_for_editor(datetime.now(UTC)) is None
+    assert await DownloadDatabase(core).next_for_editor() is None
 
 
 @pytest.mark.asyncio
@@ -987,7 +987,7 @@ async def test_a_closing_reply_cut_off_or_filtered_is_a_failed_run(
     finish_reason: FinishReason,
     error: str,
 ) -> None:
-    """The run did not end of the model's accord: nothing is written, and the next start tries again; a part's reply so cut is not read."""
+    """The run did not end of the model's accord: nothing is written, and asking for the edit tries again; a part's reply so cut is not read."""
     ep = await _transcribe(core, paths)
     script = Script(
         [_fix(("Peace go", "Pisco", False))],
@@ -1004,19 +1004,20 @@ async def test_a_closing_reply_cut_off_or_filtered_is_a_failed_run(
     assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
     assert "Peace go." in await _text(store, ep)
 
+    await DownloadDatabase(core).queue_edits(FEED, [ep.id])
     with EDITOR.override(model=Script([TextPart("Done.")]).model):
         await _drain(_queue(core, edits, config_store))
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
 
 
 @pytest.mark.asyncio
-async def test_a_failed_run_is_recorded_and_tried_again_at_the_next_start(
+async def test_a_failed_run_is_recorded_and_not_tried_again_by_a_restart_or_another_model(
     core: SqlalchemyCore,
     paths: PathManager,
     edits: TranscriptEdits,
     config_store: ConfigStore,
 ) -> None:
-    """A failure is an event; the same process leaves the episode until it restarts or the model changes."""
+    """A failure is an event, and stands: a new queue, as at the next start, and a new model leave the episode alone."""
     await _transcribe(core, paths)
 
     async def missing() -> Sequence[ModelResponsePart]:
@@ -1026,6 +1027,14 @@ async def test_a_failed_run_is_recorded_and_tried_again_at_the_next_start(
     queue = _queue(core, edits, config_store)
     with EDITOR.override(model=failing.model):
         await _drain(queue)
+        await _drain(queue)
+
+    working = Script([TextPart("None are left unnamed.")])
+    with EDITOR.override(model=working.model):
+        await _drain(_queue(core, edits, config_store))
+        config_store.settings.editor_model = EditorModel(
+            EditorProvider.ANTHROPIC, "claude-test"
+        )
         await _drain(queue)
 
     [failed] = await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)
@@ -1038,69 +1047,61 @@ async def test_a_failed_run_is_recorded_and_tried_again_at_the_next_start(
         "error": "openai has no model named gpt-test.",
     }
     assert len(failing.requests) == 1
-
-    working = Script([TextPart("None are left unnamed.")])
-    with EDITOR.override(model=working.model):
-        await _drain(_queue(core, edits, config_store))
-    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
+    assert working.requests == []
+    assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
 
 
 @pytest.mark.asyncio
-async def test_an_edit_that_works_after_a_failed_one_asks_for_the_chapters_again(
+async def test_asking_for_the_edit_edits_a_failed_or_edited_episode_then_its_chapters(
     core: SqlalchemyCore,
     paths: PathManager,
+    store: TranscriptStore,
     edits: TranscriptEdits,
     config_store: ConfigStore,
 ) -> None:
-    """The failure let the chapters be written from the transcript as transcribed; the edit that works at the next start has them written again."""
-    await _transcribe(core, paths)
-
-    async def missing() -> Sequence[ModelResponsePart]:
-        raise ModelNotFoundError(model_name="gpt-test", message="not found")
-
-    with EDITOR.override(model=Script(missing).model):
-        await _drain(_queue(core, edits, config_store))
+    """``queue_edits`` puts a failed episode and an edited one back in the queue, and their chapters wait for the edit."""
+    ep = await _transcribe(core, paths)
     download_db = DownloadDatabase(core)
+    queue = _queue(core, edits, config_store)
+
+    async def refused() -> Sequence[ModelResponsePart]:
+        raise ModelNotFoundError(model_name="gpt-test", message="no credits")
+
+    with EDITOR.override(model=Script(refused).model):
+        await _drain(queue)
     taken = await download_db.next_for_chapters(editor_on=True)
     assert taken is not None
     assert await download_db.write_chapters(
         taken,
         [],
         failed=True,
-        event=events.chapters_failed(taken, "openai:gpt-test", "down.", 0),
+        event=events.chapters_failed(taken, "openai:gpt-test", "no credits.", 0),
     )
 
-    with EDITOR.override(model=Script([TextPart("None are left unnamed.")]).model):
-        await _drain(_queue(core, edits, config_store))
-
-    stored = await download_db.get_download_by_id(taken.feed_id, taken.id)
-    assert stored.chapters_queued_at is not None
-
-
-@pytest.mark.asyncio
-async def test_changing_the_model_tries_a_failed_episode_again(
-    core: SqlalchemyCore,
-    paths: PathManager,
-    edits: TranscriptEdits,
-    config_store: ConfigStore,
-) -> None:
-    """Setting another editor_model is a fresh start for the episodes that failed."""
-    await _transcribe(core, paths)
-    queue = _queue(core, edits, config_store)
-
-    async def missing() -> Sequence[ModelResponsePart]:
-        raise ModelNotFoundError(model_name="gpt-test", message="not found")
-
-    with EDITOR.override(model=Script(missing).model):
+    assert await download_db.queue_edits(FEED, [ep.id]) == 1
+    assert await download_db.next_for_chapters(editor_on=True) is None
+    with EDITOR.override(
+        model=Script([_fix(("Peace go", "Pisco", False))], [TextPart("Done.")]).model
+    ):
         await _drain(queue)
-    config_store.settings.editor_model = EditorModel(
-        EditorProvider.ANTHROPIC, "claude-test"
+    edited_once = await download_db.next_for_chapters(editor_on=True)
+    assert edited_once is not None
+    assert await download_db.write_chapters(
+        edited_once,
+        [],
+        failed=False,
+        event=events.chapters_written(
+            edited_once, "openai:gpt-test", 1, None, 0, 0, 0, 0, [], None
+        ),
     )
+
+    assert await download_db.queue_edits(FEED, [ep.id]) == 1
     with EDITOR.override(model=Script([TextPart("Done.")]).model):
         await _drain(queue)
 
-    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
-    assert edited.detail["model"] == "anthropic:claude-test"
+    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 2
+    assert "Pisco." in await _text(store, ep)
+    assert await download_db.next_for_chapters(editor_on=True) is not None
 
 
 @pytest.mark.asyncio
@@ -1289,7 +1290,7 @@ async def test_a_run_cancelled_midway_writes_nothing_and_the_next_start_edits_th
         await asyncio.gather(task, return_exceptions=True)
 
     assert "Peace go." in await _text(store, ep)
-    waiting = await DownloadDatabase(core).next_for_editor(datetime.now(UTC))
+    waiting = await DownloadDatabase(core).next_for_editor()
     assert waiting is not None and waiting.id == "ep"
     assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
     assert await _events(core, EventType.TRANSCRIPT_EDIT_FAILED) == []

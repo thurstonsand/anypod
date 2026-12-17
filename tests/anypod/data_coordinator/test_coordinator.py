@@ -653,6 +653,7 @@ def _chaptered(status: DownloadStatus, description: str | None) -> Download:
             "duration": 60,
             "description": description,
             "transcribed_at": NOW,
+            "edited_at": NOW,
             "chapters": [],
         }
     )
@@ -660,25 +661,29 @@ def _chaptered(status: DownloadStatus, description: str | None) -> Download:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("config", "download", "error"),
+    ("what", "config", "download", "error"),
     [
         (
+            Refresh.CHAPTERS,
             TRANSCRIBING,
             _chaptered(DownloadStatus.DOWNLOADED, None),
             None,
         ),
         (
+            Refresh.CHAPTERS,
             FEED_CONFIG,
             _chaptered(DownloadStatus.DOWNLOADED, None),
             "The chapters were not written: this feed does not have transcribe on.",
         ),
         (
+            Refresh.CHAPTERS,
             TRANSCRIBING,
             _chaptered(DownloadStatus.ARCHIVED, None),
             "The chapters were not written: this episode's media is not stored. "
             "Its status is ARCHIVED.",
         ),
         (
+            Refresh.CHAPTERS,
             TRANSCRIBING,
             _chaptered(DownloadStatus.DOWNLOADED, None).model_copy(
                 update={"transcribed_at": None}
@@ -686,24 +691,59 @@ def _chaptered(status: DownloadStatus, description: str | None) -> Download:
             "The chapters were not written: this server has not transcribed this "
             "episode. Ask for transcript instead, which also writes the chapters.",
         ),
+        (
+            Refresh.EDIT,
+            TRANSCRIBING,
+            _chaptered(DownloadStatus.DOWNLOADED, None),
+            None,
+        ),
+        (
+            Refresh.EDIT,
+            FEED_CONFIG,
+            _chaptered(DownloadStatus.DOWNLOADED, None),
+            "The transcript was not edited: this feed does not have transcribe on.",
+        ),
+        (
+            Refresh.EDIT,
+            TRANSCRIBING,
+            _chaptered(DownloadStatus.ARCHIVED, None),
+            "The transcript was not edited: this episode's media is not stored. "
+            "Its status is ARCHIVED.",
+        ),
+        (
+            Refresh.EDIT,
+            TRANSCRIBING,
+            _chaptered(DownloadStatus.DOWNLOADED, None).model_copy(
+                update={"transcribed_at": None, "edited_at": None}
+            ),
+            "The transcript was not edited: this server has not transcribed this "
+            "episode. Ask for transcript instead, which also edits it.",
+        ),
     ],
 )
-async def test_refreshing_chapters_queues_them_without_asking_the_source(
-    core: SqlalchemyCore, config: FeedConfig, download: Download, error: str | None
+async def test_refreshing_chapters_or_the_edit_queues_them_without_asking_the_source(
+    core: SqlalchemyCore,
+    what: Refresh,
+    config: FeedConfig,
+    download: Download,
+    error: str | None,
 ) -> None:
-    """``chapters`` alone queues a transcribed episode's chapters, or says why not, and reads nothing from the source."""
+    """``chapters`` or ``edit`` alone queues a transcribed episode's chapters, after its edit for ``edit``, or says why not, and reads nothing from the source."""
     download_db = DownloadDatabase(core)
     await seed_download(download_db, download)
     coordinator, enqueuer, downloader = _refreshing(core, None)
     tracker = await _started_run(core, RunKind.REFRESH_METADATA)
 
     await coordinator.refresh_metadata(
-        FEED_ID, config, tracker, ["ep"], frozenset({Refresh.CHAPTERS})
+        FEED_ID, config, tracker, ["ep"], frozenset({what})
     )
 
     stored = await download_db.get_download_by_id(FEED_ID, "ep")
     assert [e.message for e in tracker.run.errors] == ([] if error is None else [error])
     assert (stored.chapters_queued_at is None) == (error is not None)
+    if what == Refresh.EDIT and error is None:
+        assert stored.edited_at is None
+        assert await download_db.next_for_editor() == stored
     assert not enqueuer.refresh_metadata.called
     assert not downloader.refresh_artifacts.called
 

@@ -57,10 +57,12 @@ class Download(SQLModel, table=True):
             transcribed_at: When anypod last stored its own transcript of it.
             edited_at: When the editor last finished an edit of it; the
                 transcript stored at ``transcribed_at`` waits for the editor
-                while this is unset or earlier.
+                while this is unset or earlier. Asking for the edit again
+                clears it.
             edit_failed_at: When the editor last failed to edit it; a
                 failure later than ``transcribed_at`` failed on the
-                transcript it has now.
+                transcript it has now, and keeps the episode out of the
+                editor's queue until asking for the edit again clears it.
 
         Chapters:
             chapters: The chapters published with it, as the last chapters

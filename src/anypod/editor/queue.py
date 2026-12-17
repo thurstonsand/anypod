@@ -1,20 +1,21 @@
 """The background queue that has the editor edit each transcribed episode, one at a time.
 
 The queue lives in the database: an episode waits while anypod's transcript
-of it is newer than its last edit and no redo is about to replace it
-(``DownloadDatabase.next_for_editor``), newest published first. The queue
-starts once the transcription queue has recognised the voices of earlier
-transcriptions, which an edit needs. Nothing waits while ``editor_model`` is
-unset; the
-setting is read at every step, so setting it starts the queue and changing it
-moves to the new model, without editing again what was edited. One edit runs
-at a time, beside syncs and transcription, taking no feed lock.
+of it is newer than its last edit, no redo is about to replace it and the
+editor has not failed on it (``DownloadDatabase.next_for_editor``), newest
+published first. The queue starts once the transcription queue has
+recognised the voices of earlier transcriptions, which an edit needs.
+Nothing waits while ``editor_model`` is unset; the setting is read at every
+step, so setting it starts the queue and changing it moves to the new model,
+without editing again what was edited or what failed. One edit runs at a
+time, beside syncs and transcription, taking no feed lock.
 
 Nothing of an edit is written until its run ends; a run the server's
 shutdown cancels leaves the episode waiting, and the next start edits it. A
 run that fails is recorded with a ``transcript_edit_failed`` event and its
-``edit_failed_at``, and not tried again until the server starts again or
-``editor_model`` changes. An
+``edit_failed_at``, and is not tried again until ``refresh_metadata`` asks
+for the edit (``DownloadDatabase.queue_edits``) or a redo replaces the
+transcript. An
 edit whose episode was transcribed again or removed meanwhile, whose
 episode's spellings or names a correction changed meanwhile, or that joins a
 label to a speaker another episode's redo deleted or a correction renamed
@@ -29,7 +30,7 @@ written again to release what is no longer held.
 """
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 import logging
 import time
 
@@ -63,9 +64,6 @@ class EditorQueue:
             the voices of episodes transcribed before speakers existed.
         _poll_interval: How often the queue looks again when nothing waits.
         _model: The model the last step ran on.
-        _since: When the queue took up ``_model``, at the start of the
-            server or a change of model; an edit that failed after it is not
-            tried again until the next.
     """
 
     def __init__(
@@ -86,7 +84,6 @@ class EditorQueue:
         self._voices_recognised = voices_recognised
         self._poll_interval = poll_interval
         self._model: EditorModel | None = None
-        self._since = datetime.now(UTC)
 
     async def run(self) -> None:
         """Edit waiting episodes until cancelled, once earlier voices are recognised."""
@@ -111,13 +108,12 @@ class EditorQueue:
         model = self._config_store.settings.editor_model
         if model != self._model:
             self._model = model
-            self._since = datetime.now(UTC)
             # Setting or unsetting the editor changes which episodes wait
             # for it, and so which are held.
             await self._release(None)
         if model is None:
             return False
-        download = await self._download_db.next_for_editor(failed_since=self._since)
+        download = await self._download_db.next_for_editor()
         if download is None:
             return False
         await self._edit(download, model)
@@ -252,7 +248,7 @@ class EditorQueue:
         )
 
     async def _fail(self, download: Download, model: EditorModel, error: str) -> None:
-        """Record a failed edit, and leave the episode until the next start."""
+        """Record a failed edit; the episode is not tried again until someone asks."""
         if not await self._download_db.fail_edit(download, str(model), error):
             logger.info(
                 "Episode changed while it was edited; its failure is not recorded.",

@@ -440,6 +440,7 @@ class RefreshMetadataArguments(Arguments):
             "again. `transcript` redoes the transcript: on a feed with `transcribe` "
             "on, this server transcribes and edits the episode and writes its "
             "chapters again; on any other feed, the source's captions are fetched "
+            "again. `edit` edits the transcript again and writes the chapters "
             "again. `chapters` writes the chapters again from the transcript as it "
             "stands. Transcribing takes minutes for each episode, and each edit and "
             "each set of chapters is billed by the editor's provider."
@@ -499,6 +500,14 @@ GET_STATUS = Tool(
             nullable=False,
             queued=INTEGER,
             current=object_of(nullable=True, feed_id=STRING, download_id=STRING),
+        ),
+        editor=object_of(
+            nullable=False,
+            model=NULLABLE_STRING,
+            failed=array_of(
+                object_of(nullable=False, feed_id=STRING, download_ids=array_of(STRING))
+            ),
+            error=NULLABLE_STRING,
         ),
         feeds=array_of(
             object_of(
@@ -1088,9 +1097,9 @@ REFRESH_METADATA = Tool(
     name="refresh_metadata",
     description=(
         "Refreshes existing downloads without downloading the media again: their "
-        "metadata from the source, their transcript, or their chapters. Use when the "
-        "source changed something after the download, or to transcribe episodes "
-        "downloaded before `transcribe` was on."
+        "metadata from the source, their transcript, its edit, or their chapters. "
+        "Use when the source changed something after the download, or to "
+        "transcribe episodes downloaded before `transcribe` was on."
     ),
     annotations=WRITES_ONLINE,
     arguments=RefreshMetadataArguments,

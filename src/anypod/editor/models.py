@@ -97,8 +97,10 @@ async def check_model(model: EditorModel) -> None:
     Raises:
         InvalidArgumentsError: If the server has no key for the provider, or
             the provider has no such model.
-        OperationRefusedError: If the provider could not be asked, or did
-            not answer within ``LOOKUP_SECONDS``.
+        OperationRefusedError: If the provider did not confirm the model
+            for any other reason: an error it returned, which is passed on
+            as it is, since hosts of one provider's API do not agree on what
+            their codes mean, or no answer within ``LOOKUP_SECONDS``.
     """
     key = api_key(model.provider)
     if key is None:
@@ -126,8 +128,8 @@ async def check_model(model: EditorModel) -> None:
 
 def _unreachable(model: EditorModel, error: Exception) -> OperationRefusedError:
     return OperationRefusedError(
-        f"{model.provider} could not be reached to check the model, so nothing was "
-        f"changed: {describe_error(error)}"
+        f"{model.provider} did not confirm the model, so nothing was changed: "
+        f"{describe_error(error)}"
     )
 
 

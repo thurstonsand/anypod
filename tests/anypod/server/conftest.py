@@ -28,7 +28,7 @@ import pytest
 import pytest_asyncio
 
 from anypod.clips import ClipLibrary
-from anypod.config import FeedConfig
+from anypod.config import ConfigStore, FeedConfig
 from anypod.config_applier import ConfigApplier
 from anypod.data_coordinator import DataCoordinator
 from anypod.db import (
@@ -60,6 +60,12 @@ from anypod.ytdlp_wrapper import YtdlpWrapper
 def feed_configs() -> dict[str, FeedConfig]:
     """The feeds in the config: scheduled, manual and disabled."""
     return seeded_feed_configs()
+
+
+@pytest.fixture
+def config_store(feed_configs: dict[str, FeedConfig]) -> ConfigStore:
+    """The configuration the runs and operations read, with no editor set."""
+    return config_store_with_feeds(feed_configs)
 
 
 @pytest_asyncio.fixture
@@ -112,14 +118,14 @@ def path_manager(tmp_path: Path) -> PathManager:
 
 @pytest_asyncio.fixture
 async def run_manager(
-    core: SqlalchemyCore, coordinator: MagicMock, feed_configs: dict[str, FeedConfig]
+    core: SqlalchemyCore, coordinator: MagicMock, config_store: ConfigStore
 ) -> AsyncGenerator[RunManager]:
     """Executes runs over the test database, one at a time."""
     manager = RunManager(
         RunDatabase(core),
         EventDatabase(core),
         coordinator,
-        config_store_with_feeds(feed_configs),
+        config_store,
         asyncio.Semaphore(1),
     )
     yield manager
@@ -215,7 +221,7 @@ def admin_app(
     submissions: MagicMock,
     path_manager: PathManager,
     run_manager: RunManager,
-    feed_configs: dict[str, FeedConfig],
+    config_store: ConfigStore,
     transcript_index: TranscriptIndex,
 ) -> FastAPI:
     """The admin app, serving the admin API and the MCP server."""
@@ -231,7 +237,7 @@ def admin_app(
         feed_database=feed_db,
         download_database=download_db,
         operations=Operations.create(
-            config_store=config_store_with_feeds(feed_configs),
+            config_store=config_store,
             feed_db=feed_db,
             download_db=download_db,
             run_db=RunDatabase(core),
