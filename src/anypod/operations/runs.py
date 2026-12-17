@@ -191,7 +191,7 @@ class RetryDownloads:
 
 
 class RefreshMetadata:
-    """Refresh downloads without downloading their media again: metadata, transcript or chapters.
+    """Refresh downloads without downloading their media again: metadata, transcript, its edit or chapters.
 
     Attributes:
         _config_store: Source of every feed's configuration.
@@ -240,7 +240,8 @@ class RefreshMetadata:
             InvalidArgumentsError: If ``download_ids`` is empty.
             UnknownFeedError: If the configuration does not define the feed.
             UnknownDownloadError: If a named download does not exist.
-            OperationRefusedError: If the feed cannot run now.
+            OperationRefusedError: If the feed cannot run now, or ``what``
+                asks for an edit with no ``editor_model`` set.
             DatabaseOperationError: If a database operation fails.
         """
         if download_ids == []:
@@ -249,6 +250,13 @@ class RefreshMetadata:
             await require_runnable_feed(
                 self._config_store, self._feed_db, self._run_manager, feed_id
             )
+            if (
+                Refresh.EDIT in what
+                and self._config_store.settings.editor_model is None
+            ):
+                raise OperationRefusedError(
+                    "No `editor_model` is set, so nothing was queued."
+                )
             if download_ids is None:
                 unique_ids = await self._download_db.get_download_ids_by_status(
                     feed_id, DownloadStatus.DOWNLOADED

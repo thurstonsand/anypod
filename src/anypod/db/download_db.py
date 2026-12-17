@@ -7,6 +7,7 @@ class for all database interactions.
 
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 import logging
 from typing import Any
@@ -39,6 +40,7 @@ from .types import (
     Download,
     DownloadStatus,
     Event,
+    EventType,
     Feed,
     QueueCause,
     ShownStatus,
@@ -59,6 +61,20 @@ _MEDIA_GONE: dict[str, object] = {
 of it, its places in the transcription and chapters queues, and the chapters
 timed against it. ``released_at`` stays: an episode once in the RSS is never
 held again."""
+
+
+@dataclass(frozen=True, slots=True)
+class EditorFailures:
+    """The DOWNLOADED episodes whose edit or chapters failed and stand that way.
+
+    Attributes:
+        failed: Each feed's failed episodes, by feed ID and then download ID.
+        error: The error of the most recent of those failures, as its event
+            recorded it; None when there are none.
+    """
+
+    failed: dict[str, list[str]]
+    error: str | None
 
 
 class DownloadDatabase:
@@ -1324,8 +1340,10 @@ class DownloadDatabase:
     # --- The editor ---
     #
     # An episode waits for the editor while anypod's transcript of it is newer
-    # than its last edit and is not about to be replaced by a redo. Newest
-    # published goes first.
+    # than its last edit, is not about to be replaced by a redo, and the
+    # editor has not failed on it. Newest published goes first. A failure
+    # stands until refresh_metadata asks for the edit again (queue_edits) or
+    # a redo replaces the transcript.
 
     def _waiting_for_editor(self) -> list[ColumnElement[bool]]:
         return [
@@ -1335,28 +1353,31 @@ class DownloadDatabase:
                 col(Download.edited_at).is_(None),
                 col(Download.edited_at) < col(Download.transcribed_at),
             ),
+            ~self._edit_failed(),
         ]
 
-    def _edit_failed_since(self, since: datetime | None) -> ColumnElement[bool]:
-        """Whether the editor failed on the transcript the episode has now.
-
-        Args:
-            since: Count only failures at or after this time; None for any.
-        """
-        failed = col(Download.edit_failed_at).is_not(None) & (
-            col(Download.edit_failed_at) > col(Download.transcribed_at)
+    def _edit_failed(self) -> ColumnElement[bool]:
+        """Whether the editor's last word on the transcript the episode has now is a failure."""
+        # A commit leaves edit_failed_at in place, and earlier releases tried
+        # failures again at each start, so a failure an edit followed is over.
+        return and_(
+            col(Download.edit_failed_at).is_not(None),
+            col(Download.edit_failed_at) > col(Download.transcribed_at),
+            or_(
+                col(Download.edited_at).is_(None),
+                col(Download.edit_failed_at) > col(Download.edited_at),
+            ),
         )
-        if since is None:
-            return failed
-        return failed & (col(Download.edit_failed_at) >= since)
+
+    def _chapters_failed(self) -> ColumnElement[bool]:
+        """Whether the last chapters run failed and nothing asked for them since."""
+        return col(Download.chapters_failed_at).is_not(None) & col(
+            Download.chapters_queued_at
+        ).is_(None)
 
     @handle_db_errors("read the episodes waiting for the editor")
-    async def next_for_editor(self, failed_since: datetime) -> Download | None:
+    async def next_for_editor(self) -> Download | None:
         """Return the newest published episode waiting for the editor.
-
-        Args:
-            failed_since: Skip an episode whose edit failed on its transcript
-                at or after this time.
 
         Returns:
             The episode, or None when none waits.
@@ -1367,14 +1388,112 @@ class DownloadDatabase:
         async with self._db.session() as session:
             result = await session.execute(
                 select(Download)
-                .where(
-                    *self._waiting_for_editor(),
-                    ~self._edit_failed_since(failed_since),
-                )
+                .where(*self._waiting_for_editor())
                 .order_by(col(Download.published).desc(), col(Download.id))
                 .limit(1)
             )
             return result.scalars().first()
+
+    @handle_feed_db_errors("queue edits")
+    async def queue_edits(self, feed_id: str, download_ids: list[str]) -> int:
+        """Queue transcribed episodes to be edited again, then have their chapters written again.
+
+        Clearing the outcome of the last edit, failed or not, puts the
+        episode back in the editor's queue; the chapters wait for the edit.
+
+        Args:
+            feed_id: The feed identifier.
+            download_ids: The episodes; those not DOWNLOADED or without
+                anypod's transcript are left alone.
+
+        Returns:
+            How many episodes joined the queue.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            result = await session.execute(
+                update(Download)
+                .where(
+                    col(Download.feed_id) == feed_id,
+                    col(Download.id).in_(download_ids),
+                    col(Download.status) == DownloadStatus.DOWNLOADED,
+                    col(Download.transcribed_at).is_not(None),
+                )
+                .values(
+                    edited_at=None,
+                    edit_failed_at=None,
+                    chapters_queued_at=datetime.now(UTC),
+                )
+            )
+            await session.commit()
+        return self._db.as_cursor_result(result).rowcount
+
+    @handle_db_errors("read the editor's failures")
+    async def editor_failures(self) -> EditorFailures:
+        """Return the DOWNLOADED episodes whose edit or chapters failed and stand that way.
+
+        An edit failure stands until the episode is edited or transcribed
+        again; a chapters failure until its chapters are asked for again.
+
+        Returns:
+            The episodes, and the error of the most recent of their failures.
+
+        Raises:
+            DatabaseOperationError: If the database query fails.
+        """
+        edit_failed, chapters_failed = self._edit_failed(), self._chapters_failed()
+        async with self._db.session() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        col(Download.feed_id),
+                        col(Download.id),
+                        case((edit_failed, col(Download.edit_failed_at))),
+                        case((chapters_failed, col(Download.chapters_failed_at))),
+                    )
+                    .where(
+                        col(Download.status) == DownloadStatus.DOWNLOADED,
+                        or_(edit_failed, chapters_failed),
+                    )
+                    .order_by(col(Download.feed_id), col(Download.id))
+                )
+            ).all()
+            failed: dict[str, list[str]] = {}
+            failures: list[tuple[datetime, EventType, str, str]] = []
+            for feed_id, download_id, edit_at, chapters_at in rows:
+                failed.setdefault(feed_id, []).append(download_id)
+                if edit_at is not None:
+                    failures.append(
+                        (
+                            edit_at,
+                            EventType.TRANSCRIPT_EDIT_FAILED,
+                            feed_id,
+                            download_id,
+                        )
+                    )
+                if chapters_at is not None:
+                    failures.append(
+                        (chapters_at, EventType.CHAPTERS_FAILED, feed_id, download_id)
+                    )
+            if not failures:
+                return EditorFailures(failed, None)
+            _, event_type, feed_id, download_id = max(failures)
+            # The event that recorded it, unless history_retention deleted it.
+            event = (
+                await session.execute(
+                    select(Event)
+                    .where(
+                        col(Event.type) == event_type,
+                        col(Event.feed_id) == feed_id,
+                        col(Event.download_id) == download_id,
+                    )
+                    .order_by(col(Event.id).desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        return EditorFailures(failed, None if event is None else event.detail["error"])
 
     @handle_download_db_errors(
         "record a failed edit",
@@ -1426,9 +1545,7 @@ class DownloadDatabase:
             self._feed_transcribes(),
         ]
         if editor_on:
-            clauses.append(
-                ~and_(*self._waiting_for_editor(), ~self._edit_failed_since(None))
-            )
+            clauses.append(~and_(*self._waiting_for_editor()))
         return clauses
 
     @handle_feed_db_errors("queue chapters")
@@ -1553,9 +1670,7 @@ class DownloadDatabase:
         """
         steps = [and_(*self._queued_for_transcription())]
         if editor_on:
-            steps.append(
-                and_(*self._waiting_for_editor(), ~self._edit_failed_since(None))
-            )
+            steps.append(and_(*self._waiting_for_editor()))
         steps.append(col(Download.chapters_queued_at).is_not(None))
         return or_(*steps)
 

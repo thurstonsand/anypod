@@ -465,6 +465,31 @@ class DataCoordinator:
         await self._download_db.queue_chapters(download.feed_id, [download.id])
         return None
 
+    async def _queue_edit(
+        self, feed_config: FeedConfig, download: Download
+    ) -> str | None:
+        """Queue one episode's transcript to be edited again, then its chapters written again.
+
+        Returns:
+            Why it was not queued, as the run records it; None when it was.
+        """
+        if not feed_config.transcribe:
+            return (
+                "The transcript was not edited: this feed does not have transcribe on."
+            )
+        if download.status != DownloadStatus.DOWNLOADED:
+            return (
+                "The transcript was not edited: this episode's media is not "
+                f"stored. Its status is {download.status}."
+            )
+        if download.transcribed_at is None:
+            return (
+                "The transcript was not edited: this server has not transcribed "
+                "this episode. Ask for transcript instead, which also edits it."
+            )
+        await self._download_db.queue_edits(download.feed_id, [download.id])
+        return None
+
     async def _refresh_from_source(
         self,
         feed_config: FeedConfig,
@@ -554,7 +579,7 @@ class DataCoordinator:
         download_ids: list[str],
         what: frozenset[Refresh],
     ) -> None:
-        """Refresh downloads without their media: their metadata, transcript or chapters, then write RSS.
+        """Refresh downloads without their media: their metadata, transcript, its edit or chapters, then write RSS.
 
         ``METADATA`` re-fetches what the source says: a changed thumbnail URL
         fetches the thumbnail again, changed transcript metadata fetches the
@@ -564,8 +589,11 @@ class DataCoordinator:
         ``TRANSCRIPT`` on a feed that transcribes queues the episode to be
         transcribed again from its stored media, which also edits it and
         writes its chapters, even when its metadata cannot be refreshed; on
-        any other feed it fetches the source's captions again. ``CHAPTERS``
-        queues the chapters to be written from the transcript as it stands.
+        any other feed it fetches the source's captions again. ``EDIT``
+        queues anypod's transcript to be edited again, whether its last edit
+        failed or not, and then its chapters to be written again.
+        ``CHAPTERS`` queues the chapters to be written from the transcript
+        as it stands.
         The run's errors say what could not be done and why. The downloads
         keep their status and media files; one whose status changes during
         its refresh, such as by being removed, is left as it is.
@@ -609,12 +637,17 @@ class DataCoordinator:
                 await self._refresh_from_source(
                     feed_config, run, download, what, redoing, log_params
                 )
-            # After the metadata, so the chapters read the description it
-            # stored; a transcript redone writes them again once it is stored.
-            if Refresh.CHAPTERS in what and not redoing:
+            # After the metadata, so the edit and the chapters read the
+            # description it stored. A transcript redone is edited and has
+            # its chapters written once it is stored, and an edit has the
+            # chapters written after it.
+            refused = None
+            if not redoing and Refresh.EDIT in what:
+                refused = await self._queue_edit(feed_config, download)
+            elif not redoing and Refresh.CHAPTERS in what:
                 refused = await self._queue_chapters(feed_config, download)
-                if refused is not None:
-                    await run.record_error(refused, download_id=download_id)
+            if refused is not None:
+                await run.record_error(refused, download_id=download_id)
             await run.end_download()
 
         await self._generate_rss(feed_id, run)

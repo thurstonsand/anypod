@@ -231,6 +231,35 @@ class TranscriptionState(BaseModel):
     current: TranscribingEpisode | None
 
 
+class FailedEpisodes(BaseModel):
+    """A feed's episodes the editor failed on.
+
+    Attributes:
+        feed_id: Their feed.
+        download_ids: The episodes.
+    """
+
+    feed_id: str
+    download_ids: list[str]
+
+
+class EditorState(BaseModel):
+    """The editor's model and the episodes it failed on.
+
+    Attributes:
+        model: ``editor_model``, or None when no editor is set.
+        failed: Each feed's DOWNLOADED episodes whose edit or chapters
+            failed and stand that way; ``refresh_metadata`` with ``edit``
+            tries them again.
+        error: The error of the most recent of those failures, as the
+            provider returned it; None when there are none.
+    """
+
+    model: str | None
+    failed: list[FailedEpisodes]
+    error: str | None
+
+
 class Status(BaseModel):
     """The state of the server and of every feed.
 
@@ -243,6 +272,7 @@ class Status(BaseModel):
         running: The run holding the feed lock, if any.
         queued_runs: How many runs wait for the feed lock.
         transcription: What the transcription queue is doing.
+        editor: The editor's model and the episodes it failed on.
         feeds: Each feed's state.
     """
 
@@ -254,6 +284,7 @@ class Status(BaseModel):
     running: RunResult | None
     queued_runs: int
     transcription: TranscriptionState
+    editor: EditorState
     feeds: list[FeedStatus]
 
 
@@ -263,6 +294,7 @@ class GetStatus:
     Attributes:
         _config_store: Holds ``feeds.yaml`` and its state.
         _list_feeds: Reports every feed's state.
+        _download_db: Knows the episodes the editor failed on.
         _run_db: Run database.
         _ytdlp_wrapper: Reports the installed yt-dlp version.
         _transcription_queue: Reports what transcription is doing.
@@ -272,12 +304,14 @@ class GetStatus:
         self,
         config_store: ConfigStore,
         list_feeds: ListFeeds,
+        download_db: DownloadDatabase,
         run_db: RunDatabase,
         ytdlp_wrapper: YtdlpWrapper,
         transcription_queue: TranscriptionQueue,
     ) -> None:
         self._config_store = config_store
         self._list_feeds = list_feeds
+        self._download_db = download_db
         self._run_db = run_db
         self._ytdlp_wrapper = ytdlp_wrapper
         self._transcription_queue = transcription_queue
@@ -287,7 +321,8 @@ class GetStatus:
 
         Returns:
             Versions, the config's state, the running run, the queue length,
-            what transcription is doing, and every feed's state.
+            what transcription is doing, what the editor failed on, and
+            every feed's state.
 
         Raises:
             DatabaseOperationError: If a database query fails.
@@ -299,6 +334,8 @@ class GetStatus:
         store = self._config_store
         transcription = await self._transcription_queue.status()
         current = transcription.current
+        model = store.settings.editor_model
+        failures = await self._download_db.editor_failures()
         return Status(
             version=anypod_version(),
             yt_dlp_version=await self._ytdlp_wrapper.yt_dlp_version(),
@@ -320,6 +357,14 @@ class GetStatus:
                     if current is not None
                     else None
                 ),
+            ),
+            editor=EditorState(
+                model=None if model is None else str(model),
+                failed=[
+                    FailedEpisodes(feed_id=feed_id, download_ids=download_ids)
+                    for feed_id, download_ids in failures.failed.items()
+                ],
+                error=failures.error,
             ),
             feeds=(await self._list_feeds()).feeds,
         )

@@ -28,6 +28,8 @@ An episode is delivered when its download is `DOWNLOADED`. A run that is `queued
 
 A `PROCESSING` download is stored and waiting for its transcript; `transcription` in `get_status` shows the queue.
 
+An episode the editor fails on is published as transcribed and not tried again; `editor` in `get_status` lists them. Once the cause is fixed, `refresh_metadata` with `edit` tries again.
+
 Call `get_history` for the feed with `query` set to part of the title. What to do depends on the events:
 
 - `rejected`, rule `before_cursor`: the source listed the entry only after the sync cursor had passed its upload date. `sync_feed` with `since` set to that upload date.
