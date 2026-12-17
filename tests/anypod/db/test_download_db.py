@@ -1870,6 +1870,39 @@ async def _shown(
     }
 
 
+@pytest.mark.asyncio
+async def test_queue_edits_takes_only_the_named_feeds_episode(
+    download_db: DownloadDatabase,
+    feed_db: FeedDatabase,
+    test_feed: Feed,
+    sample_download_queued: Download,
+) -> None:
+    """The same download ID in another feed keeps its edit."""
+    await feed_db.upsert_feed(test_feed.model_copy(update={"id": "other"}))
+    edited_at = datetime(2023, 1, 2, tzinfo=UTC)
+    for feed_id in (test_feed.id, "other"):
+        await _seed_downloaded(
+            download_db,
+            sample_download_queued.model_copy(
+                update={
+                    "feed_id": feed_id,
+                    "transcribed_at": edited_at - timedelta(hours=1),
+                    "edited_at": edited_at,
+                }
+            ),
+            "ep",
+            0,
+        )
+
+    queued = await download_db.queue_edits(test_feed.id, ["ep"])
+
+    waiting = await download_db.next_for_editor()
+    other = await download_db.get_download_by_id("other", "ep")
+    assert queued == 1
+    assert waiting is not None and waiting.feed_id == test_feed.id
+    assert other.edited_at == edited_at
+
+
 _T0 = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
 _LATER = _T0 + timedelta(minutes=15)
 

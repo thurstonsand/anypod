@@ -38,7 +38,7 @@ from anypod.config.config import load_settings_from_text
 from anypod.config.types import EditorModel, EditorProvider, FeedMetadataOverrides
 from anypod.data_coordinator import RunTracker
 from anypod.data_coordinator.types import Refresh
-from anypod.db import DownloadDatabase, events
+from anypod.db import DownloadDatabase, FeedDatabase, events
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Chapter, Download, DownloadStatus, RunPhase
 from anypod.exceptions import ManualSubmissionUnsupportedURLError
@@ -221,40 +221,47 @@ async def test_status_reports_server_and_every_feed(client: httpx.AsyncClient) -
 async def test_status_lists_what_the_editor_failed_on_until_it_is_asked_again(
     client: httpx.AsyncClient, core: SqlalchemyCore, config_store: ConfigStore
 ) -> None:
-    """``editor`` lists the episodes whose edit or chapters failed, with the newest standing failure's error."""
+    """``editor`` lists the DOWNLOADED episodes of transcribing feeds whose edit or chapters failed, with the newest standing failure's error."""
     config_store.settings.editor_model = EditorModel(EditorProvider.OPENAI, "gpt-x")
-    download_db = DownloadDatabase(core)
-    transcribed = {
-        download_id: make_download(
-            download_id, DownloadStatus.DOWNLOADED, download_id, CURSOR
+    feed_db, download_db = FeedDatabase(core), DownloadDatabase(core)
+    scheduled = await feed_db.get_feed_by_id(SCHEDULED)
+    await feed_db.upsert_feed(scheduled.model_copy(update={"transcribe": True}))
+
+    def transcribed(download_id: str, status: DownloadStatus, feed_id: str) -> Download:
+        return make_download(
+            download_id, status, download_id, CURSOR, feed_id
         ).model_copy(update={"transcribed_at": CURSOR, "chapters_queued_at": CURSOR})
-        for download_id in ("ep1", "ep3")
-    }
-    for download in transcribed.values():
+
+    ep1 = transcribed("ep1", DownloadStatus.DOWNLOADED, SCHEDULED)
+    ep2 = transcribed("ep2", DownloadStatus.ERROR, SCHEDULED)
+    ep3 = transcribed("ep3", DownloadStatus.DOWNLOADED, SCHEDULED)
+    picked = transcribed("pick", DownloadStatus.DOWNLOADED, MANUAL)
+    for download in (ep1, ep2, ep3, picked):
         await seed_download(download_db, download)
     # Edited after it failed, as an earlier release's retry at the next start did.
     await seed_download(
         download_db,
-        make_download("ep4", DownloadStatus.DOWNLOADED, "ep4", CURSOR).model_copy(
+        transcribed("ep4", DownloadStatus.DOWNLOADED, SCHEDULED).model_copy(
             update={
-                "transcribed_at": CURSOR,
                 "edit_failed_at": CURSOR + timedelta(minutes=1),
                 "edited_at": CURSOR + timedelta(minutes=2),
             }
         ),
     )
-    assert await download_db.fail_edit(transcribed["ep1"], "openai:gpt-x", "older.")
+    assert await download_db.fail_edit(ep3, "openai:gpt-x", "older.")
     assert await download_db.write_chapters(
-        transcribed["ep3"],
+        ep1,
         [],
         failed=True,
-        event=events.chapters_failed(transcribed["ep3"], "openai:gpt-x", "newer.", 0),
+        event=events.chapters_failed(ep1, "openai:gpt-x", "newer.", 0),
     )
+    assert await download_db.fail_edit(ep2, "openai:gpt-x", "not downloaded.")
+    assert await download_db.fail_edit(picked, "openai:gpt-x", "not transcribing.")
 
     both = (await client.get("/status")).json()["editor"]
-    await download_db.queue_edits(SCHEDULED, ["ep3"])
+    await download_db.queue_chapters(SCHEDULED, ["ep1"])
     one = (await client.get("/status")).json()["editor"]
-    await download_db.queue_edits(SCHEDULED, ["ep1"])
+    await download_db.queue_edits(SCHEDULED, ["ep3"])
     none = (await client.get("/status")).json()["editor"]
 
     assert both == {
@@ -264,7 +271,7 @@ async def test_status_lists_what_the_editor_failed_on_until_it_is_asked_again(
     }
     assert one == {
         "model": "openai:gpt-x",
-        "failed": [{"feed_id": SCHEDULED, "download_ids": ["ep1"]}],
+        "failed": [{"feed_id": SCHEDULED, "download_ids": ["ep3"]}],
         "error": "older.",
     }
     assert none == {"model": "openai:gpt-x", "failed": [], "error": None}
