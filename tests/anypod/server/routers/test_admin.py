@@ -5,7 +5,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 import re
 import sqlite3
@@ -33,12 +33,12 @@ from sqlalchemy import update
 from sqlmodel import col
 import yaml
 
-from anypod.config import AppSettings, FeedConfig
+from anypod.config import AppSettings, ConfigStore, FeedConfig
 from anypod.config.config import load_settings_from_text
-from anypod.config.types import FeedMetadataOverrides
+from anypod.config.types import EditorModel, EditorProvider, FeedMetadataOverrides
 from anypod.data_coordinator import RunTracker
 from anypod.data_coordinator.types import Refresh
-from anypod.db import DownloadDatabase
+from anypod.db import DownloadDatabase, events
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Chapter, Download, DownloadStatus, RunPhase
 from anypod.exceptions import ManualSubmissionUnsupportedURLError
@@ -193,6 +193,7 @@ async def test_status_reports_server_and_every_feed(client: httpx.AsyncClient) -
     )
     assert body["running"] is None
     assert body["queued_runs"] == 0
+    assert body["editor"] == {"model": None, "failed": [], "error": None}
     feeds = {feed["feed_id"]: feed for feed in body["feeds"]}
     assert {feed_id: feed["state"] for feed_id, feed in feeds.items()} == {
         SCHEDULED: "active",
@@ -214,6 +215,59 @@ async def test_status_reports_server_and_every_feed(client: httpx.AsyncClient) -
         "archived": 0,
     }
     assert feeds[SCHEDULED]["last_run"] is None
+
+
+@pytest.mark.asyncio
+async def test_status_lists_what_the_editor_failed_on_until_it_is_asked_again(
+    client: httpx.AsyncClient, core: SqlalchemyCore, config_store: ConfigStore
+) -> None:
+    """``editor`` lists the episodes whose edit or chapters failed, with the newest standing failure's error."""
+    config_store.settings.editor_model = EditorModel(EditorProvider.OPENAI, "gpt-x")
+    download_db = DownloadDatabase(core)
+    transcribed = {
+        download_id: make_download(
+            download_id, DownloadStatus.DOWNLOADED, download_id, CURSOR
+        ).model_copy(update={"transcribed_at": CURSOR, "chapters_queued_at": CURSOR})
+        for download_id in ("ep1", "ep3")
+    }
+    for download in transcribed.values():
+        await seed_download(download_db, download)
+    # Edited after it failed, as an earlier release's retry at the next start did.
+    await seed_download(
+        download_db,
+        make_download("ep4", DownloadStatus.DOWNLOADED, "ep4", CURSOR).model_copy(
+            update={
+                "transcribed_at": CURSOR,
+                "edit_failed_at": CURSOR + timedelta(minutes=1),
+                "edited_at": CURSOR + timedelta(minutes=2),
+            }
+        ),
+    )
+    assert await download_db.fail_edit(transcribed["ep1"], "openai:gpt-x", "older.")
+    assert await download_db.write_chapters(
+        transcribed["ep3"],
+        [],
+        failed=True,
+        event=events.chapters_failed(transcribed["ep3"], "openai:gpt-x", "newer.", 0),
+    )
+
+    both = (await client.get("/status")).json()["editor"]
+    await download_db.queue_edits(SCHEDULED, ["ep3"])
+    one = (await client.get("/status")).json()["editor"]
+    await download_db.queue_edits(SCHEDULED, ["ep1"])
+    none = (await client.get("/status")).json()["editor"]
+
+    assert both == {
+        "model": "openai:gpt-x",
+        "failed": [{"feed_id": SCHEDULED, "download_ids": ["ep1", "ep3"]}],
+        "error": "newer.",
+    }
+    assert one == {
+        "model": "openai:gpt-x",
+        "failed": [{"feed_id": SCHEDULED, "download_ids": ["ep1"]}],
+        "error": "older.",
+    }
+    assert none == {"model": "openai:gpt-x", "failed": [], "error": None}
 
 
 @pytest.mark.asyncio
@@ -528,6 +582,34 @@ async def test_refresh_metadata_runs_on_the_named_downloads(
     assert coordinator.refresh_metadata.call_args.args[3:] == (
         ["ep3"],
         frozenset({Refresh.METADATA}),
+    )
+
+
+@pytest.mark.asyncio
+async def test_refresh_metadata_refuses_an_edit_while_no_editor_model_is_set(
+    client: httpx.AsyncClient, coordinator: MagicMock, config_store: ConfigStore
+) -> None:
+    """Asking for ``edit`` with no editor queues nothing at all; with one, the run gets it."""
+    refused = await client.post(
+        f"/feeds/{SCHEDULED}/refresh-metadata",
+        json={"download_ids": None, "what": ["metadata", "edit"]},
+    )
+    config_store.settings.editor_model = EditorModel(EditorProvider.OPENAI, "gpt-x")
+    asked = await client.post(
+        f"/feeds/{SCHEDULED}/refresh-metadata",
+        params={"wait": 5},
+        json={"download_ids": ["ep3"], "what": ["edit"]},
+    )
+
+    assert refused.status_code == 409
+    assert refused.json() == {
+        "error": "No `editor_model` is set, so nothing was queued."
+    }
+    assert asked.status_code == 200
+    assert coordinator.refresh_metadata.await_count == 1
+    assert coordinator.refresh_metadata.call_args.args[3:] == (
+        ["ep3"],
+        frozenset({Refresh.EDIT}),
     )
 
 

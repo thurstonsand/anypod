@@ -3363,6 +3363,8 @@ _NO_STATUS_CHANGE = {
     "finish_transcription",
     "fail_transcription",
     "next_for_editor",
+    "queue_edits",
+    "editor_failures",
     "fail_edit",
     "queue_chapters",
     "next_for_chapters",

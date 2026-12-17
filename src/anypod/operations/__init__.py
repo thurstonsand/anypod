@@ -286,7 +286,12 @@ class Operations:
         captures = CaptureStore(path_manager.preview_captures_dir)
         return cls(
             get_status=GetStatus(
-                config_store, list_feeds, run_db, ytdlp_wrapper, transcription_queue
+                config_store,
+                list_feeds,
+                download_db,
+                run_db,
+                ytdlp_wrapper,
+                transcription_queue,
             ),
             list_feeds=list_feeds,
             get_feed=GetFeed(

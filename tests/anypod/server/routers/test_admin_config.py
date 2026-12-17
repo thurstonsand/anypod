@@ -1444,22 +1444,28 @@ async def test_a_refused_config_tool_call_changes_nothing(
 
 
 class _FakeOpenAI(BaseHTTPRequestHandler):
-    """Answers OpenAI's model lookup: gpt-6.2-sol exists, gpt-slow takes 2 s to say it does not, nothing else does."""
+    """Answers OpenAI's model lookup: gpt-6.2-sol exists, gpt-slow takes 2 s to say it does not, gpt-broke is refused for want of credit, nothing else exists."""
 
     def do_GET(self) -> None:
         """Answer ``GET /v1/models/{model}``."""
         if self.path == "/v1/models/gpt-slow":
             time.sleep(2)
         found = self.path == "/v1/models/gpt-6.2-sol"
+        broke = self.path == "/v1/models/gpt-broke"
         body = (
             {"id": "gpt-6.2-sol", "object": "model", "created": 0, "owned_by": "x"}
             if found
             else {
-                "error": {"message": "No such model", "type": "invalid_request_error"}
+                "error": {
+                    "message": "You have no credits remaining."
+                    if broke
+                    else "No such model",
+                    "type": "insufficient_quota" if broke else "invalid_request_error",
+                }
             }
         )
         payload = json.dumps(body).encode()
-        self.send_response(200 if found else 404)
+        self.send_response(200 if found else 429 if broke else 404)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -1494,14 +1500,20 @@ def fake_openai() -> Iterator[str]:
         (
             "openai:gpt-6.2-sol",
             False,
-            "openai could not be reached to check the model, so nothing was changed: "
+            "openai did not confirm the model, so nothing was changed: "
             "Connection error: All connection attempts failed.",
         ),
         (
             "openai:gpt-slow",
             True,
-            "openai could not be reached to check the model, so nothing was changed: "
+            "openai did not confirm the model, so nothing was changed: "
             "it did not answer within 0.5 seconds.",
+        ),
+        (
+            "openai:gpt-broke",
+            True,
+            "openai did not confirm the model, so nothing was changed: "
+            "Error code: 429 - You have no credits remaining.",
         ),
     ],
 )

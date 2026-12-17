@@ -144,6 +144,40 @@
               }
             }
           },
+          "editor": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "failed": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "feed_id": {
+                      "type": "string"
+                    },
+                    "download_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
           "feeds": {
             "type": "array",
             "items": {
@@ -2408,7 +2442,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Refreshes existing downloads without downloading the media again: their metadata from the source, their transcript, or their chapters. Use when the source changed something after the download, or to transcribe episodes downloaded before `transcribe` was on.",
+      "description": "Refreshes existing downloads without downloading the media again: their metadata from the source, their transcript, its edit, or their chapters. Use when the source changed something after the download, or to transcribe episodes downloaded before `transcribe` was on.",
       "inputSchema": {
         "properties": {
           "feed_id": {
@@ -2428,11 +2462,12 @@
             "default": [
               "metadata"
             ],
-            "description": "`metadata` re-fetches what the source says about the episode; a chapter list that changed in the description has the chapters written again. `transcript` redoes the transcript: on a feed with `transcribe` on, this server transcribes and edits the episode and writes its chapters again; on any other feed, the source's captions are fetched again. `chapters` writes the chapters again from the transcript as it stands. Transcribing takes minutes for each episode, and each edit and each set of chapters is billed by the editor's provider.",
+            "description": "`metadata` re-fetches what the source says about the episode; a chapter list that changed in the description has the chapters written again. `transcript` redoes the transcript: on a feed with `transcribe` on, this server transcribes and edits the episode and writes its chapters again; on any other feed, the source's captions are fetched again. `edit` edits the transcript again and writes the chapters again. `chapters` writes the chapters again from the transcript as it stands. Transcribing takes minutes for each episode, and each edit and each set of chapters is billed by the editor's provider.",
             "items": {
               "enum": [
                 "metadata",
                 "transcript",
+                "edit",
                 "chapters"
               ],
               "type": "string"

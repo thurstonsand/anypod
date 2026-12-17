@@ -326,7 +326,7 @@ class RefreshMetadataRequest(_Request):
     Attributes:
         download_ids: The downloads to refresh; null for every download in
             DOWNLOADED.
-        what: What to redo for each: metadata, transcript or chapters.
+        what: What to redo for each: metadata, transcript, its edit or chapters.
     """
 
     download_ids: list[str] | None
@@ -341,7 +341,7 @@ async def refresh_metadata(
     operations: OperationsDep,
     wait: Wait = 0,
 ) -> RunResult:
-    """Refresh downloads without downloading their media again: metadata, transcript or chapters."""
+    """Refresh downloads without downloading their media again: metadata, transcript, its edit or chapters."""
     run = await operations.refresh_metadata(
         feed_id,
         payload.download_ids,
