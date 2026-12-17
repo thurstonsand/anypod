@@ -15,7 +15,8 @@ shutdown cancels leaves the episode waiting, and the next start edits it. A
 run that fails is recorded with a ``transcript_edit_failed`` event and its
 ``edit_failed_at``, and is not tried again until ``refresh_metadata`` asks
 for the edit (``DownloadDatabase.queue_edits``) or a redo replaces the
-transcript. An
+transcript. An edit that commits queues the episode's chapters; one that
+fails leaves them as they are. An
 edit whose episode was transcribed again or removed meanwhile, whose
 episode's spellings or names a correction changed meanwhile, or that joins a
 label to a speaker another episode's redo deleted or a correction renamed

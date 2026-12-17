@@ -3,9 +3,9 @@
 The queue lives in the database: an episode waits while its
 ``chapters_queued_at`` is set, it waits for no transcript and, with an
 editor set, for no edit (``DownloadDatabase.next_for_chapters``), newest
-published first. Storing a transcript, a failed transcription, and a
-``refresh_metadata`` that asks for chapters or an edit, or finds a new
-chapter list in the description, queue an episode.
+published first. Storing a transcript, a failed transcription, an edit
+that commits, and a ``refresh_metadata`` that asks for chapters or finds a
+new chapter list in the description queue an episode.
 
 With ``editor_model`` set and anypod's transcript in hand, the editor's
 chapters run writes them from the creator's (``editor.chapters``). With no
