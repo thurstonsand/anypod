@@ -468,7 +468,7 @@ class DataCoordinator:
     async def _queue_edit(
         self, feed_config: FeedConfig, download: Download
     ) -> str | None:
-        """Queue one episode's transcript to be edited again, then its chapters written again.
+        """Queue one episode's transcript to be edited again; the edit's commit queues its chapters.
 
         Returns:
             Why it was not queued, as the run records it; None when it was.
@@ -591,7 +591,8 @@ class DataCoordinator:
         writes its chapters, even when its metadata cannot be refreshed; on
         any other feed it fetches the source's captions again. ``EDIT``
         queues anypod's transcript to be edited again, whether its last edit
-        failed or not, and then its chapters to be written again.
+        failed or not; an edit that commits has its chapters written again,
+        and one that fails leaves them as they are.
         ``CHAPTERS`` queues the chapters to be written from the transcript
         as it stands.
         The run's errors say what could not be done and why. The downloads
@@ -639,8 +640,8 @@ class DataCoordinator:
                 )
             # After the metadata, so the edit and the chapters read the
             # description it stored. A transcript redone is edited and has
-            # its chapters written once it is stored, and an edit has the
-            # chapters written after it.
+            # its chapters written once it is stored, and an edit's commit
+            # queues the chapters.
             refused = None
             if not redoing and Refresh.EDIT in what:
                 refused = await self._queue_edit(feed_config, download)

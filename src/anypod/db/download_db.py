@@ -65,7 +65,7 @@ held again."""
 
 @dataclass(frozen=True, slots=True)
 class EditorFailures:
-    """The DOWNLOADED episodes whose edit or chapters failed and stand that way.
+    """The DOWNLOADED episodes of transcribing feeds whose edit or chapters failed and stand that way.
 
     Attributes:
         failed: Each feed's failed episodes, by feed ID and then download ID.
@@ -1396,10 +1396,11 @@ class DownloadDatabase:
 
     @handle_feed_db_errors("queue edits")
     async def queue_edits(self, feed_id: str, download_ids: list[str]) -> int:
-        """Queue transcribed episodes to be edited again, then have their chapters written again.
+        """Queue transcribed episodes to be edited again.
 
         Clearing the outcome of the last edit, failed or not, puts the
-        episode back in the editor's queue; the chapters wait for the edit.
+        episode back in the editor's queue. Its chapters are queued only by
+        the edit's commit, so an edit that fails leaves them as they are.
 
         Args:
             feed_id: The feed identifier.
@@ -1421,18 +1422,14 @@ class DownloadDatabase:
                     col(Download.status) == DownloadStatus.DOWNLOADED,
                     col(Download.transcribed_at).is_not(None),
                 )
-                .values(
-                    edited_at=None,
-                    edit_failed_at=None,
-                    chapters_queued_at=datetime.now(UTC),
-                )
+                .values(edited_at=None, edit_failed_at=None)
             )
             await session.commit()
         return self._db.as_cursor_result(result).rowcount
 
     @handle_db_errors("read the editor's failures")
     async def editor_failures(self) -> EditorFailures:
-        """Return the DOWNLOADED episodes whose edit or chapters failed and stand that way.
+        """Return the DOWNLOADED episodes of transcribing feeds whose edit or chapters failed and stand that way.
 
         An edit failure stands until the episode is edited or transcribed
         again; a chapters failure until its chapters are asked for again.
@@ -1455,6 +1452,7 @@ class DownloadDatabase:
                     )
                     .where(
                         col(Download.status) == DownloadStatus.DOWNLOADED,
+                        self._feed_transcribes(),
                         or_(edit_failed, chapters_failed),
                     )
                     .order_by(col(Download.feed_id), col(Download.id))

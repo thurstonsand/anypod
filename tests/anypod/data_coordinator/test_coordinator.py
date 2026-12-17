@@ -728,7 +728,7 @@ async def test_refreshing_chapters_or_the_edit_queues_them_without_asking_the_so
     download: Download,
     error: str | None,
 ) -> None:
-    """``chapters`` or ``edit`` alone queues a transcribed episode's chapters, after its edit for ``edit``, or says why not, and reads nothing from the source."""
+    """``chapters`` alone queues a transcribed episode's chapters and ``edit`` its edit, whose commit queues the chapters, or each says why not, and reads nothing from the source."""
     download_db = DownloadDatabase(core)
     await seed_download(download_db, download)
     coordinator, enqueuer, downloader = _refreshing(core, None)
@@ -740,10 +740,14 @@ async def test_refreshing_chapters_or_the_edit_queues_them_without_asking_the_so
 
     stored = await download_db.get_download_by_id(FEED_ID, "ep")
     assert [e.message for e in tracker.run.errors] == ([] if error is None else [error])
-    assert (stored.chapters_queued_at is None) == (error is not None)
-    if what == Refresh.EDIT and error is None:
-        assert stored.edited_at is None
-        assert await download_db.next_for_editor() == stored
+    waiting = (
+        stored.chapters_queued_at
+        if what == Refresh.CHAPTERS
+        else await download_db.next_for_editor()
+    )
+    assert (waiting is None) == (error is not None)
+    if what == Refresh.EDIT:
+        assert stored.chapters_queued_at is None
     assert not enqueuer.refresh_metadata.called
     assert not downloader.refresh_artifacts.called
 

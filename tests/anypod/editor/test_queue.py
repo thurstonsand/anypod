@@ -48,6 +48,7 @@ from anypod.db import (
 from anypod.db.layer_db import EpisodeVoice
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
+    Chapter,
     Download,
     DownloadStatus,
     Event,
@@ -1059,7 +1060,7 @@ async def test_asking_for_the_edit_edits_a_failed_or_edited_episode_then_its_cha
     edits: TranscriptEdits,
     config_store: ConfigStore,
 ) -> None:
-    """``queue_edits`` puts a failed episode and an edited one back in the queue, and their chapters wait for the edit."""
+    """``queue_edits`` puts a failed episode and an edited one back in the queue, and each edit that commits queues the chapters."""
     ep = await _transcribe(core, paths)
     download_db = DownloadDatabase(core)
     queue = _queue(core, edits, config_store)
@@ -1102,6 +1103,53 @@ async def test_asking_for_the_edit_edits_a_failed_or_edited_episode_then_its_cha
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 2
     assert "Pisco." in await _text(store, ep)
     assert await download_db.next_for_chapters(editor_on=True) is not None
+
+
+@pytest.mark.asyncio
+async def test_an_edit_asked_for_again_that_fails_leaves_the_chapters_and_is_listed(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+) -> None:
+    """A re-edit of an edited episode that fails queues no chapters, so the editor's stay, and stands as a failure."""
+    ep = await _transcribe(core, paths)
+    download_db = DownloadDatabase(core)
+    queue = _queue(core, edits, config_store)
+    with EDITOR.override(model=Script([TextPart("Done.")]).model):
+        await _drain(queue)
+    taken = await download_db.next_for_chapters(editor_on=True)
+    assert taken is not None
+    editors = [
+        Chapter(
+            start=0,
+            title="Intro",
+            ad=False,
+            resumed=False,
+            creator_start=None,
+            creator_title=None,
+        )
+    ]
+    assert await download_db.write_chapters(
+        taken,
+        editors,
+        failed=False,
+        event=events.chapters_written(
+            taken, "openai:gpt-test", 1, None, 1, 0, 0, 1, [], None
+        ),
+    )
+
+    async def refused() -> Sequence[ModelResponsePart]:
+        raise ModelNotFoundError(model_name="gpt-test", message="no credits")
+
+    await download_db.queue_edits(FEED, [ep.id])
+    with EDITOR.override(model=Script(refused).model):
+        await _drain(queue)
+
+    stored = await download_db.get_download_by_id(FEED, ep.id)
+    assert stored.chapters == editors
+    assert await download_db.next_for_chapters(editor_on=True) is None
+    assert (await download_db.editor_failures()).failed == {FEED: [ep.id]}
 
 
 @pytest.mark.asyncio

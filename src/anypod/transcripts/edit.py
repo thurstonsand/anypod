@@ -4,8 +4,8 @@ An edit is what the transcript editor does to one episode in one run. It
 opens on the episode as readers see it, with every spelling and name its
 layers give it, including the owner's corrections, holds every fix and name
 it adds in memory, and writes them all in one transaction when it is
-committed, with the event that records the edit and the episode's
-``edited_at``, then asks the search index to read again the episodes that
+committed, with the event that records the edit, the episode's
+``edited_at`` and its place in the chapters queue, then asks the search index to read again the episodes that
 changed. An edit that is never committed, such as one whose run was killed,
 leaves no trace, and one committed after its episode was transcribed again
 or removed, after a correction changed its spellings or names, or after a

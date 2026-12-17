@@ -906,7 +906,8 @@ class LayerDatabase:
         wrong side; this episode applies each in the batch it was made in,
         after that batch's fixes. Its moves come after the episode's own.
         Speaker changes are made in order. The
-        episode is marked edited, and ``event`` recorded, in the same
+        episode is marked edited, its chapters are queued to be written from
+        the edited transcript, and ``event`` is recorded, in the same
         transaction.
 
         Args:
@@ -949,7 +950,7 @@ class LayerDatabase:
                 .where(
                     col(Download.feed_id) == feed_id, col(Download.id) == download_id
                 )
-                .values(edited_at=now)
+                .values(edited_at=now, chapters_queued_at=now)
             )
             await _require_transcript(session, feed_id, download_id, transcribed_at)
             if (await read_layers(session, [key]))[key].digest() != opened:
