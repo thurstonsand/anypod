@@ -31,7 +31,8 @@ from anypod.ffmpeg import FFmpeg
 from anypod.ffprobe import FFProbe
 from anypod.file_manager import FileManager
 from anypod.media_processor import MediaProcessor, ProcessedMediaResult
-from anypod.ytdlp_wrapper import DownloadedMedia, YtdlpWrapper
+from anypod.sources import DownloadedMedia, SourceSelector
+from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 
 RUN_ID = "run_1"
 
@@ -155,7 +156,7 @@ def downloader(
     return Downloader(
         mock_download_db,
         mock_file_manager,
-        mock_ytdlp_wrapper,
+        SourceSelector(YtdlpSource(mock_ytdlp_wrapper, None)),
         mock_ffprobe,
         mock_ffmpeg,
         mock_media_processor,
@@ -417,7 +418,11 @@ async def test_download_artifacts_all_success_flow(
     mock_time.monotonic.side_effect = [100.0, 142.4]
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.ALL, None, run_tracker
+        sample_download,
+        MOCK_FEED,
+        sample_feed_config,
+        DownloadArtifact.ALL,
+        run_tracker,
     )
 
     assert result.media_downloaded is True
@@ -476,7 +481,11 @@ async def test_download_artifacts_all_downloads_transcript_through_shared_path(
     mock_ffmpeg.embed_subtitles.side_effect = grow_file_on_embed
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.ALL, None, run_tracker
+        sample_download,
+        MOCK_FEED,
+        sample_feed_config,
+        DownloadArtifact.ALL,
+        run_tracker,
     )
 
     assert result.media_downloaded is True
@@ -542,7 +551,11 @@ async def test_download_artifacts_transcript_only_embeds_into_mp4_and_updates_fi
     mock_ffmpeg.embed_subtitles.side_effect = grow_file_on_embed
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.TRANSCRIPT, None, None
+        sample_download,
+        MOCK_FEED,
+        sample_feed_config,
+        DownloadArtifact.TRANSCRIPT,
+        None,
     )
 
     assert result.transcript_downloaded is True
@@ -582,7 +595,11 @@ async def test_download_artifacts_transcript_only_skips_embed_for_audio(
     mock_ytdlp_wrapper.download_transcript_only.return_value = "vtt"
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.TRANSCRIPT, None, None
+        sample_download,
+        MOCK_FEED,
+        sample_feed_config,
+        DownloadArtifact.TRANSCRIPT,
+        None,
     )
 
     assert result.transcript_downloaded is True
@@ -617,7 +634,11 @@ async def test_download_artifacts_transcript_only_ffmpeg_failure_is_best_effort(
     mock_ffmpeg.embed_subtitles.side_effect = FFmpegError("remux boom")
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.TRANSCRIPT, None, None
+        sample_download,
+        MOCK_FEED,
+        sample_feed_config,
+        DownloadArtifact.TRANSCRIPT,
+        None,
     )
 
     assert result.transcript_downloaded is True
@@ -664,7 +685,11 @@ async def test_download_artifacts_all_transcript_not_applicable_is_none(
     mock_handle_success.side_effect = set_thumbnail_ext
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.ALL, None, run_tracker
+        sample_download,
+        MOCK_FEED,
+        sample_feed_config,
+        DownloadArtifact.ALL,
+        run_tracker,
     )
 
     assert result.media_downloaded is True
@@ -691,7 +716,11 @@ async def test_download_artifacts_all_ytdlp_failure_returns_failure(
     mock_ytdlp_wrapper.download_media_to_file.side_effect = original_ytdlp_error
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.ALL, None, run_tracker
+        sample_download,
+        MOCK_FEED,
+        sample_feed_config,
+        DownloadArtifact.ALL,
+        run_tracker,
     )
 
     assert result.all_succeeded is False
@@ -715,7 +744,7 @@ async def test_download_queued_no_items_returns_zero_counts(
     mock_download_db.get_downloads_by_status.return_value = []
 
     success, failure = await downloader.download_queued(
-        "test_feed", sample_feed_config, limit=5
+        MOCK_FEED, sample_feed_config, limit=5
     )
 
     assert success == 0
@@ -734,7 +763,7 @@ async def test_download_queued_db_fetch_error_raises_downloader_error(
     mock_download_db.get_downloads_by_status.side_effect = db_error
 
     with pytest.raises(DownloadError) as exc_info:
-        await downloader.download_queued("test_feed", sample_feed_config)
+        await downloader.download_queued(MOCK_FEED, sample_feed_config)
 
     assert exc_info.value.feed_id == "test_feed"
     assert exc_info.value.__cause__ is db_error
@@ -758,14 +787,20 @@ async def test_download_queued_processes_items_and_counts_success(
         media_downloaded=True, thumbnail_downloaded=True, transcript_downloaded=True
     )
 
-    success, failure = await downloader.download_queued("test_feed", sample_feed_config)
+    success, failure = await downloader.download_queued(MOCK_FEED, sample_feed_config)
 
     assert success == 2
     assert failure == 0
     mock_download_artifacts.assert_has_calls(
         [
-            call(sample_download, sample_feed_config, DownloadArtifact.ALL, None, None),
-            call(download2, sample_feed_config, DownloadArtifact.ALL, None, None),
+            call(
+                sample_download,
+                MOCK_FEED,
+                sample_feed_config,
+                DownloadArtifact.ALL,
+                None,
+            ),
+            call(download2, MOCK_FEED, sample_feed_config, DownloadArtifact.ALL, None),
         ],
         any_order=False,
     )
@@ -792,14 +827,20 @@ async def test_download_queued_processes_items_and_counts_failures(
         media_downloaded=False, errors=[failure_error]
     )
 
-    success, failure = await downloader.download_queued("test_feed", sample_feed_config)
+    success, failure = await downloader.download_queued(MOCK_FEED, sample_feed_config)
 
     assert success == 0
     assert failure == 2
     mock_download_artifacts.assert_has_calls(
         [
-            call(sample_download, sample_feed_config, DownloadArtifact.ALL, None, None),
-            call(download2, sample_feed_config, DownloadArtifact.ALL, None, None),
+            call(
+                sample_download,
+                MOCK_FEED,
+                sample_feed_config,
+                DownloadArtifact.ALL,
+                None,
+            ),
+            call(download2, MOCK_FEED, sample_feed_config, DownloadArtifact.ALL, None),
         ],
         any_order=False,
     )
@@ -837,15 +878,15 @@ async def test_download_queued_mixed_success_and_failure(
         success_result,
     ]
 
-    success, failure = await downloader.download_queued("test_feed", sample_feed_config)
+    success, failure = await downloader.download_queued(MOCK_FEED, sample_feed_config)
 
     assert success == 2
     assert failure == 1
     mock_download_artifacts.assert_has_calls(
         [
-            call(dl1, sample_feed_config, DownloadArtifact.ALL, None, None),
-            call(dl2, sample_feed_config, DownloadArtifact.ALL, None, None),
-            call(dl3, sample_feed_config, DownloadArtifact.ALL, None, None),
+            call(dl1, MOCK_FEED, sample_feed_config, DownloadArtifact.ALL, None),
+            call(dl2, MOCK_FEED, sample_feed_config, DownloadArtifact.ALL, None),
+            call(dl3, MOCK_FEED, sample_feed_config, DownloadArtifact.ALL, None),
         ],
         any_order=False,
     )
@@ -870,7 +911,7 @@ async def test_download_queued_counts_success_when_media_succeeds_and_transcript
         transcript_downloaded=False,
     )
 
-    success, failure = await downloader.download_queued("test_feed", sample_feed_config)
+    success, failure = await downloader.download_queued(MOCK_FEED, sample_feed_config)
 
     assert success == 1
     assert failure == 0
@@ -929,13 +970,13 @@ async def test_download_queued_with_delay_filters_recent_downloads(
     )
 
     success, failure = await downloader.download_queued(
-        "test_feed", feed_config_with_delay
+        MOCK_FEED, feed_config_with_delay
     )
 
     assert success == 1
     assert failure == 0
     mock_download_artifacts.assert_called_once_with(
-        old_download, feed_config_with_delay, DownloadArtifact.ALL, None, None
+        old_download, MOCK_FEED, feed_config_with_delay, DownloadArtifact.ALL, None
     )
 
 
@@ -964,7 +1005,7 @@ async def test_download_queued_with_delay_at_boundary(
     )
 
     success, failure = await downloader.download_queued(
-        "test_feed", feed_config_with_delay
+        MOCK_FEED, feed_config_with_delay
     )
 
     assert success == 1
@@ -991,7 +1032,7 @@ async def test_download_queued_with_delay_all_deferred(
     mock_download_db.get_downloads_by_status.return_value = [recent_download]
 
     success, failure = await downloader.download_queued(
-        "test_feed", feed_config_with_delay
+        MOCK_FEED, feed_config_with_delay
     )
 
     assert success == 0
@@ -1022,7 +1063,7 @@ async def test_download_queued_without_delay_processes_all(
         media_downloaded=True, thumbnail_downloaded=True, transcript_downloaded=True
     )
 
-    success, failure = await downloader.download_queued("test_feed", sample_feed_config)
+    success, failure = await downloader.download_queued(MOCK_FEED, sample_feed_config)
 
     assert success == 1
     assert failure == 0
@@ -1045,7 +1086,7 @@ async def test_download_artifacts_thumbnail_only_success(
     mock_file_manager.image_exists.return_value = True
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.THUMBNAIL, None, None
+        sample_download, MOCK_FEED, sample_feed_config, DownloadArtifact.THUMBNAIL, None
     )
 
     assert result.thumbnail_downloaded is True
@@ -1076,7 +1117,7 @@ async def test_download_artifacts_thumbnail_only_ytdlp_failure(
     )
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.THUMBNAIL, None, None
+        sample_download, MOCK_FEED, sample_feed_config, DownloadArtifact.THUMBNAIL, None
     )
 
     assert result.thumbnail_downloaded is False
@@ -1097,7 +1138,7 @@ async def test_download_artifacts_thumbnail_only_file_not_found(
     mock_file_manager.image_exists.return_value = False
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.THUMBNAIL, None, None
+        sample_download, MOCK_FEED, sample_feed_config, DownloadArtifact.THUMBNAIL, None
     )
 
     assert result.thumbnail_downloaded is False
@@ -1121,7 +1162,7 @@ async def test_download_artifacts_thumbnail_only_db_failure(
     mock_download_db.set_thumbnail_extension.side_effect = db_error
 
     result = await downloader.download_artifacts(
-        sample_download, sample_feed_config, DownloadArtifact.THUMBNAIL, None, None
+        sample_download, MOCK_FEED, sample_feed_config, DownloadArtifact.THUMBNAIL, None
     )
 
     assert result.thumbnail_downloaded is False

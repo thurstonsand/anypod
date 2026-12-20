@@ -20,8 +20,9 @@ from ..file_manager import FileManager
 from ..image_downloader import ImageDownloader
 from ..media_processor import MediaProcessor
 from ..path_manager import PathManager
+from ..sources import SourceSelector
 from ..state_reconciler import StateReconciler
-from ..ytdlp_wrapper import YtdlpWrapper
+from ..ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 from ..ytdlp_wrapper.handlers import HandlerSelector
 
 logger = logging.getLogger(__name__)
@@ -70,26 +71,26 @@ async def run_debug_enqueuer_mode(
             ffprobe=ffprobe,
             handler_selector=handler_selector,
         )
+        sources = SourceSelector(YtdlpSource(ytdlp_wrapper, settings.cookies_path))
         media_processor = MediaProcessor(
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
             custom_script_path=settings.effective_custom_conversion_script,
         )
         downloader = Downloader(
-            download_db, file_manager, ytdlp_wrapper, ffprobe, ffmpeg, media_processor
+            download_db, file_manager, sources, ffprobe, ffmpeg, media_processor
         )
-        image_downloader = ImageDownloader(paths, ytdlp_wrapper, ffprobe, ffmpeg)
+        image_downloader = ImageDownloader(paths, sources, ffprobe, ffmpeg)
         state_reconciler = StateReconciler(
             file_manager,
             image_downloader,
             feed_db,
             download_db,
-            ytdlp_wrapper,
+            sources,
             downloader,
             config_store,
-            settings.cookies_path,
         )
-        enqueuer = Enqueuer(feed_db, download_db, EventDatabase(db_core), ytdlp_wrapper)
+        enqueuer = Enqueuer(feed_db, download_db, EventDatabase(db_core), sources)
     except Exception as e:
         logger.critical(
             "Failed to initialize components for Enqueuer debug mode.", exc_info=e
@@ -130,7 +131,6 @@ async def run_debug_enqueuer_mode(
                 feed_id=feed_id,
                 feed_config=feed_config,
                 fetch_since_date=fetch_since_date,
-                cookies_path=settings.cookies_path,
                 run_id=None,
             )
             total_newly_queued_count += result.queued

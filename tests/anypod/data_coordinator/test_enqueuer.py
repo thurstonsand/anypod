@@ -30,8 +30,8 @@ from anypod.exceptions import (
     YtdlpApiError,
     YtdlpFieldMissingError,
 )
-from anypod.ytdlp_wrapper.types import SourceFetch
-from anypod.ytdlp_wrapper.ytdlp_wrapper import YtdlpWrapper
+from anypod.sources import SourceFetch, SourceSelector
+from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 
 FEED_ID = "test_feed"
 FEED_URL = "https://example.com/feed"
@@ -121,7 +121,7 @@ def enqueuer(
         feed_db=mock_feed_db,
         download_db=mock_download_db,
         event_db=mock_event_db,
-        ytdlp_wrapper=mock_ytdlp_wrapper,
+        sources=SourceSelector(YtdlpSource(mock_ytdlp_wrapper, None)),
     )
 
 
@@ -189,7 +189,7 @@ async def test_handle_existing_upcoming_downloads_none_found(
     mock_download_db.get_downloads_by_status.return_value = []
 
     count = await enqueuer._handle_remaining_upcoming_downloads(
-        MOCK_FEED, sample_feed_config, None, RUN_ID
+        MOCK_FEED, sample_feed_config, RUN_ID
     )
     assert count == 0
     mock_download_db.get_downloads_by_status.assert_awaited_once_with(
@@ -212,20 +212,20 @@ async def test_handle_existing_upcoming_download_transitions_to_queued(
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [refetched_vod_dl]
 
     count = await enqueuer._handle_remaining_upcoming_downloads(
-        MOCK_FEED, sample_feed_config, None, RUN_ID
+        MOCK_FEED, sample_feed_config, RUN_ID
     )
 
     assert count == 1
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.assert_awaited_once_with(
-        FEED_ID,
-        SourceType.SINGLE_VIDEO,
-        upcoming_dl.source_url,
-        None,
-        sample_feed_config.yt_args,
-        None,  # No date filtering for single video
-        None,  # No keep_last for single video
-        sample_feed_config.transcript_lang,
-        sample_feed_config.transcript_source_priority,
+        feed_id=FEED_ID,
+        source_type=SourceType.SINGLE_VIDEO,
+        source_url=upcoming_dl.source_url,
+        resolved_url=None,
+        user_yt_cli_args=sample_feed_config.yt_args,
+        fetch_since_date=None,
+        keep_last=None,
+        transcript_lang=sample_feed_config.transcript_lang,
+        transcript_source_priority=sample_feed_config.transcript_source_priority,
         cookies_path=None,
         prefer_audio=False,
     )
@@ -252,20 +252,20 @@ async def test_handle_existing_upcoming_download_remains_upcoming(
     ]
 
     count = await enqueuer._handle_remaining_upcoming_downloads(
-        MOCK_FEED, sample_feed_config, None, RUN_ID
+        MOCK_FEED, sample_feed_config, RUN_ID
     )
 
     assert count == 0
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.assert_awaited_once_with(
-        FEED_ID,
-        SourceType.SINGLE_VIDEO,
-        upcoming_dl.source_url,
-        None,
-        sample_feed_config.yt_args,
-        None,  # No date filtering for single video
-        None,  # No keep_last for single video
-        sample_feed_config.transcript_lang,
-        sample_feed_config.transcript_source_priority,
+        feed_id=FEED_ID,
+        source_type=SourceType.SINGLE_VIDEO,
+        source_url=upcoming_dl.source_url,
+        resolved_url=None,
+        user_yt_cli_args=sample_feed_config.yt_args,
+        fetch_since_date=None,
+        keep_last=None,
+        transcript_lang=sample_feed_config.transcript_lang,
+        transcript_source_priority=sample_feed_config.transcript_source_priority,
         cookies_path=None,
         prefer_audio=False,
     )
@@ -290,7 +290,7 @@ async def test_handle_existing_upcoming_download_refetch_fails_bumps_retries(
     mock_download_db.bump_retries.return_value = (1, DownloadStatus.UPCOMING, False)
 
     count = await enqueuer._handle_remaining_upcoming_downloads(
-        MOCK_FEED, sample_feed_config, None, RUN_ID
+        MOCK_FEED, sample_feed_config, RUN_ID
     )
 
     assert count == 0
@@ -330,7 +330,7 @@ async def test_handle_existing_upcoming_download_refetch_fails_transitions_to_er
     )
 
     count = await enqueuer._handle_remaining_upcoming_downloads(
-        MOCK_FEED, sample_feed_config, None, RUN_ID
+        MOCK_FEED, sample_feed_config, RUN_ID
     )
 
     assert count == 0
@@ -364,7 +364,7 @@ async def test_handle_existing_upcoming_download_refetch_returns_no_match(
     mock_download_db.bump_retries.return_value = (1, DownloadStatus.UPCOMING, False)
 
     count = await enqueuer._handle_remaining_upcoming_downloads(
-        MOCK_FEED, sample_feed_config, None, RUN_ID
+        MOCK_FEED, sample_feed_config, RUN_ID
     )
 
     assert count == 0
@@ -406,7 +406,7 @@ async def test_fetch_and_process_new_feed_downloads_no_new_downloads(
     )
 
     _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
     )
     assert count == 0
     mock_event_db.record_sightings.assert_awaited_once_with(FEED_ID, RUN_ID, [filtered])
@@ -445,7 +445,7 @@ async def test_fetch_and_process_new_feed_downloads_new_vod_download(
     )
 
     _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
     )
 
     assert count == 1
@@ -472,7 +472,7 @@ async def test_fetch_and_process_new_feed_downloads_new_upcoming_download(
     )
 
     _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
     )
 
     assert count == 0  # Not QUEUED yet
@@ -503,7 +503,7 @@ async def test_fetch_and_process_new_feed_downloads_existing_upcoming_now_vod(
     mock_download_db.get_download_by_id.return_value = existing_upcoming_in_db
 
     _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
     )
 
     assert count == 1
@@ -530,7 +530,7 @@ async def test_fetch_and_process_new_feed_downloads_existing_downloaded_ignored(
     mock_download_db.get_download_by_id.return_value = existing_downloaded_in_db
 
     _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
     )
 
     assert count == 0
@@ -557,7 +557,7 @@ async def test_fetch_and_process_new_feed_downloads_existing_skipped_stays_skipp
     mock_download_db.get_download_by_id.return_value = existing_skipped_in_db
 
     _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
     )
 
     assert count == 0
@@ -585,7 +585,7 @@ async def test_fetch_and_process_new_feed_downloads_existing_error_requeued(
     mock_download_db.get_download_by_id.return_value = existing_error_in_db
 
     _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
     )
 
     assert count == 1  # Because it was re-queued
@@ -617,7 +617,7 @@ async def test_fetch_and_process_new_feed_downloads_existing_removed_meanwhile(
     )
 
     _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
     )
 
     assert count == 0
@@ -705,7 +705,7 @@ async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
     # --- Execute ---
     before_call = datetime.now(UTC)
     result = await enqueuer.enqueue_new_downloads(
-        FEED_ID, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+        FEED_ID, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
     )
 
     # --- Assertions ---
@@ -744,28 +744,28 @@ async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
     assert mock_ytdlp_wrapper.fetch_new_downloads_metadata.call_count == 2
     expected_calls = [
         call(
-            FEED_ID,
-            SourceType.SINGLE_VIDEO,  # Always SINGLE_VIDEO for individual re-fetches
-            "https://example.com/video/up1",  # Individual video URL
-            None,  # No resolved URL for individual videos
-            sample_feed_config.yt_args,
-            None,  # No date filtering for single video
-            None,  # No keep_last for single video
-            sample_feed_config.transcript_lang,
-            sample_feed_config.transcript_source_priority,
+            feed_id=FEED_ID,
+            source_type=SourceType.SINGLE_VIDEO,
+            source_url="https://example.com/video/up1",
+            resolved_url=None,
+            user_yt_cli_args=sample_feed_config.yt_args,
+            fetch_since_date=None,
+            keep_last=None,
+            transcript_lang=sample_feed_config.transcript_lang,
+            transcript_source_priority=sample_feed_config.transcript_source_priority,
             cookies_path=None,
             prefer_audio=False,
         ),
         call(
-            FEED_ID,
-            SourceType.SINGLE_VIDEO,  # Always SINGLE_VIDEO for individual re-fetches
-            "https://example.com/video/up2",  # Individual video URL
-            None,  # No resolved URL for individual videos
-            sample_feed_config.yt_args,
-            None,  # No date filtering for single video
-            None,  # No keep_last for single video
-            sample_feed_config.transcript_lang,
-            sample_feed_config.transcript_source_priority,
+            feed_id=FEED_ID,
+            source_type=SourceType.SINGLE_VIDEO,
+            source_url="https://example.com/video/up2",
+            resolved_url=None,
+            user_yt_cli_args=sample_feed_config.yt_args,
+            fetch_since_date=None,
+            keep_last=None,
+            transcript_lang=sample_feed_config.transcript_lang,
+            transcript_source_priority=sample_feed_config.transcript_source_priority,
             cookies_path=None,
             prefer_audio=False,
         ),
@@ -818,7 +818,7 @@ async def test_enqueue_new_downloads_db_error_on_get_upcoming(
     )
     with pytest.raises(EnqueueError) as exc_info:
         await enqueuer.enqueue_new_downloads(
-            FEED_ID, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+            FEED_ID, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
         )
     assert "Could not fetch upcoming downloads from DB" in str(exc_info.value)
     assert exc_info.value.feed_id == FEED_ID
@@ -839,7 +839,7 @@ async def test_enqueue_new_downloads_malformed_source_metadata_is_an_enqueue_err
 
     with pytest.raises(EnqueueError):
         await enqueuer.enqueue_new_downloads(
-            FEED_ID, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+            FEED_ID, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
         )
 
 
@@ -860,7 +860,7 @@ async def test_enqueue_new_downloads_ytdlp_error_on_main_feed_fetch(
 
     with pytest.raises(EnqueueError) as exc_info:
         await enqueuer.enqueue_new_downloads(
-            FEED_ID, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+            FEED_ID, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
         )
 
     assert "Could not fetch downloads metadata" in str(exc_info.value)
@@ -900,7 +900,7 @@ async def test_enqueue_new_downloads_no_upcoming_no_new(
 
     before_call = datetime.now(UTC)
     result = await enqueuer.enqueue_new_downloads(
-        FEED_ID, sample_feed_config, FETCH_SINCE_DATE, None, RUN_ID
+        FEED_ID, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
     )
 
     assert (result.seen, result.queued) == (0, 0)
@@ -976,7 +976,7 @@ async def test_enqueue_deduplication_with_same_day_overlapping_windows(
 
     before_first_call = datetime.now(UTC)
     first = await enqueuer.enqueue_new_downloads(
-        FEED_ID, sample_feed_config, first_since, None, RUN_ID
+        FEED_ID, sample_feed_config, first_since, RUN_ID
     )
 
     # Second run: overlapping day window (e.g., 9am to 11am same day)
@@ -985,7 +985,7 @@ async def test_enqueue_deduplication_with_same_day_overlapping_windows(
 
     before_second_call = datetime.now(UTC)
     second = await enqueuer.enqueue_new_downloads(
-        FEED_ID, sample_feed_config, second_since, None, RUN_ID
+        FEED_ID, sample_feed_config, second_since, RUN_ID
     )
 
     # Deduplication should work correctly
@@ -1047,25 +1047,24 @@ async def test_refresh_metadata_happy_path_metadata_changed(
         thumbnail_url_changed,
         transcript_metadata_changed,
     ) = await enqueuer.refresh_metadata(
+        MOCK_FEED,
+        sample_feed_config,
         existing_download,
-        sample_feed_config.yt_args,
-        sample_feed_config.transcript_lang,
-        sample_feed_config.transcript_source_priority,
-        None,
         RUN_ID,
     )
 
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.assert_awaited_once_with(
-        FEED_ID,
-        SourceType.SINGLE_VIDEO,
-        existing_download.source_url,
-        None,
-        sample_feed_config.yt_args,
-        None,
-        None,
+        feed_id=FEED_ID,
+        source_type=SourceType.SINGLE_VIDEO,
+        source_url=existing_download.source_url,
+        resolved_url=None,
+        user_yt_cli_args=sample_feed_config.yt_args,
+        fetch_since_date=None,
+        keep_last=None,
         transcript_lang=sample_feed_config.transcript_lang,
         transcript_source_priority=sample_feed_config.transcript_source_priority,
         cookies_path=None,
+        prefer_audio=False,
     )
     mock_download_db.refresh_download_metadata.assert_awaited_once_with(
         download, changed_fields, RUN_ID
@@ -1104,11 +1103,9 @@ async def test_refresh_metadata_happy_path_no_changes(
         thumbnail_url_changed,
         transcript_metadata_changed,
     ) = await enqueuer.refresh_metadata(
+        MOCK_FEED,
+        sample_feed_config,
         existing_download,
-        sample_feed_config.yt_args,
-        sample_feed_config.transcript_lang,
-        sample_feed_config.transcript_source_priority,
-        None,
         RUN_ID,
     )
 
@@ -1138,11 +1135,9 @@ async def test_refresh_metadata_ytdlp_error_raises_enqueue_error(
 
     with pytest.raises(EnqueueError) as exc_info:
         await enqueuer.refresh_metadata(
+            MOCK_FEED,
+            sample_feed_config,
             existing_download,
-            sample_feed_config.yt_args,
-            sample_feed_config.transcript_lang,
-            sample_feed_config.transcript_source_priority,
-            None,
             RUN_ID,
         )
 
@@ -1181,11 +1176,9 @@ async def test_refresh_metadata_thumbnail_url_changed(
         thumbnail_url_changed,
         transcript_metadata_changed,
     ) = await enqueuer.refresh_metadata(
+        MOCK_FEED,
+        sample_feed_config,
         existing_download,
-        sample_feed_config.yt_args,
-        sample_feed_config.transcript_lang,
-        sample_feed_config.transcript_source_priority,
-        None,
         RUN_ID,
     )
 
@@ -1225,11 +1218,9 @@ async def test_refresh_metadata_transcript_metadata_changed(
         thumbnail_url_changed,
         transcript_metadata_changed,
     ) = await enqueuer.refresh_metadata(
+        MOCK_FEED,
+        sample_feed_config,
         existing_download,
-        sample_feed_config.yt_args,
-        sample_feed_config.transcript_lang,
-        sample_feed_config.transcript_source_priority,
-        None,
         RUN_ID,
     )
 
@@ -1265,11 +1256,9 @@ async def test_refresh_metadata_database_operation_error(
 
     with pytest.raises(EnqueueError) as exc_info:
         await enqueuer.refresh_metadata(
+            MOCK_FEED,
+            sample_feed_config,
             existing_download,
-            sample_feed_config.yt_args,
-            sample_feed_config.transcript_lang,
-            sample_feed_config.transcript_source_priority,
-            None,
             RUN_ID,
         )
 

@@ -11,16 +11,17 @@ import logging
 
 from ..config import AppSettings
 from ..data_coordinator.downloader import Downloader
-from ..db import AppStateDatabase, DownloadDatabase
+from ..db import AppStateDatabase, DownloadDatabase, FeedDatabase
 from ..db.sqlalchemy_core import SqlalchemyCore
 from ..db.types import Download, DownloadStatus
-from ..exceptions import DatabaseOperationError, DownloadError
+from ..exceptions import DatabaseOperationError, DownloadError, FeedNotFoundError
 from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..file_manager import FileManager
 from ..media_processor import MediaProcessor
 from ..path_manager import PathManager
-from ..ytdlp_wrapper import YtdlpWrapper
+from ..sources import SourceSelector
+from ..ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 from ..ytdlp_wrapper.handlers import HandlerSelector
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ async def run_debug_downloader_mode(
     try:
         db_core = SqlalchemyCore(db_dir)
         download_db = DownloadDatabase(db_core)
+        feed_db = FeedDatabase(db_core)
 
         file_manager = FileManager(paths)
 
@@ -78,7 +80,7 @@ async def run_debug_downloader_mode(
         downloader = Downloader(
             download_db=download_db,
             file_manager=file_manager,
-            ytdlp_wrapper=ytdlp_wrapper,
+            sources=SourceSelector(YtdlpSource(ytdlp_wrapper, settings.cookies_path)),
             ffprobe=ffprobe,
             ffmpeg=ffmpeg,
             media_processor=media_processor,
@@ -110,9 +112,8 @@ async def run_debug_downloader_mode(
 
         try:
             success_count, failure_count = await downloader.download_queued(
-                feed_id=feed_id,
+                feed=await feed_db.get_feed_by_id(feed_id),
                 feed_config=feed_config,
-                cookies_path=settings.cookies_path,
                 limit=-1,  # Process all queued downloads
             )
             total_success_count += success_count
@@ -123,7 +124,7 @@ async def run_debug_downloader_mode(
                 f"Successful downloads: {success_count}, Failed downloads: {failure_count}",
                 extra=log_params,
             )
-        except DownloadError as e:
+        except (DownloadError, FeedNotFoundError) as e:
             logger.error(
                 "Could not process downloads for feed.",
                 extra=log_params,

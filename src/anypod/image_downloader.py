@@ -7,12 +7,13 @@ import aiofiles
 import aiofiles.os
 import httpx
 
-from .db.types import SourceType
-from .exceptions import FFmpegError, FFProbeError, ImageDownloadError, YtdlpApiError
+from .config import FeedConfig
+from .db.types import Feed
+from .exceptions import FFmpegError, FFProbeError, ImageDownloadError, SourceFetchError
 from .ffmpeg import FFmpeg
 from .ffprobe import FFProbe
 from .path_manager import PathManager
-from .ytdlp_wrapper import YtdlpWrapper
+from .sources import SourceSelector
 
 logger = logging.getLogger(__name__)
 
@@ -21,23 +22,23 @@ class ImageDownloader:
     """Handle downloading and storing images for feeds and downloads.
 
     This class provides a unified interface for downloading images either
-    directly via HTTP or through yt-dlp, always storing them as JPG format
-    in the appropriate directory structure.
+    directly via HTTP or from the feed's source, always storing them as JPG
+    format in the appropriate directory structure.
 
     Attributes:
         _paths: PathManager instance for coordinating file paths.
-        _ytdlp_wrapper: YtdlpWrapper for yt-dlp based downloads.
+        _sources: Chooses the source a feed's own artwork comes from.
     """
 
     def __init__(
         self,
         paths: PathManager,
-        ytdlp_wrapper: YtdlpWrapper,
+        sources: SourceSelector,
         ffprobe: FFProbe,
         ffmpeg: FFmpeg,
     ):
         self._paths = paths
-        self._ytdlp_wrapper = ytdlp_wrapper
+        self._sources = sources
         self._ffprobe = ffprobe
         self._ffmpeg = ffmpeg
         logger.debug("ImageDownloader initialized.")
@@ -155,40 +156,28 @@ class ImageDownloader:
 
         return "jpg"
 
-    async def download_feed_image_ytdlp(
-        self,
-        feed_id: str,
-        source_type: SourceType,
-        source_url: str,
-        resolved_url: str | None,
-        user_yt_cli_args: list[str],
-        cookies_path: Path | None = None,
+    async def download_feed_image_from_source(
+        self, feed: Feed, feed_config: FeedConfig
     ) -> str | None:
-        """Download feed image using yt-dlp wrapper.
+        """Download the feed's own artwork from its source.
 
         Args:
-            feed_id: Feed identifier for storage path.
-            source_type: Source type for ytdlp.
-            source_url: Source URL for ytdlp.
-            resolved_url: Resolved URL for ytdlp.
-            user_yt_cli_args: User CLI args for ytdlp.
-            cookies_path: Optional cookies file path.
+            feed: The feed, with its source resolved.
+            feed_config: The feed's configuration.
 
         Returns:
             Extension string (e.g., "jpg") if successful, None if failed.
+
+        Raises:
+            ImageDownloadError: If the source fails to download it.
         """
         try:
-            return await self._ytdlp_wrapper.download_feed_thumbnail(
-                feed_id=feed_id,
-                source_type=source_type,
-                source_url=source_url,
-                resolved_url=resolved_url,
-                user_yt_cli_args=user_yt_cli_args,
-                cookies_path=cookies_path,
+            return await self._sources.for_feed(feed).download_feed_image(
+                feed, feed_config
             )
-        except YtdlpApiError as e:
+        except SourceFetchError as e:
             raise ImageDownloadError(
                 "Failed to download feed image using yt-dlp",
-                feed_id=feed_id,
-                url=source_url,
+                feed_id=feed.id,
+                url=feed.source_url,
             ) from e

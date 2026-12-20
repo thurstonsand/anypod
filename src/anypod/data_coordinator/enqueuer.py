@@ -7,7 +7,6 @@ database for subsequent processing by the Downloader.
 
 from datetime import UTC, datetime
 import logging
-from pathlib import Path
 from typing import Any
 
 from ..config import FeedConfig
@@ -18,8 +17,6 @@ from ..db.types import (
     DownloadStatus,
     Feed,
     QueueCause,
-    SourceType,
-    TranscriptSource,
 )
 from ..exceptions import (
     DatabaseOperationError,
@@ -27,11 +24,11 @@ from ..exceptions import (
     DownloadStatusChangedError,
     EnqueueError,
     FeedNotFoundError,
-    YtdlpApiError,
-    YtdlpError,
+    SourceError,
+    SourceFetchError,
 )
 from ..metadata import merge_download_metadata
-from ..ytdlp_wrapper import YtdlpWrapper
+from ..sources import SourceSelector
 from .types import EnqueueResult
 
 logger = logging.getLogger(__name__)
@@ -48,7 +45,7 @@ class Enqueuer:
         _feed_db: Database manager for feed record operations.
         _download_db: Database manager for download record operations.
         _event_db: Database manager for the feeds' recorded history.
-        _ytdlp_wrapper: Wrapper for yt-dlp metadata extraction operations.
+        _sources: Chooses the source each feed's metadata comes from.
     """
 
     def __init__(
@@ -56,12 +53,12 @@ class Enqueuer:
         feed_db: FeedDatabase,
         download_db: DownloadDatabase,
         event_db: EventDatabase,
-        ytdlp_wrapper: YtdlpWrapper,
+        sources: SourceSelector,
     ):
         self._feed_db = feed_db
         self._download_db = download_db
         self._event_db = event_db
-        self._ytdlp_wrapper = ytdlp_wrapper
+        self._sources = sources
         logger.debug("Enqueuer initialized.")
 
     async def _try_bump_retries_and_log(
@@ -269,7 +266,7 @@ class Enqueuer:
                     f"Re-fetched download status is still {DownloadStatus.UPCOMING}. No change needed.",
                     extra=download_log_params,
                 )
-            case _:  # Should ideally not happen if ytdlp_wrapper returns consistent Download objects
+            case _:  # Should ideally not happen if the source returns consistent Download objects
                 logger.warning(
                     f"Re-fetched upcoming download has unexpected status: {refetched_download.status}. Skipping.",
                     extra=download_log_params,
@@ -282,7 +279,6 @@ class Enqueuer:
         feed: Feed,
         feed_config: FeedConfig,
         feed_log_params: dict[str, Any],
-        cookies_path: Path | None,
         run_id: str | None,
     ) -> bool:
         """Process a single upcoming download by re-fetching metadata.
@@ -295,7 +291,6 @@ class Enqueuer:
             feed: The Feed object from the database.
             feed_config: The feed configuration object.
             feed_log_params: Relevant logging parameters.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             run_id: The sync's run, if any.
 
         Returns:
@@ -312,20 +307,13 @@ class Enqueuer:
 
         try:
             # Re-fetch single video metadata to check if it's now available
-            fetched_downloads = await self._ytdlp_wrapper.fetch_new_downloads_metadata(
+            fetched_downloads = await self._sources.for_feed(feed).fetch_episode(
                 feed.id,
-                SourceType.SINGLE_VIDEO,
+                feed_config,
                 db_download.source_url,
-                None,  # No resolved URL needed for single video
-                feed_config.yt_args,
-                None,  # No date filtering for single video
-                None,  # No keep_last for single video
-                feed_config.transcript_lang,
-                feed_config.transcript_source_priority,
-                cookies_path=cookies_path,
                 prefer_audio=feed_config.prefer_audio,
             )
-        except YtdlpApiError as e:
+        except SourceFetchError as e:
             error_message = "Failed to re-fetch metadata for upcoming download."
             logger.warning(
                 error_message,
@@ -579,7 +567,6 @@ class Enqueuer:
         self,
         feed: Feed,
         feed_config: FeedConfig,
-        cookies_path: Path | None,
         run_id: str | None,
     ) -> int:
         """Re-fetch metadata for existing UPCOMING downloads not processed by main feed.
@@ -595,7 +582,6 @@ class Enqueuer:
         Args:
             feed: The Feed object from the database.
             feed_config: The configuration object for the feed.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             run_id: The sync's run, if any.
 
         Returns:
@@ -648,7 +634,7 @@ class Enqueuer:
         queued_count = 0
         for db_download in ready_downloads:
             if await self._process_single_upcoming_download(
-                db_download, feed, feed_config, feed_log_params, cookies_path, run_id
+                db_download, feed, feed_config, feed_log_params, run_id
             ):
                 queued_count += 1
 
@@ -659,7 +645,6 @@ class Enqueuer:
         feed: Feed,
         feed_config: FeedConfig,
         fetch_since_date: datetime,
-        cookies_path: Path | None,
         run_id: str | None,
     ) -> tuple[int, int, datetime]:
         """Fetch download metadata for the feed URL within the given date range.
@@ -671,7 +656,6 @@ class Enqueuer:
             feed: The Feed object from the database.
             feed_config: The configuration object for the feed.
             fetch_since_date: Fetches downloads published after this date.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             run_id: The sync's run, if any.
 
         Returns:
@@ -684,8 +668,6 @@ class Enqueuer:
             extra=feed_log_params,
         )
 
-        # Use user-configured yt_args directly (date filtering handled by wrapper)
-        user_yt_cli_args = list(feed_config.yt_args)  # Make a copy
         logger.debug(
             "Fetching feed downloads.",
             extra={
@@ -697,23 +679,10 @@ class Enqueuer:
         # Use this time for last_successful_sync
         sync_timestamp = datetime.now(UTC)
         try:
-            # this is guaranteed by earlier filtering
-            assert feed.source_url is not None
-            fetched = await self._ytdlp_wrapper.fetch_source(
-                feed.id,
-                feed.source_type,
-                feed.source_url,
-                feed.resolved_url,
-                user_yt_cli_args,
-                fetch_since_date,
-                feed_config.since,
-                feed_config.keep_last,
-                feed_config.transcript_lang,
-                feed_config.transcript_source_priority,
-                cookies_path,
-                prefer_audio=feed_config.prefer_audio,
+            fetched = await self._sources.for_feed(feed).list_episodes(
+                feed, feed_config, fetch_since_date
             )
-        except YtdlpError as e:
+        except SourceError as e:
             raise EnqueueError(
                 "Could not fetch downloads metadata.",
                 feed_id=feed.id,
@@ -759,7 +728,6 @@ class Enqueuer:
         feed_id: str,
         feed_config: FeedConfig,
         fetch_since_date: datetime,
-        cookies_path: Path | None,
         run_id: str | None,
     ) -> EnqueueResult:
         """Fetch media metadata for a feed and enqueue new downloads.
@@ -767,8 +735,8 @@ class Enqueuer:
         This method performs two main phases:
         1. Re-polls existing database entries with status UPCOMING for the given feed.
            If an UPCOMING download is now a VOD (Video on Demand), its status is updated to QUEUED.
-        2. Fetches the latest media metadata from the feed source using YtdlpWrapper,
-           filtered by fetch_since_date.
+        2. Fetches the latest media metadata from the feed's source, filtered by
+           fetch_since_date.
            - For each new download not already in the database:
              - If its parsed status is QUEUED (VOD), it's inserted as QUEUED.
              - If its parsed status is UPCOMING (live/scheduled), it's inserted as UPCOMING.
@@ -779,7 +747,6 @@ class Enqueuer:
             feed_id: The unique identifier for the feed.
             feed_config: The configuration object for the feed, containing URL and yt-dlp arguments.
             fetch_since_date: Fetching will only look for downloads published after this date.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             run_id: The sync's run, if any.
 
         Returns:
@@ -789,7 +756,7 @@ class Enqueuer:
 
         Raises:
             EnqueueError: If a critical, non-recoverable error occurs during the enqueue process.
-                          This wraps underlying YtdlpApiError or DatabaseOperationError.
+                          This wraps underlying SourceError or DatabaseOperationError.
         """
         feed_log_params = {"feed_id": feed_id, "feed_url": feed_config.url}
         logger.debug("Starting enqueue_new_downloads process.", extra=feed_log_params)
@@ -823,7 +790,7 @@ class Enqueuer:
             queued_from_feed_fetch,
             sync_timestamp,
         ) = await self._fetch_and_process_new_downloads(
-            feed, feed_config, fetch_since_date, cookies_path, run_id
+            feed, feed_config, fetch_since_date, run_id
         )
         logger.debug(
             "Downloads processed from feed.",
@@ -832,9 +799,7 @@ class Enqueuer:
 
         # Handle remaining UPCOMING downloads (only those with past published dates)
         queued_from_remaining_upcoming = (
-            await self._handle_remaining_upcoming_downloads(
-                feed, feed_config, cookies_path, run_id
-            )
+            await self._handle_remaining_upcoming_downloads(feed, feed_config, run_id)
         )
         logger.debug(
             "Remaining upcoming downloads transitioned to QUEUED.",
@@ -856,25 +821,21 @@ class Enqueuer:
 
     async def refresh_metadata(
         self,
+        feed: Feed,
+        feed_config: FeedConfig,
         existing_download: Download,
-        yt_args: list[str],
-        transcript_lang: str | None,
-        transcript_source_priority: list[TranscriptSource] | None,
-        cookies_path: Path | None,
         run_id: str | None,
     ) -> tuple[Download, list[str], bool, bool]:
         """Refresh metadata for a download.
 
-        Fetches fresh metadata from yt-dlp, merges with the existing download,
-        and persists the result to the database, which records the refresh
-        whether or not anything changed.
+        Fetches fresh metadata from the feed's source, merges with the
+        existing download, and persists the result to the database, which
+        records the refresh whether or not anything changed.
 
         Args:
+            feed: The download's feed.
+            feed_config: The feed's configuration.
             existing_download: The current Download object from the database.
-            yt_args: User-configured yt-dlp command-line arguments.
-            transcript_lang: Language code for transcripts (e.g., "en").
-            transcript_source_priority: Ordered list of transcript sources to try.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             run_id: The run refreshing it, if any.
 
         Returns:
@@ -895,21 +856,11 @@ class Enqueuer:
         log_params = {"feed_id": feed_id, "download_id": download_id}
         logger.debug("Refreshing metadata for download.", extra=log_params)
 
-        # Fetch fresh metadata from yt-dlp
         try:
-            fetched_downloads = await self._ytdlp_wrapper.fetch_new_downloads_metadata(
-                feed_id,
-                SourceType.SINGLE_VIDEO,
-                existing_download.source_url,
-                None,  # No resolved URL needed for single video
-                yt_args,
-                None,  # No date filtering
-                None,  # No keep_last limit
-                transcript_lang=transcript_lang,
-                transcript_source_priority=transcript_source_priority,
-                cookies_path=cookies_path,
+            fetched_downloads = await self._sources.for_feed(feed).fetch_episode(
+                feed_id, feed_config, existing_download.source_url, prefer_audio=False
             )
-        except YtdlpApiError as e:
+        except SourceFetchError as e:
             raise EnqueueError(
                 "Failed to fetch fresh metadata from yt-dlp.",
                 feed_id=feed_id,

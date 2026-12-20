@@ -49,11 +49,12 @@ from ..rss import RSSFeedGenerator
 from ..run_manager import RunManager
 from ..schedule import FeedScheduler
 from ..server import create_admin_server, create_server
+from ..sources import SourceSelector
 from ..state_reconciler import StateReconciler
 from ..transcription.queue import TranscriptionQueue
 from ..transcripts import TranscriptIndex, TranscriptStore
 from ..transcripts.edit import TranscriptEdits
-from ..ytdlp_wrapper import YtdlpWrapper
+from ..ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 from ..ytdlp_wrapper.handlers import HandlerSelector
 
 logger = logging.getLogger(__name__)
@@ -337,19 +338,20 @@ async def _init(
         ffprobe=ffprobe,
         handler_selector=handler_selector,
     )
+    sources = SourceSelector(YtdlpSource(ytdlp_wrapper, settings.cookies_path))
     rss_generator = RSSFeedGenerator(
         download_db=download_db, config_store=config_store, paths=path_manager
     )
     image_downloader = ImageDownloader(
         paths=path_manager,
-        ytdlp_wrapper=ytdlp_wrapper,
+        sources=sources,
         ffprobe=ffprobe,
         ffmpeg=ffmpeg,
     )
 
     # Initialize data coordinator components
     enqueuer = Enqueuer(
-        ytdlp_wrapper=ytdlp_wrapper,
+        sources=sources,
         download_db=download_db,
         event_db=event_db,
         feed_db=feed_db,
@@ -362,7 +364,7 @@ async def _init(
     downloader = Downloader(
         download_db=download_db,
         file_manager=file_manager,
-        ytdlp_wrapper=ytdlp_wrapper,
+        sources=sources,
         ffprobe=ffprobe,
         ffmpeg=ffmpeg,
         media_processor=media_processor,
@@ -381,7 +383,6 @@ async def _init(
         download_db=download_db,
         feed_db=feed_db,
         transcript_index=transcript_index,
-        cookies_path=settings.cookies_path,
     )
 
     # Phase 1: fast local-only reconciliation before binding HTTP servers
@@ -395,10 +396,9 @@ async def _init(
         image_downloader=image_downloader,
         feed_db=feed_db,
         download_db=download_db,
-        ytdlp_wrapper=ytdlp_wrapper,
+        sources=sources,
         downloader=downloader,
         config_store=config_store,
-        cookies_path=settings.cookies_path,
     )
     await state_reconciler.reconcile_local_state()
 
@@ -483,7 +483,7 @@ async def _init(
         run_manager=run_manager,
         scheduler=scheduler,
         config_applier=config_applier,
-        manual_submission_service=ManualSubmissionService(ytdlp_wrapper),
+        manual_submission_service=ManualSubmissionService(sources),
         ytdlp_wrapper=ytdlp_wrapper,
         transcript_store=transcript_store,
         transcript_index=transcript_index,

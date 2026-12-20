@@ -1,7 +1,6 @@
 """Integration tests for Enqueuer with real YouTube URLs and database operations."""
 
 from datetime import UTC, datetime
-from pathlib import Path
 
 from helpers.downloads import seed_download
 import pytest
@@ -110,7 +109,6 @@ async def test_enqueue_new_downloads_success(
     url: str,
     source_type: SourceType,
     resolved_url: str | None,
-    cookies_path: Path | None,
 ):
     """Tests successful enqueueing of new downloads for various URL types.
 
@@ -138,7 +136,6 @@ async def test_enqueue_new_downloads_success(
             feed_id=feed_id,
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
-            cookies_path=cookies_path,
             run_id=None,
         )
     ).queued
@@ -169,7 +166,6 @@ async def test_enqueue_new_downloads_success(
 async def test_enqueue_new_downloads_invalid_url(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
-    cookies_path: Path | None,
 ):
     """Tests lenient error handling for invalid URLs.
 
@@ -208,7 +204,6 @@ async def test_enqueue_new_downloads_invalid_url(
             feed_id=feed_id,
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
-            cookies_path=cookies_path,
             run_id=None,
         )
     ).queued
@@ -223,7 +218,6 @@ async def test_enqueue_new_downloads_with_date_filter(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    cookies_path: Path | None,
 ):
     """Tests enqueueing with a date filter that should limit results."""
     feed_id = "test_date_filter"
@@ -253,7 +247,6 @@ async def test_enqueue_new_downloads_with_date_filter(
             feed_id=feed_id,
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
-            cookies_path=cookies_path,
             run_id=None,
         )
     ).queued
@@ -273,7 +266,6 @@ async def test_enqueue_handles_existing_upcoming_downloads(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    cookies_path: Path | None,
 ):
     """Tests that existing UPCOMING downloads are properly handled and potentially transitioned to QUEUED."""
     feed_id = "test_upcoming_feed"
@@ -316,7 +308,6 @@ async def test_enqueue_handles_existing_upcoming_downloads(
             feed_id=feed_id,
             feed_config=feed_config,
             fetch_since_date=MIN_SYNC_DATE,
-            cookies_path=cookies_path,
             run_id=None,
         )
     ).queued
@@ -349,7 +340,6 @@ async def test_enqueue_handles_existing_downloaded_items(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    cookies_path: Path | None,
 ):
     """Tests that existing DOWNLOADED items are ignored during enqueue process."""
     feed_id = "test_downloaded_ignored_feed"
@@ -385,7 +375,6 @@ async def test_enqueue_handles_existing_downloaded_items(
             feed_id=feed_id,
             feed_config=feed_config,
             fetch_since_date=MIN_SYNC_DATE,
-            cookies_path=cookies_path,
             run_id=None,
         )
     ).queued
@@ -413,7 +402,6 @@ async def test_enqueue_multiple_runs_idempotent(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    cookies_path: Path | None,
 ):
     """Tests that running enqueue multiple times on the same feed is idempotent."""
     feed_id = "test_idempotent_feed"
@@ -432,7 +420,6 @@ async def test_enqueue_multiple_runs_idempotent(
             feed_id=feed_id,
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
-            cookies_path=cookies_path,
             run_id=None,
         )
     ).queued
@@ -449,7 +436,6 @@ async def test_enqueue_multiple_runs_idempotent(
             feed_id=feed_id,
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
-            cookies_path=cookies_path,
             run_id=None,
         )
     ).queued
@@ -469,7 +455,6 @@ async def test_enqueue_with_impossible_filter(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    cookies_path: Path | None,
 ):
     """Tests enqueueing with filters that match no videos still creates downloads but with filter applied."""
     feed_id = "test_impossible_filter"
@@ -495,7 +480,6 @@ async def test_enqueue_with_impossible_filter(
             feed_id=feed_id,
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
-            cookies_path=cookies_path,
             run_id=None,
         )
     ).queued
@@ -515,7 +499,6 @@ async def test_enqueue_feed_metadata_partial_overrides(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    cookies_path: Path | None,
 ):
     """Tests that partial metadata overrides work correctly, using extracted values for non-overridden fields."""
     feed_id = "test_partial_metadata_sync"
@@ -549,7 +532,6 @@ async def test_enqueue_feed_metadata_partial_overrides(
             feed_id=feed_id,
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
-            cookies_path=cookies_path,
             run_id=None,
         )
     ).queued

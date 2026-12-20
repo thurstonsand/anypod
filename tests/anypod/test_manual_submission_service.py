@@ -10,17 +10,26 @@ import pytest
 
 from anypod.config import FeedConfig
 from anypod.config.types import FeedMetadataOverrides
-from anypod.db.types import Download, DownloadStatus, SourceType
+from anypod.db.types import Download, DownloadStatus, Feed, SourceType
 from anypod.exceptions import (
     ManualSubmissionUnavailableError,
     ManualSubmissionUnsupportedURLError,
     YtdlpError,
 )
 from anypod.manual_submission_service import ManualSubmissionService
-from anypod.ytdlp_wrapper import YtdlpWrapper
+from anypod.sources import SourceSelector
+from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 
 FEED_ID = "manual_feed"
 TEST_URL = "https://www.youtube.com/watch?v=test123"
+COOKIES_PATH = Path("/cookies/cookies.txt")
+FEED = Feed(
+    id=FEED_ID,
+    is_enabled=True,
+    source_type=SourceType.MANUAL,
+    source_url=None,
+    last_successful_sync=datetime(2024, 1, 1, tzinfo=UTC),
+)
 
 
 @pytest.fixture
@@ -32,7 +41,9 @@ def mock_ytdlp_wrapper() -> MagicMock:
 @pytest.fixture
 def manual_submission_service(mock_ytdlp_wrapper: MagicMock) -> ManualSubmissionService:
     """Create a ManualSubmissionService with mocked dependencies."""
-    return ManualSubmissionService(mock_ytdlp_wrapper)
+    return ManualSubmissionService(
+        SourceSelector(YtdlpSource(mock_ytdlp_wrapper, COOKIES_PATH))
+    )
 
 
 @pytest.fixture
@@ -76,13 +87,10 @@ async def test_fetch_submission_download_success(
     """Successful metadata fetch returns Download in QUEUED state."""
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [sample_download]
 
-    cookies_path = Path("/cookies/cookies.txt")
-
     result = await manual_submission_service.fetch_submission_download(
-        feed_id=FEED_ID,
+        feed=FEED,
         feed_config=feed_config,
         url=TEST_URL,
-        cookies_path=cookies_path,
     )
 
     assert result == sample_download
@@ -90,13 +98,13 @@ async def test_fetch_submission_download_success(
         feed_id=FEED_ID,
         source_type=SourceType.SINGLE_VIDEO,
         source_url=TEST_URL,
-        resolved_url=TEST_URL,
+        resolved_url=None,
         user_yt_cli_args=feed_config.yt_args,
         fetch_since_date=None,
         keep_last=None,
         transcript_lang=feed_config.transcript_lang,
         transcript_source_priority=feed_config.transcript_source_priority,
-        cookies_path=cookies_path,
+        cookies_path=COOKIES_PATH,
         prefer_audio=feed_config.prefer_audio,
     )
 
@@ -114,10 +122,9 @@ async def test_fetch_submission_download_ytdlp_error_raises_unsupported(
 
     with pytest.raises(ManualSubmissionUnsupportedURLError) as exc_info:
         await manual_submission_service.fetch_submission_download(
-            feed_id=FEED_ID,
+            feed=FEED,
             feed_config=feed_config,
             url=TEST_URL,
-            cookies_path=None,
         )
 
     assert exc_info.value.feed_id == FEED_ID
@@ -135,10 +142,9 @@ async def test_fetch_submission_download_empty_results_raises_unsupported(
 
     with pytest.raises(ManualSubmissionUnsupportedURLError) as exc_info:
         await manual_submission_service.fetch_submission_download(
-            feed_id=FEED_ID,
+            feed=FEED,
             feed_config=feed_config,
             url=TEST_URL,
-            cookies_path=None,
         )
 
     assert exc_info.value.feed_id == FEED_ID
@@ -158,10 +164,9 @@ async def test_fetch_submission_download_upcoming_status_raises_unavailable(
 
     with pytest.raises(ManualSubmissionUnavailableError) as exc_info:
         await manual_submission_service.fetch_submission_download(
-            feed_id=FEED_ID,
+            feed=FEED,
             feed_config=feed_config,
             url=TEST_URL,
-            cookies_path=None,
         )
 
     assert exc_info.value.feed_id == FEED_ID
@@ -180,10 +185,9 @@ async def test_fetch_submission_download_allows_non_queued_status(
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [sample_download]
 
     result = await manual_submission_service.fetch_submission_download(
-        feed_id=FEED_ID,
+        feed=FEED,
         feed_config=feed_config,
         url=TEST_URL,
-        cookies_path=None,
     )
 
     assert result == sample_download
@@ -215,10 +219,9 @@ async def test_fetch_submission_download_uses_first_result_when_multiple(
     ]
 
     result = await manual_submission_service.fetch_submission_download(
-        feed_id=FEED_ID,
+        feed=FEED,
         feed_config=feed_config,
         url=TEST_URL,
-        cookies_path=None,
     )
 
     assert result == sample_download

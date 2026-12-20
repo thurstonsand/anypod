@@ -1,17 +1,16 @@
 """Utilities for validating and preparing manual download submissions."""
 
 import logging
-from pathlib import Path
 from urllib.parse import urlparse
 
 from .config import FeedConfig
-from .db.types import Download, DownloadStatus, SourceType
+from .db.types import Download, DownloadStatus, Feed
 from .exceptions import (
     ManualSubmissionUnavailableError,
     ManualSubmissionUnsupportedURLError,
-    YtdlpError,
+    SourceError,
 )
-from .ytdlp_wrapper import YtdlpWrapper
+from .sources import SourceSelector
 
 logger = logging.getLogger(__name__)
 
@@ -41,29 +40,27 @@ def normalize_url(url: str) -> str:
 
 
 class ManualSubmissionService:
-    """Validate manual submissions and extract yt-dlp metadata.
+    """Validate manual submissions and fetch their metadata from the feed's source.
 
     Attributes:
-        _ytdlp_wrapper: Thin wrapper around yt-dlp utilities for metadata fetches.
+        _sources: Chooses the source a feed's submissions are fetched from.
     """
 
-    def __init__(self, ytdlp_wrapper: YtdlpWrapper) -> None:
-        self._ytdlp_wrapper = ytdlp_wrapper
+    def __init__(self, sources: SourceSelector) -> None:
+        self._sources = sources
 
     async def fetch_submission_download(
         self,
-        feed_id: str,
+        feed: Feed,
         feed_config: FeedConfig,
         url: str,
-        cookies_path: Path | None,
     ) -> Download:
         """Fetch metadata for a manually submitted URL.
 
         Args:
-            feed_id: Feed receiving the submission.
+            feed: Feed receiving the submission.
             feed_config: Configuration attached to the feed.
             url: User-provided video URL.
-            cookies_path: Optional cookies file forwarded to yt-dlp.
 
         Returns:
             Parsed :class:`Download` metadata ready for persistence.
@@ -73,6 +70,7 @@ class ManualSubmissionService:
                 or finds no media at it.
             ManualSubmissionUnavailableError: When the URL is not yet downloadable.
         """
+        feed_id = feed.id
         # Normalize URL to handle cases where scheme is omitted
         normalized_url = normalize_url(url)
 
@@ -82,20 +80,13 @@ class ManualSubmissionService:
         )
 
         try:
-            downloads = await self._ytdlp_wrapper.fetch_new_downloads_metadata(
-                feed_id=feed_id,
-                source_type=SourceType.SINGLE_VIDEO,
-                source_url=normalized_url,
-                resolved_url=normalized_url,
-                user_yt_cli_args=feed_config.yt_args,
-                fetch_since_date=None,
-                keep_last=None,
-                transcript_lang=feed_config.transcript_lang,
-                transcript_source_priority=feed_config.transcript_source_priority,
-                cookies_path=cookies_path,
+            downloads = await self._sources.for_feed(feed).fetch_episode(
+                feed_id,
+                feed_config,
+                normalized_url,
                 prefer_audio=feed_config.prefer_audio,
             )
-        except YtdlpError as e:
+        except SourceError as e:
             raise ManualSubmissionUnsupportedURLError(
                 "URL could not be processed by yt-dlp.",
                 feed_id=feed_id,

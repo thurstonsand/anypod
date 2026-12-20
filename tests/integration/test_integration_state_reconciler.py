@@ -26,8 +26,9 @@ from anypod.ffprobe import FFProbe
 from anypod.file_manager import FileManager
 from anypod.image_downloader import ImageDownloader
 from anypod.path_manager import PathManager
+from anypod.sources import SourceSelector
 from anypod.state_reconciler import StateReconciler
-from anypod.ytdlp_wrapper import YtdlpWrapper
+from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 
 # Test constants
 TEST_CRON_SCHEDULE = "0 * * * *"
@@ -57,18 +58,18 @@ def state_reconciler(
     config_feeds: dict[str, FeedConfig],
 ) -> StateReconciler:
     """Provides a StateReconciler instance with real dependencies."""
+    sources = SourceSelector(YtdlpSource(ytdlp_wrapper, None))
     image_downloader = ImageDownloader(
-        path_manager, ytdlp_wrapper, ffprobe=ffprobe, ffmpeg=ffmpeg
+        path_manager, sources, ffprobe=ffprobe, ffmpeg=ffmpeg
     )
     return StateReconciler(
         file_manager,
         image_downloader,
         feed_db,
         download_db,
-        ytdlp_wrapper,
+        sources,
         downloader,
         config_store_with_feeds(config_feeds),
-        None,
     )
 
 

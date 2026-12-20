@@ -46,10 +46,11 @@ from anypod.rss.rss_feed import RSSFeedGenerator
 from anypod.run_manager import RunManager
 from anypod.schedule import FeedScheduler
 from anypod.server.app import create_admin_app, create_app
+from anypod.sources import SourceSelector
 from anypod.state_reconciler import StateReconciler
 from anypod.transcripts import TranscriptIndex, TranscriptStore
+from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 from anypod.ytdlp_wrapper.handlers import HandlerSelector
-from anypod.ytdlp_wrapper.ytdlp_wrapper import YtdlpWrapper
 
 
 @pytest.fixture
@@ -212,18 +213,24 @@ def ytdlp_wrapper(
 
 
 @pytest.fixture
+def sources(ytdlp_wrapper: YtdlpWrapper, cookies_path: Path | None) -> SourceSelector:
+    """Provide the source selector over the shared wrapper and cookies file."""
+    return SourceSelector(YtdlpSource(ytdlp_wrapper, cookies_path))
+
+
+@pytest.fixture
 def image_downloader(
     path_manager: PathManager,
-    ytdlp_wrapper: YtdlpWrapper,
+    sources: SourceSelector,
     ffprobe: FFProbe,
     ffmpeg: FFmpeg,
 ) -> ImageDownloader:
     """Provide an ImageDownloader instance with shared components.
 
     Returns:
-        ImageDownloader instance configured with test path manager and ytdlp wrapper.
+        ImageDownloader instance configured with test path manager and sources.
     """
-    return ImageDownloader(path_manager, ytdlp_wrapper, ffprobe=ffprobe, ffmpeg=ffmpeg)
+    return ImageDownloader(path_manager, sources, ffprobe=ffprobe, ffmpeg=ffmpeg)
 
 
 @pytest.fixture
@@ -245,21 +252,21 @@ def enqueuer(
     db_core: SqlalchemyCore,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    ytdlp_wrapper: YtdlpWrapper,
+    sources: SourceSelector,
 ) -> Enqueuer:
     """Provide an Enqueuer instance for the tests.
 
     Returns:
-        Enqueuer instance configured with test databases and wrapper.
+        Enqueuer instance configured with test databases and sources.
     """
-    return Enqueuer(feed_db, download_db, EventDatabase(db_core), ytdlp_wrapper)
+    return Enqueuer(feed_db, download_db, EventDatabase(db_core), sources)
 
 
 @pytest.fixture
 def downloader(
     download_db: DownloadDatabase,
     file_manager: FileManager,
-    ytdlp_wrapper: YtdlpWrapper,
+    sources: SourceSelector,
     ffmpeg: FFmpeg,
     ffprobe: FFProbe,
     path_manager: PathManager,
@@ -278,7 +285,7 @@ def downloader(
     return Downloader(
         download_db=download_db,
         file_manager=file_manager,
-        ytdlp_wrapper=ytdlp_wrapper,
+        sources=sources,
         ffprobe=ffprobe,
         ffmpeg=ffmpeg,
         media_processor=media_processor,
@@ -321,7 +328,6 @@ def data_coordinator(
     rss_generator: RSSFeedGenerator,
     download_db: DownloadDatabase,
     feed_db: FeedDatabase,
-    cookies_path: Path | None,
 ) -> DataCoordinator:
     """Provide a DataCoordinator instance for server fixtures."""
     return DataCoordinator(
@@ -332,7 +338,6 @@ def data_coordinator(
         download_db=download_db,
         feed_db=feed_db,
         transcript_index=MagicMock(spec=TranscriptIndex),
-        cookies_path=cookies_path,
     )
 
 
@@ -387,11 +392,10 @@ def config_applier(
     download_db: DownloadDatabase,
     file_manager: FileManager,
     image_downloader: ImageDownloader,
-    ytdlp_wrapper: YtdlpWrapper,
+    sources: SourceSelector,
     downloader: Downloader,
     feed_scheduler: FeedScheduler,
     data_coordinator: DataCoordinator,
-    cookies_path: Path | None,
 ) -> ConfigApplier:
     """Provide a ConfigApplier that reconciles feeds with real dependencies."""
     state_reconciler = StateReconciler(
@@ -399,10 +403,9 @@ def config_applier(
         image_downloader,
         feed_db,
         download_db,
-        ytdlp_wrapper,
+        sources,
         downloader,
         config_store,
-        cookies_path,
     )
     return ConfigApplier(
         config_store,
@@ -420,10 +423,10 @@ def config_applier(
 
 @pytest.fixture
 def manual_submission_service(
-    ytdlp_wrapper: YtdlpWrapper,
+    sources: SourceSelector,
 ) -> ManualSubmissionService:
-    """Provide ManualSubmissionService backed by the shared wrapper."""
-    return ManualSubmissionService(ytdlp_wrapper)
+    """Provide ManualSubmissionService backed by the shared sources."""
+    return ManualSubmissionService(sources)
 
 
 @pytest.fixture

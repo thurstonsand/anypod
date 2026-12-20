@@ -44,12 +44,13 @@ from anypod.exceptions import (
 )
 from anypod.file_manager import FileManager
 from anypod.image_downloader import ImageDownloader
+from anypod.sources import SourceSelector
 from anypod.state_reconciler import (
     MIN_SYNC_DATE,
     FeedReconcileOutcome,
     StateReconciler,
 )
-from anypod.ytdlp_wrapper import YtdlpWrapper
+from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 
 # Test constants
 FEED_ID = "test_feed"
@@ -242,7 +243,7 @@ def mock_image_downloader() -> MagicMock:
     """Provides a MagicMock for ImageDownloader with async methods."""
     dl = MagicMock(spec=ImageDownloader)
     dl.download_feed_image_direct = AsyncMock(return_value="jpg")
-    dl.download_feed_image_ytdlp = AsyncMock(return_value="jpg")
+    dl.download_feed_image_from_source = AsyncMock(return_value="jpg")
     return dl
 
 
@@ -268,10 +269,9 @@ def state_reconciler(
         mock_image_downloader,
         mock_feed_db,
         mock_download_db,
-        mock_ytdlp_wrapper,
+        SourceSelector(YtdlpSource(mock_ytdlp_wrapper, None)),
         mock_downloader,
         config_store_with_feeds(config_feeds),
-        None,
     )
 
 
@@ -437,7 +437,7 @@ async def test_handle_existing_feed_no_changes(
     existing_feed = deepcopy(MOCK_FEED)
 
     result = await state_reconciler._handle_existing_feed(
-        existing_feed.id, base_feed_config, existing_feed, None, None
+        existing_feed.id, base_feed_config, existing_feed, None
     )
 
     assert result is False
@@ -460,7 +460,7 @@ async def test_handle_existing_feed_enable(
     config.enabled = True
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, disabled_feed, None, None
+        FEED_ID, config, disabled_feed, None
     )
 
     assert result is True
@@ -485,7 +485,7 @@ async def test_handle_existing_feed_disable(
     config.enabled = False
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, enabled_feed, None, None
+        FEED_ID, config, enabled_feed, None
     )
 
     assert result is True
@@ -511,7 +511,7 @@ async def test_handle_existing_feed_transcribe_change_empties_the_queue_only_whe
     mock_download_db.dequeue_transcriptions = AsyncMock(return_value=3)
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, existing_feed, None, None
+        FEED_ID, config, existing_feed, None
     )
 
     assert result is True
@@ -541,7 +541,7 @@ async def test_handle_existing_feed_url_change(
     mock_ytdlp_wrapper.fetch_playlist_metadata.return_value = new_feed_metadata
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, existing_feed, None, None
+        FEED_ID, config, existing_feed, None
     )
 
     assert result is True
@@ -580,7 +580,7 @@ async def test_handle_existing_feed_manual_to_scheduled_rediscovers_the_source(
     mock_ytdlp_wrapper.fetch_playlist_metadata.side_effect = fetched
 
     await state_reconciler._handle_existing_feed(
-        FEED_ID, base_feed_config, existing_feed, None, None
+        FEED_ID, base_feed_config, existing_feed, None
     )
 
     mock_ytdlp_wrapper.discover_feed_properties.assert_awaited_once()
@@ -604,7 +604,7 @@ async def test_handle_existing_feed_metadata_changes(
     existing_feed.description = "Old Description"
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, feed_config_with_metadata, existing_feed, None, None
+        FEED_ID, feed_config_with_metadata, existing_feed, None
     )
 
     assert result is True
@@ -644,7 +644,7 @@ async def test_handle_existing_feed_since_removal_resets_sync_timestamp(
     mock_download_db.get_downloads_by_status.return_value = []
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, existing_feed, None, None
+        FEED_ID, config, existing_feed, None
     )
 
     assert result is True
@@ -675,7 +675,7 @@ async def test_handle_existing_feed_enable_with_since(
     config.since = since_date
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, disabled_feed, None, None
+        FEED_ID, config, disabled_feed, None
     )
 
     assert result is True
@@ -1305,7 +1305,7 @@ async def test_handle_image_url_changes_override_added(
     mock_image_downloader.download_feed_image_direct.assert_called_once_with(
         FEED_ID, "https://example.com/new-image.jpg"
     )
-    mock_image_downloader.download_feed_image_ytdlp.assert_not_called()
+    mock_image_downloader.download_feed_image_from_source.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1360,20 +1360,15 @@ async def test_handle_image_url_changes_override_removed_with_natural_url(
     updated_feed = deepcopy(db_feed)
     updated_feed.remote_image_url = "https://example.com/natural.jpg"
 
-    mock_image_downloader.download_feed_image_ytdlp.return_value = "jpg"
+    mock_image_downloader.download_feed_image_from_source.return_value = "jpg"
 
     result = await state_reconciler._handle_image_url_changes(
         FEED_ID, config, db_feed, updated_feed
     )
 
     assert result == "jpg"
-    mock_image_downloader.download_feed_image_ytdlp.assert_called_once_with(
-        feed_id=FEED_ID,
-        source_type=updated_feed.source_type,
-        source_url=updated_feed.source_url,
-        resolved_url=updated_feed.resolved_url,
-        user_yt_cli_args=config.yt_args,
-        cookies_path=None,
+    mock_image_downloader.download_feed_image_from_source.assert_called_once_with(
+        updated_feed, config
     )
     mock_image_downloader.download_feed_image_direct.assert_not_called()
 
@@ -1405,7 +1400,7 @@ async def test_handle_image_url_changes_no_change_needed(
 
     assert result is None
     mock_image_downloader.download_feed_image_direct.assert_not_called()
-    mock_image_downloader.download_feed_image_ytdlp.assert_not_called()
+    mock_image_downloader.download_feed_image_from_source.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1433,7 +1428,7 @@ async def test_handle_image_url_changes_override_removed_same_natural_url(
 
     assert result is None
     mock_image_downloader.download_feed_image_direct.assert_not_called()
-    mock_image_downloader.download_feed_image_ytdlp.assert_not_called()
+    mock_image_downloader.download_feed_image_from_source.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1493,8 +1488,8 @@ async def test_handle_image_url_changes_ytdlp_download_failure(
     updated_feed = deepcopy(db_feed)
     updated_feed.remote_image_url = "https://example.com/natural.jpg"
 
-    mock_image_downloader.download_feed_image_ytdlp.side_effect = ImageDownloadError(
-        "yt-dlp failed"
+    mock_image_downloader.download_feed_image_from_source.side_effect = (
+        ImageDownloadError("yt-dlp failed")
     )
 
     result = await state_reconciler._handle_image_url_changes(
@@ -1502,7 +1497,7 @@ async def test_handle_image_url_changes_ytdlp_download_failure(
     )
 
     assert result is None
-    mock_image_downloader.download_feed_image_ytdlp.assert_called_once()
+    mock_image_downloader.download_feed_image_from_source.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -1556,14 +1551,14 @@ async def test_handle_image_url_changes_ytdlp_download_returns_none(
     updated_feed = deepcopy(db_feed)
     updated_feed.remote_image_url = "https://example.com/natural.jpg"
 
-    mock_image_downloader.download_feed_image_ytdlp.return_value = None
+    mock_image_downloader.download_feed_image_from_source.return_value = None
 
     result = await state_reconciler._handle_image_url_changes(
         FEED_ID, config, db_feed, updated_feed
     )
 
     assert result is None
-    mock_image_downloader.download_feed_image_ytdlp.assert_called_once()
+    mock_image_downloader.download_feed_image_from_source.assert_called_once()
 
 
 # --- Tests for StateReconciler.reconcile_feed ---
@@ -1764,9 +1759,7 @@ async def test_fetch_feed_metadata_manual_skips_discovery(
         metadata=FeedMetadataOverrides(title="Manual Feed", description="Desc"),
     )
 
-    result = await state_reconciler._fetch_feed_metadata(
-        "manual", manual_config, None, cookies_path=None
-    )
+    result = await state_reconciler._fetch_feed_metadata("manual", manual_config, None)
 
     assert result.source_type == SourceType.MANUAL
     assert result.title == "Manual Feed"
@@ -1812,7 +1805,7 @@ async def test_handle_existing_manual_feed_updates_metadata_and_image(
     mock_image_downloader.download_feed_image_direct.return_value = "jpg"
 
     result = await state_reconciler._handle_existing_feed(
-        "manual", manual_config, db_feed, None, None
+        "manual", manual_config, db_feed, None
     )
 
     assert result is True
@@ -1862,11 +1855,10 @@ async def test_handle_transcript_config_changes_enable_transcripts(
 
     log_params = {"feed_id": FEED_ID}
     await state_reconciler._handle_transcript_config_changes(
-        feed_id=FEED_ID,
+        feed=MOCK_FEED,
         feed_config=feed_config,
         db_transcript_lang=None,
         db_transcript_source_priority=None,
-        cookies_path=None,
         log_params=log_params,
     )
 
@@ -1878,8 +1870,8 @@ async def test_handle_transcript_config_changes_enable_transcripts(
     first_call_args = mock_downloader.download_artifacts.call_args_list[0].args
     assert first_call_args[0].id == MOCK_DOWNLOADED_DOWNLOAD_1.id
     assert first_call_args[0].transcript_source == TranscriptSource.CREATOR
-    assert first_call_args[1] == feed_config
-    assert first_call_args[2] == DownloadArtifact.TRANSCRIPT
+    assert first_call_args[2] == feed_config
+    assert first_call_args[3] == DownloadArtifact.TRANSCRIPT
     second_call_args = mock_downloader.download_artifacts.call_args_list[1].args
     assert second_call_args[0].id == MOCK_DOWNLOADED_DOWNLOAD_2.id
     assert second_call_args[0].transcript_source == TranscriptSource.AUTO
@@ -1902,11 +1894,10 @@ async def test_handle_transcript_config_changes_disable_transcripts(
 
     log_params = {"feed_id": FEED_ID}
     await state_reconciler._handle_transcript_config_changes(
-        feed_id=FEED_ID,
+        feed=MOCK_FEED,
         feed_config=feed_config,
         db_transcript_lang="en",
         db_transcript_source_priority=[TranscriptSource.CREATOR],
-        cookies_path=None,
         log_params=log_params,
     )
 
@@ -1951,11 +1942,10 @@ async def test_handle_transcript_config_changes_language_change(
 
     log_params = {"feed_id": FEED_ID}
     await state_reconciler._handle_transcript_config_changes(
-        feed_id=FEED_ID,
+        feed=MOCK_FEED,
         feed_config=feed_config,
         db_transcript_lang="en",
         db_transcript_source_priority=[TranscriptSource.CREATOR],
-        cookies_path=None,
         log_params=log_params,
     )
 
@@ -1971,14 +1961,14 @@ async def test_handle_transcript_config_changes_language_change(
         transcript_source=None,
     )
     mock_downloader.download_artifacts.assert_awaited_once()
-    dl_arg, cfg_arg, artifact_arg, cookies_arg, run_id_arg = (
+    dl_arg, feed_arg, cfg_arg, artifact_arg, run_id_arg = (
         mock_downloader.download_artifacts.call_args.args
     )
     assert dl_arg.id == "downloaded_3"
     assert dl_arg.transcript_source == TranscriptSource.CREATOR
     assert cfg_arg == feed_config
     assert artifact_arg == DownloadArtifact.TRANSCRIPT
-    assert cookies_arg is None
+    assert feed_arg == MOCK_FEED
     assert run_id_arg is None
 
 
@@ -2008,11 +1998,10 @@ async def test_handle_transcript_config_changes_priority_change(
 
     log_params = {"feed_id": FEED_ID}
     await state_reconciler._handle_transcript_config_changes(
-        feed_id=FEED_ID,
+        feed=MOCK_FEED,
         feed_config=feed_config,
         db_transcript_lang="en",
         db_transcript_source_priority=[TranscriptSource.CREATOR],
-        cookies_path=None,
         log_params=log_params,
     )
 
@@ -2038,11 +2027,10 @@ async def test_handle_transcript_config_changes_no_changes(
 
     log_params = {"feed_id": FEED_ID}
     await state_reconciler._handle_transcript_config_changes(
-        feed_id=FEED_ID,
+        feed=MOCK_FEED,
         feed_config=feed_config,
         db_transcript_lang="en",
         db_transcript_source_priority=[TranscriptSource.CREATOR],
-        cookies_path=None,
         log_params=log_params,
     )
 
@@ -2067,11 +2055,10 @@ async def test_handle_transcript_config_changes_no_downloads(
 
     log_params = {"feed_id": FEED_ID}
     await state_reconciler._handle_transcript_config_changes(
-        feed_id=FEED_ID,
+        feed=MOCK_FEED,
         feed_config=feed_config,
         db_transcript_lang=None,
         db_transcript_source_priority=None,
-        cookies_path=None,
         log_params=log_params,
     )
 
@@ -2112,10 +2099,9 @@ async def test_download_transcripts_for_downloads_success(
 
     log_params = {"feed_id": FEED_ID}
     await state_reconciler._download_transcripts_for_downloads(
-        feed_id=FEED_ID,
+        feed=MOCK_FEED,
         downloads=downloads,
         feed_config=feed_config,
-        cookies_path=None,
         log_params=log_params,
     )
 
@@ -2141,10 +2127,9 @@ async def test_download_transcripts_for_downloads_skips_existing(
 
     log_params = {"feed_id": FEED_ID}
     await state_reconciler._download_transcripts_for_downloads(
-        feed_id=FEED_ID,
+        feed=MOCK_FEED,
         downloads=downloads,
         feed_config=feed_config,
-        cookies_path=None,
         log_params=log_params,
     )
 
@@ -2176,10 +2161,9 @@ async def test_download_transcripts_for_downloads_transcript_unavailable(
 
     log_params = {"feed_id": FEED_ID}
     await state_reconciler._download_transcripts_for_downloads(
-        feed_id=FEED_ID,
+        feed=MOCK_FEED,
         downloads=downloads,
         feed_config=feed_config,
-        cookies_path=None,
         log_params=log_params,
     )
 
@@ -2214,10 +2198,9 @@ async def test_download_transcripts_for_downloads_download_returns_failure(
 
     log_params = {"feed_id": FEED_ID}
     await state_reconciler._download_transcripts_for_downloads(
-        feed_id=FEED_ID,
+        feed=MOCK_FEED,
         downloads=downloads,
         feed_config=feed_config,
-        cookies_path=None,
         log_params=log_params,
     )
 
@@ -2376,7 +2359,7 @@ async def test_handle_existing_feed_transcript_lang_added(
     mock_ytdlp_wrapper.download_transcript_only.return_value = "vtt"
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, existing_feed, None, None
+        FEED_ID, config, existing_feed, None
     )
 
     assert result is True
@@ -2405,7 +2388,7 @@ async def test_handle_existing_feed_transcript_lang_removed(
     mock_download_db.get_downloads_by_status.return_value = downloads
 
     result = await state_reconciler._handle_existing_feed(
-        FEED_ID, config, existing_feed, None, None
+        FEED_ID, config, existing_feed, None
     )
 
     assert result is True

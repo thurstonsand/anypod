@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 import logging
-from pathlib import Path
 from typing import Any
 
 from .config import ConfigStore, FeedConfig
@@ -31,14 +30,13 @@ from .exceptions import (
     FeedNotFoundError,
     FileOperationError,
     ImageDownloadError,
+    SourceError,
     StateReconciliationError,
-    YtdlpApiError,
-    YtdlpError,
 )
 from .file_manager import FileManager
 from .image_downloader import ImageDownloader
 from .metadata import merge_feed_metadata
-from .ytdlp_wrapper import YtdlpWrapper
+from .sources import SourceSelector
 
 logger = logging.getLogger(__name__)
 # YouTube's founding year
@@ -289,10 +287,9 @@ class StateReconciler:
         _image_downloader: ImageDownloader for downloading images.
         _feed_db: Database manager for feed record operations.
         _download_db: Database manager for download record operations.
-        _ytdlp_wrapper: YtdlpWrapper for feed discovery operations.
+        _sources: Chooses the source each feed is discovered and fetched from.
         _downloader: Downloader for artifact downloads during reconciliation.
         _config_store: Source of each feed's configuration.
-        _cookies_path: Optional cookies file for yt-dlp authentication.
     """
 
     def __init__(
@@ -301,19 +298,17 @@ class StateReconciler:
         image_downloader: ImageDownloader,
         feed_db: FeedDatabase,
         download_db: DownloadDatabase,
-        ytdlp_wrapper: YtdlpWrapper,
+        sources: SourceSelector,
         downloader: Downloader,
         config_store: ConfigStore,
-        cookies_path: Path | None,
     ) -> None:
         self._file_manager = file_manager
         self._image_downloader = image_downloader
         self._feed_db = feed_db
         self._download_db = download_db
-        self._ytdlp_wrapper = ytdlp_wrapper
+        self._sources = sources
         self._downloader = downloader
         self._config_store = config_store
-        self._cookies_path = cookies_path
         logger.debug("StateReconciler initialized.")
 
     async def _fetch_feed_metadata(
@@ -321,9 +316,8 @@ class StateReconciler:
         feed_id: str,
         feed_config: FeedConfig,
         db_feed: Feed | None,
-        cookies_path: Path | None,
     ) -> Feed:
-        """Return feed metadata derived from either config or yt-dlp."""
+        """Return feed metadata derived from either config or the feed's source."""
         if feed_config.is_manual:
             return self._build_manual_feed_metadata(feed_id, feed_config)
 
@@ -339,23 +333,15 @@ class StateReconciler:
             or db_feed.source_type == SourceType.MANUAL
         ):
             # Needs discovery
-            (
-                source_type,
-                resolved_url,
-            ) = await self._ytdlp_wrapper.discover_feed_properties(
-                feed_id, source_url, cookies_path
-            )
+            source = self._sources.for_url(source_url)
+            source_type, resolved_url = await source.discover(feed_id, source_url)
         else:
+            source = self._sources.for_feed(db_feed)
             source_type = db_feed.source_type
             resolved_url = db_feed.resolved_url
 
-        fetched_feed = await self._ytdlp_wrapper.fetch_playlist_metadata(
-            feed_id=feed_id,
-            source_type=source_type,
-            source_url=source_url,
-            resolved_url=resolved_url,
-            user_yt_cli_args=feed_config.yt_args,
-            cookies_path=cookies_path,
+        fetched_feed = await source.fetch_feed(
+            feed_id, feed_config, source_type, resolved_url
         )
         return fetched_feed
 
@@ -391,15 +377,12 @@ class StateReconciler:
         )
         return manual_feed
 
-    async def _handle_new_feed(
-        self, feed_id: str, feed_config: FeedConfig, cookies_path: Path | None = None
-    ) -> None:
+    async def _handle_new_feed(self, feed_id: str, feed_config: FeedConfig) -> None:
         """Handle a new feed by inserting it into the database.
 
         Args:
             feed_id: The feed identifier.
             feed_config: The FeedConfig from YAML.
-            cookies_path: Optional path to cookies file for yt-dlp authentication.
 
         Raises:
             StateReconciliationError: If database operations fail.
@@ -414,9 +397,7 @@ class StateReconciler:
         # Set initial sync timestamp to 'since' if provided, otherwise use min
         initial_sync = feed_config.since if feed_config.since else MIN_SYNC_DATE
 
-        fetched_feed = await self._fetch_feed_metadata(
-            feed_id, feed_config, None, cookies_path
-        )
+        fetched_feed = await self._fetch_feed_metadata(feed_id, feed_config, None)
 
         merged_metadata = merge_feed_metadata(fetched_feed, feed_config)
         new_feed = Feed(
@@ -439,7 +420,7 @@ class StateReconciler:
             image_ext = await self._download_manual_image_override(feed_id, feed_config)
         else:
             image_ext = await self._download_initial_feed_image(
-                feed_id, feed_config, fetched_feed, cookies_path
+                feed_id, feed_config, fetched_feed
             )
 
         if image_ext:
@@ -494,7 +475,6 @@ class StateReconciler:
         feed_id: str,
         feed_config: FeedConfig,
         fetched_feed: Feed,
-        cookies_path: Path | None,
     ) -> str | None:
         """Download the image for newly created scheduled feeds."""
         image_ext = None
@@ -515,15 +495,8 @@ class StateReconciler:
             return image_ext
 
         try:
-            # this is guaranteed by earlier filtering
-            assert fetched_feed.source_url is not None
-            return await self._image_downloader.download_feed_image_ytdlp(
-                feed_id=feed_id,
-                source_type=fetched_feed.source_type,
-                source_url=fetched_feed.source_url,
-                resolved_url=fetched_feed.resolved_url,
-                user_yt_cli_args=feed_config.yt_args,
-                cookies_path=cookies_path,
+            return await self._image_downloader.download_feed_image_from_source(
+                fetched_feed, feed_config
             )
         except ImageDownloadError as e:
             logger.warning(
@@ -642,7 +615,6 @@ class StateReconciler:
         feed_config: FeedConfig,
         db_feed: Feed,
         updated_feed: Feed,
-        cookies_path: Path | None = None,
     ) -> str | None:
         """Handle image URL override changes and removals.
 
@@ -651,7 +623,6 @@ class StateReconciler:
             feed_config: The FeedConfig from YAML.
             db_feed: The existing Feed from database.
             updated_feed: The updated Feed with merged metadata.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
 
         Returns:
             New image_ext value or None if no change needed.
@@ -699,15 +670,10 @@ class StateReconciler:
         if should_download:
             try:
                 if download_by_ytdlp:
-                    # this is guaranteed by earlier filtering
-                    assert updated_feed.source_url is not None
-                    result = await self._image_downloader.download_feed_image_ytdlp(
-                        feed_id=feed_id,
-                        source_type=updated_feed.source_type,
-                        source_url=updated_feed.source_url,
-                        resolved_url=updated_feed.resolved_url,
-                        user_yt_cli_args=feed_config.yt_args,
-                        cookies_path=cookies_path,
+                    result = (
+                        await self._image_downloader.download_feed_image_from_source(
+                            updated_feed, feed_config
+                        )
                     )
 
                 else:
@@ -742,10 +708,9 @@ class StateReconciler:
 
     async def _download_transcripts_for_downloads(
         self,
-        feed_id: str,
+        feed: Feed,
         downloads: list[Download],
         feed_config: FeedConfig,
-        cookies_path: Path | None,
         log_params: dict[str, Any],
     ) -> None:
         """Download transcripts for a list of downloads.
@@ -754,18 +719,17 @@ class StateReconciler:
         then delegates transcript downloading and persistence to Downloader.
 
         Args:
-            feed_id: The feed identifier.
+            feed: The feed, as reconciliation is storing it.
             downloads: List of Download objects to process.
             feed_config: Feed configuration containing transcript settings and yt_args.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             log_params: Logging parameters for context.
 
         Raises:
             StateReconciliationError: If metadata fetch fails for a download.
         """
-        lang = feed_config.transcript_lang
-        if not lang:
+        if not feed_config.transcript_lang:
             return
+        feed_id = feed.id
 
         success_count = 0
         unavailable_count = 0
@@ -779,17 +743,10 @@ class StateReconciler:
 
             # Refresh metadata to get transcript_source
             try:
-                refreshed_downloads = await self._ytdlp_wrapper.fetch_new_downloads_metadata(
-                    feed_id=feed_id,
-                    source_type=SourceType.SINGLE_VIDEO,
-                    source_url=download.source_url,
-                    resolved_url=None,
-                    user_yt_cli_args=feed_config.yt_args,
-                    transcript_lang=lang,
-                    transcript_source_priority=feed_config.transcript_source_priority,
-                    cookies_path=cookies_path,
+                refreshed_downloads = await self._sources.for_feed(feed).fetch_episode(
+                    feed_id, feed_config, download.source_url, prefer_audio=False
                 )
-            except (YtdlpApiError, YtdlpError) as e:
+            except SourceError as e:
                 raise StateReconciliationError(
                     f"Failed to refresh metadata for transcript detection (download_id={download.id}).",
                     feed_id=feed_id,
@@ -822,9 +779,9 @@ class StateReconciler:
             )
             result = await self._downloader.download_artifacts(
                 download_with_source,
+                feed,
                 feed_config,
                 DownloadArtifact.TRANSCRIPT,
-                cookies_path,
                 None,
             )
 
@@ -919,11 +876,10 @@ class StateReconciler:
 
     async def _handle_transcript_config_changes(
         self,
-        feed_id: str,
+        feed: Feed,
         feed_config: FeedConfig,
         db_transcript_lang: str | None,
         db_transcript_source_priority: list[TranscriptSource] | None,
-        cookies_path: Path | None,
         log_params: dict[str, Any],
     ) -> None:
         """Handle transcript config changes: download or delete transcripts.
@@ -935,16 +891,16 @@ class StateReconciler:
         with the updated configuration.
 
         Args:
-            feed_id: The feed identifier.
+            feed: The feed, as reconciliation is storing it.
             feed_config: Feed configuration containing transcript settings and yt_args.
             db_transcript_lang: The transcript_lang stored in database (or None).
             db_transcript_source_priority: Ordered list of transcript sources from database.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             log_params: Logging parameters for context.
 
         Raises:
             StateReconciliationError: If database or file operations fail.
         """
+        feed_id = feed.id
         config_transcript_lang = feed_config.transcript_lang
         config_transcript_source_priority = feed_config.transcript_source_priority
         change = plan_transcript_change(
@@ -980,10 +936,9 @@ class StateReconciler:
                     extra={**log_params, "transcript_lang": config_transcript_lang},
                 )
                 await self._download_transcripts_for_downloads(
-                    feed_id,
+                    feed,
                     downloads,
                     feed_config,
-                    cookies_path,
                     log_params,
                 )
 
@@ -1009,10 +964,9 @@ class StateReconciler:
                     feed_id, downloads, log_params
                 )
                 await self._download_transcripts_for_downloads(
-                    feed_id,
+                    feed,
                     cleared_downloads,
                     feed_config,
-                    cookies_path,
                     log_params,
                 )
 
@@ -1036,10 +990,9 @@ class StateReconciler:
                     feed_id, downloads, log_params
                 )
                 await self._download_transcripts_for_downloads(
-                    feed_id,
+                    feed,
                     cleared_downloads,
                     feed_config,
-                    cookies_path,
                     log_params,
                 )
 
@@ -1083,7 +1036,6 @@ class StateReconciler:
         feed_id: str,
         feed_config: FeedConfig,
         db_feed: Feed,
-        cookies_path: Path | None,
         run_id: str | None,
     ) -> bool:
         """Handle an existing feed by applying configuration changes.
@@ -1092,7 +1044,6 @@ class StateReconciler:
             feed_id: The feed identifier.
             feed_config: The FeedConfig from YAML.
             db_feed: The existing Feed from database.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             run_id: The apply run making the changes, if any.
 
         Returns:
@@ -1103,9 +1054,7 @@ class StateReconciler:
         """
         log_params = {"feed_id": feed_id}
 
-        fetched_feed = await self._fetch_feed_metadata(
-            feed_id, feed_config, db_feed, cookies_path
-        )
+        fetched_feed = await self._fetch_feed_metadata(feed_id, feed_config, db_feed)
 
         merged_metadata = merge_feed_metadata(fetched_feed, feed_config)
         updated_feed = db_feed.model_copy(
@@ -1165,17 +1114,16 @@ class StateReconciler:
             )
         else:
             new_image_ext = await self._handle_image_url_changes(
-                feed_id, feed_config, db_feed, updated_feed, cookies_path
+                feed_id, feed_config, db_feed, updated_feed
             )
         if new_image_ext is not None:
             updated_feed.image_ext = new_image_ext
 
         await self._handle_transcript_config_changes(
-            feed_id,
+            updated_feed,
             feed_config,
             db_feed.transcript_lang,
             db_feed.transcript_source_priority,
-            cookies_path,
             log_params,
         )
 
@@ -1327,7 +1275,7 @@ class StateReconciler:
 
         Raises:
             StateReconciliationError: If reconciliation fails.
-            YtdlpError: If fetching the feed's metadata from its source fails.
+            SourceError: If fetching the feed's metadata from its source fails.
         """
         feed_config = self._config_store.feeds.get(feed_id)
         db_feed = await self._get_db_feed(feed_id)
@@ -1339,12 +1287,10 @@ class StateReconciler:
             return FeedReconcileOutcome.RETIRED
 
         if db_feed is None:
-            await self._handle_new_feed(feed_id, feed_config, self._cookies_path)
+            await self._handle_new_feed(feed_id, feed_config)
             return FeedReconcileOutcome.CREATED
 
-        if await self._handle_existing_feed(
-            feed_id, feed_config, db_feed, self._cookies_path, run_id
-        ):
+        if await self._handle_existing_feed(feed_id, feed_config, db_feed, run_id):
             return FeedReconcileOutcome.UPDATED
         return FeedReconcileOutcome.UNCHANGED
 
@@ -1391,7 +1337,7 @@ class StateReconciler:
             )
             try:
                 outcome = await self.reconcile_feed(feed_id, None)
-            except (StateReconciliationError, YtdlpError) as e:
+            except (StateReconciliationError, SourceError) as e:
                 failed_feeds[feed_id] = str(e)
                 logger.warning(
                     "Failed to update existing feed, continuing with others."

@@ -37,13 +37,14 @@ from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..media_processor import default_format_for_preset
 from ..path_manager import PathManager
+from ..sources import DownloadedMedia, SourceFetch
 from ..ytdlp_grammar import parse_yt_args
 from .core import SourceListing, YtdlpArgs, YtdlpCore, YtdlpInfo
 from .core.source_options import cookie_jar
 from .feed_rules import keep_last_items, since_filter
 from .handlers import HandlerSelector, PatreonHandler, YoutubeHandler
 from .handlers.base_handler import SourceHandlerBase
-from .types import DownloadedMedia, EntrySelection, SourceFetch, SourceReplay
+from .types import EntrySelection, SourceReplay
 
 logger = logging.getLogger(__name__)
 

@@ -30,7 +30,7 @@ from anypod.db.types import (
     SourceType,
 )
 from anypod.path_manager import PathManager
-from anypod.ytdlp_wrapper.types import SourceFetch
+from anypod.sources import SourceFetch
 
 FEED_ID = "the-vergecast"
 

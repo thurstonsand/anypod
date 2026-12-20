@@ -46,8 +46,9 @@ from anypod.file_manager import FileManager
 from anypod.media_processor import MediaProcessor, ProcessedMediaResult
 from anypod.path_manager import PathManager
 from anypod.rss import RSSFeedGenerator
+from anypod.sources import DownloadedMedia, SourceSelector
 from anypod.transcripts import TranscriptIndex
-from anypod.ytdlp_wrapper import DownloadedMedia, YtdlpWrapper
+from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 
 FEED_ID = "the-vergecast"
 NOW = datetime(2026, 11, 20, tzinfo=UTC)
@@ -138,7 +139,7 @@ def _real_downloader(
     return Downloader(
         DownloadDatabase(core),
         FileManager(paths),
-        ytdlp_wrapper,
+        SourceSelector(YtdlpSource(ytdlp_wrapper, None)),
         ffprobe,
         MagicMock(spec=FFmpeg),
         media_processor,
@@ -493,7 +494,12 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
     ytdlp_wrapper.fetch_new_downloads_metadata = AsyncMock(side_effect=fetch)
     downloader = MagicMock(spec=Downloader)
     coordinator = DataCoordinator(
-        Enqueuer(FeedDatabase(core), download_db, EventDatabase(core), ytdlp_wrapper),
+        Enqueuer(
+            FeedDatabase(core),
+            download_db,
+            EventDatabase(core),
+            SourceSelector(YtdlpSource(ytdlp_wrapper, None)),
+        ),
         downloader,
         MagicMock(spec=Pruner),
         MagicMock(spec=RSSFeedGenerator),
@@ -528,7 +534,12 @@ async def test_a_metadata_refresh_stores_the_uploader_of_an_episode_that_had_non
     downloader = MagicMock(spec=Downloader)
     downloader.refresh_artifacts = AsyncMock(return_value=(fetched, None, None))
     coordinator = DataCoordinator(
-        Enqueuer(FeedDatabase(core), download_db, EventDatabase(core), ytdlp_wrapper),
+        Enqueuer(
+            FeedDatabase(core),
+            download_db,
+            EventDatabase(core),
+            SourceSelector(YtdlpSource(ytdlp_wrapper, None)),
+        ),
         downloader,
         MagicMock(spec=Pruner),
         MagicMock(spec=RSSFeedGenerator),

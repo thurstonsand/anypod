@@ -115,7 +115,6 @@ async def enqueue_test_items(
     source_type: SourceType,
     resolved_url: str | None = None,
     fetch_since_date: datetime | None = None,
-    cookies_path: Path | None = None,
 ) -> int:
     """Helper function to enqueue test items for a feed."""
     if fetch_since_date is None:
@@ -133,7 +132,6 @@ async def enqueue_test_items(
             feed_id=feed_id,
             feed_config=feed_config,
             fetch_since_date=fetch_since_date,
-            cookies_path=cookies_path,
             run_id=None,
         )
     ).queued
@@ -150,7 +148,6 @@ async def test_download_queued_single_video_success(
     downloader: Downloader,
     download_db: DownloadDatabase,
     file_manager: FileManager,
-    cookies_path: Path | None,
     feed_id: str,
     feed_config: FeedConfig,
     source_type: SourceType,
@@ -165,7 +162,6 @@ async def test_download_queued_single_video_success(
         feed_config,
         source_type,
         resolved_url,
-        cookies_path=cookies_path,
     )
     assert queued_count >= 1, "Expected at least 1 item to be queued by enqueuer"
 
@@ -179,9 +175,8 @@ async def test_download_queued_single_video_success(
 
     # Now test the downloader
     success_count, failure_count = await downloader.download_queued(
-        feed_id=feed_id,
+        feed=await feed_db.get_feed_by_id(feed_id),
         feed_config=feed_config,
-        cookies_path=cookies_path,
         limit=-1,
     )
 
@@ -227,7 +222,6 @@ async def test_download_queued_multiple_videos_success(
     downloader: Downloader,
     download_db: DownloadDatabase,
     file_manager: FileManager,
-    cookies_path: Path | None,
     subtests: pytest.Subtests,
 ):
     """Tests successful download of multiple queued videos from a channel."""
@@ -242,7 +236,6 @@ async def test_download_queued_multiple_videos_success(
         feed_config,
         SourceType.PLAYLIST,
         COLETDJNZ_CHANNEL_VIDEOS,
-        cookies_path=cookies_path,
     )
     assert queued_count >= 1, "Expected at least 1 item to be queued by enqueuer"
 
@@ -255,9 +248,8 @@ async def test_download_queued_multiple_videos_success(
 
     # Test the downloader
     success_count, failure_count = await downloader.download_queued(
-        feed_id=feed_id,
+        feed=await feed_db.get_feed_by_id(feed_id),
         feed_config=feed_config,
-        cookies_path=cookies_path,
         limit=-1,
     )
 
@@ -290,7 +282,6 @@ async def test_download_queued_with_limit(
     downloader: Downloader,
     download_db: DownloadDatabase,
     file_manager: FileManager,
-    cookies_path: Path | None,
 ):
     """Tests that the limit parameter properly restricts the number of downloads processed."""
     feed_id = "test_limit"
@@ -304,15 +295,13 @@ async def test_download_queued_with_limit(
         feed_config,
         SourceType.PLAYLIST,
         COLETDJNZ_CHANNEL_VIDEOS,
-        cookies_path=cookies_path,
     )
     assert enqueued_count >= 1
 
     # Test downloader with limit of 1
     success_count, failure_count = await downloader.download_queued(
-        feed_id=feed_id,
+        feed=await feed_db.get_feed_by_id(feed_id),
         feed_config=feed_config,
-        cookies_path=cookies_path,
         limit=1,
     )
 
@@ -338,18 +327,24 @@ async def test_download_queued_with_limit(
 async def test_download_queued_no_queued_items(
     downloader: Downloader,
     download_db: DownloadDatabase,
-    cookies_path: Path | None,
 ):
     """Tests that downloader handles feeds with no queued items gracefully."""
     feed_id = "test_no_queued"
     feed_config = SAMPLE_FEED_CONFIG
 
     # Don't run enqueuer, so no queued items exist
+    assert feed_config.url is not None
+    feed = Feed(
+        id=feed_id,
+        is_enabled=True,
+        source_type=SourceType.CHANNEL,
+        source_url=feed_config.url,
+        last_successful_sync=datetime.min.replace(tzinfo=UTC),
+    )
 
     success_count, failure_count = await downloader.download_queued(
-        feed_id=feed_id,
+        feed=feed,
         feed_config=feed_config,
-        cookies_path=cookies_path,
         limit=-1,
     )
 
@@ -369,7 +364,6 @@ async def test_download_queued_handles_invalid_urls(
     downloader: Downloader,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    cookies_path: Path | None,
 ):
     """Tests that downloader properly handles downloads with invalid URLs."""
     feed_id = "test_invalid_urls"
@@ -417,9 +411,8 @@ async def test_download_queued_handles_invalid_urls(
 
     # Test downloader
     success_count, failure_count = await downloader.download_queued(
-        feed_id=feed_id,
+        feed=await feed_db.get_feed_by_id(feed_id),
         feed_config=feed_config,
-        cookies_path=cookies_path,
         limit=-1,
     )
 
@@ -440,7 +433,6 @@ async def test_download_queued_retry_logic_max_errors(
     downloader: Downloader,
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
-    cookies_path: Path | None,
 ):
     """Tests that downloads transition to ERROR status after max retries."""
     feed_id = "test_max_errors"
@@ -489,9 +481,8 @@ async def test_download_queued_retry_logic_max_errors(
 
     # Run downloader - first failure, should bump retry
     success_count, failure_count = await downloader.download_queued(
-        feed_id=feed_id,
+        feed=await feed_db.get_feed_by_id(feed_id),
         feed_config=feed_config,
-        cookies_path=cookies_path,
         limit=-1,
     )
     assert success_count == 0
@@ -513,7 +504,6 @@ async def test_download_queued_mixed_success_and_failure(
     downloader: Downloader,
     download_db: DownloadDatabase,
     file_manager: FileManager,
-    cookies_path: Path | None,
     subtests: pytest.Subtests,
 ):
     """Tests handling of mixed successful and failed downloads."""
@@ -527,7 +517,6 @@ async def test_download_queued_mixed_success_and_failure(
         feed_id,
         feed_config,
         SourceType.SINGLE_VIDEO,
-        cookies_path=cookies_path,
     )
     assert queued_count >= 1
 
@@ -558,9 +547,8 @@ async def test_download_queued_mixed_success_and_failure(
 
     # Run downloader
     success_count, failure_count = await downloader.download_queued(
-        feed_id=feed_id,
+        feed=await feed_db.get_feed_by_id(feed_id),
         feed_config=feed_config,
-        cookies_path=cookies_path,
         limit=-1,
     )
 
@@ -601,7 +589,6 @@ async def test_download_queued_file_properties(
     downloader: Downloader,
     download_db: DownloadDatabase,
     file_manager: FileManager,
-    cookies_path: Path | None,
 ):
     """Tests that downloaded files have correct properties and metadata."""
     feed_id = "test_file_properties"
@@ -614,13 +601,11 @@ async def test_download_queued_file_properties(
         feed_id,
         feed_config,
         SourceType.SINGLE_VIDEO,
-        cookies_path=cookies_path,
     )
 
     success_count, _ = await downloader.download_queued(
-        feed_id=feed_id,
+        feed=await feed_db.get_feed_by_id(feed_id),
         feed_config=feed_config,
-        cookies_path=cookies_path,
         limit=1,  # Just test one to keep it fast
     )
 
@@ -670,7 +655,6 @@ async def test_filesize_metadata_flow(
     downloader: Downloader,
     download_db: DownloadDatabase,
     file_manager: FileManager,
-    cookies_path: Path | None,
 ):
     """Tests that filesize metadata flows correctly from enqueue through download.
 
@@ -689,7 +673,6 @@ async def test_filesize_metadata_flow(
         feed_id,
         feed_config,
         SourceType.SINGLE_VIDEO,
-        cookies_path=cookies_path,
     )
     assert queued_count >= 1, "Should have queued at least one item"
 
@@ -705,9 +688,8 @@ async def test_filesize_metadata_flow(
 
     # Download the item
     success_count, _ = await downloader.download_queued(
-        feed_id=feed_id,
+        feed=await feed_db.get_feed_by_id(feed_id),
         feed_config=feed_config,
-        cookies_path=cookies_path,
         limit=1,
     )
     assert success_count >= 1, "Should have downloaded at least one item"

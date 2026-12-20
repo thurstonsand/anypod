@@ -7,7 +7,6 @@ whatever state it reached.
 
 from datetime import UTC, date, datetime, time
 import logging
-from pathlib import Path
 
 from pydantic import BaseModel
 
@@ -302,7 +301,6 @@ class AddDownload:
         _event_db: Event database.
         _manual_submission_service: Fetches the URL's metadata.
         _run_manager: Starts and executes runs.
-        _cookies_path: Optional cookies file for yt-dlp authentication.
     """
 
     def __init__(
@@ -313,7 +311,6 @@ class AddDownload:
         event_db: EventDatabase,
         manual_submission_service: ManualSubmissionService,
         run_manager: RunManager,
-        cookies_path: Path | None,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
@@ -321,7 +318,6 @@ class AddDownload:
         self._event_db = event_db
         self._manual_submission_service = manual_submission_service
         self._run_manager = run_manager
-        self._cookies_path = cookies_path
 
     async def __call__(
         self,
@@ -360,10 +356,9 @@ class AddDownload:
             try:
                 download = (
                     await self._manual_submission_service.fetch_submission_download(
-                        feed_id=feed_id,
+                        feed=feed,
                         feed_config=feed_config,
                         url=url,
-                        cookies_path=self._cookies_path,
                     )
                 )
             except ManualSubmissionUnsupportedURLError as e:

@@ -1,8 +1,8 @@
 """Handles the downloading of media files for queued items.
 
 This module defines the Downloader class, which is responsible for processing
-downloads marked as 'queued' in the database. It interacts with the YtdlpWrapper
-to fetch media, the FileManager to handle file storage, and the DownloadDatabase
+downloads marked as 'queued' in the database. It fetches media from each feed's
+source, uses the FileManager to handle file storage, and the DownloadDatabase
 to update download statuses and metadata.
 """
 
@@ -17,7 +17,7 @@ import aiofiles.os
 
 from ..config import FeedConfig
 from ..db.download_db import DownloadDatabase
-from ..db.types import Download, DownloadStatus, RunPhase, TranscriptSource
+from ..db.types import Download, DownloadStatus, Feed, RunPhase, TranscriptSource
 from ..exceptions import (
     DatabaseOperationError,
     DownloadError,
@@ -27,14 +27,14 @@ from ..exceptions import (
     FFProbeError,
     FileOperationError,
     MediaProcessingError,
-    YtdlpApiError,
+    SourceFetchError,
 )
 from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..file_manager import FileManager
 from ..media_processor import MediaProcessor
 from ..metrics import MetricEvent, ended_by, error_field
-from ..ytdlp_wrapper import YtdlpWrapper
+from ..sources import FeedSource, SourceSelector
 from .run_tracker import RunTracker
 from .types import ArtifactDownloadResult, DownloadArtifact
 
@@ -46,7 +46,7 @@ EMBEDDABLE_SUBTITLE_EXTENSIONS = frozenset({"mp4", "m4v", "mov"})
 
 
 def _attempt_output(error: BaseException) -> str | None:
-    """Return what yt-dlp, ffmpeg or the hook printed for a failed attempt.
+    """Return what the source, ffmpeg or the hook printed for a failed attempt.
 
     Args:
         error: The attempt's failure, whose cause chain carries the output.
@@ -56,7 +56,10 @@ def _attempt_output(error: BaseException) -> str | None:
     """
     current: BaseException | None = error
     while current is not None:
-        if isinstance(current, YtdlpApiError | MediaProcessingError) and current.logs:
+        if (
+            isinstance(current, SourceFetchError | MediaProcessingError)
+            and current.logs
+        ):
             return current.logs
         current = current.__cause__
     return None
@@ -65,15 +68,15 @@ def _attempt_output(error: BaseException) -> str | None:
 class Downloader:
     """Orchestrate the download process for media items.
 
-    The Downloader retrieves queued download items, manages the download process
-    using YtdlpWrapper, handles file system operations via FileManager (including
+    The Downloader retrieves queued download items, fetches each from its
+    feed's source, handles file system operations via FileManager (including
     temporary file management and moving to final storage), and updates the
     database via DownloadDatabase upon success or failure.
 
     Attributes:
         download_db: Database manager for download record operations.
         file_manager: File manager for file system operations.
-        ytdlp_wrapper: Wrapper for yt-dlp media download operations.
+        _sources: Chooses the source each feed's media comes from.
         _ffprobe: FFProbe helper for inspecting media duration.
         _ffmpeg: FFmpeg helper for embedding subtitles into video containers.
     """
@@ -82,14 +85,14 @@ class Downloader:
         self,
         download_db: DownloadDatabase,
         file_manager: FileManager,
-        ytdlp_wrapper: YtdlpWrapper,
+        sources: SourceSelector,
         ffprobe: FFProbe,
         ffmpeg: FFmpeg,
         media_processor: MediaProcessor,
     ):
         self.download_db = download_db
         self.file_manager = file_manager
-        self.ytdlp_wrapper = ytdlp_wrapper
+        self._sources = sources
         self._ffprobe = ffprobe
         self._ffmpeg = ffmpeg
         self._media_processor = media_processor
@@ -376,17 +379,17 @@ class Downloader:
 
     async def _download_thumbnail_artifact(
         self,
+        source: FeedSource,
+        feed_config: FeedConfig,
         download: Download,
-        yt_args: list[str],
-        cookies_path: Path | None,
         log_params: dict[str, Any],
     ) -> bool:
         """Download thumbnail and persist to database.
 
         Args:
+            source: The feed's source.
+            feed_config: The configuration for the download's feed.
             download: The Download object to fetch thumbnail for.
-            yt_args: User-configured yt-dlp command-line arguments.
-            cookies_path: Path to cookies.txt file for authentication.
             log_params: Logging context dictionary.
 
         Returns:
@@ -398,10 +401,8 @@ class Downloader:
         logger.debug("Downloading thumbnail.", extra=log_params)
 
         try:
-            await self.ytdlp_wrapper.download_media_thumbnail(
-                download, yt_args, cookies_path
-            )
-        except YtdlpApiError as e:
+            await source.download_thumbnail(feed_config, download)
+        except SourceFetchError as e:
             logger.warning(
                 "Thumbnail download failed via yt-dlp.",
                 extra=log_params,
@@ -513,19 +514,19 @@ class Downloader:
 
     async def _download_transcript_artifact(
         self,
+        source: FeedSource,
         download: Download,
         transcript_lang: str,
         transcript_source: TranscriptSource,
-        cookies_path: Path | None,
         log_params: dict[str, Any],
     ) -> bool:
         """Download transcript, embed into video MP4 if supported, and persist to database.
 
         Args:
+            source: The feed's source.
             download: The Download object to fetch transcript for.
             transcript_lang: Language code for transcripts.
             transcript_source: Source type (creator or auto-generated).
-            cookies_path: Path to cookies.txt file for authentication.
             log_params: Logging context dictionary.
 
         Returns:
@@ -540,13 +541,10 @@ class Downloader:
         )
 
         try:
-            transcript_ext = await self.ytdlp_wrapper.download_transcript_only(
-                download=download,
-                transcript_lang=transcript_lang,
-                transcript_source=transcript_source,
-                cookies_path=cookies_path,
+            transcript_ext = await source.download_transcript(
+                download, transcript_lang, transcript_source
             )
-        except YtdlpApiError as e:
+        except SourceFetchError as e:
             logger.warning(
                 "Transcript download failed via yt-dlp.",
                 extra=log_params,
@@ -599,11 +597,11 @@ class Downloader:
     async def refresh_artifacts(
         self,
         download: Download,
+        feed: Feed,
         feed_config: FeedConfig,
         thumbnail_url_changed: bool,
         transcript_metadata_changed: bool,
         force_transcript: bool = False,
-        cookies_path: Path | None = None,
     ) -> tuple[Download, bool | None, bool | None]:
         """Refresh artifacts based on metadata changes.
 
@@ -621,11 +619,11 @@ class Downloader:
 
         Args:
             download: The Download object to refresh artifacts for.
+            feed: The download's feed.
             feed_config: The feed configuration.
             thumbnail_url_changed: Whether the thumbnail URL changed during metadata refresh.
             transcript_metadata_changed: Whether transcript metadata changed during refresh.
             force_transcript: Force transcript re-download even if metadata unchanged.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
 
         Returns:
             Tuple of (updated_download, thumbnail_result, transcript_result) where
@@ -679,7 +677,7 @@ class Downloader:
 
         # Download the artifacts
         result = await self.download_artifacts(
-            download, feed_config, artifacts, cookies_path, None
+            download, feed, feed_config, artifacts, None
         )
 
         # Re-fetch download from DB if any artifact was downloaded
@@ -705,9 +703,9 @@ class Downloader:
     async def download_artifacts(
         self,
         download: Download,
+        feed: Feed,
         feed_config: FeedConfig,
         artifacts: DownloadArtifact,
-        cookies_path: Path | None,
         run: RunTracker | None,
     ) -> ArtifactDownloadResult:
         """Download selected artifacts for a download.
@@ -719,9 +717,9 @@ class Downloader:
 
         Args:
             download: The Download object to process.
+            feed: The download's feed, whose source the artifacts come from.
             feed_config: The configuration for the feed.
             artifacts: Which artifacts to download.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             run: The run downloading them, if any. It is in ``convert`` while
                 the media converts, and stays there when the conversion fails,
                 so the error it records next says so.
@@ -741,9 +739,10 @@ class Downloader:
         }
         logger.debug("Downloading artifacts.", extra=log_params)
 
+        source = self._sources.for_feed(feed)
         result = ArtifactDownloadResult()
 
-        # Handle MEDIA download (yt-dlp bundles thumbnail download with media)
+        # Handle MEDIA download (the source fetches the thumbnail with the media)
         if DownloadArtifact.MEDIA in artifacts:
             try:
                 staging_dir = await self.file_manager.new_staging_dir(
@@ -761,15 +760,10 @@ class Downloader:
             started = time.monotonic()
             try:
                 try:
-                    downloaded_media = await self.ytdlp_wrapper.download_media_to_file(
-                        download,
-                        feed_config.yt_args,
-                        staging_dir,
-                        cookies_path=cookies_path,
-                        media_conversion=feed_config.media_conversion,
-                        prefer_audio=feed_config.prefer_audio,
+                    downloaded_media = await source.download_media(
+                        feed_config, download, staging_dir
                     )
-                except YtdlpApiError as e:
+                except SourceFetchError as e:
                     await self._persist_download_logs(download, e.logs or "")
                     logger.warning(
                         "Media artifact download failed.",
@@ -877,7 +871,7 @@ class Downloader:
         ):
             try:
                 result.thumbnail_downloaded = await self._download_thumbnail_artifact(
-                    download, feed_config.yt_args, cookies_path, log_params
+                    source, feed_config, download, log_params
                 )
             except DownloadError as e:
                 result.thumbnail_downloaded = False
@@ -893,10 +887,10 @@ class Downloader:
                 try:
                     result.transcript_downloaded = (
                         await self._download_transcript_artifact(
+                            source,
                             download,
                             feed_config.transcript_lang,
                             download.transcript_source,
-                            cookies_path,
                             log_params,
                         )
                     )
@@ -966,8 +960,8 @@ class Downloader:
     async def download_one(
         self,
         download: Download,
+        feed: Feed,
         feed_config: FeedConfig,
-        cookies_path: Path | None,
         run: RunTracker | None,
     ) -> ArtifactDownloadResult | None:
         """Download one download's media, thumbnail and transcript.
@@ -979,8 +973,8 @@ class Downloader:
 
         Args:
             download: The download, as read just before it is fetched.
+            feed: The download's feed.
             feed_config: The configuration for the download's feed.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             run: The run downloading it, if any; see ``download_artifacts``.
 
         Returns:
@@ -999,7 +993,7 @@ class Downloader:
         run_id = run.run_id if run is not None else None
         try:
             result = await self.download_artifacts(
-                download, feed_config, DownloadArtifact.ALL, cookies_path, run
+                download, feed, feed_config, DownloadArtifact.ALL, run
             )
         except DownloadStatusChangedError:
             logger.info(
@@ -1044,9 +1038,8 @@ class Downloader:
 
     async def download_queued(
         self,
-        feed_id: str,
+        feed: Feed,
         feed_config: FeedConfig,
-        cookies_path: Path | None = None,
         limit: int = -1,
     ) -> tuple[int, int]:
         """Download every ready queued download of a feed.
@@ -1055,10 +1048,9 @@ class Downloader:
         at once.
 
         Args:
-            feed_id: The unique identifier for the feed whose queued items are to be processed.
+            feed: The feed whose queued items are to be processed.
             feed_config: The configuration object for the feed, containing yt-dlp arguments
                          and max error count.
-            cookies_path: Path to cookies.txt file for yt-dlp authentication.
             limit: The maximum number of queued items to process. If -1 (default),
                    processes all queued items for the feed.
 
@@ -1068,6 +1060,7 @@ class Downloader:
         Raises:
             DownloadError: If fetching queued items from the database fails.
         """
+        feed_id = feed.id
         log_params: dict[str, Any] = {"feed_id": feed_id, "feed_url": feed_config.url}
         ready_downloads = await self.get_ready_downloads(feed_id, feed_config, limit)
         if not ready_downloads:
@@ -1078,9 +1071,7 @@ class Downloader:
         failure_count = 0
         for download in ready_downloads:
             try:
-                downloaded = await self.download_one(
-                    download, feed_config, cookies_path, None
-                )
+                downloaded = await self.download_one(download, feed, feed_config, None)
             except DownloadError:
                 failure_count += 1
                 continue

@@ -9,11 +9,10 @@ happens.
 
 from datetime import datetime
 import logging
-from pathlib import Path
 
 from ..config import FeedConfig
 from ..db import DownloadDatabase, FeedDatabase
-from ..db.types import Download, DownloadStatus, QueueCause, RunPhase
+from ..db.types import Download, DownloadStatus, Feed, QueueCause, RunPhase
 from ..exceptions import (
     DatabaseOperationError,
     DownloadError,
@@ -53,7 +52,6 @@ class DataCoordinator:
         _transcript_index: The search index, asked to catch up whenever a
             feed's RSS is written, since its episodes or their transcripts
             may have changed.
-        _cookies_path: Path to cookies.txt file for yt-dlp authentication.
     """
 
     def __init__(
@@ -65,7 +63,6 @@ class DataCoordinator:
         download_db: DownloadDatabase,
         feed_db: FeedDatabase,
         transcript_index: TranscriptIndex,
-        cookies_path: Path | None = None,
     ):
         self._enqueuer = enqueuer
         self._downloader = downloader
@@ -74,7 +71,6 @@ class DataCoordinator:
         self._download_db = download_db
         self._feed_db = feed_db
         self._transcript_index = transcript_index
-        self._cookies_path = cookies_path
         logger.debug("DataCoordinator initialized.")
 
     async def _enqueue_from_source(
@@ -107,7 +103,7 @@ class DataCoordinator:
 
         try:
             result = await self._enqueuer.enqueue_new_downloads(
-                feed_id, feed_config, cursor, self._cookies_path, run.run_id
+                feed_id, feed_config, cursor, run.run_id
             )
         except EnqueueError as e:
             logger.error(
@@ -199,7 +195,8 @@ class DataCoordinator:
 
         Raises:
             DownloadNotFoundError: If a listed download is deleted meanwhile.
-            DatabaseOperationError: If reading a download fails.
+            FeedNotFoundError: If the feed is not in the database.
+            DatabaseOperationError: If reading a download or the feed fails.
         """
         await run.enter_phase(RunPhase.DOWNLOAD)
         try:
@@ -212,6 +209,9 @@ class DataCoordinator:
         candidates = [(d.id, DownloadStatus.QUEUED) for d in ready] + [
             (download_id, DownloadStatus.DOWNLOADED) for download_id in redownload_ids
         ]
+        if not candidates:
+            return superseded
+        feed = await self._feed_db.get_feed_by_id(feed_id)
         for download_id, expected in candidates:
             # A download removed or otherwise changed since the list was read,
             # such as during an earlier download of this run, is left alone.
@@ -229,7 +229,7 @@ class DataCoordinator:
             await run.start_download(download)
             try:
                 result = await self._downloader.download_one(
-                    download, feed_config, self._cookies_path, run
+                    download, feed, feed_config, run
                 )
             except DownloadError as e:
                 await run.record_error(e, download_id=download.id)
@@ -492,6 +492,7 @@ class DataCoordinator:
 
     async def _refresh_from_source(
         self,
+        feed: Feed,
         feed_config: FeedConfig,
         run: RunTracker,
         download: Download,
@@ -502,6 +503,7 @@ class DataCoordinator:
         """Re-fetch what ``what`` asks of the source for one download, recording what failed.
 
         Args:
+            feed: The download's feed.
             feed_config: The feed's configuration.
             run: The run to record errors on.
             download: The download, as read when its refresh started.
@@ -517,12 +519,7 @@ class DataCoordinator:
                     thumbnail_url_changed,
                     transcript_metadata_changed,
                 ) = await self._enqueuer.refresh_metadata(
-                    existing_download=download,
-                    yt_args=feed_config.yt_args,
-                    transcript_lang=feed_config.transcript_lang,
-                    transcript_source_priority=feed_config.transcript_source_priority,
-                    cookies_path=self._cookies_path,
-                    run_id=run.run_id,
+                    feed, feed_config, download, run.run_id
                 )
             else:
                 updated, changed_fields = download, []
@@ -533,12 +530,12 @@ class DataCoordinator:
                 transcript_refreshed,
             ) = await self._downloader.refresh_artifacts(
                 download=updated,
+                feed=feed,
                 feed_config=feed_config,
                 thumbnail_url_changed=thumbnail_url_changed,
                 transcript_metadata_changed=transcript_metadata_changed,
                 force_transcript=Refresh.TRANSCRIPT in what
                 and not feed_config.transcribe,
-                cookies_path=self._cookies_path,
             )
         except DownloadStatusChangedError:
             logger.info(
@@ -609,6 +606,7 @@ class DataCoordinator:
         transcribes = feed_config.transcribe
         fetch_captions = Refresh.TRANSCRIPT in what and not transcribes
         await run.enter_phase(RunPhase.DOWNLOAD)
+        feed: Feed | None = None
         for download_id in download_ids:
             log_params = {"feed_id": feed_id, "download_id": download_id}
             try:
@@ -635,8 +633,10 @@ class DataCoordinator:
                     )
             await run.start_download(download)
             if Refresh.METADATA in what or fetch_captions:
+                if feed is None:
+                    feed = await self._feed_db.get_feed_by_id(feed_id)
                 await self._refresh_from_source(
-                    feed_config, run, download, what, redoing, log_params
+                    feed, feed_config, run, download, what, redoing, log_params
                 )
             # After the metadata, so the edit and the chapters read the
             # description it stored. A transcript redone is edited and has

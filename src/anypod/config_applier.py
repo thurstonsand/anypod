@@ -28,8 +28,8 @@ from .exceptions import (
     DatabaseOperationError,
     OperationRefusedError,
     RSSGenerationError,
+    SourceError,
     StateReconciliationError,
-    YtdlpError,
 )
 from .file_manager import FileManager
 from .metrics import MetricEvent, ended_by, error_field
@@ -363,7 +363,7 @@ class ConfigApplier:
         revision, source = self._config_store.revision, self._config_store.source
         try:
             outcome = await self._state_reconciler.reconcile_feed(feed_id, run.run_id)
-        except (StateReconciliationError, YtdlpError) as e:
+        except (StateReconciliationError, SourceError) as e:
             await run.record_error(e)
             outcome = None
         self._align_schedule(

@@ -73,7 +73,6 @@ def data_coordinator(
     rss_generator: RSSFeedGenerator,
     download_db: DownloadDatabase,
     feed_db: FeedDatabase,
-    cookies_path: Path | None,
 ) -> DataCoordinator:
     """Provides a DataCoordinator instance combining all services."""
     return DataCoordinator(
@@ -84,7 +83,6 @@ def data_coordinator(
         download_db,
         feed_db,
         MagicMock(spec=TranscriptIndex),
-        cookies_path=cookies_path,
     )
 
 

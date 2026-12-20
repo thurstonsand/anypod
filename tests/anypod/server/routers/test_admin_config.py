@@ -62,9 +62,10 @@ from anypod.schedule import FeedScheduler
 from anypod.server.errors import register_admin_error_handlers
 from anypod.server.mcp import MCP_PATH, McpServer
 from anypod.server.routers import admin, static
+from anypod.sources import SourceSelector
 from anypod.state_reconciler import StateReconciler
 from anypod.transcripts import TranscriptIndex, TranscriptStore
-from anypod.ytdlp_wrapper import YtdlpWrapper
+from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 
 CONFIG = """\
 # Feeds anypod follows. Keep this comment.
@@ -223,17 +224,16 @@ async def server(
     path_manager = PathManager(tmp_path / "data", "http://anypod.test")
     file_manager = FileManager(path_manager)
     image_downloader = MagicMock(spec=ImageDownloader)
-    image_downloader.download_feed_image_ytdlp = AsyncMock(return_value=None)
+    image_downloader.download_feed_image_from_source = AsyncMock(return_value=None)
     image_downloader.download_feed_image_direct = AsyncMock(return_value=None)
     reconciler = StateReconciler(
         file_manager,
         image_downloader,
         feed_db,
         download_db,
-        ytdlp_wrapper,
+        SourceSelector(YtdlpSource(ytdlp_wrapper, None)),
         MagicMock(spec=Downloader),
         store,
-        None,
     )
     feed_lock = asyncio.Semaphore(1)
     event_db = EventDatabase(core)

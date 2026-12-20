@@ -1,8 +1,8 @@
-"""What a source handler kept from a listing, and what a sync took from it."""
+"""What a source handler kept from a listing, and what a replay of stored entries takes."""
 
 from dataclasses import dataclass
 
-from ...db.types import Download, Sighting
+from ...db.types import Sighting
 from ..core import YtdlpInfo
 
 
@@ -19,20 +19,6 @@ class EntrySelection:
 
     selected: list[YtdlpInfo]
     duplicates: dict[str, str | None]
-
-
-@dataclass(frozen=True, slots=True)
-class SourceFetch:
-    """A sync's fetch of a feed's source.
-
-    Attributes:
-        downloads: The downloads parsed from the selected entries, in source order.
-        sightings: Every entry the listing showed, with why it was not taken
-            when it was not.
-    """
-
-    downloads: list[Download]
-    sightings: list[Sighting]
 
 
 @dataclass(frozen=True, slots=True)

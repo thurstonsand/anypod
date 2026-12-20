@@ -30,6 +30,7 @@ from anypod.exceptions import YtdlpApiError
 from anypod.ffmpeg import FFmpeg
 from anypod.ffprobe import FFProbe
 from anypod.path_manager import PathManager
+from anypod.sources import SourceFetch
 from anypod.ytdlp_wrapper import YtdlpWrapper
 from anypod.ytdlp_wrapper.core import (
     SourceListing,
@@ -43,7 +44,6 @@ from anypod.ytdlp_wrapper.handlers import (
     PatreonHandler,
     YoutubeHandler,
 )
-from anypod.ytdlp_wrapper.types import SourceFetch
 
 PATREON_SNAPSHOT = Path(__file__).parent / "snapshots" / "patreon_lemonade_stand.jsonl"
 

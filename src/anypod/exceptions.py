@@ -311,7 +311,36 @@ class CoordinatorExecutionError(DataCoordinatorError):
         self.feed_id = feed_id
 
 
-class YtdlpError(AnypodError):
+class SourceError(AnypodError):
+    """Base class for failures of a feed's source."""
+
+
+class SourceFetchError(SourceError):
+    """Raised when a source fails to fetch what it was asked for.
+
+    Attributes:
+        feed_id: The feed identifier associated with the error.
+        download_id: The download identifier associated with the error.
+        url: The URL associated with the error.
+        logs: What the source printed while it tried, if anything.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        feed_id: str | None = None,
+        download_id: str | None = None,
+        url: str | None = None,
+        logs: str | None = None,
+    ):
+        super().__init__(message)
+        self.feed_id = feed_id
+        self.download_id = download_id
+        self.url = url
+        self.logs = logs
+
+
+class YtdlpError(SourceError):
     """Base class for yt-dlp errors."""
 
 
@@ -381,28 +410,8 @@ class YtdlpFieldInvalidError(YtdlpDataError):
             self.expected_type = expected_type.__name__
 
 
-class YtdlpApiError(YtdlpError):
-    """Raised when yt-dlp API calls fail.
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-        download_id: The download identifier associated with the error.
-        url: The URL associated with the error.
-    """
-
-    def __init__(
-        self,
-        message: str,
-        feed_id: str | None = None,
-        download_id: str | None = None,
-        url: str | None = None,
-        logs: str | None = None,
-    ):
-        super().__init__(message)
-        self.feed_id = feed_id
-        self.download_id = download_id
-        self.url = url
-        self.logs = logs
+class YtdlpApiError(YtdlpError, SourceFetchError):
+    """Raised when yt-dlp API calls fail."""
 
 
 class YtdlpProcessError(YtdlpApiError):

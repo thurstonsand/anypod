@@ -1,4 +1,4 @@
-from .types import DownloadedMedia
+from .ytdlp_source import YtdlpSource
 from .ytdlp_wrapper import YtdlpWrapper
 
-__all__ = ["DownloadedMedia", "YtdlpWrapper"]
+__all__ = ["YtdlpSource", "YtdlpWrapper"]

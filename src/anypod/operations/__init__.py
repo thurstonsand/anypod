@@ -269,7 +269,8 @@ class Operations:
             clip_library: Renders clips and deletes their files.
             ffprobe: Tells whether an episode has a picture.
             transcription_queue: Transcribes episodes in the background.
-            cookies_path: Optional cookies file for yt-dlp authentication.
+            cookies_path: Optional cookies file for yt-dlp authentication,
+                which preview captures copy.
 
         Returns:
             The services, ready to be exposed by adapters.
@@ -321,7 +322,6 @@ class Operations:
                 event_db,
                 manual_submission_service,
                 run_manager,
-                cookies_path,
             ),
             list_downloads=ListDownloads(config_store, feed_db, download_db),
             get_download=GetDownload(config_store, feed_db, download_db),
