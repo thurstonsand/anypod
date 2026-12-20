@@ -104,24 +104,24 @@ feeds:
 
 ### Field Reference
 
-| Field                        | Required | Default                          | Description                                                                        |
-| ---------------------------- | -------- | -------------------------------- | ---------------------------------------------------------------------------------- |
-| `url`                        | Yes\*    | —                                | Source URL (YouTube, Patreon, X/Twitter, or any yt-dlp-supported site)             |
-| `schedule`                   | Yes      | —                                | 5-field cron expression (an optional 6th field is seconds), `@midnight`/`@hourly`/`@daily`/`@weekly`/`@monthly`/`@yearly`/`@annually`, or `"manual"` |
-| `enabled`                    | No       | `true`                           | Set `false` to pause syncing without deleting feed data                            |
-| `media_conversion`           | No       | `light`                          | Post-download conversion preset: `off`, `light`, `optimized`, or `custom`          |
-| `embed_thumbnail`            | No       | `true` (`light`/`optimized`), `false` (`off`/`custom`) | Embed episode artwork directly into the media file (for Pocket Casts / Apple Podcasts) |
-| `prefer_audio`               | No       | `false`                          | Download audio instead of video: the audio attachment on a Patreon post that has both, and a format that prefers audio-only streams on any source when `yt_args` has no `-f` |
-| `yt_args`                    | No       | `""`                             | Extra `yt-dlp` arguments (see caveats below)                                       |
-| `since`                      | No       | unset                            | Only include items published on/after this date (`YYYY-MM-DD`, `YYYYMMDD`, or YAML date) |
-| `keep_last`                  | No       | unset                            | Retain only the N most recent items                                                |
-| `download_delay`             | No       | unset                            | Delay downloads after publication (e.g., `24h`, `3d`, `1w`) for metadata to settle |
-| `max_errors`                 | No       | `3`                              | Consecutive failure attempts before transitioning a download to `ERROR`            |
-| `transcript_lang`            | No       | unset                            | ISO 639-1 language code for subtitles/transcripts (e.g., `en`)                     |
-| `transcript_source_priority` | No       | `['creator', 'auto']` (when `transcript_lang` set) | Ordered list of transcript sources to try (`creator`, `auto`)                      |
-| `transcribe`                 | No       | `false`                          | Transcribe each new episode on this server, with a time for every word and a number for every speaker, and give it chapters (see [Transcription](#transcription)) |
-| `remember_spellings`         | No       | `true`                           | Whether spellings fixed in one episode may be remembered and applied to every episode of this feed. Turn off for a feed that collects unrelated shows (see [The editor](#the-editor)) |
-| `metadata`                   | No       | unset                            | Override feed metadata (see below)                                                 |
+| Field                        | Required | Default                                                | Description                                                                                                                                                                           |
+| ---------------------------- | -------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                        | Yes\*    | —                                                      | Source URL (YouTube, Patreon, X/Twitter, or any yt-dlp-supported site)                                                                                                                |
+| `schedule`                   | Yes      | —                                                      | 5-field cron expression (an optional 6th field is seconds), `@midnight`/`@hourly`/`@daily`/`@weekly`/`@monthly`/`@yearly`/`@annually`, or `"manual"`                                  |
+| `enabled`                    | No       | `true`                                                 | Set `false` to pause syncing without deleting feed data                                                                                                                               |
+| `media_conversion`           | No       | `light`                                                | Post-download conversion preset: `off`, `light`, `optimized`, or `custom`                                                                                                             |
+| `embed_thumbnail`            | No       | `true` (`light`/`optimized`), `false` (`off`/`custom`) | Embed episode artwork directly into the media file (for Pocket Casts / Apple Podcasts)                                                                                                |
+| `prefer_audio`               | No       | `false`                                                | Download audio instead of video: the audio attachment on a Patreon post that has both, and a format that prefers audio-only streams on any source when `yt_args` has no `-f`          |
+| `yt_args`                    | No       | `""`                                                   | Extra `yt-dlp` arguments (see caveats below)                                                                                                                                          |
+| `since`                      | No       | unset                                                  | Only include items published on/after this date (`YYYY-MM-DD`, `YYYYMMDD`, or YAML date)                                                                                              |
+| `keep_last`                  | No       | unset                                                  | Retain only the N most recent items                                                                                                                                                   |
+| `download_delay`             | No       | unset                                                  | Delay downloads after publication (e.g., `24h`, `3d`, `1w`) for metadata to settle                                                                                                    |
+| `max_errors`                 | No       | `3`                                                    | Consecutive failure attempts before transitioning a download to `ERROR`                                                                                                               |
+| `transcript_lang`            | No       | unset                                                  | ISO 639-1 language code for subtitles/transcripts (e.g., `en`)                                                                                                                        |
+| `transcript_source_priority` | No       | `['creator', 'auto']` (when `transcript_lang` set)     | Ordered list of transcript sources to try (`creator`, `auto`)                                                                                                                         |
+| `transcribe`                 | No       | `false`                                                | Transcribe each new episode on this server, with a time for every word and a number for every speaker, and give it chapters (see [Transcription](#transcription))                     |
+| `remember_spellings`         | No       | `true`                                                 | Whether spellings fixed in one episode may be remembered and applied to every episode of this feed. Turn off for a feed that collects unrelated shows (see [The editor](#the-editor)) |
+| `metadata`                   | No       | unset                                                  | Override feed metadata (see below)                                                                                                                                                    |
 
 \* `url` is optional for manual feeds (`schedule: "manual"`).
 
@@ -129,12 +129,12 @@ feeds:
 
 Anypod includes a built-in `ffmpeg`-powered media processor so episodes play reliably across Apple Podcasts, Pocket Casts, Overcast, and web browsers without needing external `--exec` scripts.
 
-| Preset      | Default `yt-dlp` format (when `-f` not in `yt_args`) | Video handling | Audio handling | Container / tags |
-| ----------- | ---------------------------------------------------- | -------------- | -------------- | ---------------- |
-| `off`       | `yt-dlp` default                                     | Untouched      | Untouched      | Untouched        |
-| `light`     | `bestvideo*[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/...` (prefers H.264/AAC up to 1080p) | Stream-copies `h264`, `hevc`, `av1`; transcodes other codecs (e.g. VP9) to fast H.264 | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
-| `optimized` | `bestvideo*[height<=1080][vcodec*=av01]+bestaudio/...` (prefers AV1/HEVC/VP9 up to 1080p) | Stream-copies `hevc`/`av1` (adding `-tag:v:0 hvc1` for HEVC); re-encodes other codecs to HEVC (`libx265`, CRF 28, `-tag:v:0 hvc1`, `yuv420p`) | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
-| `custom`    | `yt-dlp` default                                     | Delegated to custom script | Delegated to custom script | Determined by script output |
+| Preset      | Default `yt-dlp` format (when `-f` not in `yt_args`)                                                 | Video handling                                                                                                                                | Audio handling                                  | Container / tags                                           |
+| ----------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------- |
+| `off`       | `yt-dlp` default                                                                                     | Untouched                                                                                                                                     | Untouched                                       | Untouched                                                  |
+| `light`     | `bestvideo*[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/...` (prefers H.264/AAC up to 1080p) | Stream-copies `h264`, `hevc`, `av1`; transcodes other codecs (e.g. VP9) to fast H.264                                                         | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
+| `optimized` | `bestvideo*[height<=1080][vcodec*=av01]+bestaudio/...` (prefers AV1/HEVC/VP9 up to 1080p)            | Stream-copies `hevc`/`av1` (adding `-tag:v:0 hvc1` for HEVC); re-encodes other codecs to HEVC (`libx265`, CRF 28, `-tag:v:0 hvc1`, `yuv420p`) | Stream-copies `aac`; encodes others to 128k AAC | `.mp4` with `-movflags +faststart` (`.m4a` for audio-only) |
+| `custom`    | `yt-dlp` default                                                                                     | Delegated to custom script                                                                                                                    | Delegated to custom script                      | Determined by script output                                |
 
 Notes:
 
@@ -210,18 +210,18 @@ Every episode Anypod transcribes gets chapters, after its transcript and its edi
 
 ### Metadata Overrides
 
-| Field          | Description                                                                        |
-| -------------- | ---------------------------------------------------------------------------------- |
-| `title`        | Feed title                                                                         |
-| `subtitle`     | Feed subtitle                                                                      |
-| `description`  | Feed description                                                                   |
-| `language`     | Language code (e.g., `en`, `es`, `fr`)                                             |
-| `author`       | Podcast author name                                                                |
-| `author_email` | Podcast owner email (when unset, `<itunes:owner>` is omitted from RSS)             |
-| `image_url`    | Original artwork URL (min 1400x1400px, downloaded and hosted locally)              |
-| `podcast_type` | `"episodic"` or `"serial"`                                                         |
+| Field          | Description                                                                                     |
+| -------------- | ----------------------------------------------------------------------------------------------- |
+| `title`        | Feed title                                                                                      |
+| `subtitle`     | Feed subtitle                                                                                   |
+| `description`  | Feed description                                                                                |
+| `language`     | Language code (e.g., `en`, `es`, `fr`)                                                          |
+| `author`       | Podcast author name                                                                             |
+| `author_email` | Podcast owner email (when unset, `<itunes:owner>` is omitted from RSS)                          |
+| `image_url`    | Original artwork URL (min 1400x1400px, downloaded and hosted locally)                           |
+| `podcast_type` | `"episodic"` or `"serial"`                                                                      |
 | `explicit`     | `true` or `false`; `"yes"`, `"no"` and `"clean"` are also accepted, and `"clean"` means `false` |
-| `category`     | Apple Podcasts categories (max 2)                                                  |
+| `category`     | Apple Podcasts categories (max 2)                                                               |
 
 ### Category Formats
 
@@ -271,20 +271,20 @@ Configure global application settings via environment variables. All can also be
 
 ### Core Settings
 
-| Variable                  | Default                        | Description                                                    |
-| ------------------------- | ------------------------------ | -------------------------------------------------------------- |
-| `BASE_URL`                | `http://localhost:8024`        | Public base URL for feed/media links (supports subpath prefix) |
-| `DATA_DIR`                | `/data`                        | Root directory for all application data                        |
-| `CONFIG_FILE`             | `/config/feeds.yaml`           | Config file path                                               |
-| `COOKIES_PATH`            | unset                          | Optional `cookies.txt` file for `yt-dlp` authentication        |
-| `MEDIA_CONVERSION_SCRIPT` | `<config_dir>/post_process.sh` | Executable hook script used by `media_conversion: custom`      |
-| `HISTORY_RETENTION`       | `365d`                         | How long to keep finished runs and the history of events; `null` keeps them forever |
-| `CLIP_RETENTION`          | unset                          | Delete a clip this long after its page or file was last opened, such as `90d`; unset keeps clips forever |
-| `TRANSCRIPTION_THREADS`   | `4`                            | CPU threads transcription may use                              |
+| Variable                  | Default                        | Description                                                                                                          |
+| ------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `BASE_URL`                | `http://localhost:8024`        | Public base URL for feed/media links (supports subpath prefix)                                                       |
+| `DATA_DIR`                | `/data`                        | Root directory for all application data                                                                              |
+| `CONFIG_FILE`             | `/config/feeds.yaml`           | Config file path                                                                                                     |
+| `COOKIES_PATH`            | unset                          | Optional `cookies.txt` file for `yt-dlp` authentication                                                              |
+| `MEDIA_CONVERSION_SCRIPT` | `<config_dir>/post_process.sh` | Executable hook script used by `media_conversion: custom`                                                            |
+| `HISTORY_RETENTION`       | `365d`                         | How long to keep finished runs and the history of events; `null` keeps them forever                                  |
+| `CLIP_RETENTION`          | unset                          | Delete a clip this long after its page or file was last opened, such as `90d`; unset keeps clips forever             |
+| `TRANSCRIPTION_THREADS`   | `4`                            | CPU threads transcription may use                                                                                    |
 | `EDITOR_MODEL`            | unset                          | The model that edits each new transcript and writes its chapters, as `provider:model`; see [The editor](#the-editor) |
-| `OPENAI_API_KEY`          | unset                          | Key for an `openai:` editor model                              |
-| `ANTHROPIC_API_KEY`       | unset                          | Key for an `anthropic:` editor model                           |
-| `GEMINI_API_KEY`          | unset                          | Key for a `google:` editor model                               |
+| `OPENAI_API_KEY`          | unset                          | Key for an `openai:` editor model                                                                                    |
+| `ANTHROPIC_API_KEY`       | unset                          | Key for an `anthropic:` editor model                                                                                 |
+| `GEMINI_API_KEY`          | unset                          | Key for a `google:` editor model                                                                                     |
 
 ### Server Settings
 
@@ -298,27 +298,27 @@ Configure global application settings via environment variables. All can also be
 
 ### Logging Settings
 
-| Variable                 | Default | Description                                    |
-| ------------------------ | ------- | ---------------------------------------------- |
-| `LOG_FORMAT`             | `human` | Log format: `human` or `json`                  |
-| `LOG_LEVEL`              | `INFO`  | Log level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
-| `LOG_INCLUDE_STACKTRACE` | `false` | Include stack traces in error logs             |
+| Variable                 | Default | Description                                                                                    |
+| ------------------------ | ------- | ---------------------------------------------------------------------------------------------- |
+| `LOG_FORMAT`             | `human` | Log format: `human` or `json`                                                                  |
+| `LOG_LEVEL`              | `INFO`  | Log level: `DEBUG`, `INFO`, `WARNING`, `ERROR`                                                 |
+| `LOG_INCLUDE_STACKTRACE` | `false` | Include stack traces in error logs                                                             |
 | `METRICS_FILE`           | unset   | A file every metric event is also appended to, one JSON line each, for a log collector to tail |
 
 Metric events count and time what anypod does: every HTTP request, yt-dlp call, run, transcription and more, each a log line with an `event` field. [docs/metrics.md](metrics.md) lists them with their fields and gives LogQL queries for Loki. They are always in the log on stdout; `METRICS_FILE` also appends them, and nothing else, to a file, so a collector such as Grafana Alloy ships them without the rest of the log. The file is rotated at 64 MiB, keeping eight old files (`anypod-metrics.jsonl.1` to `.8`); a collector should tail the file's own name, not the rotated ones. Its directory must exist and be writable by anypod's user (`PUID`); anypod does not start otherwise. In Docker, mount a directory for it, such as `./metrics:/metrics` with `METRICS_FILE=/metrics/anypod-metrics.jsonl`.
 
 ### yt-dlp Settings
 
-| Variable             | Default  | Description                                                                             |
-| -------------------- | -------- | --------------------------------------------------------------------------------------- |
-| `YT_CHANNEL`         | `stable` | `yt-dlp` self-update channel: `stable`, `nightly`, `master`, version, or `disabled`     |
-| `YT_DLP_UPDATE_FREQ` | `12h`    | Minimum interval between `yt-dlp` updates (`12h`, `1d`, `PT12H`, or `0` to disable)     |
-| `POT_PROVIDER_URL`   | unset    | POT provider URL for YouTube PO tokens                                                  |
+| Variable             | Default  | Description                                                                         |
+| -------------------- | -------- | ----------------------------------------------------------------------------------- |
+| `YT_CHANNEL`         | `stable` | `yt-dlp` self-update channel: `stable`, `nightly`, `master`, version, or `disabled` |
+| `YT_DLP_UPDATE_FREQ` | `12h`    | Minimum interval between `yt-dlp` updates (`12h`, `1d`, `PT12H`, or `0` to disable) |
+| `POT_PROVIDER_URL`   | unset    | POT provider URL for YouTube PO tokens                                              |
 
 ### Call Recording Settings
 
-| Variable         | Default | Description                                                                                       |
-| ---------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| Variable         | Default | Description                                                                                         |
+| ---------------- | ------- | --------------------------------------------------------------------------------------------------- |
 | `CALL_RETENTION` | `90d`   | How long recorded MCP tool calls and admin API requests are kept (`90d`, `36h`), or `null` for ever |
 
 ### Debug Settings
@@ -390,5 +390,6 @@ When single-server mode is enabled, Anypod logs a WARNING at startup:
 - **Removing a feed**: Delete its block (or `DELETE /admin/feeds/{feed_id}`) to retire it: it stops syncing and its episodes stay served. Add `?purge=true` to delete its data for good
 
 Mount the config directory read-write (`./config:/config`), not `feeds.yaml` on its own: Anypod replaces the file by renaming a new one over it, and a single-file bind mount can see neither that nor an editor's save.
+
 - **Server / deployment settings**: Use environment variables
 - **Per-feed overrides**: Use feed-level fields or the `metadata:` block in YAML

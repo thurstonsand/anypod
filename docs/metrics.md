@@ -8,15 +8,15 @@ Metric events are INFO records, or WARNING and ERROR when what they report faile
 
 ## Fields every metric event has
 
-| Field       | Meaning                                                                                          |
-| ----------- | ------------------------------------------------------------------------------------------------ |
-| `timestamp` | When it was logged, RFC 3339 in UTC, such as `2026-12-04T23:20:27.129457+00:00`                   |
-| `level`     | `INFO`, `WARNING` or `ERROR`                                                                     |
-| `logger`    | The module that logged it                                                                        |
-| `message`   | One sentence for people; queries select on `event` instead                                       |
-| `event`     | The metric event's name                                                                          |
-| `run_id`    | The run it happened in, on every metric event logged while a run works                           |
-| `feed_id`   | The feed it concerns, when it concerns one                                                       |
+| Field       | Meaning                                                                         |
+| ----------- | ------------------------------------------------------------------------------- |
+| `timestamp` | When it was logged, RFC 3339 in UTC, such as `2026-12-04T23:20:27.129457+00:00` |
+| `level`     | `INFO`, `WARNING` or `ERROR`                                                    |
+| `logger`    | The module that logged it                                                       |
+| `message`   | One sentence for people; queries select on `event` instead                      |
+| `event`     | The metric event's name                                                         |
+| `run_id`    | The run it happened in, on every metric event logged while a run works          |
+| `feed_id`   | The feed it concerns, when it concerns one                                      |
 
 The same quantity has the same name everywhere: `seconds` is how long the thing took, `media_seconds` how long the audio or video it handled lasts, `bytes` a size in bytes, `outcome` how it ended, `error` what failed.
 
@@ -28,21 +28,21 @@ An operation that has a metric event logs it on every exit, so a count of its ev
 
 One per HTTP request to either server, public or admin, logged once its response has ended. It is logged by one ASGI middleware around the whole app (`RequestMetrics` in `src/anypod/server/app.py`), so a route added later logs it with no code of its own, and so does a request no route matched or whose handler failed.
 
-| Field            | Meaning                                                                                                   |
-| ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `method`         | `GET`, `HEAD`, `POST` and so on                                                                           |
-| `route`          | The route's template, such as `/media/{feed_id}/{download_id}.{ext}`; null when no route matches the path |
-| `path`           | The path as asked, without its query string                                                               |
-| `status`         | The response's status; `500` when the handler failed before a response started, with `bytes: 0` and `complete: false` |
-| `seconds`        | From the request's arrival to the last of its body sent; work the app does after that, such as recording an admin call, is not in it |
-| `bytes`          | Body bytes the server sent; 0 for `HEAD`                                                                  |
-| `complete`       | Whether anypod handed the whole body to its server: false when the client went away before the end, as a player that stops half way through an episode does |
-| `range_request`  | Whether the client asked for a byte range                                                                 |
-| `range_start`, `range_end` | The bytes a `206` response sent, inclusive                                                      |
-| `resource_bytes` | The whole file's size: the total of a `206`'s range, or the length of a `200`                             |
-| `user_agent`     | The client's `User-Agent`, such as `Pocket Casts/7.80`                                                    |
-| `client_ip`      | The client's address, as `TRUSTED_PROXIES` resolves it                                                    |
-| `feed_id`, `download_id`, `clip_id`, `run_id`, `ext`, `lang` | Each value the path gives the route, under its name in the template |
+| Field                                                        | Meaning                                                                                                                                                     |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `method`                                                     | `GET`, `HEAD`, `POST` and so on                                                                                                                             |
+| `route`                                                      | The route's template, such as `/media/{feed_id}/{download_id}.{ext}`; null when no route matches the path                                                   |
+| `path`                                                       | The path as asked, without its query string                                                                                                                 |
+| `status`                                                     | The response's status; `500` when the handler failed before a response started, with `bytes: 0` and `complete: false`                                       |
+| `seconds`                                                    | From the request's arrival to the last of its body sent; work the app does after that, such as recording an admin call, is not in it                        |
+| `bytes`                                                      | Body bytes the server sent; 0 for `HEAD`                                                                                                                    |
+| `complete`                                                   | Whether anypod handed the whole body to its server: false when the client went away before the end, as a player that stops half way through an episode does |
+| `range_request`                                              | Whether the client asked for a byte range                                                                                                                   |
+| `range_start`, `range_end`                                   | The bytes a `206` response sent, inclusive                                                                                                                  |
+| `resource_bytes`                                             | The whole file's size: the total of a `206`'s range, or the length of a `200`                                                                               |
+| `user_agent`                                                 | The client's `User-Agent`, such as `Pocket Casts/7.80`                                                                                                      |
+| `client_ip`                                                  | The client's address, as `TRUSTED_PROXIES` resolves it                                                                                                      |
+| `feed_id`, `download_id`, `clip_id`, `run_id`, `ext`, `lang` | Each value the path gives the route, under its name in the template                                                                                         |
 
 Nothing a client sends besides its method, path and these two headers is logged: no query string, cookie, other header or body.
 
@@ -60,14 +60,14 @@ So "was this episode's media downloaded" is the bytes sent for it, summed per cl
 
 One per MCP tool call, including calls refused before the tool ran. The MCP endpoint's HTTP requests are `http_request` events too, with route `/admin/mcp`.
 
-| Field     | Meaning                                                        |
-| --------- | -------------------------------------------------------------- |
-| `tool`    | The tool's name                                                |
+| Field     | Meaning                                                                                                      |
+| --------- | ------------------------------------------------------------------------------------------------------------ |
+| `tool`    | The tool's name                                                                                              |
 | `outcome` | `ok`, `invalid_arguments`, `refused`, `error`, or `interrupted` when the client or the shutdown cancelled it |
-| `seconds` | How long the call took                                         |
-| `client`  | The MCP client's name and version, or its `User-Agent`         |
-| `run_id`  | The run the call started or returned, if any                   |
-| `error`   | The sentence the caller got back, when it did not succeed      |
+| `seconds` | How long the call took                                                                                       |
+| `client`  | The MCP client's name and version, or its `User-Agent`                                                       |
+| `run_id`  | The run the call started or returned, if any                                                                 |
+| `error`   | The sentence the caller got back, when it did not succeed                                                    |
 
 The arguments of each call, and of each admin API request, are kept in the `call` table (`GET /admin/calls`), not in the log.
 
@@ -77,16 +77,16 @@ The arguments of each call, and of each admin API request, are kept in the `call
 
 One per yt-dlp process: every listing, download, capture, version check and self-update. It is a WARNING when the call failed or the source blocked it, INFO otherwise.
 
-| Field       | Meaning                                                                                                    |
-| ----------- | ---------------------------------------------------------------------------------------------------------- |
-| `kind`      | `playlist` (a source's listing in one object, as feed discovery reads it), `listing` (a source's entries), `replay` (a stored capture, offline), `entries` (a stored listing's entries, offline), `download`, `version` or `update` |
-| `host`      | The host of the URL it processed, such as `www.youtube.com`, if any; the feed and run it worked for are `feed_id` and `run_id` |
+| Field       | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`      | `playlist` (a source's listing in one object, as feed discovery reads it), `listing` (a source's entries), `replay` (a stored capture, offline), `entries` (a stored listing's entries, offline), `download`, `version` or `update`                                                                                                                                                                                                                                       |
+| `host`      | The host of the URL it processed, such as `www.youtube.com`, if any; the feed and run it worked for are `feed_id` and `run_id`                                                                                                                                                                                                                                                                                                                                            |
 | `outcome`   | `ok`; `partial` when a listing worked but yt-dlp printed an error for some entries, as for a private video; `failed`, as the caller judges it: a listing a break filter ended (exit 101) worked, while a download, version check or update fails on any nonzero exit, and so does a yt-dlp that is not installed; `interrupted` when anypod killed it, on shutdown or when a run failed while it ran, which logs only `kind`, `host`, `exit_code` and `seconds` beside it |
-| `exit_code` | yt-dlp's exit code, negative for a signal                                                                  |
-| `seconds`   | How long it ran                                                                                            |
-| `errors`    | How many `ERROR:` lines it printed                                                                         |
-| `error`     | The first of them                                                                                          |
-| `blocked`   | `bot_check` when YouTube asked it to sign in to prove it is not a bot, `rate_limit` on HTTP 429, "Too Many Requests" or "rate limit"; null otherwise. yt-dlp's "try again later" is not a rate limit: it says it for a video that is not out yet and for a server error |
+| `exit_code` | yt-dlp's exit code, negative for a signal                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `seconds`   | How long it ran                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `errors`    | How many `ERROR:` lines it printed                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `error`     | The first of them                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `blocked`   | `bot_check` when YouTube asked it to sign in to prove it is not a bot, `rate_limit` on HTTP 429, "Too Many Requests" or "rate limit"; null otherwise. yt-dlp's "try again later" is not a rate limit: it says it for a video that is not out yet and for a server error                                                                                                                                                                                                   |
 
 A bot check can stop a whole listing or come back for each entry of one, so watch `blocked`, not only `outcome`.
 
@@ -96,10 +96,10 @@ A bot check can stop a whole listing or come back for each entry of one, so watc
 
 A run is one operation on a feed (see the run table in `DESIGN_DOC.md`). Each carries `run_id`, `feed_id`, `kind` (`sync`, `apply`, `import`, `retry`, `refresh_metadata`, `capture`) and `trigger` (`schedule`, `boot`, `api`, `mcp`, `file`).
 
-| Event          | Fields                                                                                                     |
-| -------------- | ---------------------------------------------------------------------------------------------------------- |
-| `run_queued`   | Only those                                                                                                 |
-| `run_started`  | `wait_seconds`: how long it waited for the lock every exclusive run shares                                 |
+| Event          | Fields                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_queued`   | Only those                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `run_started`  | `wait_seconds`: how long it waited for the lock every exclusive run shares                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `run_finished` | `outcome` (`succeeded`, `failed`, `interrupted`), `seconds` from start to end, `wait_seconds`, the seconds spent in each phase it entered (`enqueue_seconds`, `download_seconds`, `convert_seconds`, `prune_seconds`, `rss_seconds`; `download_seconds` counts transferring media and `convert_seconds` converting it), and its counts: `seen`, `queued`, `downloaded`, `failed`, `archived` and `errors`. A run the shutdown interrupts has only `outcome`; one whose end could not be recorded is `failed`, with `error` |
 
 ### `media_download`
@@ -152,26 +152,26 @@ One per clip render: `clip_id`, `feed_id`, `download_id`, `media_seconds` of the
 
 ## Config, schedule and the process
 
-| Event             | When, and its fields                                                                                    |
-| ----------------- | ------------------------------------------------------------------------------------------------------- |
+| Event             | When, and its fields                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `config_change`   | A change of `feeds.yaml` takes effect (`outcome: ok`, `revision`, `source`: `api`, `mcp` or `file`, `feeds` changed and their `feed_ids`), could not be recorded (`outcome: failed`, `error`), or a hand edit is refused as invalid (`outcome: invalid`, `source: file`, `config_file`, `error`). A change the admin API or MCP refuses is its `http_request` or `tool_call` |
-| `scheduled_job`   | A scheduled job failed (`outcome: failed`, `error`) or missed its time (`outcome: missed`); `job_id`, `feed_id`, `scheduled_run_time`. A scheduled sync that ran is a run with `trigger: schedule` |
-| `retention_sweep` | The daily retention job deleted old records: `outcome`, `seconds`, and for each retention that is set, its counts (`deleted_calls`; `deleted_runs` and `deleted_events`; `deleted_clips`) beside the retention itself |
-| `boot_apply`      | Every feed has been applied at boot (`outcome: ok`, `seconds`, `feeds`, `failed` and `failed_feed_ids`), or the boot apply itself failed or was interrupted |
-| `startup`         | The servers are about to listen: `version`, `feeds`, `single_server_mode`, `server_host`, `server_port`, `admin_port` |
-| `shutdown`        | Shutdown finished: `seconds` it took                                                                     |
+| `scheduled_job`   | A scheduled job failed (`outcome: failed`, `error`) or missed its time (`outcome: missed`); `job_id`, `feed_id`, `scheduled_run_time`. A scheduled sync that ran is a run with `trigger: schedule`                                                                                                                                                                           |
+| `retention_sweep` | The daily retention job deleted old records: `outcome`, `seconds`, and for each retention that is set, its counts (`deleted_calls`; `deleted_runs` and `deleted_events`; `deleted_clips`) beside the retention itself                                                                                                                                                        |
+| `boot_apply`      | Every feed has been applied at boot (`outcome: ok`, `seconds`, `feeds`, `failed` and `failed_feed_ids`), or the boot apply itself failed or was interrupted                                                                                                                                                                                                                  |
+| `startup`         | The servers are about to listen: `version`, `feeds`, `single_server_mode`, `server_host`, `server_port`, `admin_port`                                                                                                                                                                                                                                                        |
+| `shutdown`        | Shutdown finished: `seconds` it took                                                                                                                                                                                                                                                                                                                                         |
 
 ## What has no metric event
 
-| What                                              | Why                                                                                                     |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Each entry a sync saw, queued, rejected or archived | The run's counts sum them; the event table (`GET /admin/events`) records each one with its reason        |
-| Thumbnails, captions and feed artwork fetched by yt-dlp | Each is a `ytdlp_call` of kind `download`                                                          |
-| Voice recognition                                 | Part of `transcription`; its similarities are in its own INFO line                                      |
-| Preview replays                                   | Each is the `http_request` or `tool_call` that asked for it, and a `ytdlp_call` of kind `replay`        |
-| Corrections to transcripts                        | Each is an `http_request` or `tool_call`                                                                |
-| Purging a feed                                    | Rare and asked for; the run's `run_finished` and the `feed_purged` history event report it              |
-| Database queries                                  | Their time is inside the request or run that made them                                                  |
+| What                                                    | Why                                                                                               |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Each entry a sync saw, queued, rejected or archived     | The run's counts sum them; the event table (`GET /admin/events`) records each one with its reason |
+| Thumbnails, captions and feed artwork fetched by yt-dlp | Each is a `ytdlp_call` of kind `download`                                                         |
+| Voice recognition                                       | Part of `transcription`; its similarities are in its own INFO line                                |
+| Preview replays                                         | Each is the `http_request` or `tool_call` that asked for it, and a `ytdlp_call` of kind `replay`  |
+| Corrections to transcripts                              | Each is an `http_request` or `tool_call`                                                          |
+| Purging a feed                                          | Rare and asked for; the run's `run_finished` and the `feed_purged` history event report it        |
+| Database queries                                        | Their time is inside the request or run that made them                                            |
 
 ## Shipping to Loki
 

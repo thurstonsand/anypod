@@ -57,48 +57,48 @@ Stores feed metadata and configuration.
 
 Stores download information, status, and media metadata.
 
-| Column                 | Type     | Nullable | Default             | Description                                    |
-| ---------------------- | -------- | -------- | ------------------- | ---------------------------------------------- |
-| `feed_id`              | TEXT     | NO       | -                   | **Primary key (part 1)**, FK to `feed.id`      |
-| `id`                   | TEXT     | NO       | -                   | **Primary key (part 2)**, download identifier  |
-| `source_url`           | TEXT     | NO       | -                   | Source URL for download                        |
-| `title`                | TEXT     | NO       | -                   | Episode title                                  |
-| `published`            | DATETIME | NO       | -                   | Publication timestamp (UTC)                    |
-| `ext`                  | TEXT     | NO       | -                   | File extension                                 |
-| `mime_type`            | TEXT     | NO       | -                   | MIME type                                      |
-| `filesize`             | INTEGER  | NO       | -                   | File size in bytes (>0)                        |
-| `duration`             | INTEGER  | NO       | -                   | Duration in seconds (>0)                       |
-| `status`               | ENUM     | NO       | -                   | Download status (see lifecycle below)          |
-| `discovered_at`        | DATETIME | NO       | `CURRENT_TIMESTAMP` | First discovered (UTC)                         |
-| `updated_at`           | DATETIME | NO       | `CURRENT_TIMESTAMP` | Last update (UTC)                              |
-| `remote_thumbnail_url` | TEXT     | YES      | NULL                | Original thumbnail URL                         |
-| `thumbnail_ext`        | TEXT     | YES      | NULL                | Hosted thumbnail extension                     |
-| `description`          | TEXT     | YES      | NULL                | Episode description                            |
-| `uploader`             | TEXT     | YES      | NULL                | Who the source says uploaded it, such as the channel; NULL when it gave none or before a sync or metadata refresh fetched it |
-| `quality_info`         | TEXT     | YES      | NULL                | Quality information                            |
-| `playlist_index`       | INTEGER  | YES      | NULL                | 1-based index in multi-attachment posts        |
-| `retries`              | INTEGER  | NO       | `0`                 | Retry attempt count                            |
-| `last_error`           | TEXT     | YES      | NULL                | Last error message                             |
-| `download_logs`        | TEXT     | YES      | NULL                | yt-dlp execution logs                          |
-| `downloaded_at`        | DATETIME | YES      | NULL                | Download completion time (UTC)                 |
-| `transcript_ext`       | TEXT     | YES      | NULL                | Transcript file extension (e.g., "vtt", "srt") |
-| `transcript_lang`      | TEXT     | YES      | NULL                | Transcript language code (e.g., "en")          |
-| `transcript_source`    | ENUM     | YES      | NULL                | Transcript origin: `CREATOR`, `AUTO`, or `NOT_AVAILABLE` |
-| `edit_failed_at`       | DATETIME | YES      | NULL                | When the editor last failed to edit it (UTC)   |
+| Column                 | Type     | Nullable | Default             | Description                                                                                                                                                              |
+| ---------------------- | -------- | -------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `feed_id`              | TEXT     | NO       | -                   | **Primary key (part 1)**, FK to `feed.id`                                                                                                                                |
+| `id`                   | TEXT     | NO       | -                   | **Primary key (part 2)**, download identifier                                                                                                                            |
+| `source_url`           | TEXT     | NO       | -                   | Source URL for download                                                                                                                                                  |
+| `title`                | TEXT     | NO       | -                   | Episode title                                                                                                                                                            |
+| `published`            | DATETIME | NO       | -                   | Publication timestamp (UTC)                                                                                                                                              |
+| `ext`                  | TEXT     | NO       | -                   | File extension                                                                                                                                                           |
+| `mime_type`            | TEXT     | NO       | -                   | MIME type                                                                                                                                                                |
+| `filesize`             | INTEGER  | NO       | -                   | File size in bytes (>0)                                                                                                                                                  |
+| `duration`             | INTEGER  | NO       | -                   | Duration in seconds (>0)                                                                                                                                                 |
+| `status`               | ENUM     | NO       | -                   | Download status (see lifecycle below)                                                                                                                                    |
+| `discovered_at`        | DATETIME | NO       | `CURRENT_TIMESTAMP` | First discovered (UTC)                                                                                                                                                   |
+| `updated_at`           | DATETIME | NO       | `CURRENT_TIMESTAMP` | Last update (UTC)                                                                                                                                                        |
+| `remote_thumbnail_url` | TEXT     | YES      | NULL                | Original thumbnail URL                                                                                                                                                   |
+| `thumbnail_ext`        | TEXT     | YES      | NULL                | Hosted thumbnail extension                                                                                                                                               |
+| `description`          | TEXT     | YES      | NULL                | Episode description                                                                                                                                                      |
+| `uploader`             | TEXT     | YES      | NULL                | Who the source says uploaded it, such as the channel; NULL when it gave none or before a sync or metadata refresh fetched it                                             |
+| `quality_info`         | TEXT     | YES      | NULL                | Quality information                                                                                                                                                      |
+| `playlist_index`       | INTEGER  | YES      | NULL                | 1-based index in multi-attachment posts                                                                                                                                  |
+| `retries`              | INTEGER  | NO       | `0`                 | Retry attempt count                                                                                                                                                      |
+| `last_error`           | TEXT     | YES      | NULL                | Last error message                                                                                                                                                       |
+| `download_logs`        | TEXT     | YES      | NULL                | yt-dlp execution logs                                                                                                                                                    |
+| `downloaded_at`        | DATETIME | YES      | NULL                | Download completion time (UTC)                                                                                                                                           |
+| `transcript_ext`       | TEXT     | YES      | NULL                | Transcript file extension (e.g., "vtt", "srt")                                                                                                                           |
+| `transcript_lang`      | TEXT     | YES      | NULL                | Transcript language code (e.g., "en")                                                                                                                                    |
+| `transcript_source`    | ENUM     | YES      | NULL                | Transcript origin: `CREATOR`, `AUTO`, or `NOT_AVAILABLE`                                                                                                                 |
+| `edit_failed_at`       | DATETIME | YES      | NULL                | When the editor last failed to edit it (UTC)                                                                                                                             |
 | `chapters`             | JSON     | YES      | NULL                | Its published chapters: each one's start, title, whether it is an ad, whether it resumes after an ad, and the creator's start and title it came from; NULL until written |
-| `chapters_queued_at`   | DATETIME | YES      | NULL                | Set while its chapters wait to be written (UTC) |
-| `chapters_written_at`  | DATETIME | YES      | NULL                | When its chapters were last written, unless the last run failed (UTC) |
-| `chapters_failed_at`   | DATETIME | YES      | NULL                | When the last chapters run failed, leaving the creator's (UTC) |
-| `released_at`          | DATETIME | YES      | NULL                | When it first entered its feed's RSS (UTC); never cleared |
+| `chapters_queued_at`   | DATETIME | YES      | NULL                | Set while its chapters wait to be written (UTC)                                                                                                                          |
+| `chapters_written_at`  | DATETIME | YES      | NULL                | When its chapters were last written, unless the last run failed (UTC)                                                                                                    |
+| `chapters_failed_at`   | DATETIME | YES      | NULL                | When the last chapters run failed, leaving the creator's (UTC)                                                                                                           |
+| `released_at`          | DATETIME | YES      | NULL                | When it first entered its feed's RSS (UTC); never cleared                                                                                                                |
 
 **Indexes:**
 
-| Index                | Column(s)              | Purpose                   |
-| -------------------- | ---------------------- | ------------------------- |
-| PRIMARY KEY          | `(feed_id, id)`        | Composite unique lookup   |
-| `idx_feed_status`    | `(feed_id, status)`    | Filter by feed + status   |
-| `idx_feed_published` | `(feed_id, published)` | Order by publication date |
-| `idx_download_chapters_queued_at` | `chapters_queued_at` | Find episodes waiting for chapters |
+| Index                             | Column(s)              | Purpose                            |
+| --------------------------------- | ---------------------- | ---------------------------------- |
+| PRIMARY KEY                       | `(feed_id, id)`        | Composite unique lookup            |
+| `idx_feed_status`                 | `(feed_id, status)`    | Filter by feed + status            |
+| `idx_feed_published`              | `(feed_id, published)` | Order by publication date          |
+| `idx_download_chapters_queued_at` | `chapters_queued_at`   | Find episodes waiting for chapters |
 
 ---
 
@@ -117,18 +117,18 @@ This is a single-row table used to rate-limit yt-dlp update invocations.
 
 The recorded history: one row for each thing that happened to a feed, appended by the code that decided it and never changed. Once a day, events whose `at` is older than `history_retention` are deleted, whatever their run, along with the runs that finished before it. A purge deletes all of a feed's rows and leaves its `feed_purged` event.
 
-| Column        | Type     | Nullable | Description                                                            |
-| ------------- | -------- | -------- | ---------------------------------------------------------------------- |
-| `id`          | INTEGER  | NO       | **Primary key**, insertion order                                       |
-| `at`          | DATETIME | NO       | When it happened (UTC)                                                 |
-| `type`        | TEXT     | NO       | What happened, such as `seen`, `rejected`, `queued` or `run_finished`  |
-| `feed_id`     | TEXT     | NO       | The feed it happened to                                                |
-| `download_id` | TEXT     | YES      | The download or source entry it concerns                               |
-| `run_id`      | TEXT     | YES      | The run it happened in                                                 |
-| `title`       | TEXT     | YES      | The download's or entry's title                                        |
-| `source_url`  | TEXT     | YES      | The download's or entry's URL, matched by queries                      |
-| `summary`     | TEXT     | NO       | One sentence saying what happened                                      |
-| `detail`      | JSON     | NO       | Facts specific to the type                                             |
+| Column        | Type     | Nullable | Description                                                           |
+| ------------- | -------- | -------- | --------------------------------------------------------------------- |
+| `id`          | INTEGER  | NO       | **Primary key**, insertion order                                      |
+| `at`          | DATETIME | NO       | When it happened (UTC)                                                |
+| `type`        | TEXT     | NO       | What happened, such as `seen`, `rejected`, `queued` or `run_finished` |
+| `feed_id`     | TEXT     | NO       | The feed it happened to                                               |
+| `download_id` | TEXT     | YES      | The download or source entry it concerns                              |
+| `run_id`      | TEXT     | YES      | The run it happened in                                                |
+| `title`       | TEXT     | YES      | The download's or entry's title                                       |
+| `source_url`  | TEXT     | YES      | The download's or entry's URL, matched by queries                     |
+| `summary`     | TEXT     | NO       | One sentence saying what happened                                     |
+| `detail`      | JSON     | NO       | Facts specific to the type                                            |
 
 Indexes: `(feed_id, at)`, `(download_id, at)`, `(run_id, at)` and `(at)`. A SQLite index ends with the rowid, which is `id`, so the newest page for each filter, ordered by `at` and then `id`, is read in index order; the total that `truncated` reports is counted separately, and only when the page is full.
 
@@ -172,14 +172,14 @@ UPCOMING   → QUEUED   → DOWNLOADED → ARCHIVED
 
 The pruner archives any status but `SKIPPED`. Removing a download (also a `DOWNLOADED` one) sets `SKIPPED`. A retry run requeues every `ERROR` download, or the downloads it names whatever their status (a `DOWNLOADED` one stays `DOWNLOADED` while it is fetched again in place), and an apply run that widens `since` or `keep_last` restores `ARCHIVED` downloads to `QUEUED`. See `DESIGN_DOC.md` for every transition.
 
-| Status       | Description                                    |
-| ------------ | ---------------------------------------------- |
-| `UPCOMING`   | Metadata fetched, not yet queued for download  |
-| `QUEUED`     | Scheduled for download                         |
+| Status       | Description                                            |
+| ------------ | ------------------------------------------------------ |
+| `UPCOMING`   | Metadata fetched, not yet queued for download          |
+| `QUEUED`     | Scheduled for download                                 |
 | `DOWNLOADED` | Successfully downloaded, included in RSS once released |
-| `ERROR`      | Download failed (can be retried)               |
-| `SKIPPED`    | Removed; a retry run can queue it again        |
-| `ARCHIVED`   | Pruned by retention policy, excluded from RSS  |
+| `ERROR`      | Download failed (can be retried)                       |
+| `SKIPPED`    | Removed; a retry run can queue it again                |
+| `ARCHIVED`   | Pruned by retention policy, excluded from RSS          |
 
 The admin API and MCP tools show and count a download as `PROCESSING` (`ShownStatus`) while it is `DOWNLOADED` on a feed with `transcribe` on, has no `released_at`, and waits for transcription, for the editor while `editor_model` is set, or for its chapters. Nothing stores `PROCESSING`: `DownloadDatabase` derives it from the queues' own conditions, and the RSS writer sets `released_at` on every `DOWNLOADED` download no longer held. See "Holding new episodes" in `DESIGN_DOC.md`.
 
@@ -202,10 +202,10 @@ The admin API and MCP tools show and count a download as `PROCESSING` (`ShownSta
 
 ### `TranscriptSource`
 
-| Value     | Description                             |
-| --------- | --------------------------------------- |
-| `CREATOR` | Creator-provided subtitles/transcripts  |
-| `AUTO`    | Auto-generated captions (e.g., YouTube) |
+| Value           | Description                                  |
+| --------------- | -------------------------------------------- |
+| `CREATOR`       | Creator-provided subtitles/transcripts       |
+| `AUTO`          | Auto-generated captions (e.g., YouTube)      |
 | `NOT_AVAILABLE` | No transcript is available for this download |
 
 ---

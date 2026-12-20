@@ -340,7 +340,11 @@ claude mcp add --transport http anypod http://127.0.0.1:8025/admin/mcp
 and in a client configured with JSON:
 
 ```json
-{ "mcpServers": { "anypod": { "type": "http", "url": "http://127.0.0.1:8025/admin/mcp" } } }
+{
+  "mcpServers": {
+    "anypod": { "type": "http", "url": "http://127.0.0.1:8025/admin/mcp" }
+  }
+}
 ```
 
 The server keeps no sessions, so a client keeps working across an Anypod restart, and it does not check the `Host` or `Origin` header, so it works behind a reverse proxy under any hostname. Tools that start a run hold for up to 20 seconds and then return the run, which keeps going; `get_run` follows it.
