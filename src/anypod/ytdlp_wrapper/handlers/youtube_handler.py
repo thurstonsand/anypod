@@ -697,6 +697,7 @@ class YoutubeHandler:
             is_enabled=True,
             source_type=source_type,
             source_url=source_url,
+            link=source_url,
             last_successful_sync=last_successful_sync,
             title=title,
             subtitle=None,  # Not available from yt-dlp

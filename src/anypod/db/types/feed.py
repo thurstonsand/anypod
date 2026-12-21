@@ -82,6 +82,10 @@ class Feed(SQLModel, table=True):
         source_type: Type of source (e.g., channel, playlist, single_video).
         source_url: The original source URL for this feed.
         resolved_url: The URL after any redirects.
+        link: The show's page, which the RSS publishes as its link, if it
+            has one. For a yt-dlp source it is ``source_url``; for a podcast
+            feed it is the upstream channel's link, since its ``source_url``
+            may be a secret.
 
         Time Keeping:
             last_successful_sync: Last time a successful sync occurred (UTC).
@@ -135,6 +139,7 @@ class Feed(SQLModel, table=True):
         sa_column=Column(String, nullable=True),
     )
     resolved_url: str | None = None
+    link: str | None = None
 
     # ----------------------------------------------------- time keeping ----
     last_successful_sync: datetime = Field(

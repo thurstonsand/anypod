@@ -364,6 +364,7 @@ class StateReconciler:
             source_type=SourceType.MANUAL,
             source_url=feed_config.url,
             resolved_url=None,
+            link=feed_config.url,
             last_successful_sync=MIN_SYNC_DATE,
         )
 
@@ -412,6 +413,7 @@ class StateReconciler:
             source_type=fetched_feed.source_type,
             source_url=fetched_feed.source_url,
             resolved_url=fetched_feed.resolved_url,
+            link=fetched_feed.link,
             last_successful_sync=initial_sync,
             since=feed_config.since,
             keep_last=feed_config.keep_last,
@@ -1069,6 +1071,7 @@ class StateReconciler:
                 "source_type": fetched_feed.source_type,
                 "source_url": fetched_feed.source_url,
                 "resolved_url": fetched_feed.resolved_url,
+                "link": fetched_feed.link,
                 "since": feed_config.since,
                 "keep_last": feed_config.keep_last,
                 "transcript_lang": feed_config.transcript_lang,

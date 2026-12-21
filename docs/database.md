@@ -21,6 +21,7 @@ Stores feed metadata and configuration.
 | `source_type`                | ENUM     | NO       | -                   | Source type: `CHANNEL`, `PLAYLIST`, `SINGLE_VIDEO`, `MANUAL`, `PODCAST`, `UNKNOWN`               |
 | `source_url`                 | TEXT     | YES      | NULL                | Original source URL                                                                              |
 | `resolved_url`               | TEXT     | YES      | NULL                | URL after redirects                                                                              |
+| `link`                       | TEXT     | YES      | NULL                | The show's page the RSS links to: `source_url`, or a podcast feed's channel link                 |
 | `last_successful_sync`       | DATETIME | NO       | `CURRENT_TIMESTAMP` | Last successful sync (UTC)                                                                       |
 | `created_at`                 | DATETIME | NO       | `CURRENT_TIMESTAMP` | Creation timestamp (UTC)                                                                         |
 | `updated_at`                 | DATETIME | NO       | `CURRENT_TIMESTAMP` | Last update timestamp (UTC)                                                                      |

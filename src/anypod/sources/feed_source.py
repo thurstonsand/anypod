@@ -41,7 +41,8 @@ class FeedSource(Protocol):
             resolved_url: The URL discovery found to list from.
 
         Returns:
-            The feed's metadata as the source gives it.
+            The feed's metadata as the source gives it, with the show's page
+            as its ``link``, which must never be a secret.
         """
         ...
 

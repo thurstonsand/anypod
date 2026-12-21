@@ -72,6 +72,7 @@ def test_feed() -> Feed:
         is_enabled=True,
         source_type=SourceType.CHANNEL,
         source_url="https://www.youtube.com/@testchannel",
+        link="https://www.youtube.com/@testchannel",
         last_successful_sync=datetime.min.replace(tzinfo=UTC),
         title=TEST_PODCAST_TITLE,
         subtitle="A test podcast subtitle",
@@ -323,7 +324,7 @@ async def test_generated_xml_structure(
     assert rss_image_title.text == test_feed.title
     rss_image_link = rss_image.find("link")
     assert rss_image_link is not None
-    assert rss_image_link.text == test_feed.source_url
+    assert rss_image_link.text == test_feed.link
 
     # Verify RSS category exists alongside iTunes category
     rss_category = channel.find("category")

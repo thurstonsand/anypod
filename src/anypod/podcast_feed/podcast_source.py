@@ -409,7 +409,7 @@ class PodcastSource:
 
         Returns:
             The show's title, description, author, language, categories,
-            explicit flag, type and artwork, as the feed gives them.
+            explicit flag, type, artwork and page, as the feed gives them.
 
         Raises:
             SourceFetchError: If the feed cannot be read.
@@ -422,6 +422,7 @@ class PodcastSource:
             source_type=source_type,
             source_url=feed_config.url,
             resolved_url=resolved_url,
+            link=document.link,
             last_successful_sync=datetime.now(UTC),
             title=document.title,
             description=document.description,

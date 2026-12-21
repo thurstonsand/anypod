@@ -247,6 +247,7 @@ async def test_fetch_feed_reads_the_show(
 
     assert feed.source_type == SourceType.PODCAST
     assert feed.source_url == FEED_URL
+    assert feed.link == "https://show.example.com/"
     assert feed.title == "Example Show"
     assert feed.author == "Host"
     assert feed.language == "en"
