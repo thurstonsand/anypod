@@ -155,64 +155,6 @@ class Enqueuer:
                 feed_url=feed_url,
             ) from e
 
-    def _extract_fetched_download(
-        self,
-        fetched_downloads: list[Download],
-        original_download_id: str,
-        feed_id: str,
-        download_log_params: dict[str, Any],
-    ) -> Download | None:
-        """Search for a matching download in the fetched list.
-
-        Logs warnings for mismatches or multiple results.
-
-        Args:
-            fetched_downloads: List of fetched downloads to search.
-            original_download_id: The original download ID to find.
-            feed_id: The feed identifier for matching.
-            download_log_params: Relevant logging parameters.
-
-        Returns:
-            Matching Download object if found, None otherwise.
-        """
-        match fetched_downloads:
-            case []:
-                return None
-            # Expected case
-            case [download] if (
-                download.id == original_download_id and download.feed_id == feed_id
-            ):
-                return download
-            case [download]:
-                logger.warning(
-                    "Re-fetched single download does not match expected DB download. Skipping.",
-                    extra={
-                        **download_log_params,
-                        "fetched_download_id": download.id,
-                    },
-                )
-                return None
-            # Multiple results
-            case downloads:
-                logger.warning(
-                    "Metadata re-fetch for download unexpectedly returned multiple results. Searching for ID.",
-                    extra={
-                        **download_log_params,
-                        "num_fetched_downloads": len(downloads),
-                    },
-                )
-                for download in downloads:
-                    if (
-                        download.id == original_download_id
-                        and download.feed_id == feed_id
-                    ):
-                        return download
-                logger.warning(
-                    "Could not find matching download in re-fetched multiple metadata. Original download might have been removed or changed ID.",
-                    extra=download_log_params,
-                )
-                return None
-
     async def _update_status_to_queued_if_vod(
         self,
         feed_id: str,
@@ -307,8 +249,8 @@ class Enqueuer:
 
         try:
             # Re-fetch single video metadata to check if it's now available
-            fetched_downloads = await self._sources.for_feed(feed).fetch_episode(
-                feed.id, feed_config, db_download.source_url
+            refetched_download = await self._sources.for_feed(feed).refresh_episode(
+                feed_config, db_download
             )
         except SourceFetchError as e:
             error_message = "Failed to re-fetch metadata for upcoming download."
@@ -332,29 +274,7 @@ class Enqueuer:
             )
             return False
 
-        if not fetched_downloads:
-            error_message = "No metadata returned for upcoming download re-fetch."
-            logger.warning(
-                error_message,
-                extra=download_log_params,
-            )
-            await self._try_bump_retries_and_log(
-                feed.id,
-                db_download.id,
-                error_message,
-                feed_config.max_errors,
-                db_download.status,
-                None,
-                run_id,
-                download_log_params,
-            )
-            return False
-
-        refetched_download = self._extract_fetched_download(
-            fetched_downloads, db_download.id, feed.id, download_log_params
-        )
-
-        if not refetched_download:
+        if refetched_download is None:
             error_message = "Original ID not found in re-fetched metadata, or mismatched/multiple downloads found."
             logger.warning(
                 error_message,
@@ -854,8 +774,8 @@ class Enqueuer:
         logger.debug("Refreshing metadata for download.", extra=log_params)
 
         try:
-            fetched_downloads = await self._sources.for_feed(feed).fetch_episode(
-                feed_id, feed_config, existing_download.source_url
+            fetched_download = await self._sources.for_feed(feed).refresh_episode(
+                feed_config, existing_download
             )
         except SourceFetchError as e:
             raise EnqueueError(
@@ -863,10 +783,6 @@ class Enqueuer:
                 feed_id=feed_id,
                 download_id=download_id,
             ) from e
-
-        fetched_download = self._extract_fetched_download(
-            fetched_downloads, download_id, feed_id, log_params
-        )
 
         if fetched_download is None:
             raise EnqueueError(

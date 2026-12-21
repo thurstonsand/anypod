@@ -82,18 +82,33 @@ class FeedSource(Protocol):
         """
         ...
 
-    async def fetch_episode(
+    async def fetch_url(
         self, feed_id: str, feed_config: FeedConfig, url: str
     ) -> list[Download]:
-        """Fetch the metadata of the one episode at ``url``.
+        """Fetch the metadata of the one episode someone submitted at ``url``.
 
         Args:
-            feed_id: The feed the episode belongs to.
+            feed_id: The feed the episode is submitted to.
             feed_config: The feed's configuration.
             url: The episode's own URL.
 
         Returns:
             The downloads the URL holds; empty when it holds none to take.
+        """
+        ...
+
+    async def refresh_episode(
+        self, feed_config: FeedConfig, download: Download
+    ) -> Download | None:
+        """Fetch the metadata of an episode anypod already has, as the source gives it now.
+
+        Args:
+            feed_config: The feed's configuration.
+            download: The episode as anypod has it.
+
+        Returns:
+            The episode as the source gives it now, or None when the source no
+            longer has it.
         """
         ...
 

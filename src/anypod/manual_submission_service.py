@@ -80,7 +80,7 @@ class ManualSubmissionService:
         )
 
         try:
-            downloads = await self._sources.for_feed(feed).fetch_episode(
+            downloads = await self._sources.for_feed(feed).fetch_url(
                 feed_id, feed_config, normalized_url
             )
         except SourceError as e:

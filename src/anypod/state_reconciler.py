@@ -743,8 +743,8 @@ class StateReconciler:
 
             # Refresh metadata to get transcript_source
             try:
-                refreshed_downloads = await self._sources.for_feed(feed).fetch_episode(
-                    feed_id, feed_config, download.source_url
+                refreshed_download = await self._sources.for_feed(feed).refresh_episode(
+                    feed_config, download
                 )
             except SourceError as e:
                 raise StateReconciliationError(
@@ -752,7 +752,7 @@ class StateReconciler:
                     feed_id=feed_id,
                 ) from e
 
-            if not refreshed_downloads:
+            if refreshed_download is None:
                 logger.debug(
                     "No metadata returned for download during transcript backfill.",
                     extra=download_log_params,
@@ -760,7 +760,6 @@ class StateReconciler:
                 unavailable_count += 1
                 continue
 
-            refreshed_download = refreshed_downloads[0]
             transcript_source = refreshed_download.transcript_source
 
             if (

@@ -1,12 +1,15 @@
 """The source that reaches every feed through yt-dlp."""
 
 from datetime import datetime
+import logging
 from pathlib import Path
 
 from ..config import FeedConfig
 from ..db.types import Download, Feed, SourceType, TranscriptSource
 from ..sources import DownloadedMedia, SourceFetch
 from .ytdlp_wrapper import YtdlpWrapper
+
+logger = logging.getLogger(__name__)
 
 
 class YtdlpSource:
@@ -129,13 +132,13 @@ class YtdlpSource:
             self._cookies_path,
         )
 
-    async def fetch_episode(
+    async def fetch_url(
         self, feed_id: str, feed_config: FeedConfig, url: str
     ) -> list[Download]:
-        """Fetch the metadata of the one video or post at ``url``.
+        """Fetch the metadata of the one video or post someone submitted at ``url``.
 
         Args:
-            feed_id: The feed the episode belongs to.
+            feed_id: The feed the episode is submitted to.
             feed_config: The feed's configuration.
             url: The episode's own URL.
 
@@ -157,6 +160,55 @@ class YtdlpSource:
             transcript_source_priority=feed_config.transcript_source_priority,
             cookies_path=self._cookies_path,
         )
+
+    async def refresh_episode(
+        self, feed_config: FeedConfig, download: Download
+    ) -> Download | None:
+        """Fetch an episode's metadata again from its own URL.
+
+        Args:
+            feed_config: The feed's configuration.
+            download: The episode as anypod has it.
+
+        Returns:
+            The episode as the source gives it now, or None when its URL no
+            longer holds an entry with its ID.
+
+        Raises:
+            YtdlpError: If yt-dlp fails or its output cannot be read.
+        """
+        fetched = await self.fetch_url(
+            download.feed_id, feed_config, download.source_url
+        )
+        log_params = {
+            "feed_id": download.feed_id,
+            "download_id": download.id,
+            "source_url": download.source_url,
+        }
+        match fetched:
+            case []:
+                return None
+            case [entry] if entry.id == download.id:
+                return entry
+            case [entry]:
+                logger.warning(
+                    "Re-fetched single download does not match expected DB download. Skipping.",
+                    extra={**log_params, "fetched_download_id": entry.id},
+                )
+                return None
+            case entries:
+                logger.warning(
+                    "Metadata re-fetch for download unexpectedly returned multiple results. Searching for ID.",
+                    extra={**log_params, "num_fetched_downloads": len(entries)},
+                )
+                for entry in entries:
+                    if entry.id == download.id:
+                        return entry
+                logger.warning(
+                    "Could not find matching download in re-fetched multiple metadata. Original download might have been removed or changed ID.",
+                    extra=log_params,
+                )
+                return None
 
     async def download_media(
         self, feed_config: FeedConfig, download: Download, target_dir: Path
