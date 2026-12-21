@@ -341,12 +341,14 @@ class PodcastSource:
     def _download(
         self,
         feed_id: str,
-        feed_url: str,
         feed_config: FeedConfig,
         document: PodcastDocument,
         episode: PodcastEpisode,
     ) -> Download | None:
         """Turn an episode into a download, or None when its file has no known extension.
+
+        Its ``source_url`` is the episode's page, else the show's, else
+        anypod's own feed: never the feed's ``url``, which may be a secret.
 
         The feed's duration and length are what the RSS states, or the
         generic handler's one-second and one-byte stand-ins when it states
@@ -376,7 +378,7 @@ class PodcastSource:
         return Download(
             feed_id=feed_id,
             id=episode.download_id,
-            source_url=episode.link or document.link or feed_url,
+            source_url=episode.link or document.link or self._paths.feed_url(feed_id),
             title=episode.title,
             published=episode.published,
             ext=ext,
@@ -517,9 +519,7 @@ class PodcastSource:
                     )
                 )
                 break
-            download = self._download(
-                feed.id, feed_config.url, feed_config, document, episode
-            )
+            download = self._download(feed.id, feed_config, document, episode)
             if download is None:
                 continue
             downloads.append(download)
@@ -554,13 +554,7 @@ class PodcastSource:
         episode = document.episode(download.id)
         if episode is None:
             return None
-        return self._download(
-            download.feed_id,
-            feed_config.url,
-            feed_config,
-            document,
-            episode,
-        )
+        return self._download(download.feed_id, feed_config, document, episode)
 
     async def download_media(
         self, feed_config: FeedConfig, download: Download, target_dir: Path

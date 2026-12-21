@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from xml.etree import ElementTree as ET
 
 import httpx
 import pytest
@@ -22,6 +23,7 @@ from anypod.http_client import USER_AGENT, new_http_client
 from anypod.path_manager import PathManager
 from anypod.podcast_feed import PodcastSource
 from anypod.podcast_feed.document import episode_id
+from anypod.rss.feedgen_core import FeedgenCore
 
 FEED_ID = "show"
 FEED_URL = "https://feeds.example.com/show.xml"
@@ -364,7 +366,7 @@ async def test_list_episodes_sends_nothing_to_file_addresses(
 async def test_list_episodes_points_source_url_at_the_page_never_the_file(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
-    """source_url is the item's link, else the show's link, else the feed's url."""
+    """source_url is the item's link, else the show's link, else anypod's own feed."""
     show_without_link = SHOW.replace("<link>https://show.example.com/</link>", "")
     respx_mock.get(FEED_URL).mock(
         return_value=httpx.Response(
@@ -397,7 +399,64 @@ async def test_list_episodes_points_source_url_at_the_page_never_the_file(
         "https://show.example.com/b",
         "https://show.example.com/",
     ]
-    assert [d.source_url for d in unlinked] == ["https://feeds.example.com/bare.xml"]
+    assert [d.source_url for d in unlinked] == ["http://localhost/feeds/show.xml"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("show_link", "expected_link"),
+    [
+        ("https://show.example.com/", "https://show.example.com/"),
+        (None, "http://localhost/feeds/show.xml"),
+    ],
+)
+async def test_a_mirrors_rss_never_publishes_the_feeds_url(
+    source: PodcastSource,
+    paths: PathManager,
+    respx_mock: respx.Router,
+    show_link: str | None,
+    expected_link: str,
+) -> None:
+    """A paid feed's url is a secret: its RSS links the show's page, else anypod's feed."""
+    secret = "s3cr3t-7f3a9c2e1b"
+    paid = _config().model_copy(
+        update={"url": f"https://feeds.example.com/show.xml?token={secret}"}
+    )
+    show = SHOW.replace(
+        "<link>https://show.example.com/</link>",
+        f"<link>{show_link}</link>" if show_link else "",
+    )
+    respx_mock.get(paid.url).mock(
+        return_value=httpx.Response(
+            200,
+            content=show.format(
+                items=_item(
+                    "b",
+                    2,
+                    "https://cdn.example.com/b.mp3",
+                    link="https://show.example.com/b",
+                )
+                + _item("a", 1, "https://cdn.example.com/a.mp3")
+            ).encode(),
+        )
+    )
+
+    feed = await source.fetch_feed(FEED_ID, paid, SourceType.PODCAST, None)
+    downloads = (await source.list_episodes(feed, paid, OLD_CURSOR)).downloads
+    xml = FeedgenCore(paths, FEED_ID, feed).with_downloads(downloads).xml()
+
+    assert secret.encode() not in xml
+    channel = ET.fromstring(xml).find("channel")
+    assert channel is not None
+    assert channel.findtext("link") == expected_link
+    assert channel.findtext("image/link") == expected_link
+    assert [item.findtext("link") for item in channel.iter("item")] == [
+        "https://show.example.com/b",
+        expected_link,
+    ]
+    assert {source_tag.get("url") for source_tag in channel.iter("source")} == {
+        expected_link
+    }
 
 
 @pytest.mark.asyncio
