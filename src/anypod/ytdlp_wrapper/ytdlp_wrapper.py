@@ -38,6 +38,7 @@ from ..ffprobe import FFProbe
 from ..media_processor import default_format_for_preset
 from ..path_manager import PathManager
 from ..sources import DownloadedMedia, SourceFetch
+from ..transcripts.webvtt import flatten_cues
 from ..ytdlp_grammar import parse_yt_args
 from .core import SourceListing, YtdlpArgs, YtdlpCore, YtdlpInfo
 from .core.source_options import cookie_jar
@@ -47,36 +48,6 @@ from .handlers.base_handler import SourceHandlerBase
 from .types import EntrySelection, SourceReplay
 
 logger = logging.getLogger(__name__)
-
-
-def _flatten_vtt_cues(vtt: str) -> str:
-    """Join each cue's text lines into one line.
-
-    Podcast apps render every line break inside a cue as a paragraph break,
-    which splits sentences mid-phrase. Header, NOTE, and STYLE blocks have no
-    timing line and are left unchanged.
-
-    Args:
-        vtt: WebVTT file content.
-
-    Returns:
-        The content with every cue's payload on a single line.
-    """
-    normalized = vtt.replace("\r\n", "\n")
-    body = normalized.rstrip("\n")
-    blocks = body.split("\n\n")
-    flattened: list[str] = []
-    for block in blocks:
-        lines = block.split("\n")
-        timing_idx = next((i for i, line in enumerate(lines) if "-->" in line), None)
-        if timing_idx is None:
-            flattened.append(block)
-            continue
-        text = " ".join(
-            line.strip() for line in lines[timing_idx + 1 :] if line.strip()
-        )
-        flattened.append("\n".join([*lines[: timing_idx + 1], text]))
-    return "\n\n".join(flattened) + normalized[len(body) :]
 
 
 def _upload_day(info: YtdlpInfo) -> date | None:
@@ -1343,7 +1314,7 @@ class YtdlpWrapper:
         async with aiofiles.open(expected_path, encoding="utf-8") as f:
             content = await f.read()
         async with aiofiles.open(expected_path, "w", encoding="utf-8") as f:
-            await f.write(_flatten_vtt_cues(content))
+            await f.write(flatten_cues(content))
         return expected_path
 
     async def download_transcript_only(

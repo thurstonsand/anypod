@@ -3,7 +3,8 @@
 A sentence whose words are timed becomes cues of at most ``CUE_WORDS``
 words, each timed by its own words to the millisecond; one that is not
 becomes one cue, timed as the sentence is. The speaker is a WebVTT voice
-span, ``<v Speaker 1>``.
+span, ``<v Speaker 1>``. A source's own captions are stored with each cue
+on one line, by :func:`flatten_cues`.
 """
 
 from html import escape
@@ -64,3 +65,33 @@ def to_webvtt(transcript: Transcript) -> str:
             body = f"<v {escape(speaker, quote=False)}>{body}"
         blocks.append(f"{_timestamp(start)} --> {_timestamp(end)}\n{body}")
     return "\n\n".join(blocks) + "\n"
+
+
+def flatten_cues(vtt: str) -> str:
+    """Join each cue's text lines into one line.
+
+    Podcast apps render every line break inside a cue as a paragraph break,
+    which splits sentences mid-phrase. Header, NOTE, and STYLE blocks have no
+    timing line and are left unchanged.
+
+    Args:
+        vtt: WebVTT file content.
+
+    Returns:
+        The content with every cue's payload on a single line.
+    """
+    normalized = vtt.replace("\r\n", "\n")
+    body = normalized.rstrip("\n")
+    blocks = body.split("\n\n")
+    flattened: list[str] = []
+    for block in blocks:
+        lines = block.split("\n")
+        timing_idx = next((i for i, line in enumerate(lines) if "-->" in line), None)
+        if timing_idx is None:
+            flattened.append(block)
+            continue
+        text = " ".join(
+            line.strip() for line in lines[timing_idx + 1 :] if line.strip()
+        )
+        flattened.append("\n".join([*lines[: timing_idx + 1], text]))
+    return "\n\n".join(flattened) + normalized[len(body) :]

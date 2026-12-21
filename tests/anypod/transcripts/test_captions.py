@@ -7,7 +7,7 @@ import pytest
 
 from anypod.transcripts import Sentence
 from anypod.transcripts.captions import parse_captions
-from anypod.ytdlp_wrapper.ytdlp_wrapper import _flatten_vtt_cues
+from anypod.transcripts.webvtt import flatten_cues
 
 # The opening of a stored Destiny transcript, in YouTube's rolling format:
 # each cue repeats the line before it, and the new line times every word.
@@ -76,7 +76,7 @@ def test_cues_are_cut_at_sentence_ends_and_speaker_marks_in_whole_seconds() -> N
 
 @pytest.mark.parametrize(
     "text",
-    [ROLLING, _flatten_vtt_cues(ROLLING)],
+    [ROLLING, flatten_cues(ROLLING)],
     ids=["as downloaded", "as stored"],
 )
 def test_rolling_captions_drop_their_repeats_and_use_each_words_time(
