@@ -157,7 +157,6 @@ def test_feed_returns_block_effective_config_and_keys_from_defaults(
         "download_delay",
         "media_conversion",
         "embed_thumbnail",
-        "prefer_audio",
         "metadata",
     )
 

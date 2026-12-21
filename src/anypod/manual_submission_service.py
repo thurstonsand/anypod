@@ -81,10 +81,7 @@ class ManualSubmissionService:
 
         try:
             downloads = await self._sources.for_feed(feed).fetch_episode(
-                feed_id,
-                feed_config,
-                normalized_url,
-                prefer_audio=feed_config.prefer_audio,
+                feed_id, feed_config, normalized_url
             )
         except SourceError as e:
             raise ManualSubmissionUnsupportedURLError(

@@ -660,7 +660,7 @@ async def test_put_with_config_writes_the_object_as_the_block(
             "schedule, keep_last, since, max_errors, transcript_lang, "
             "transcript_source_priority, transcribe, remember_spellings, download_delay, "
             "media_conversion, "
-            "embed_thumbnail, prefer_audio, metadata.",
+            "embed_thumbnail, metadata.",
         ),
         (
             "PATCH",

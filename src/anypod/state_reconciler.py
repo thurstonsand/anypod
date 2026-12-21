@@ -744,7 +744,7 @@ class StateReconciler:
             # Refresh metadata to get transcript_source
             try:
                 refreshed_downloads = await self._sources.for_feed(feed).fetch_episode(
-                    feed_id, feed_config, download.source_url, prefer_audio=False
+                    feed_id, feed_config, download.source_url
                 )
             except SourceError as e:
                 raise StateReconciliationError(

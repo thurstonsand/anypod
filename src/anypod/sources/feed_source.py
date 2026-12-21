@@ -83,12 +83,7 @@ class FeedSource(Protocol):
         ...
 
     async def fetch_episode(
-        self,
-        feed_id: str,
-        feed_config: FeedConfig,
-        url: str,
-        *,
-        prefer_audio: bool,
+        self, feed_id: str, feed_config: FeedConfig, url: str
     ) -> list[Download]:
         """Fetch the metadata of the one episode at ``url``.
 
@@ -96,8 +91,6 @@ class FeedSource(Protocol):
             feed_id: The feed the episode belongs to.
             feed_config: The feed's configuration.
             url: The episode's own URL.
-            prefer_audio: Take the audio over the video when the episode
-                offers both.
 
         Returns:
             The downloads the URL holds; empty when it holds none to take.

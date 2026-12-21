@@ -444,8 +444,8 @@ def test_replace_block_reindents_caller_text_to_the_file():
     """A block sent at any indentation lands at the feed's indentation, comments kept."""
     block = (
         "  url: https://example.com/new\n"
-        "  # audio is enough for this one\n"
-        "  prefer_audio: true\n"
+        "  # only the newest few matter\n"
+        "  keep_last: 5\n"
         '  schedule: "0 4 * * *"\n'
     )
 
@@ -454,8 +454,8 @@ def test_replace_block_reindents_caller_text_to_the_file():
     assert changed_lines(LIVE_LIKE, after) == [
         '-        url: "https://www.youtube.com/@channel"',
         "+        url: https://example.com/new",
-        "+        # audio is enough for this one",
-        "+        prefer_audio: true",
+        "+        # only the newest few matter",
+        "+        keep_last: 5",
         '-        since: "2025-06-13"',
         "-        transcript_lang: null",
         "-        metadata:",
@@ -463,8 +463,8 @@ def test_replace_block_reindents_caller_text_to_the_file():
     ]
     assert feed_block(after, "channel") == (
         "url: https://example.com/new\n"
-        "# audio is enough for this one\n"
-        "prefer_audio: true\n"
+        "# only the newest few matter\n"
+        "keep_last: 5\n"
         'schedule: "0 4 * * *"\n'
     )
 

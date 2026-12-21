@@ -227,7 +227,6 @@ async def test_handle_existing_upcoming_download_transitions_to_queued(
         transcript_lang=sample_feed_config.transcript_lang,
         transcript_source_priority=sample_feed_config.transcript_source_priority,
         cookies_path=None,
-        prefer_audio=False,
     )
     mock_download_db.mark_as_queued_from_upcoming.assert_awaited_once_with(
         FEED_ID, "video1", RUN_ID
@@ -267,7 +266,6 @@ async def test_handle_existing_upcoming_download_remains_upcoming(
         transcript_lang=sample_feed_config.transcript_lang,
         transcript_source_priority=sample_feed_config.transcript_source_priority,
         cookies_path=None,
-        prefer_audio=False,
     )
     mock_download_db.mark_as_queued_from_upcoming.assert_not_called()
     mock_download_db.requeue_downloads.assert_not_called()
@@ -422,7 +420,6 @@ async def test_fetch_and_process_new_feed_downloads_no_new_downloads(
         sample_feed_config.transcript_lang,
         sample_feed_config.transcript_source_priority,
         None,
-        prefer_audio=False,
     )
     mock_download_db.get_download_by_id.assert_not_called()
     mock_download_db.insert_download_if_absent.assert_not_called()
@@ -739,7 +736,6 @@ async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
         sample_feed_config.transcript_lang,
         sample_feed_config.transcript_source_priority,
         None,
-        prefer_audio=False,
     )
     assert mock_ytdlp_wrapper.fetch_new_downloads_metadata.call_count == 2
     expected_calls = [
@@ -754,7 +750,6 @@ async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
             transcript_lang=sample_feed_config.transcript_lang,
             transcript_source_priority=sample_feed_config.transcript_source_priority,
             cookies_path=None,
-            prefer_audio=False,
         ),
         call(
             feed_id=FEED_ID,
@@ -767,7 +762,6 @@ async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
             transcript_lang=sample_feed_config.transcript_lang,
             transcript_source_priority=sample_feed_config.transcript_source_priority,
             cookies_path=None,
-            prefer_audio=False,
         ),
     ]
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.assert_has_calls(expected_calls)
@@ -879,7 +873,6 @@ async def test_enqueue_new_downloads_ytdlp_error_on_main_feed_fetch(
         sample_feed_config.transcript_lang,
         sample_feed_config.transcript_source_priority,
         None,
-        prefer_audio=False,
     )
 
 
@@ -920,7 +913,6 @@ async def test_enqueue_new_downloads_no_upcoming_no_new(
         sample_feed_config.transcript_lang,
         sample_feed_config.transcript_source_priority,
         None,
-        prefer_audio=False,
     )
 
 
@@ -1064,7 +1056,6 @@ async def test_refresh_metadata_happy_path_metadata_changed(
         transcript_lang=sample_feed_config.transcript_lang,
         transcript_source_priority=sample_feed_config.transcript_source_priority,
         cookies_path=None,
-        prefer_audio=False,
     )
     mock_download_db.refresh_download_metadata.assert_awaited_once_with(
         download, changed_fields, RUN_ID

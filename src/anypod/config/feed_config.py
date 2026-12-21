@@ -191,14 +191,6 @@ class FeedConfig(BaseModel):
             "and `optimized`."
         ),
     )
-    prefer_audio: bool = Field(
-        default=False,
-        description=(
-            "When a source offers both, take audio instead of video: the audio "
-            "attachment on a Patreon post with both, or the audio-only stream on "
-            "YouTube."
-        ),
-    )
     metadata: FeedMetadataOverrides | None = Field(
         None,
         description=(

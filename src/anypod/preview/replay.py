@@ -302,7 +302,6 @@ async def replay(
                 capture.fetch_url,
                 arguments.args,
                 config.since if listed else None,
-                config.prefer_audio,
                 listing_path,
                 [
                     _stored(entry)
@@ -324,7 +323,6 @@ async def replay(
                 capture.fetch_url,
                 arguments.args,
                 config.media_conversion,
-                config.prefer_audio,
                 listing_path,
             )
         if chosen is not None:

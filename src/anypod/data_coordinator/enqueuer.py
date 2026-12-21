@@ -308,10 +308,7 @@ class Enqueuer:
         try:
             # Re-fetch single video metadata to check if it's now available
             fetched_downloads = await self._sources.for_feed(feed).fetch_episode(
-                feed.id,
-                feed_config,
-                db_download.source_url,
-                prefer_audio=feed_config.prefer_audio,
+                feed.id, feed_config, db_download.source_url
             )
         except SourceFetchError as e:
             error_message = "Failed to re-fetch metadata for upcoming download."
@@ -858,7 +855,7 @@ class Enqueuer:
 
         try:
             fetched_downloads = await self._sources.for_feed(feed).fetch_episode(
-                feed_id, feed_config, existing_download.source_url, prefer_audio=False
+                feed_id, feed_config, existing_download.source_url
             )
         except SourceFetchError as e:
             raise EnqueueError(

@@ -588,11 +588,7 @@ class PatreonHandler:
         return info.required("webpage_url", str)
 
     @staticmethod
-    def select_post_entries(
-        ytdlp_infos: list[YtdlpInfo],
-        *,
-        prefer_audio: bool = False,
-    ) -> list[YtdlpInfo]:
+    def select_post_entries(ytdlp_infos: list[YtdlpInfo]) -> list[YtdlpInfo]:
         """Deduplicate multi-attachment Patreon entries per post.
 
         yt-dlp gives a post's own video the post id, numbers its media
@@ -600,14 +596,12 @@ class PatreonHandler:
         so ids cannot group a post. Entries from a multi-item post share that
         post as their ``playlist_webpage_url``; a single-item post's
         ``playlist_webpage_url`` is the creator page, so it is keyed by its own
-        ``webpage_url`` (see :meth:`post_url`). Per post, selects:
-        - audio when ``prefer_audio=True`` (falling back to video if audio-less)
-        - video when ``prefer_audio=False`` (falling back to audio for audio-only posts)
-        Image attachments are always discarded.
+        ``webpage_url`` (see :meth:`post_url`). Per post, selects the video,
+        falling back to audio for audio-only posts. Image attachments are
+        always discarded.
 
         Args:
             ytdlp_infos: Raw list of YtdlpInfo entries returned by yt-dlp.
-            prefer_audio: Whether to prefer audio attachments over video.
 
         Returns:
             Deduplicated list of selected YtdlpInfo entries preserving post order.
@@ -618,17 +612,9 @@ class PatreonHandler:
 
         selected: list[YtdlpInfo] = []
         preferred_order = (
-            (
-                _PatreonAttachmentKind.AUDIO,
-                _PatreonAttachmentKind.VIDEO,
-                _PatreonAttachmentKind.OTHER,
-            )
-            if prefer_audio
-            else (
-                _PatreonAttachmentKind.VIDEO,
-                _PatreonAttachmentKind.AUDIO,
-                _PatreonAttachmentKind.OTHER,
-            )
+            _PatreonAttachmentKind.VIDEO,
+            _PatreonAttachmentKind.AUDIO,
+            _PatreonAttachmentKind.OTHER,
         )
 
         for candidates in grouped.values():

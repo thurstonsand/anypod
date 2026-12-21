@@ -44,12 +44,6 @@ def test_default_format_for_preset_modes() -> None:
     assert opt_fmt is not None
     assert opt_fmt.index("av01") < opt_fmt.index("vp9")
 
-    audio_fmt = default_format_for_preset(
-        MediaConversionPreset.LIGHT, prefer_audio=True
-    )
-    assert audio_fmt is not None
-    assert "bestaudio" in audio_fmt
-
 
 def test_build_ffmpeg_args_light_copies_h264_transcodes_opus_and_embeds_thumb(
     tmp_path: Path,

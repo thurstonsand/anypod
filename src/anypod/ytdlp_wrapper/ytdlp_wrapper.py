@@ -135,14 +135,12 @@ _URL_DELIMITERS = re.compile(r"[/?&=#.:]")
 def _download_format(
     user_yt_cli_args: list[str],
     media_conversion: MediaConversionPreset,
-    prefer_audio: bool,
 ) -> str | None:
     """Return the format selector a download adds to the feed's own arguments.
 
     Args:
         user_yt_cli_args: The feed's ``yt_args``.
         media_conversion: The feed's conversion preset.
-        prefer_audio: Whether the feed prefers audio-only streams.
 
     Returns:
         The preset's default ``--format``, or None when the feed gives its
@@ -150,7 +148,7 @@ def _download_format(
     """
     if YtdlpArgs.has_format_arg(user_yt_cli_args):
         return None
-    return default_format_for_preset(media_conversion, prefer_audio=prefer_audio)
+    return default_format_for_preset(media_conversion)
 
 
 def _sightings(
@@ -844,10 +842,7 @@ class YtdlpWrapper:
         return downloads_result.payload
 
     def select_download_entries(
-        self,
-        url: str,
-        entries: list[YtdlpInfo],
-        prefer_audio: bool,
+        self, url: str, entries: list[YtdlpInfo]
     ) -> EntrySelection:
         """Apply the source handler's own post-selection to listed entries.
 
@@ -858,8 +853,6 @@ class YtdlpWrapper:
         Args:
             url: The URL the entries were listed from; it picks the source handler.
             entries: Entries as yt-dlp printed them, in source order.
-            prefer_audio: Prefer audio attachment over video on multi-attachment
-                sources (currently Patreon).
 
         Returns:
             The selected entries, in source order, and the ones dropped for
@@ -868,7 +861,7 @@ class YtdlpWrapper:
         handler = self._handler_selector.select(url)
         if not isinstance(handler, PatreonHandler):
             return EntrySelection(selected=entries, duplicates={})
-        selected = handler.select_post_entries(entries, prefer_audio=prefer_audio)
+        selected = handler.select_post_entries(entries)
         kept_by_post = {
             handler.post_url(info): info.required("id", str) for info in selected
         }
@@ -949,7 +942,6 @@ class YtdlpWrapper:
         fetch_url: str,
         user_yt_cli_args: list[str],
         since: datetime | None,
-        prefer_audio: bool,
         listing_path: Path,
         stored: list[YtdlpInfo],
     ) -> SourceReplay:
@@ -980,8 +972,6 @@ class YtdlpWrapper:
             user_yt_cli_args: The ``yt_args`` to test, without the options a
                 replay cannot run offline.
             since: The feed's ``since``.
-            prefer_audio: Prefer audio attachment over video on multi-attachment
-                sources (currently Patreon).
             listing_path: The stored listing, every entry extracted in full.
             stored: The entries the listing holds, in its order.
 
@@ -1001,9 +991,7 @@ class YtdlpWrapper:
         listing = (
             await YtdlpCore.replay_downloads_info(args, listing_path, fetch_url)
         ).payload
-        selection = self.select_download_entries(
-            fetch_url, listing.entries, prefer_audio
-        )
+        selection = self.select_download_entries(fetch_url, listing.entries)
         # A handler parses an entry yt-dlp printed with no file extension as
         # filtered out.
         taken = {
@@ -1071,7 +1059,6 @@ class YtdlpWrapper:
         fetch_url: str,
         user_yt_cli_args: list[str],
         media_conversion: MediaConversionPreset,
-        prefer_audio: bool,
         listing_path: Path,
     ) -> dict[str, YtdlpInfo] | None:
         """Choose, offline, the format a download of each stored entry fetches.
@@ -1088,7 +1075,6 @@ class YtdlpWrapper:
             user_yt_cli_args: The ``yt_args`` to test, without the options a
                 replay cannot run offline.
             media_conversion: The feed's conversion preset.
-            prefer_audio: Whether the feed prefers audio-only streams.
             listing_path: A stored listing of only the entries to choose for,
                 since the feed's arguments may stop it early, as
                 ``--max-downloads`` does.
@@ -1102,7 +1088,7 @@ class YtdlpWrapper:
                 arguments, or was killed.
             YtdlpApiError: If yt-dlp is missing.
         """
-        preset_fmt = _download_format(user_yt_cli_args, media_conversion, prefer_audio)
+        preset_fmt = _download_format(user_yt_cli_args, media_conversion)
         if preset_fmt is None:
             return None
         args = (
@@ -1181,8 +1167,6 @@ class YtdlpWrapper:
         transcript_lang: str | None,
         transcript_source_priority: list[TranscriptSource] | None,
         cookies_path: Path | None,
-        *,
-        prefer_audio: bool,
     ) -> SourceFetch:
         """Fetch a feed's downloads from its source, and what the source showed.
 
@@ -1208,8 +1192,6 @@ class YtdlpWrapper:
             transcript_source_priority: Ordered list of transcript sources to try.
                 Defaults to [CREATOR, AUTO] if not provided.
             cookies_path: Path to cookies.txt file for authentication.
-            prefer_audio: Prefer audio attachment over video on multi-attachment
-                sources (currently Patreon).
 
         Returns:
             The parsed downloads and the sightings, both in source order.
@@ -1228,9 +1210,7 @@ class YtdlpWrapper:
             keep_last,
             cookies_path,
         )
-        selection = self.select_download_entries(
-            resolved_url, listing.entries, prefer_audio
-        )
+        selection = self.select_download_entries(resolved_url, listing.entries)
         parsed_downloads = (
             await self.parse_downloads(
                 feed_id,
@@ -1278,8 +1258,6 @@ class YtdlpWrapper:
         transcript_lang: str | None = None,
         transcript_source_priority: list[TranscriptSource] | None = None,
         cookies_path: Path | None = None,
-        *,
-        prefer_audio: bool = False,
     ) -> list[Download]:
         """Get download metadata for enqueuing. Does not retrieve playlist metadata.
 
@@ -1299,8 +1277,6 @@ class YtdlpWrapper:
             transcript_source_priority: Ordered list of transcript sources to try.
                 Defaults to [CREATOR, AUTO] if not provided.
             cookies_path: Path to cookies.txt file for authentication.
-            prefer_audio: Prefer audio attachment over video on multi-attachment
-                sources (currently Patreon).
 
         Returns:
             A list of Download objects. Empty list if no downloads are found.
@@ -1320,7 +1296,6 @@ class YtdlpWrapper:
             transcript_lang,
             transcript_source_priority,
             cookies_path,
-            prefer_audio=prefer_audio,
         )
         return fetched.downloads
 
@@ -1547,7 +1522,6 @@ class YtdlpWrapper:
         target_dir: Path,
         cookies_path: Path | None = None,
         media_conversion: MediaConversionPreset = MediaConversionPreset.OFF,
-        prefer_audio: bool = False,
     ) -> DownloadedMedia:
         """Download the media for a given Download into ``target_dir``.
 
@@ -1560,7 +1534,6 @@ class YtdlpWrapper:
                 file lands in it and yt-dlp's partial files under it.
             cookies_path: Path to cookies.txt file for authentication, or None if not needed.
             media_conversion: Conversion preset used to select a smart default format when no -f is given.
-            prefer_audio: Whether to prefer audio-only streams when choosing a default format.
 
         Returns:
             DownloadedMedia containing the file path and execution logs.
@@ -1596,9 +1569,7 @@ class YtdlpWrapper:
             .paths_home(target_dir)
         )
 
-        if preset_fmt := _download_format(
-            user_yt_cli_args, media_conversion, prefer_audio
-        ):
+        if preset_fmt := _download_format(user_yt_cli_args, media_conversion):
             download_args = download_args.format(preset_fmt)
 
         download_args = self._pot_extractor_args(download_args)

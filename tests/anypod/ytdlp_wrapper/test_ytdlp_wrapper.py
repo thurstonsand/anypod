@@ -369,7 +369,6 @@ async def test_fetch_source_sightings_name_why_each_entry_was_not_taken(
         None,
         None,
         None,
-        prefer_audio=False,
     )
 
     assert [download.id for download in fetched.downloads] == ["takenvid"]
@@ -475,7 +474,6 @@ async def test_fetch_source_blames_the_date_filter_for_an_entry_with_no_upload_d
         None,
         None,
         None,
-        prefer_audio=False,
     )
 
     [sighting] = fetched.sightings
@@ -538,7 +536,6 @@ async def test_fetch_source_keeps_entry_errors_and_drops_the_listings_own(
         None,
         None,
         None,
-        prefer_audio=False,
     )
 
     assert [s.download_id for s in fetched.sightings] == expected_ids
@@ -574,7 +571,6 @@ async def test_fetch_source_single_video_is_not_held_to_the_cursor(
         None,
         None,
         None,
-        prefer_audio=False,
     )
 
     assert fetched.downloads == []
@@ -619,7 +615,6 @@ async def test_fetch_source_single_video_error_is_the_videos_own(
         None,
         None,
         None,
-        prefer_audio=False,
     )
 
     assert fetched.sightings == [
@@ -676,7 +671,6 @@ async def test_fetch_source_marks_a_posts_other_attachment_as_duplicate(
         None,
         None,
         None,
-        prefer_audio=False,
     )
 
     title = "We Can\u2019t Have Nice Things | Lemonade Stand - Premium Ep. 084 [VIDEO]"
@@ -813,7 +807,6 @@ async def _fetch_rss(
         None,
         None,
         None,
-        prefer_audio=False,
     )
 
 

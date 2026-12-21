@@ -20,7 +20,6 @@ feeds:
     enabled: true # optional (default: true)
     media_conversion: light # optional: off | light | optimized | custom
     embed_thumbnail: true # optional (defaults to true for light/optimized, false for off/custom)
-    prefer_audio: false # optional (download audio instead of video)
     yt_args: <yt-dlp_arguments> # optional
     since: <YYYY-MM-DD or YYYYMMDD> # optional
     keep_last: <number> # optional
@@ -49,12 +48,11 @@ feeds:
   tech_channel:
     url: https://www.youtube.com/@example
     since: "2024-06-01"
-  audio_patreon:
+  creator_patreon:
     url: https://www.patreon.com/creator
-    prefer_audio: true
     media_conversion: optimized
     metadata:
-      title: "Creator Podcast (Audio)"
+      title: "Creator Podcast"
 ```
 
 ### Full Example
@@ -111,7 +109,6 @@ feeds:
 | `enabled`                    | No       | `true`                                                 | Set `false` to pause syncing without deleting feed data                                                                                                                               |
 | `media_conversion`           | No       | `light`                                                | Post-download conversion preset: `off`, `light`, `optimized`, or `custom`                                                                                                             |
 | `embed_thumbnail`            | No       | `true` (`light`/`optimized`), `false` (`off`/`custom`) | Embed episode artwork directly into the media file (for Pocket Casts / Apple Podcasts)                                                                                                |
-| `prefer_audio`               | No       | `false`                                                | Download audio instead of video: the audio attachment on a Patreon post that has both, and a format that prefers audio-only streams on any source when `yt_args` has no `-f`          |
 | `yt_args`                    | No       | `""`                                                   | Extra `yt-dlp` arguments (see caveats below)                                                                                                                                          |
 | `since`                      | No       | unset                                                  | Only include items published on/after this date (`YYYY-MM-DD`, `YYYYMMDD`, or YAML date)                                                                                              |
 | `keep_last`                  | No       | unset                                                  | Retain only the N most recent items                                                                                                                                                   |
@@ -139,8 +136,7 @@ Anypod includes a built-in `ffmpeg`-powered media processor so episodes play rel
 Notes:
 
 - If you pass your own `-f` / `--format` flag in `yt_args`, Anypod respects it and does not inject a preset format.
-- With `prefer_audio: true` and no `-f` in `yt_args`, every preset uses `bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best` instead of the format above.
-- Audio-only downloads (e.g. `-f bestaudio`, `prefer_audio: true`, or Patreon audio-only posts) stay audio-only in `light` and `optimized` modes (remuxed/transcoded to `.m4a` with `+faststart`, preserving embedded artwork).
+- Audio-only downloads (e.g. `-f bestaudio` or Patreon audio-only posts) stay audio-only in `light` and `optimized` modes (remuxed/transcoded to `.m4a` with `+faststart`, preserving embedded artwork).
 - `embed_thumbnail` defaults to `true` for `light` and `optimized` and `false` for `off` and `custom`. When enabled, Anypod embeds the episode thumbnail as an attached picture stream (`attached_pic`) and preserves it through conversion (including after a `custom` hook finishes).
 - Conversions run atomically in `tmp/` before swapping into `media/` so podcast clients never see half-written files.
 

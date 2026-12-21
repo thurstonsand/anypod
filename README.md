@@ -52,7 +52,7 @@ Anypod is a thin Python wrapper around `yt-dlp` and `ffmpeg` that turns `yt-dlp`
 ## Features
 
 - Simple YAML config with top-level `defaults:` and per-feed overrides
-- First-class support for YouTube channels/playlists, Patreon creator pages/posts (video + audio-only fallback + `prefer_audio`), and X/Twitter video posts, plus best-effort support for arbitrary `yt-dlp` sites
+- First-class support for YouTube channels/playlists, Patreon creator pages/posts (video + audio-only fallback), and X/Twitter video posts, plus best-effort support for arbitrary `yt-dlp` sites
 - First-class media conversion presets (`light`, `optimized`, `off`, `custom`) with fast-start MP4 remuxing, embedded episode artwork, and custom post-processing hook support
 - Feed metadata overrides (title, description, artwork, categories, explicit, etc.)
 - Thumbnail hosting: Downloads and serves feed artwork and episode thumbnails locally
@@ -198,7 +198,7 @@ Anypod converts downloaded media into podcast-player-compatible files automatica
 - **`off`**: Keeps raw `yt-dlp` output untouched.
 - **`custom`**: Runs your own executable script (default `/config/post_process.sh`, or `MEDIA_CONVERSION_SCRIPT`) in an isolated per-download staging directory.
 
-See [docs/configuration.md](docs/configuration.md#media-conversion) for full preset details, `embed_thumbnail`, `prefer_audio`, and the custom hook contract.
+See [docs/configuration.md](docs/configuration.md#media-conversion) for full preset details, `embed_thumbnail`, and the custom hook contract.
 
 ### Transcript configuration
 
@@ -463,7 +463,7 @@ Public X/Twitter video status URLs (`https://x.com/<handle>/status/<id>` or `htt
 Patreon creator pages and individual posts are supported:
 
 - **Cookies required**: Paywalled content requires `cookies.txt`
-- **Video + audio support**: Posts with both video and audio attachments pick video by default, or audio when `prefer_audio: true` is configured on the feed. Audio-only posts automatically fall back to their audio attachment instead of being dropped.
+- **Video + audio support**: Posts with both video and audio attachments pick video. Audio-only posts automatically fall back to their audio attachment instead of being dropped.
 - **Separate audio posts**: Some creators publish each episode twice, as a video post and an audio-only post. Drop the audio-only posts with `yt_args: --match-filters "vcodec & vcodec != 'none'"`.
 
 ### Other yt-dlp Sources

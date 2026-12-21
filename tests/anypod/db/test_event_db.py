@@ -210,7 +210,6 @@ async def test_record_sightings_of_a_cursor_break_on_a_posts_attachment_names_it
             None,
             None,
             None,
-            prefer_audio=False,
         )
 
     for download in (await sync(None)).downloads:

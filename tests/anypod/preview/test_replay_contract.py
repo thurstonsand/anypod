@@ -242,7 +242,6 @@ async def test_replay_decides_what_a_sync_decides(
             None,
             None,
             None,
-            prefer_audio=config.prefer_audio,
         )
         replayed = {
             outcome.download_id: outcome
@@ -332,7 +331,6 @@ async def test_a_capture_reads_the_cookies_file_a_sync_reads(
         None,
         None,
         server_jar,
-        prefer_audio=config.prefer_audio,
     )
 
     async def seen() -> None:

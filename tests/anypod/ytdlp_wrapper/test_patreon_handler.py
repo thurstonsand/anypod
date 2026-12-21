@@ -325,7 +325,7 @@ async def test_determine_fetch_strategy_single(
     assert st == SourceType.SINGLE_VIDEO
 
 
-# --- Attachment filtering & prefer_audio tests ---
+# --- Attachment filtering tests ---
 
 
 def test_prepare_downloads_info_args_passes_user_match_filters_unchanged(
@@ -376,7 +376,6 @@ async def test_select_post_entries_one_per_post_from_real_creator_dump(
     entries = result.payload.entries
 
     default = PatreonHandler.select_post_entries(entries)
-    audio = PatreonHandler.select_post_entries(entries, prefer_audio=True)
 
     assert len(entries) == 188
     assert len(default) == 172
@@ -387,9 +386,6 @@ async def test_select_post_entries_one_per_post_from_real_creator_dump(
     assert ep84_video.required("id", str) == "176337435"
     assert ep84_video.required("ext", str) == "mp4"
     assert ep84_video.required("playlist_index", int) == 2
-    ep84_audio = next(i for i in audio if i.required("id", str).startswith("176337435"))
-    assert ep84_audio.required("id", str) == "176337435-1"
-    assert ep84_audio.required("ext", str) == "m4a"
 
 
 def test_select_post_entries_groups_embed_with_native_attachment() -> None:

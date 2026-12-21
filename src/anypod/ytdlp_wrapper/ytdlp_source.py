@@ -127,16 +127,10 @@ class YtdlpSource:
             feed_config.transcript_lang,
             feed_config.transcript_source_priority,
             self._cookies_path,
-            prefer_audio=feed_config.prefer_audio,
         )
 
     async def fetch_episode(
-        self,
-        feed_id: str,
-        feed_config: FeedConfig,
-        url: str,
-        *,
-        prefer_audio: bool,
+        self, feed_id: str, feed_config: FeedConfig, url: str
     ) -> list[Download]:
         """Fetch the metadata of the one video or post at ``url``.
 
@@ -144,8 +138,6 @@ class YtdlpSource:
             feed_id: The feed the episode belongs to.
             feed_config: The feed's configuration.
             url: The episode's own URL.
-            prefer_audio: Take the audio attachment of a Patreon post that
-                has both.
 
         Returns:
             The downloads parsed from the URL's entries.
@@ -164,7 +156,6 @@ class YtdlpSource:
             transcript_lang=feed_config.transcript_lang,
             transcript_source_priority=feed_config.transcript_source_priority,
             cookies_path=self._cookies_path,
-            prefer_audio=prefer_audio,
         )
 
     async def download_media(
@@ -189,7 +180,6 @@ class YtdlpSource:
             target_dir,
             cookies_path=self._cookies_path,
             media_conversion=feed_config.media_conversion,
-            prefer_audio=feed_config.prefer_audio,
         )
 
     async def download_thumbnail(

@@ -26,4 +26,4 @@ Prefer a filter on what the media is (`vcodec`, `ext`, `duration`) over a filter
 
 ## Choosing the format: -f and -S
 
-`-f` and `-S` change which file is downloaded for an entry, not which entries are taken. For audio instead of video, set `prefer_audio: true` on the feed instead of writing a format expression.
+`-f` and `-S` change which file is downloaded for an entry, not which entries are taken.

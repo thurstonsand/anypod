@@ -49,32 +49,23 @@ _OPTIMIZED_VIDEO_FORMAT = (
     "best[height<=1080]/best"
 )
 
-_AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best"
-
 _LIGHT_COPY_VIDEO_CODECS = frozenset({"h264", "avc1", "hevc", "h265", "av1", "av01"})
 _OPTIMIZED_COPY_VIDEO_CODECS = frozenset({"hevc", "h265", "av1", "av01"})
 _HEVC_CODECS = frozenset({"hevc", "h265"})
 _THUMBNAIL_EMBED_EXTS = frozenset({"mp4", "m4a"})
 
 
-def default_format_for_preset(
-    preset: MediaConversionPreset,
-    *,
-    prefer_audio: bool = False,
-) -> str | None:
+def default_format_for_preset(preset: MediaConversionPreset) -> str | None:
     """Return the default yt-dlp format selector for a conversion preset.
 
     Args:
         preset: Active media conversion preset.
-        prefer_audio: Whether the feed prefers audio-only streams.
 
     Returns:
         yt-dlp ``--format`` expression, or None for presets that defer to yt-dlp defaults.
     """
     if preset in (MediaConversionPreset.OFF, MediaConversionPreset.CUSTOM):
-        return _AUDIO_FORMAT if prefer_audio else None
-    if prefer_audio:
-        return _AUDIO_FORMAT
+        return None
     if preset == MediaConversionPreset.LIGHT:
         return _LIGHT_VIDEO_FORMAT
     return _OPTIMIZED_VIDEO_FORMAT
