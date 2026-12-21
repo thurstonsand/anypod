@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+from ..chapters.description import CreatorChapter
 from ..config import FeedConfig
 from ..db.types import Download, Feed, SourceType, TranscriptSource
 from .types import DownloadedMedia, SourceFetch
@@ -131,5 +132,21 @@ class FeedSource(Protocol):
 
         Returns:
             The transcript's extension, or None when there was none to take.
+        """
+        ...
+
+    async def fetch_chapters(
+        self, feed_config: FeedConfig, download: Download
+    ) -> list[CreatorChapter] | None:
+        """Fetch the creator's chapters of an episode that the source publishes apart from its description.
+
+        Args:
+            feed_config: The feed's configuration.
+            download: The episode, with its duration.
+
+        Returns:
+            The chapters in order, the first at 0 and each before the
+            episode ends, or None when the source publishes none for the
+            episode, so the description's stand.
         """
         ...

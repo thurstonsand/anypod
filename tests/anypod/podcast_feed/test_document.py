@@ -5,8 +5,9 @@ import hashlib
 
 import pytest
 
+from anypod.chapters.description import CreatorChapter
 from anypod.config.types import PodcastCategories, PodcastType
-from anypod.podcast_feed.document import episode_id, parse_feed
+from anypod.podcast_feed.document import episode_id, parse_chapters, parse_feed
 
 SHOW = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"
@@ -114,6 +115,7 @@ def test_parse_reads_an_episode_and_its_main_file_only() -> None:
     assert episode.file_ext == "mp3"
     assert episode.image_url == "https://cdn.example.com/ep2.jpg"
     assert episode.author == "Host Name"
+    assert episode.chapters_url is None
 
 
 def test_parse_falls_back_to_description_and_leaves_unstated_facts_unknown() -> None:
@@ -319,6 +321,7 @@ def test_parse_resolves_relative_urls_against_the_url_read_from() -> None:
       <itunes:image href="art/1.jpg"/>
       <enclosure url="media/1.mp3?sig=x" type="audio/mpeg"/>
       <podcast:transcript url="//cdn.example.net/1.vtt" type="text/vtt"/>
+      <podcast:chapters url="chapters/1.json" type="application/json+chapters"/>
     </item>
     """
     read_from = "https://host.example.com/podcasts/show/feed.xml"
@@ -335,6 +338,93 @@ def test_parse_resolves_relative_urls_against_the_url_read_from() -> None:
     transcript = episode.transcript("en")
     assert transcript is not None
     assert transcript.url == "https://cdn.example.net/1.vtt"
+    assert (
+        episode.chapters_url == "https://host.example.com/podcasts/show/chapters/1.json"
+    )
     assert episode.download_id == episode_id(
         None, "https://host.example.com/podcasts/show/media/1.mp3"
     )
+
+
+# --- chapters ---
+
+
+def test_chapters_url_is_a_json_podcast_chapters_in_either_namespace() -> None:
+    """Podlove chapters and podcast:chapters of another type are passed over for JSON chapters under the older namespace URI."""
+    item = """
+    <item xmlns:psc="http://podlove.org/simple-chapters"
+          xmlns:pc="https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md">
+      <title>Chapters</title>
+      <pubDate>Mon, 14 Dec 2026 08:00:00 +0000</pubDate>
+      <enclosure url="https://cdn.example.com/1.mp3" type="audio/mpeg"/>
+      <psc:chapters version="1.2"><psc:chapter start="00:00:00" title="Intro"/></psc:chapters>
+      <podcast:chapters url="https://cdn.example.com/1.xml" type="application/xml"/>
+      <pc:chapters url="https://cdn.example.com/1.json" type="Application/JSON+Chapters"/>
+    </item>
+    """
+
+    document = parse_feed(_feed(item), BASE)
+
+    assert document is not None
+    (episode,) = document.episodes
+    assert episode.chapters_url == "https://cdn.example.com/1.json"
+
+
+def test_parse_chapters_takes_start_and_title_and_leaves_out_hidden_and_untitled() -> (
+    None
+):
+    """Chapters marked toc false and untitled ones go; the rest keep the description's ordering and bounds rule."""
+    content = b"""{
+      "version": "1.2.0",
+      "chapters": [
+        {"startTime": 0, "endTime": 30, "title": "Intro", "img": "https://cdn.example.com/1.jpg", "url": "https://example.com"},
+        {"startTime": 30, "title": "Hidden", "toc": false},
+        {"startTime": 45, "toc": true},
+        {"startTime": 60, "title": "  "},
+        {"startTime": 120.5, "title": "  Main\\n  topic ", "toc": true},
+        {"startTime": 100, "title": "Out of order"},
+        {"startTime": 120.5, "title": "Same start"},
+        {"startTime": 599, "title": "Last"},
+        {"startTime": 600, "title": "Past the end"}
+      ]
+    }"""
+
+    assert parse_chapters(content, 600) == [
+        CreatorChapter(0.0, "Intro"),
+        CreatorChapter(120.5, "Main topic"),
+        CreatorChapter(599.0, "Last"),
+    ]
+
+
+def test_parse_chapters_starts_the_first_at_zero() -> None:
+    """A file whose first chapter starts late, or before 0, has its first kept chapter start at 0."""
+    late = b'{"chapters": [{"startTime": 7, "title": "A"}, {"startTime": 60, "title": "B"}]}'
+    negative = b'{"chapters": [{"startTime": -3, "title": "X"}, {"startTime": 9, "title": "A"}]}'
+
+    assert parse_chapters(late, 600) == [
+        CreatorChapter(0.0, "A"),
+        CreatorChapter(60.0, "B"),
+    ]
+    assert parse_chapters(negative, 600) == [CreatorChapter(0.0, "A")]
+    assert parse_chapters(b'{"chapters": []}', 600) == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"<html><body>Not found</body></html>",
+        b"\xff\xfe\x00garbage",
+        b"[]",
+        b'{"version": "1.2.0"}',
+        b'{"chapters": {"startTime": 0, "title": "A"}}',
+        b'{"chapters": ["0:00 A"]}',
+        b'{"chapters": [{"title": "No start"}]}',
+        b'{"chapters": [{"startTime": "0", "title": "A"}]}',
+        b'{"chapters": [{"startTime": true, "title": "A"}]}',
+    ],
+)
+def test_parse_chapters_returns_none_for_anything_but_json_chapters(
+    content: bytes,
+) -> None:
+    """Content that is not JSON, or JSON without a chapters list of numeric starts, is not a chapters file."""
+    assert parse_chapters(content, 600) is None

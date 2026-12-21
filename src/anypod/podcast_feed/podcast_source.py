@@ -8,7 +8,8 @@ stored: a download, a transcript and a refresh read the feed again and find
 the episode by its ID, so an address that expires, as on a paid feed, is
 still fresh when it is fetched. Each file is fetched with one GET of the
 address the feed publishes, following its redirects, measurement prefixes
-included.
+included. An episode's chapters file is read the same way, live, whenever
+its chapters are written, and never stored.
 """
 
 import codecs
@@ -22,6 +23,7 @@ import aiofiles
 import aiofiles.os
 import httpx
 
+from ..chapters.description import CreatorChapter
 from ..config import FeedConfig
 from ..db.types import (
     Download,
@@ -40,7 +42,7 @@ from ..mimetypes import mimetypes
 from ..path_manager import PathManager
 from ..sources import DownloadedMedia, SourceFetch
 from ..transcripts.webvtt import flatten_cues, srt_to_webvtt
-from .document import PodcastDocument, PodcastEpisode, parse_feed
+from .document import PodcastDocument, PodcastEpisode, parse_chapters, parse_feed
 
 logger = logging.getLogger(__name__)
 
@@ -685,3 +687,45 @@ class PodcastSource:
                 "The transcript could not be stored.", url=transcript.url, **log_params
             ) from e
         return "vtt"
+
+    async def fetch_chapters(
+        self, feed_config: FeedConfig, download: Download
+    ) -> list[CreatorChapter] | None:
+        """Read the feed again and fetch the JSON chapters file it lists for an episode now.
+
+        Args:
+            feed_config: The feed's configuration.
+            download: The episode, with its duration.
+
+        Returns:
+            The file's chapters, as ``parse_chapters`` reads them, or None
+            when the feed lists no JSON chapters file for the episode.
+
+        Raises:
+            SourceFetchError: If the feed cannot be read or no longer lists
+                the episode, or the file cannot be fetched or is not JSON
+                chapters.
+        """
+        episode = await self._listed_episode(feed_config, download)
+        url = episode.chapters_url
+        if url is None:
+            return None
+        log_params = {"feed_id": download.feed_id, "download_id": download.id}
+        try:
+            response = await self._client.get(url)
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
+            raise SourceFetchError(
+                "The chapters file could not be fetched.", url=url, **log_params
+            ) from e
+        if not response.is_success:
+            raise SourceFetchError(
+                f"The chapters file answered HTTP {response.status_code}.",
+                url=url,
+                **log_params,
+            )
+        chapters = parse_chapters(response.content, download.duration)
+        if chapters is None:
+            raise SourceFetchError(
+                "The chapters file is not JSON chapters.", url=url, **log_params
+            )
+        return chapters

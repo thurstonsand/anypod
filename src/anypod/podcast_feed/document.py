@@ -8,6 +8,9 @@ characters of the SHA-256 of its ``guid``, or of its file's URL without the
 query when it has no ``guid``, since a ``guid`` can be any text and an ID
 goes into file paths and URLs. Python's own XML parser reads the document;
 it refuses entity expansion attacks and external entities.
+
+An episode's ``podcast:chapters`` file, when it is JSON chapters, is read
+here too, as the creator's chapters.
 """
 
 import codecs
@@ -16,11 +19,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 import hashlib
+import json
 import math
 from pathlib import PurePosixPath
+from typing import cast
 from urllib.parse import urljoin, urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
+from ..chapters.description import CreatorChapter, ascending
 from ..config.types import PodcastCategories, PodcastType
 from ..mimetypes import mimetypes
 
@@ -38,6 +44,7 @@ _VTT_TYPES = frozenset({"text/vtt"})
 _SRT_TYPES = frozenset(
     {"application/x-subrip", "application/srt", "text/srt", "application/x-srt"}
 )
+_CHAPTERS_TYPE = "application/json+chapters"
 
 # Types hosts give enclosures that Python's table does not name.
 _TYPE_EXTS = {
@@ -88,6 +95,7 @@ class PodcastEpisode:
         image_url: Its own artwork, if it has any.
         author: Its author, if the feed names one.
         transcripts: Its WebVTT and SubRip transcripts.
+        chapters_url: Where its JSON chapters file is, if it has one.
     """
 
     download_id: str
@@ -103,6 +111,7 @@ class PodcastEpisode:
     image_url: str | None
     author: str | None
     transcripts: tuple[PodcastTranscript, ...]
+    chapters_url: str | None
 
     def transcript(self, lang: str) -> PodcastTranscript | None:
         """Return the episode's transcript in a language: WebVTT when there is one, else SubRip.
@@ -338,6 +347,19 @@ def _transcripts(
     return tuple(transcripts)
 
 
+def _chapters_url(item: ET.Element, base_url: str) -> str | None:
+    """Return where an episode's first JSON ``podcast:chapters`` file is, if it has one."""
+    return next(
+        (
+            url
+            for element in _children(item, "chapters", _PODCAST)
+            if (_attribute(element, "type") or "").lower() == _CHAPTERS_TYPE
+            and (url := _resolve(_attribute(element, "url"), base_url)) is not None
+        ),
+        None,
+    )
+
+
 def _episode(
     item: ET.Element,
     published: datetime,
@@ -372,6 +394,7 @@ def _episode(
         image_url=_resolve(_attribute(itunes_image, "href"), base_url),
         author=_text(_child(item, "author", _ITUNES)) or show_author,
         transcripts=_transcripts(item, base_url, show_language),
+        chapters_url=_chapters_url(item, base_url),
     )
 
 
@@ -431,3 +454,52 @@ def parse_feed(content: bytes, base_url: str) -> PodcastDocument | None:
         episodes=tuple(episodes.values()),
         undated=undated,
     )
+
+
+def _title(value: object) -> str | None:
+    """Return a chapter's title with its white space collapsed, or None when it has none."""
+    if not isinstance(value, str):
+        return None
+    return " ".join(value.split()) or None
+
+
+def parse_chapters(content: bytes, duration: float) -> list[CreatorChapter] | None:
+    """Read a JSON chapters file as the creator's chapters.
+
+    Each chapter's ``startTime`` and ``title`` are read; one marked
+    ``"toc": false`` or without a title is left out, and the rest are kept
+    by the rule a description's list is (``ascending``). The first kept
+    starts at 0, as the first published chapter always does.
+
+    Args:
+        content: The file as the host sent it.
+        duration: How long the episode is, in seconds.
+
+    Returns:
+        The chapters in order, or None when the content is not JSON with a
+        ``chapters`` list whose every entry has a numeric ``startTime``.
+    """
+    try:
+        data: object = json.loads(content)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    entries = cast(dict[str, object], data).get("chapters")
+    if not isinstance(entries, list):
+        return None
+    chapters: list[CreatorChapter] = []
+    for entry in cast(list[object], entries):
+        if not isinstance(entry, dict):
+            return None
+        fields = cast(dict[str, object], entry)
+        start = fields.get("startTime")
+        if not isinstance(start, int | float) or isinstance(start, bool):
+            return None
+        title = _title(fields.get("title"))
+        if fields.get("toc") is not False and title is not None:
+            chapters.append(CreatorChapter(float(start), title))
+    listed = ascending(chapters, duration)
+    if listed:
+        listed[0] = CreatorChapter(0.0, listed[0].title)
+    return listed

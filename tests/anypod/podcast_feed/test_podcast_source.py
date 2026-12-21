@@ -786,20 +786,30 @@ async def test_a_transcript_in_another_language_is_not_taken(
 async def test_every_request_names_anypod(
     source: PodcastSource, respx_mock: respx.Router, tmp_path: Path
 ) -> None:
-    """The feed and the file are both asked for as anypod, by its name and version."""
+    """The feed, the file and the chapters file are all asked for as anypod, by its name and version."""
+    chapters = '<podcast:chapters url="https://cdn.example.com/a.json" type="application/json+chapters"/>'
     respx_mock.get(FEED_URL).mock(
         return_value=httpx.Response(
-            200, content=_feed(_item("a", 1, "https://cdn.example.com/a.mp3"))
+            200,
+            content=_feed(
+                _item("a", 1, "https://cdn.example.com/a.mp3", extra=chapters)
+            ),
         )
     )
     respx_mock.get("https://cdn.example.com/a.mp3").mock(
         return_value=httpx.Response(200, content=b"audio")
+    )
+    respx_mock.get("https://cdn.example.com/a.json").mock(
+        return_value=httpx.Response(
+            200, json={"chapters": [{"startTime": 0, "title": "A"}]}
+        )
     )
     (download,) = await _list(source, _config())
     target_dir = tmp_path / "work"
     target_dir.mkdir()
 
     await source.download_media(_config(), download, target_dir)
+    await source.fetch_chapters(_config(), download)
 
     agents = {r.headers["User-Agent"] for r in _requests(respx_mock.calls)}
     assert agents == {USER_AGENT}

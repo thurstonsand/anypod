@@ -7,6 +7,7 @@ taken off first. Nothing is fetched: the description as anypod stored it is
 the only source.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import html
 import re
@@ -32,7 +33,7 @@ class CreatorChapter:
     """One chapter as the creator listed it.
 
     Attributes:
-        start: When it starts, in whole seconds.
+        start: When it starts, in seconds: whole ones from a description.
         title: Its title, as written.
     """
 
@@ -66,6 +67,29 @@ def _entry(line: str) -> CreatorChapter | None:
     return CreatorChapter(float(_seconds(match["stamp"])), title)
 
 
+def ascending(
+    chapters: Sequence[CreatorChapter], duration: float
+) -> list[CreatorChapter]:
+    """Keep the chapters that each start after the one kept before them, within the episode.
+
+    A chapter that does not is left out, as a creator's typo.
+
+    Args:
+        chapters: The creator's chapters, in the order listed.
+        duration: How long the episode is, in seconds.
+
+    Returns:
+        Those whose start is after the one kept before it, the first's at
+        or after 0, and before the episode ends.
+    """
+    listed: list[CreatorChapter] = []
+    for chapter in chapters:
+        after = listed[-1].start < chapter.start if listed else chapter.start >= 0
+        if after and chapter.start < duration:
+            listed.append(chapter)
+    return listed
+
+
 def creator_chapters(description: str | None, duration: float) -> list[CreatorChapter]:
     """Read the creator's chapters from a description.
 
@@ -92,21 +116,8 @@ def creator_chapters(description: str | None, duration: float) -> list[CreatorCh
         if entry is not None:
             run.append(entry)
             continue
-        listed = _ascending_from_zero(run, duration)
+        listed = ascending(run, duration) if run and run[0].start == 0 else []
         if len(listed) >= MIN_ENTRIES:
             return listed
         run = []
     return []
-
-
-def _ascending_from_zero(
-    run: list[CreatorChapter], duration: float
-) -> list[CreatorChapter]:
-    """The entries of a run that ascend from its first, when that is at 0:00."""
-    if not run or run[0].start != 0:
-        return []
-    listed = [run[0]]
-    for entry in run[1:]:
-        if listed[-1].start < entry.start < duration:
-            listed.append(entry)
-    return listed

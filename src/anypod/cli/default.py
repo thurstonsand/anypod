@@ -470,6 +470,7 @@ async def _init(
     chapters_queue = ChaptersQueue(
         download_db=download_db,
         feed_db=feed_db,
+        sources=sources,
         data_coordinator=data_coordinator,
         store=transcript_store,
         config_store=config_store,

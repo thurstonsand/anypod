@@ -7,6 +7,10 @@ published first. Storing a transcript, a failed transcription, an edit
 that commits, and a ``refresh_metadata`` that asks for chapters or finds a
 new chapter list in the description queue an episode.
 
+The creator's chapters are the ones the feed's source publishes for the
+episode apart from its description, read live when the source has any
+(``FeedSource.fetch_chapters``), and otherwise the description's; a source
+that cannot give the ones it lists leaves the description's, with a warning.
 With ``editor_model`` set and anypod's transcript in hand, the editor's
 chapters run writes them from the creator's (``editor.chapters``). With no
 editor, or no transcript, they are the creator's alone. A run that fails
@@ -32,11 +36,13 @@ from ..config import ConfigStore
 from ..config.types import EditorModel
 from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, FeedDatabase, events
-from ..db.types import Download
+from ..db.types import Download, Feed
 from ..editor.chapters import run_chapters
 from ..editor.models import api_key, chat_model, failure_reason
 from ..editor.prompt import EpisodeHeader
+from ..exceptions import SourceError
 from ..metrics import MetricEvent, error_field
+from ..sources import SourceSelector
 from ..transcripts import TranscriptKind, TranscriptStore, transcript_kind
 from .description import CreatorChapter, creator_chapters
 from .draft import creator_only
@@ -50,6 +56,7 @@ class ChaptersQueue:
     Attributes:
         _download_db: Says which episodes wait, and stores their chapters.
         _feed_db: Gives each episode's podcast.
+        _sources: Chooses the source that may publish an episode's chapters.
         _data_coordinator: Writes a feed's RSS again with new chapters.
         _store: Loads each episode's transcript.
         _config_store: Holds ``editor_model``.
@@ -60,6 +67,7 @@ class ChaptersQueue:
         self,
         download_db: DownloadDatabase,
         feed_db: FeedDatabase,
+        sources: SourceSelector,
         data_coordinator: DataCoordinator,
         store: TranscriptStore,
         config_store: ConfigStore,
@@ -67,6 +75,7 @@ class ChaptersQueue:
     ) -> None:
         self._download_db = download_db
         self._feed_db = feed_db
+        self._sources = sources
         self._data_coordinator = data_coordinator
         self._store = store
         self._config_store = config_store
@@ -109,13 +118,31 @@ class ChaptersQueue:
                 )
         return True
 
+    async def _creators(self, feed: Feed, download: Download) -> list[CreatorChapter]:
+        """The creator's chapters: the ones the source publishes, else the description's."""
+        try:
+            published = await self._sources.for_feed(feed).fetch_chapters(
+                self._config_store.feeds[feed.id], download
+            )
+        except SourceError as e:
+            logger.warning(
+                "Could not fetch the source's chapters; using the description's.",
+                extra={"feed_id": download.feed_id, "download_id": download.id},
+                exc_info=e,
+            )
+            published = None
+        if published is not None:
+            return published
+        return creator_chapters(download.description, download.duration)
+
     async def _write(self, download: Download, model: EditorModel | None) -> bool:
         """Write one episode's chapters and record how it went.
 
         Returns:
             Whether chapters were stored.
         """
-        creators = creator_chapters(download.description, download.duration)
+        feed = await self._feed_db.get_feed_by_id(download.feed_id)
+        creators = await self._creators(feed, download)
         log_params: dict[str, Any] = {
             "feed_id": download.feed_id,
             "download_id": download.id,
@@ -166,7 +193,6 @@ class ChaptersQueue:
         started = time.monotonic()
         try:
             transcript = await self._store.load(download)
-            feed = await self._feed_db.get_feed_by_id(download.feed_id)
             draft, result = await run_chapters(
                 transcript,
                 download.duration,

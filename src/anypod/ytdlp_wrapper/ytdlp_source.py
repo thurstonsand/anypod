@@ -4,6 +4,7 @@ from datetime import datetime
 import logging
 from pathlib import Path
 
+from ..chapters.description import CreatorChapter
 from ..config import FeedConfig
 from ..db.types import Download, Feed, SourceType, TranscriptSource
 from ..sources import DownloadedMedia, SourceFetch
@@ -291,3 +292,17 @@ class YtdlpSource:
             transcript_source=transcript_source,
             cookies_path=self._cookies_path,
         )
+
+    async def fetch_chapters(
+        self, feed_config: FeedConfig, download: Download
+    ) -> list[CreatorChapter] | None:
+        """Publish no chapters apart from the description, without a request.
+
+        Args:
+            feed_config: The feed's configuration.
+            download: The episode.
+
+        Returns:
+            None: a description is where these sources' creators list chapters.
+        """
+        return None

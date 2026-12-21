@@ -9,6 +9,7 @@ transcript, is real.
 
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
+import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -18,6 +19,7 @@ from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
 from helpers.model_script import Script, next_part
 from helpers.voices import recognised_as, voiceprint
+import httpx
 from pydantic_ai import models
 from pydantic_ai.exceptions import ModelNotFoundError
 from pydantic_ai.messages import (
@@ -29,9 +31,10 @@ from pydantic_ai.messages import (
 )
 import pytest
 import pytest_asyncio
+import respx
 
 from anypod.chapters.queue import ChaptersQueue
-from anypod.config import ConfigStore
+from anypod.config import ConfigStore, FeedConfig
 from anypod.config.types import EditorModel, EditorProvider
 from anypod.data_coordinator import DataCoordinator
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDatabase
@@ -46,11 +49,21 @@ from anypod.db.types import (
     SourceType,
 )
 from anypod.editor.chapters import CHAPTERS
+from anypod.exceptions import SourceFetchError
+from anypod.ffmpeg import FFmpeg
+from anypod.ffprobe import FFProbe
+from anypod.http_client import new_http_client
 from anypod.path_manager import PathManager
+from anypod.podcast_feed import PodcastSource
+from anypod.podcast_feed.document import episode_id
+from anypod.sources import SourceSelector
 from anypod.transcripts import TranscriptStore
 from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
+from anypod.ytdlp_wrapper.ytdlp_source import YtdlpSource
+from anypod.ytdlp_wrapper.ytdlp_wrapper import YtdlpWrapper
 
 FEED = "decoder"
+FEED_URL = "https://feeds.example.com/decoder.xml"
 SOL = EditorModel(EditorProvider.OPENAI, "gpt-test")
 
 # Every word lasts half a second: the intro is 0-15 s, the ad 15-30 s and
@@ -135,10 +148,32 @@ def paths(tmp_path: Path) -> PathManager:
 
 @pytest.fixture
 def config_store() -> ConfigStore:
-    """A configuration whose editor is ``SOL``."""
-    store = config_store_with_feeds({})
+    """A configuration whose editor is ``SOL``, with the podcast's feed at ``FEED_URL``."""
+    store = config_store_with_feeds(
+        {FEED: FeedConfig.model_validate({"url": FEED_URL, "schedule": "0 3 * * *"})}
+    )
     store.settings.editor_model = SOL
     return store
+
+
+@pytest.fixture
+def ytdlp_wrapper() -> MagicMock:
+    """Stands in for yt-dlp, recording anything asked of it."""
+    return MagicMock(spec=YtdlpWrapper)
+
+
+@pytest_asyncio.fixture
+async def sources(
+    paths: PathManager, ytdlp_wrapper: MagicMock
+) -> AsyncGenerator[SourceSelector]:
+    """The real sources, yt-dlp's over ``ytdlp_wrapper`` and the podcast feed's over HTTP."""
+    async with new_http_client() as client:
+        yield SourceSelector(
+            YtdlpSource(ytdlp_wrapper, None),
+            PodcastSource(
+                client, paths, MagicMock(spec=FFProbe), MagicMock(spec=FFmpeg)
+            ),
+        )
 
 
 @pytest.fixture
@@ -154,10 +189,12 @@ def _queue(
     paths: PathManager,
     config_store: ConfigStore,
     data_coordinator: MagicMock,
+    sources: SourceSelector,
 ) -> ChaptersQueue:
     return ChaptersQueue(
         DownloadDatabase(core),
         FeedDatabase(core),
+        sources,
         data_coordinator,
         TranscriptStore(paths, LayerDatabase(core)),
         config_store,
@@ -239,6 +276,7 @@ async def test_the_editor_moves_the_creators_chapters_and_marks_the_ad(
     paths: PathManager,
     config_store: ConfigStore,
     data_coordinator: MagicMock,
+    sources: SourceSelector,
 ) -> None:
     """The run starts from the creator's list; what it changes is stored, recorded and published."""
     await _transcribe(core, paths)
@@ -277,7 +315,9 @@ async def test_the_editor_moves_the_creators_chapters_and_marks_the_ad(
     )
 
     with CHAPTERS.override(model=script.model):
-        assert await _queue(core, paths, config_store, data_coordinator)._step()
+        assert await _queue(
+            core, paths, config_store, data_coordinator, sources
+        )._step()
 
     assert script.replies() == [
         'Ad from 0:00:15 to 0:00:30, replacing "Squarespace" at 0:00:14. '
@@ -342,13 +382,14 @@ async def test_the_first_message_lists_the_creators_chapters_and_the_prompt_fits
     paths: PathManager,
     config_store: ConfigStore,
     data_coordinator: MagicMock,
+    sources: SourceSelector,
 ) -> None:
     """The creator's list follows the descriptions and shows in the part; the prompt keeps its creator lines."""
     await _transcribe(core, paths)
     script = Script([next_part()], [TextPart("Nothing was.")])
 
     with CHAPTERS.override(model=script.model):
-        await _queue(core, paths, config_store, data_coordinator)._step()
+        await _queue(core, paths, config_store, data_coordinator, sources)._step()
 
     [first] = [
         str(part.content)
@@ -392,6 +433,7 @@ async def test_without_an_editor_the_creators_chapters_are_stored_alone(
     paths: PathManager,
     config_store: ConfigStore,
     data_coordinator: MagicMock,
+    sources: SourceSelector,
 ) -> None:
     """No editor_model: no model is asked, and the creator's list is published as written."""
     config_store.settings.editor_model = None
@@ -399,7 +441,9 @@ async def test_without_an_editor_the_creators_chapters_are_stored_alone(
     script = Script([TextPart("Never asked.")])
 
     with CHAPTERS.override(model=script.model):
-        assert await _queue(core, paths, config_store, data_coordinator)._step()
+        assert await _queue(
+            core, paths, config_store, data_coordinator, sources
+        )._step()
 
     assert script.requests == []
     assert (await _episode(core)).chapters == _creators()
@@ -415,6 +459,7 @@ async def test_a_failed_run_leaves_the_creators_chapters_and_is_not_retried(
     paths: PathManager,
     config_store: ConfigStore,
     data_coordinator: MagicMock,
+    sources: SourceSelector,
 ) -> None:
     """A run that fails publishes the creator's list, records chapters_failed and leaves the queue."""
     await _transcribe(core, paths)
@@ -423,7 +468,7 @@ async def test_a_failed_run_leaves_the_creators_chapters_and_is_not_retried(
         raise ModelNotFoundError(model_name="gpt-test", message="not found")
 
     script = Script(missing)
-    queue = _queue(core, paths, config_store, data_coordinator)
+    queue = _queue(core, paths, config_store, data_coordinator, sources)
     with CHAPTERS.override(model=script.model):
         assert await queue._step()
         assert not await queue._step()
@@ -439,3 +484,218 @@ async def test_a_failed_run_leaves_the_creators_chapters_and_is_not_retried(
     )
     assert await _events(core, EventType.CHAPTERS_WRITTEN) == []
     data_coordinator.regenerate_rss.assert_awaited_once_with(FEED)
+
+
+# --- The creator's chapters from the feed's source ---
+
+_GUID = "decoder-ep"
+_CHAPTERS_URL = "https://cdn.example.com/decoder/ep.json"
+_CHAPTERS_TAG = (
+    f'<podcast:chapters url="{_CHAPTERS_URL}" type="application/json+chapters"/>'
+)
+_CHAPTERS_FILE = {
+    "version": "1.2.0",
+    "chapters": [
+        {"startTime": 0, "title": "Cold open"},
+        {"startTime": 20.5, "title": "Rockets", "img": "https://cdn.example.com/r.jpg"},
+    ],
+}
+
+
+def _rss(guid: str, extra: str) -> bytes:
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+  <channel>
+    <title>Decoder</title>
+    <item>
+      <guid>{guid}</guid>
+      <title>Ep</title>
+      <pubDate>01 Nov 2026 08:00:00 +0000</pubDate>
+      <enclosure url="https://cdn.example.com/decoder/ep.mp3" type="audio/mpeg"/>
+      {extra}
+    </item>
+  </channel>
+</rss>
+""".encode()
+
+
+async def _waiting(core: SqlalchemyCore, source_type: SourceType) -> str:
+    """Make the podcast's source ``source_type`` and queue one episode, with the description's chapters, for chapters."""
+    feed_db = FeedDatabase(core)
+    feed = await feed_db.get_feed_by_id(FEED)
+    await feed_db.upsert_feed(feed.model_copy(update={"source_type": source_type}))
+    download_id = episode_id(_GUID, "")
+    download_db = DownloadDatabase(core)
+    await seed_download(
+        download_db,
+        make_download(
+            download_id,
+            DownloadStatus.DOWNLOADED,
+            "Ep",
+            datetime(2026, 11, 1, tzinfo=UTC),
+            FEED,
+        ).model_copy(update={"description": _DESCRIPTION}),
+    )
+    assert await download_db.queue_chapters(FEED, [download_id]) == 1
+    return download_id
+
+
+def _stored(*chapters: tuple[float, str]) -> list[Chapter]:
+    return [
+        Chapter(
+            start=start,
+            title=title,
+            ad=False,
+            resumed=False,
+            creator_start=start,
+            creator_title=title,
+        )
+        for start, title in chapters
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_mirrors_chapters_file_gives_the_creators_chapters(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    config_store: ConfigStore,
+    data_coordinator: MagicMock,
+    sources: SourceSelector,
+    respx_mock: respx.Router,
+) -> None:
+    """The file the feed lists for the episode now wins over the description's list."""
+    config_store.settings.editor_model = None
+    download_id = await _waiting(core, SourceType.PODCAST)
+    feed = respx_mock.get(FEED_URL).mock(
+        return_value=httpx.Response(200, content=_rss(_GUID, _CHAPTERS_TAG))
+    )
+    file = respx_mock.get(_CHAPTERS_URL).mock(
+        return_value=httpx.Response(200, json=_CHAPTERS_FILE)
+    )
+
+    assert await _queue(core, paths, config_store, data_coordinator, sources)._step()
+
+    episode = await DownloadDatabase(core).get_download_by_id(FEED, download_id)
+    assert episode.chapters == _stored((0, "Cold open"), (20.5, "Rockets"))
+    assert (feed.call_count, file.call_count) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_episode_without_a_chapters_file_takes_the_descriptions(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    config_store: ConfigStore,
+    data_coordinator: MagicMock,
+    sources: SourceSelector,
+    respx_mock: respx.Router,
+) -> None:
+    """With no JSON podcast:chapters for the episode, only the feed is read and the description's list stands."""
+    config_store.settings.editor_model = None
+    download_id = await _waiting(core, SourceType.PODCAST)
+    feed = respx_mock.get(FEED_URL).mock(
+        return_value=httpx.Response(
+            200,
+            content=_rss(
+                _GUID,
+                f'<podcast:chapters url="{_CHAPTERS_URL}" type="text/html"/>',
+            ),
+        )
+    )
+
+    assert await _queue(core, paths, config_store, data_coordinator, sources)._step()
+
+    episode = await DownloadDatabase(core).get_download_by_id(FEED, download_id)
+    assert episode.chapters == _creators()
+    assert feed.call_count == respx_mock.calls.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.respx(assert_all_called=False)
+@pytest.mark.parametrize(
+    ("feed", "file"),
+    [
+        pytest.param(httpx.Response(503), None, id="feed-unreadable"),
+        pytest.param(
+            httpx.Response(200, content=_rss("another-ep", _CHAPTERS_TAG)),
+            None,
+            id="episode-gone",
+        ),
+        pytest.param(
+            httpx.Response(200, content=_rss(_GUID, _CHAPTERS_TAG)),
+            httpx.Response(404),
+            id="file-error",
+        ),
+        pytest.param(
+            httpx.Response(200, content=_rss(_GUID, _CHAPTERS_TAG)),
+            httpx.ConnectError("refused"),
+            id="file-unreachable",
+        ),
+        pytest.param(
+            httpx.Response(200, content=_rss(_GUID, _CHAPTERS_TAG)),
+            httpx.Response(200, text="<html>Not here</html>"),
+            id="file-not-json",
+        ),
+        pytest.param(
+            httpx.Response(200, content=_rss(_GUID, _CHAPTERS_TAG)),
+            httpx.Response(200, json={"version": "1.2.0"}),
+            id="file-not-chapters",
+        ),
+    ],
+)
+async def test_a_chapters_file_that_cannot_be_had_leaves_the_descriptions(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    config_store: ConfigStore,
+    data_coordinator: MagicMock,
+    sources: SourceSelector,
+    respx_mock: respx.Router,
+    caplog: pytest.LogCaptureFixture,
+    feed: httpx.Response,
+    file: httpx.Response | Exception | None,
+) -> None:
+    """Whatever keeps the file from being read, the description's list is stored and the cause is warned of."""
+    config_store.settings.editor_model = None
+    download_id = await _waiting(core, SourceType.PODCAST)
+    respx_mock.get(FEED_URL).mock(return_value=feed)
+    respx_mock.get(_CHAPTERS_URL).mock(
+        return_value=file if isinstance(file, httpx.Response) else None,
+        side_effect=file if isinstance(file, Exception) else None,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="anypod.chapters.queue"):
+        assert await _queue(
+            core, paths, config_store, data_coordinator, sources
+        )._step()
+
+    episode = await DownloadDatabase(core).get_download_by_id(FEED, download_id)
+    assert episode.chapters == _creators()
+    assert episode.chapters_failed_at is None
+    [warning] = [
+        r
+        for r in caplog.records
+        if r.name == "anypod.chapters.queue" and r.levelno == logging.WARNING
+    ]
+    assert warning.exc_info is not None
+    assert isinstance(warning.exc_info[1], SourceFetchError)
+
+
+@pytest.mark.asyncio
+async def test_a_feed_yt_dlp_reads_sends_no_request_for_chapters(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    config_store: ConfigStore,
+    data_coordinator: MagicMock,
+    sources: SourceSelector,
+    respx_mock: respx.Router,
+    ytdlp_wrapper: MagicMock,
+) -> None:
+    """A YouTube playlist's episode takes the description's list, with no request and nothing asked of yt-dlp."""
+    config_store.settings.editor_model = None
+    download_id = await _waiting(core, SourceType.PLAYLIST)
+
+    assert await _queue(core, paths, config_store, data_coordinator, sources)._step()
+
+    episode = await DownloadDatabase(core).get_download_by_id(FEED, download_id)
+    assert episode.chapters == _creators()
+    assert respx_mock.calls.call_count == 0
+    assert ytdlp_wrapper.mock_calls == []
