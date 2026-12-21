@@ -13,6 +13,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call
 
 from helpers.config_store import config_store_with_feeds
+from helpers.sources import no_podcast_source
 import pytest
 
 from anypod.config import FeedConfig
@@ -44,6 +45,7 @@ from anypod.exceptions import (
 )
 from anypod.file_manager import FileManager
 from anypod.image_downloader import ImageDownloader
+from anypod.podcast_feed import PodcastSource
 from anypod.sources import SourceSelector
 from anypod.state_reconciler import (
     MIN_SYNC_DATE,
@@ -269,7 +271,7 @@ def state_reconciler(
         mock_image_downloader,
         mock_feed_db,
         mock_download_db,
-        SourceSelector(YtdlpSource(mock_ytdlp_wrapper, None)),
+        SourceSelector(YtdlpSource(mock_ytdlp_wrapper, None), no_podcast_source()),
         mock_downloader,
         config_store_with_feeds(config_feeds),
     )
@@ -590,6 +592,70 @@ async def test_handle_existing_feed_manual_to_scheduled_rediscovers_the_source(
     )
     updated_feed = mock_feed_db.upsert_feed.call_args[0][0]
     assert updated_feed.source_type == SourceType.SINGLE_VIDEO
+
+
+@pytest.fixture
+def podcast_source() -> MagicMock:
+    """Provides a podcast source that finds every URL is a podcast feed."""
+
+    def fetched(
+        feed_id: str,
+        feed_config: FeedConfig,
+        source_type: SourceType,
+        resolved_url: str | None,
+    ) -> Feed:
+        return MOCK_FEED.model_copy(
+            update={
+                "id": feed_id,
+                "source_type": source_type,
+                "source_url": feed_config.url,
+                "resolved_url": resolved_url,
+            }
+        )
+
+    source = MagicMock(spec=PodcastSource)
+    source.is_podcast_feed = AsyncMock(return_value=True)
+    source.fetch_feed = AsyncMock(side_effect=fetched)
+    return source
+
+
+@pytest.fixture
+def podcast_reconciler(
+    mock_file_manager: MagicMock,
+    mock_image_downloader: MagicMock,
+    mock_feed_db: MagicMock,
+    mock_download_db: MagicMock,
+    mock_ytdlp_wrapper: MagicMock,
+    mock_downloader: MagicMock,
+    podcast_source: MagicMock,
+) -> StateReconciler:
+    """Provides a StateReconciler whose feeds' URLs are all podcast feeds."""
+    mock_ytdlp_wrapper.has_own_handler.return_value = False
+    return StateReconciler(
+        mock_file_manager,
+        mock_image_downloader,
+        mock_feed_db,
+        mock_download_db,
+        SourceSelector(YtdlpSource(mock_ytdlp_wrapper, None), podcast_source),
+        mock_downloader,
+        config_store_with_feeds({}),
+    )
+
+
+@pytest.mark.asyncio
+async def test_handle_new_feed_stores_a_podcast_feed_as_podcast(
+    podcast_reconciler: StateReconciler,
+    mock_feed_db: MagicMock,
+    mock_ytdlp_wrapper: MagicMock,
+    base_feed_config: FeedConfig,
+) -> None:
+    """A url that holds a podcast feed is stored as PODCAST and never reaches yt-dlp."""
+    await podcast_reconciler._handle_new_feed(NEW_FEED_ID, base_feed_config)
+
+    inserted_feed = mock_feed_db.upsert_feed.call_args[0][0]
+    assert inserted_feed.source_type == SourceType.PODCAST
+    mock_ytdlp_wrapper.discover_feed_properties.assert_not_awaited()
+    mock_ytdlp_wrapper.fetch_playlist_metadata.assert_not_awaited()
 
 
 @pytest.mark.asyncio

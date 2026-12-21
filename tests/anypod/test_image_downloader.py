@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+from helpers.sources import no_podcast_source
 import httpx
 import pytest
 import respx
@@ -68,7 +69,9 @@ def image_downloader(
     """Provide an ImageDownloader instance using temp paths and mocked yt-dlp wrapper."""
     return ImageDownloader(
         path_manager,
-        SourceSelector(YtdlpSource(ytdlp_wrapper_mock, COOKIES_PATH)),
+        SourceSelector(
+            YtdlpSource(ytdlp_wrapper_mock, COOKIES_PATH), no_podcast_source()
+        ),
         ffprobe=ffprobe_mock,
         ffmpeg=ffmpeg_mock,
     )

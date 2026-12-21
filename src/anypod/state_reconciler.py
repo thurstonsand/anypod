@@ -333,14 +333,14 @@ class StateReconciler:
             or db_feed.source_type == SourceType.MANUAL
         ):
             # Needs discovery
-            source = self._sources.for_url(source_url)
-            source_type, resolved_url = await source.discover(feed_id, source_url)
+            source_type, resolved_url = await self._sources.discover(
+                feed_id, source_url
+            )
         else:
-            source = self._sources.for_feed(db_feed)
             source_type = db_feed.source_type
             resolved_url = db_feed.resolved_url
 
-        fetched_feed = await source.fetch_feed(
+        fetched_feed = await self._sources.for_type(source_type).fetch_feed(
             feed_id, feed_config, source_type, resolved_url
         )
         return fetched_feed
@@ -500,7 +500,7 @@ class StateReconciler:
             )
         except ImageDownloadError as e:
             logger.warning(
-                "Failed to download natural feed image via yt-dlp.",
+                "Failed to download natural feed image via the source.",
                 extra={"feed_id": feed_id},
                 exc_info=e,
             )
@@ -648,7 +648,7 @@ class StateReconciler:
                     extra={**log_params, "old_url": old_url, "new_url": new_url},
                 )
                 should_download = True
-                download_by_ytdlp = False
+                download_by_source = False
             # Override removed: DB had a URL; config cleared it; natural differs from DB value
             case (str() as old_url, None, str() as natural_url) if (
                 old_url != natural_url
@@ -662,14 +662,14 @@ class StateReconciler:
                     },
                 )
                 should_download = True
-                download_by_ytdlp = True
+                download_by_source = True
             case _:
                 return None
 
         # Execute the download
         if should_download:
             try:
-                if download_by_ytdlp:
+                if download_by_source:
                     result = (
                         await self._image_downloader.download_feed_image_from_source(
                             updated_feed, feed_config
@@ -685,7 +685,7 @@ class StateReconciler:
                     )
             except ImageDownloadError as e:
                 logger.warning(
-                    f"Failed to download feed image via {'ytdlp' if download_by_ytdlp else 'direct'} method.",
+                    f"Failed to download feed image via {'source' if download_by_source else 'direct'} method.",
                     extra=log_params,
                     exc_info=e,
                 )
@@ -693,13 +693,13 @@ class StateReconciler:
             else:
                 if result:
                     logger.debug(
-                        f"Successfully downloaded feed image via {'ytdlp' if download_by_ytdlp else 'direct'} method.",
+                        f"Successfully downloaded feed image via {'source' if download_by_source else 'direct'} method.",
                         extra={**log_params, "image_ext": result},
                     )
                     return result
                 else:
                     logger.warning(
-                        f"Feed image download via {'ytdlp' if download_by_ytdlp else 'direct'} method failed.",
+                        f"Feed image download via {'source' if download_by_source else 'direct'} method failed.",
                         extra=log_params,
                     )
                     return None

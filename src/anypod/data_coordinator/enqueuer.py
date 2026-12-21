@@ -779,7 +779,7 @@ class Enqueuer:
             )
         except SourceFetchError as e:
             raise EnqueueError(
-                "Failed to fetch fresh metadata from yt-dlp.",
+                "Failed to fetch fresh metadata from the source.",
                 feed_id=feed_id,
                 download_id=download_id,
             ) from e

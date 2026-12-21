@@ -18,20 +18,11 @@ class FeedSource(Protocol):
     :class:`~anypod.exceptions.SourceError`, and a
     :class:`~anypod.exceptions.SourceFetchError` when the fetch itself
     failed rather than reading what it returned.
+
+    Finding which source a feed's ``url`` belongs to is
+    :class:`~anypod.sources.SourceSelector`'s job, and reading a URL someone
+    submits to a feed is yt-dlp's alone, so neither is part of a source.
     """
-
-    async def discover(self, feed_id: str, url: str) -> tuple[SourceType, str | None]:
-        """Classify a feed's ``url`` and find where its episodes are listed.
-
-        Args:
-            feed_id: The feed identifier.
-            url: The feed's ``url``.
-
-        Returns:
-            The source type, and the URL to list episodes from when it is not
-            ``url`` itself.
-        """
-        ...
 
     async def fetch_feed(
         self,
@@ -45,8 +36,8 @@ class FeedSource(Protocol):
         Args:
             feed_id: The feed identifier.
             feed_config: The feed's configuration; its ``url`` is the source.
-            source_type: The source type :meth:`discover` found.
-            resolved_url: The URL :meth:`discover` found to list from.
+            source_type: The source type discovery found.
+            resolved_url: The URL discovery found to list from.
 
         Returns:
             The feed's metadata as the source gives it.
@@ -79,21 +70,6 @@ class FeedSource(Protocol):
 
         Returns:
             The episodes taken, and every entry the listing showed.
-        """
-        ...
-
-    async def fetch_url(
-        self, feed_id: str, feed_config: FeedConfig, url: str
-    ) -> list[Download]:
-        """Fetch the metadata of the one episode someone submitted at ``url``.
-
-        Args:
-            feed_id: The feed the episode is submitted to.
-            feed_config: The feed's configuration.
-            url: The episode's own URL.
-
-        Returns:
-            The downloads the URL holds; empty when it holds none to take.
         """
         ...
 
@@ -140,6 +116,7 @@ class FeedSource(Protocol):
 
     async def download_transcript(
         self,
+        feed_config: FeedConfig,
         download: Download,
         transcript_lang: str,
         transcript_source: TranscriptSource,
@@ -147,6 +124,7 @@ class FeedSource(Protocol):
         """Download the source's own transcript of an episode into place.
 
         Args:
+            feed_config: The feed's configuration.
             download: The episode.
             transcript_lang: The transcript's language code.
             transcript_source: Which of the source's transcripts to take.

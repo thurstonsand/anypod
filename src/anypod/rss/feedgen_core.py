@@ -158,17 +158,30 @@ class FeedgenCore:
         for download in downloads:
             fe = self._fg.add_entry(order="append")  # type: ignore
 
-            fe.guid(  # type: ignore
-                download.source_url, permalink=True
-            )
+            # A mirrored episode's page or file address can change when the
+            # show moves hosts, and podcast apps take a new GUID for a new
+            # episode, so it publishes its ID, which its upstream GUID decides.
+            if self._feed.source_type == SourceType.PODCAST:
+                fe.guid(download.id, permalink=False)  # type: ignore
+            else:
+                fe.guid(download.source_url, permalink=True)  # type: ignore
             fe.title(download.title)  # type: ignore
             fe.podcast.itunes_title(download.title)  # type: ignore
 
             # Use description from download if available
             description = download.description or download.title
 
-            fe.podcast.itunes_summary(description)  # type: ignore
-            fe.description(description)  # type: ignore
+            # A mirrored show's notes are HTML. feedgen writes content alone as
+            # the description in CDATA, byte for byte as the show wrote it;
+            # CDATA cannot hold "]]>", so notes holding it are escaped instead.
+            # itunes:summary is plain text, so a mirror publishes none.
+            if self._feed.source_type != SourceType.PODCAST:
+                fe.podcast.itunes_summary(description)  # type: ignore
+                fe.description(description)  # type: ignore
+            elif "]]>" in description:
+                fe.description(description)  # type: ignore
+            else:
+                fe.content(description, type="CDATA")  # type: ignore
 
             # Prefer hosted per-episode thumbnail when thumbnail_ext is present; fall back to remote URL
             if download.thumbnail_ext:

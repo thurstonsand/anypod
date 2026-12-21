@@ -17,7 +17,14 @@ import aiofiles.os
 
 from ..config import FeedConfig
 from ..db.download_db import DownloadDatabase
-from ..db.types import Download, DownloadStatus, Feed, RunPhase, TranscriptSource
+from ..db.types import (
+    Download,
+    DownloadStatus,
+    Feed,
+    RunPhase,
+    SourceType,
+    TranscriptSource,
+)
 from ..exceptions import (
     DatabaseOperationError,
     DownloadError,
@@ -146,7 +153,7 @@ class Downloader:
         Args:
             download: The download, as read just before it was fetched.
             staged_file: The finished media file in the download's staging directory.
-            logs: yt-dlp execution logs.
+            logs: What the source printed while it fetched the file.
             seconds_taken: How long the attempt took, conversion included.
             transcribe: Whether its feed transcribes, so the new media joins
                 the transcription queue.
@@ -350,7 +357,7 @@ class Downloader:
         return True
 
     async def _persist_download_logs(self, download: Download, logs: str) -> None:
-        """Persist a failed fetch's yt-dlp logs on the download.
+        """Persist what the source printed for a failed fetch on the download.
 
         A failed re-download of a DOWNLOADED download keeps the logs of the
         file it still serves.
@@ -372,7 +379,7 @@ class Downloader:
             )
         except DatabaseOperationError as e:
             logger.warning(
-                "Failed to store yt-dlp logs for download.",
+                "Failed to store the source's logs for download.",
                 extra=log_params,
                 exc_info=e,
             )
@@ -404,7 +411,7 @@ class Downloader:
             await source.download_thumbnail(feed_config, download)
         except SourceFetchError as e:
             logger.warning(
-                "Thumbnail download failed via yt-dlp.",
+                "Thumbnail download failed via the source.",
                 extra=log_params,
                 exc_info=e,
             )
@@ -515,6 +522,7 @@ class Downloader:
     async def _download_transcript_artifact(
         self,
         source: FeedSource,
+        feed_config: FeedConfig,
         download: Download,
         transcript_lang: str,
         transcript_source: TranscriptSource,
@@ -524,6 +532,7 @@ class Downloader:
 
         Args:
             source: The feed's source.
+            feed_config: The configuration for the download's feed.
             download: The Download object to fetch transcript for.
             transcript_lang: Language code for transcripts.
             transcript_source: Source type (creator or auto-generated).
@@ -542,11 +551,11 @@ class Downloader:
 
         try:
             transcript_ext = await source.download_transcript(
-                download, transcript_lang, transcript_source
+                feed_config, download, transcript_lang, transcript_source
             )
         except SourceFetchError as e:
             logger.warning(
-                "Transcript download failed via yt-dlp.",
+                "Transcript download failed via the source.",
                 extra=log_params,
                 exc_info=e,
             )
@@ -809,6 +818,7 @@ class Downloader:
                         preset=feed_config.media_conversion,
                         embed_thumbnail=feed_config.effective_embed_thumbnail,
                         thumbnail_path=thumb_path,
+                        keep_delivered_audio=feed.source_type == SourceType.PODCAST,
                     )
                 except MediaProcessingError as e:
                     failure_logs = (
@@ -888,6 +898,7 @@ class Downloader:
                     result.transcript_downloaded = (
                         await self._download_transcript_artifact(
                             source,
+                            feed_config,
                             download,
                             feed_config.transcript_lang,
                             download.transcript_source,

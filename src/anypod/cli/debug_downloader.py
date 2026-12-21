@@ -18,8 +18,10 @@ from ..exceptions import DatabaseOperationError, DownloadError, FeedNotFoundErro
 from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..file_manager import FileManager
+from ..http_client import new_http_client
 from ..media_processor import MediaProcessor
 from ..path_manager import PathManager
+from ..podcast_feed import PodcastSource
 from ..sources import SourceSelector
 from ..ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 from ..ytdlp_wrapper.handlers import HandlerSelector
@@ -80,7 +82,10 @@ async def run_debug_downloader_mode(
         downloader = Downloader(
             download_db=download_db,
             file_manager=file_manager,
-            sources=SourceSelector(YtdlpSource(ytdlp_wrapper, settings.cookies_path)),
+            sources=SourceSelector(
+                YtdlpSource(ytdlp_wrapper, settings.cookies_path),
+                PodcastSource(new_http_client(), paths, ffprobe, ffmpeg),
+            ),
             ffprobe=ffprobe,
             ffmpeg=ffmpeg,
             media_processor=media_processor,

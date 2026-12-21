@@ -3,17 +3,21 @@
 A sentence whose words are timed becomes cues of at most ``CUE_WORDS``
 words, each timed by its own words to the millisecond; one that is not
 becomes one cue, timed as the sentence is. The speaker is a WebVTT voice
-span, ``<v Speaker 1>``. A source's own captions are stored with each cue
-on one line, by :func:`flatten_cues`.
+span, ``<v Speaker 1>``. A source's own captions are stored as WebVTT,
+converted from SubRip by :func:`srt_to_webvtt` when that is what the
+source offers, with each cue on one line, by :func:`flatten_cues`.
 """
 
 from html import escape
 import math
+import re
 
 from .transcript import Sentence, Transcript
 
 CUE_WORDS = 16
 """The most words a cue shows at once."""
+
+_SRT_TIMESTAMP = re.compile(r"\b(\d+):(\d{2}):(\d{2}),(\d{3})\b")
 
 
 def _timestamp(seconds: float) -> str:
@@ -95,3 +99,26 @@ def flatten_cues(vtt: str) -> str:
         )
         flattened.append("\n".join([*lines[: timing_idx + 1], text]))
     return "\n\n".join(flattened) + normalized[len(body) :]
+
+
+def srt_to_webvtt(srt: str) -> str:
+    """Convert SubRip captions to WebVTT.
+
+    The cues keep their numbers, which WebVTT reads as cue identifiers, and
+    their text; only the header and the timing lines change, whose comma
+    before the milliseconds becomes a dot and whose hours get two digits.
+
+    Args:
+        srt: SubRip file content.
+
+    Returns:
+        The same captions as WebVTT.
+    """
+    lines = srt.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    converted = [
+        _SRT_TIMESTAMP.sub(lambda m: f"{int(m[1]):02}:{m[2]}:{m[3]}.{m[4]}", line)
+        if "-->" in line
+        else line
+        for line in lines.split("\n")
+    ]
+    return "WEBVTT\n\n" + "\n".join(converted).strip("\n") + "\n"

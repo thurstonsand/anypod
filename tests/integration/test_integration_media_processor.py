@@ -93,6 +93,7 @@ async def test_light_preset_remuxes_h264_opus_mkv_to_mp4_and_embeds_thumbnail(
         media_path=src,
         preset=MediaConversionPreset.LIGHT,
         embed_thumbnail=True,
+        keep_delivered_audio=False,
         thumbnail_path=thumb,
     )
 
@@ -139,6 +140,7 @@ async def test_optimized_preset_transcodes_h264_to_hevc_hvc1_and_embeds_thumbnai
         media_path=src,
         preset=MediaConversionPreset.OPTIMIZED,
         embed_thumbnail=True,
+        keep_delivered_audio=False,
         thumbnail_path=thumb,
     )
 
@@ -158,6 +160,7 @@ async def test_optimized_preset_transcodes_h264_to_hevc_hvc1_and_embeds_thumbnai
         media_path=result.file_path,
         preset=MediaConversionPreset.OPTIMIZED,
         embed_thumbnail=True,
+        keep_delivered_audio=False,
         thumbnail_path=thumb,
     )
     assert second.converted is False
@@ -189,6 +192,7 @@ async def test_audio_only_file_converts_to_m4a_with_artwork(
         media_path=src,
         preset=MediaConversionPreset.OPTIMIZED,
         embed_thumbnail=True,
+        keep_delivered_audio=False,
         thumbnail_path=thumb,
     )
 
@@ -239,6 +243,7 @@ async def test_audio_only_preserves_existing_attached_pic_during_conversion(
         media_path=src,
         preset=MediaConversionPreset.LIGHT,
         embed_thumbnail=False,
+        keep_delivered_audio=False,
     )
 
     assert result.converted is True
@@ -290,6 +295,7 @@ async def test_custom_hook_embeds_thumbnail_when_enabled(
         media_path=src,
         preset=MediaConversionPreset.CUSTOM,
         embed_thumbnail=True,
+        keep_delivered_audio=False,
         thumbnail_path=thumb,
     )
 

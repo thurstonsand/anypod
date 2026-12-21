@@ -53,6 +53,8 @@ _LIGHT_COPY_VIDEO_CODECS = frozenset({"h264", "avc1", "hevc", "h265", "av1", "av
 _OPTIMIZED_COPY_VIDEO_CODECS = frozenset({"hevc", "h265", "av1", "av01"})
 _HEVC_CODECS = frozenset({"hevc", "h265"})
 _THUMBNAIL_EMBED_EXTS = frozenset({"mp4", "m4a"})
+# Audio a podcast feed delivers in these codecs plays everywhere as it is.
+_DELIVERED_AUDIO_CODECS = frozenset({"mp3", "aac"})
 
 
 def default_format_for_preset(preset: MediaConversionPreset) -> str | None:
@@ -387,8 +389,13 @@ class MediaProcessor:
         media_path: Path,
         preset: MediaConversionPreset,
         thumbnail_path: Path | None,
+        keep_delivered_audio: bool,
     ) -> ProcessedMediaResult:
-        """Apply the built-in ``light`` or ``optimized`` FFmpeg preset."""
+        """Apply the built-in ``light`` or ``optimized`` FFmpeg preset.
+
+        With ``keep_delivered_audio``, audio that is already MP3 or AAC is left
+        exactly as delivered: no re-encode, no remux, no artwork.
+        """
         log_params = {
             "feed_id": feed_id,
             "download_id": download_id,
@@ -407,6 +414,16 @@ class MediaProcessor:
             ) from e
 
         is_audio_only = streams.video_codec is None and streams.audio_codec is not None
+        if (
+            keep_delivered_audio
+            and is_audio_only
+            and streams.audio_codec in _DELIVERED_AUDIO_CODECS
+        ):
+            logger.debug(
+                "Keeping delivered audio as it is.",
+                extra={**log_params, "audio_codec": streams.audio_codec},
+            )
+            return ProcessedMediaResult(file_path=media_path, converted=False)
         target_ext = "m4a" if is_audio_only else "mp4"
 
         tmp_dir = media_path.parent
@@ -610,6 +627,7 @@ class MediaProcessor:
         media_path: Path,
         preset: MediaConversionPreset,
         embed_thumbnail: bool,
+        keep_delivered_audio: bool,
         thumbnail_path: Path | None = None,
     ) -> ProcessedMediaResult:
         """Process a downloaded media file according to the configured preset.
@@ -625,6 +643,9 @@ class MediaProcessor:
                 directory of its own that also receives every intermediate.
             preset: Conversion preset (off, light, optimized, custom).
             embed_thumbnail: Whether to embed episode thumbnail into MP4/M4A output.
+            keep_delivered_audio: Whether ``light`` and ``optimized`` leave
+                audio that is already MP3 or AAC exactly as delivered, as
+                they do for a podcast feed.
             thumbnail_path: Path to the local JPG thumbnail if available.
 
         Returns:
@@ -649,6 +670,7 @@ class MediaProcessor:
                 media_path=media_path,
                 preset=preset,
                 embed_thumbnail=embed_thumbnail,
+                keep_delivered_audio=keep_delivered_audio,
                 thumbnail_path=thumbnail_path,
             )
         except BaseException as e:
@@ -684,6 +706,7 @@ class MediaProcessor:
         media_path: Path,
         preset: MediaConversionPreset,
         embed_thumbnail: bool,
+        keep_delivered_audio: bool,
         thumbnail_path: Path | None,
     ) -> ProcessedMediaResult:
         """Process a downloaded media file according to the configured preset.
@@ -696,6 +719,9 @@ class MediaProcessor:
                 directory of its own that also receives every intermediate.
             preset: Conversion preset (off, light, optimized, custom).
             embed_thumbnail: Whether to embed episode thumbnail into MP4/M4A output.
+            keep_delivered_audio: Whether ``light`` and ``optimized`` leave
+                audio that is already MP3 or AAC exactly as delivered, as
+                they do for a podcast feed.
             thumbnail_path: Path to the local JPG thumbnail if available.
 
         Returns:
@@ -727,6 +753,7 @@ class MediaProcessor:
                     media_path=media_path,
                     preset=preset,
                     thumbnail_path=valid_thumb,
+                    keep_delivered_audio=keep_delivered_audio,
                 )
             case MediaConversionPreset.CUSTOM:
                 hook_result = await self._run_custom_hook(

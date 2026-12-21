@@ -17,9 +17,11 @@ from ..exceptions import DatabaseOperationError, EnqueueError, StateReconciliati
 from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..file_manager import FileManager
+from ..http_client import new_http_client
 from ..image_downloader import ImageDownloader
 from ..media_processor import MediaProcessor
 from ..path_manager import PathManager
+from ..podcast_feed import PodcastSource
 from ..sources import SourceSelector
 from ..state_reconciler import StateReconciler
 from ..ytdlp_wrapper import YtdlpSource, YtdlpWrapper
@@ -71,7 +73,10 @@ async def run_debug_enqueuer_mode(
             ffprobe=ffprobe,
             handler_selector=handler_selector,
         )
-        sources = SourceSelector(YtdlpSource(ytdlp_wrapper, settings.cookies_path))
+        sources = SourceSelector(
+            YtdlpSource(ytdlp_wrapper, settings.cookies_path),
+            PodcastSource(new_http_client(), paths, ffprobe, ffmpeg),
+        )
         media_processor = MediaProcessor(
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,

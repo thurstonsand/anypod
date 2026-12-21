@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
+from helpers.sources import no_podcast_source
 import pytest
 import pytest_asyncio
 
@@ -139,7 +140,7 @@ def _real_downloader(
     return Downloader(
         DownloadDatabase(core),
         FileManager(paths),
-        SourceSelector(YtdlpSource(ytdlp_wrapper, None)),
+        SourceSelector(YtdlpSource(ytdlp_wrapper, None), no_podcast_source()),
         ffprobe,
         MagicMock(spec=FFmpeg),
         media_processor,
@@ -498,7 +499,7 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
             FeedDatabase(core),
             download_db,
             EventDatabase(core),
-            SourceSelector(YtdlpSource(ytdlp_wrapper, None)),
+            SourceSelector(YtdlpSource(ytdlp_wrapper, None), no_podcast_source()),
         ),
         downloader,
         MagicMock(spec=Pruner),
@@ -538,7 +539,7 @@ async def test_a_metadata_refresh_stores_the_uploader_of_an_episode_that_had_non
             FeedDatabase(core),
             download_db,
             EventDatabase(core),
-            SourceSelector(YtdlpSource(ytdlp_wrapper, None)),
+            SourceSelector(YtdlpSource(ytdlp_wrapper, None), no_podcast_source()),
         ),
         downloader,
         MagicMock(spec=Pruner),

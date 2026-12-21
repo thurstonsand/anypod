@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 from fastapi.testclient import TestClient
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
+from helpers.sources import no_podcast_source
 from helpers.test_client import ClientProtocol, create_test_client
 from helpers.transcription import idle_transcription_queue
 import pytest
@@ -215,7 +216,7 @@ def ytdlp_wrapper(
 @pytest.fixture
 def sources(ytdlp_wrapper: YtdlpWrapper, cookies_path: Path | None) -> SourceSelector:
     """Provide the source selector over the shared wrapper and cookies file."""
-    return SourceSelector(YtdlpSource(ytdlp_wrapper, cookies_path))
+    return SourceSelector(YtdlpSource(ytdlp_wrapper, cookies_path), no_podcast_source())
 
 
 @pytest.fixture
@@ -423,10 +424,10 @@ def config_applier(
 
 @pytest.fixture
 def manual_submission_service(
-    sources: SourceSelector,
+    ytdlp_wrapper: YtdlpWrapper, cookies_path: Path | None
 ) -> ManualSubmissionService:
-    """Provide ManualSubmissionService backed by the shared sources."""
-    return ManualSubmissionService(sources)
+    """Provide ManualSubmissionService over the shared wrapper and cookies file."""
+    return ManualSubmissionService(YtdlpSource(ytdlp_wrapper, cookies_path))
 
 
 @pytest.fixture

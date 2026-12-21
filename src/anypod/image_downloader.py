@@ -12,6 +12,7 @@ from .db.types import Feed
 from .exceptions import FFmpegError, FFProbeError, ImageDownloadError, SourceFetchError
 from .ffmpeg import FFmpeg
 from .ffprobe import FFProbe
+from .http_client import new_http_client
 from .path_manager import PathManager
 from .sources import SourceSelector
 
@@ -97,9 +98,9 @@ class ImageDownloader:
         tmp_path = await self._paths.tmp_file(feed_id)
 
         # Download the image
-        async with httpx.AsyncClient() as client:
+        async with new_http_client() as client:
             try:
-                response = await client.get(url, follow_redirects=True)
+                response = await client.get(url)
                 response.raise_for_status()
             except httpx.HTTPError as e:
                 raise ImageDownloadError(
@@ -177,7 +178,7 @@ class ImageDownloader:
             )
         except SourceFetchError as e:
             raise ImageDownloadError(
-                "Failed to download feed image using yt-dlp",
+                "Failed to download feed image using the source",
                 feed_id=feed.id,
                 url=feed.source_url,
             ) from e

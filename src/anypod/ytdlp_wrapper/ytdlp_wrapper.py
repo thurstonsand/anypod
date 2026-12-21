@@ -43,7 +43,7 @@ from ..ytdlp_grammar import parse_yt_args
 from .core import SourceListing, YtdlpArgs, YtdlpCore, YtdlpInfo
 from .core.source_options import cookie_jar
 from .feed_rules import keep_last_items, since_filter
-from .handlers import HandlerSelector, PatreonHandler, YoutubeHandler
+from .handlers import GenericHandler, HandlerSelector, PatreonHandler, YoutubeHandler
 from .handlers.base_handler import SourceHandlerBase
 from .types import EntrySelection, SourceReplay
 
@@ -331,6 +331,20 @@ class YtdlpWrapper:
         if self._version is None:
             self._version = await YtdlpCore.version()
         return self._version
+
+    def has_own_handler(self, url: str) -> bool:
+        """Tell whether ``url`` reaches a handler of its own: YouTube, Patreon or X.
+
+        Args:
+            url: The URL to read.
+
+        Returns:
+            Whether it does, rather than the generic handler.
+
+        Raises:
+            YtdlpError: If the URL has no hostname.
+        """
+        return not isinstance(self._handler_selector.select(url), GenericHandler)
 
     def _pot_extractor_args(self, args: YtdlpArgs) -> YtdlpArgs:
         """Apply POT provider related extractor args to the given builder.

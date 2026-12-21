@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock
 from fastapi import FastAPI
 from helpers.alembic import run_migrations
 from helpers.downloads import seed_download
+from helpers.sources import no_podcast_source
 from helpers.transcription import idle_transcription_queue
 import httpx
 import httpx2
@@ -226,12 +227,13 @@ async def server(
     image_downloader = MagicMock(spec=ImageDownloader)
     image_downloader.download_feed_image_from_source = AsyncMock(return_value=None)
     image_downloader.download_feed_image_direct = AsyncMock(return_value=None)
+    sources = SourceSelector(YtdlpSource(ytdlp_wrapper, None), no_podcast_source())
     reconciler = StateReconciler(
         file_manager,
         image_downloader,
         feed_db,
         download_db,
-        SourceSelector(YtdlpSource(ytdlp_wrapper, None)),
+        sources,
         MagicMock(spec=Downloader),
         store,
     )

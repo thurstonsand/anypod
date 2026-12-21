@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
+from helpers.sources import no_podcast_source
 import pytest
 
 from anypod.config import FeedConfig
@@ -58,7 +59,7 @@ def state_reconciler(
     config_feeds: dict[str, FeedConfig],
 ) -> StateReconciler:
     """Provides a StateReconciler instance with real dependencies."""
-    sources = SourceSelector(YtdlpSource(ytdlp_wrapper, None))
+    sources = SourceSelector(YtdlpSource(ytdlp_wrapper, None), no_podcast_source())
     image_downloader = ImageDownloader(
         path_manager, sources, ffprobe=ffprobe, ffmpeg=ffmpeg
     )

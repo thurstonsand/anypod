@@ -38,6 +38,7 @@ from ..exceptions import ConfigLoadError, DatabaseOperationError
 from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..file_manager import FileManager
+from ..http_client import new_http_client
 from ..image_downloader import ImageDownloader
 from ..manual_submission_service import ManualSubmissionService
 from ..media_processor import MediaProcessor
@@ -45,6 +46,7 @@ from ..metrics import MetricEvent, ended_by
 from ..operations import Operations
 from ..operations.status import anypod_version
 from ..path_manager import PathManager
+from ..podcast_feed import PodcastSource
 from ..rss import RSSFeedGenerator
 from ..run_manager import RunManager
 from ..schedule import FeedScheduler
@@ -338,7 +340,11 @@ async def _init(
         ffprobe=ffprobe,
         handler_selector=handler_selector,
     )
-    sources = SourceSelector(YtdlpSource(ytdlp_wrapper, settings.cookies_path))
+    ytdlp_source = YtdlpSource(ytdlp_wrapper, settings.cookies_path)
+    sources = SourceSelector(
+        ytdlp_source,
+        PodcastSource(new_http_client(), path_manager, ffprobe, ffmpeg),
+    )
     rss_generator = RSSFeedGenerator(
         download_db=download_db, config_store=config_store, paths=path_manager
     )
@@ -483,7 +489,7 @@ async def _init(
         run_manager=run_manager,
         scheduler=scheduler,
         config_applier=config_applier,
-        manual_submission_service=ManualSubmissionService(sources),
+        manual_submission_service=ManualSubmissionService(ytdlp_source),
         ytdlp_wrapper=ytdlp_wrapper,
         transcript_store=transcript_store,
         transcript_index=transcript_index,

@@ -17,7 +17,6 @@ from anypod.exceptions import (
     YtdlpError,
 )
 from anypod.manual_submission_service import ManualSubmissionService
-from anypod.sources import SourceSelector
 from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 
 FEED_ID = "manual_feed"
@@ -41,9 +40,7 @@ def mock_ytdlp_wrapper() -> MagicMock:
 @pytest.fixture
 def manual_submission_service(mock_ytdlp_wrapper: MagicMock) -> ManualSubmissionService:
     """Create a ManualSubmissionService with mocked dependencies."""
-    return ManualSubmissionService(
-        SourceSelector(YtdlpSource(mock_ytdlp_wrapper, COOKIES_PATH))
-    )
+    return ManualSubmissionService(YtdlpSource(mock_ytdlp_wrapper, COOKIES_PATH))
 
 
 @pytest.fixture

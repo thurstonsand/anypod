@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/github/license/thurstonsand/anypod)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/thurstonsand/anypod/ci.yml?branch=main)](https://github.com/thurstonsand/anypod/actions/workflows/ci.yml)
 
-Your self-hosted, YAML-driven bridge from `yt-dlp`–supported sources (YouTube channels/playlists, Patreon creators/posts, X/Twitter video statuses, and arbitrary `yt-dlp` sites) to podcast‑consumable RSS feeds. Runs as a long‑lived service that periodically fetches metadata, downloads and normalizes media, and serves RSS and media over HTTP.
+Your self-hosted, YAML-driven bridge from `yt-dlp`–supported sources (YouTube channels/playlists, Patreon creators/posts, X/Twitter video statuses, and arbitrary `yt-dlp` sites) and plain podcast RSS feeds to podcast‑consumable RSS feeds. Runs as a long‑lived service that periodically fetches metadata, downloads and normalizes media, and serves RSS and media over HTTP.
 
 > Designed for small, self‑hosted deployments. Admin endpoints assume trusted local access; only RSS and media endpoints are meant for public access.
 
@@ -34,6 +34,7 @@ Your self-hosted, YAML-driven bridge from `yt-dlp`–supported sources (YouTube 
     - [X / Twitter](#x--twitter)
     - [Patreon](#patreon)
     - [Other yt-dlp Sources](#other-yt-dlp-sources)
+    - [Podcast Feeds](#podcast-feeds)
     - [Error Handling and Logging](#error-handling-and-logging)
   - [Development](#development)
   - [Architecture](#architecture)
@@ -42,7 +43,7 @@ Your self-hosted, YAML-driven bridge from `yt-dlp`–supported sources (YouTube 
 
 ## High Level
 
-Anypod is a thin Python wrapper around `yt-dlp` and `ffmpeg` that turns `yt-dlp`–supported sources into RSS feeds consumable by podcast players. You declare feeds in YAML with a cron schedule (or `manual`) and optional global `defaults:`; Anypod periodically:
+Anypod is a thin Python wrapper around `yt-dlp` and `ffmpeg` that turns `yt-dlp`–supported sources into RSS feeds consumable by podcast players, and mirrors plain podcast feeds, which it reads itself, so their episodes get the same transcripts, chapters and clips. You declare feeds in YAML with a cron schedule (or `manual`) and optional global `defaults:`; Anypod periodically:
 
 1. Discovers new items from channels, playlists, or creator pages
 2. Enqueues, downloads, and converts media into podcast-friendly MP4/M4A files (with embedded episode artwork and fast-start moov atoms)
@@ -52,7 +53,7 @@ Anypod is a thin Python wrapper around `yt-dlp` and `ffmpeg` that turns `yt-dlp`
 ## Features
 
 - Simple YAML config with top-level `defaults:` and per-feed overrides
-- First-class support for YouTube channels/playlists, Patreon creator pages/posts (video + audio-only fallback), and X/Twitter video posts, plus best-effort support for arbitrary `yt-dlp` sites
+- First-class support for YouTube channels/playlists, Patreon creator pages/posts (video + audio-only fallback), and X/Twitter video posts, plus best-effort support for arbitrary `yt-dlp` sites, and mirroring of plain podcast RSS feeds without `yt-dlp`
 - First-class media conversion presets (`light`, `optimized`, `off`, `custom`) with fast-start MP4 remuxing, embedded episode artwork, and custom post-processing hook support
 - Feed metadata overrides (title, description, artwork, categories, explicit, etc.)
 - Thumbnail hosting: Downloads and serves feed artwork and episode thumbnails locally
@@ -196,6 +197,7 @@ Anypod converts downloaded media into podcast-player-compatible files automatica
 - **`light` (default)**: Prefers H.264/AAC streams from `yt-dlp`, stream-copies H.264/HEVC/AV1 video without re-encoding (only transcoding VP9/incompatible codecs), encodes non-AAC audio to 128k AAC, remuxes into MP4 with `-movflags +faststart`, and embeds episode artwork. Audio-only files are preserved as `.m4a`.
 - **`optimized`**: Re-encodes video to compact HEVC (`libx265`, `-tag:v:0 hvc1`, CRF 28) + 128k AAC + `+faststart` + embedded artwork for Apple Podcasts / Pocket Casts / mobile devices.
 - **`off`**: Keeps raw `yt-dlp` output untouched.
+- On a podcast feed, `light` and `optimized` leave an episode that is already MP3 or AAC audio exactly as the show delivered it; other audio and video are converted as above.
 - **`custom`**: Runs your own executable script (default `/config/post_process.sh`, or `MEDIA_CONVERSION_SCRIPT`) in an isolated per-download staging directory.
 
 See [docs/configuration.md](docs/configuration.md#media-conversion) for full preset details, `embed_thumbnail`, and the custom hook contract.
@@ -470,6 +472,16 @@ Patreon creator pages and individual posts are supported:
 
 URLs outside YouTube, Patreon, and X/Twitter (such as Vimeo, Twitch, SoundCloud, Nebula, etc.) are routed through a best-effort generic `yt-dlp` handler. Because third-party extractors vary widely, set `metadata.title` and `since`/`keep_last` explicitly if needed.
 
+### Podcast Feeds
+
+A feed whose `url` is a plain podcast RSS feed is mirrored by Anypod itself, with no `yt-dlp`. Anypod tells it apart when the feed is first applied: a YouTube, Patreon or X URL goes to `yt-dlp` without any other request, and any other URL is fetched once; RSS with at least one dated episode enclosure is a podcast feed. If that fetch times out or the host answers with a server error or 429, the apply fails and the next one tries again; anything else goes to the generic `yt-dlp` handler. An item with no readable `pubDate` is not an episode.
+
+- **What is mirrored**: The show's title, description, author, language, categories, explicit flag, type and artwork, and each episode's title, date, show notes (published as the show wrote them), duration and artwork. Only an episode's main enclosure is downloaded. With `transcript_lang` set, the show's own `podcast:transcript` in that language is served like a creator's captions, WebVTT when offered, SubRip converted. Chapters come from timestamps in the show notes, as for every source.
+- **Episode IDs**: An episode's ID is derived from its upstream `guid`, and its published GUID is that ID, so it stays the same if the show changes hosts or file addresses.
+- **Fetching**: Each sync reads the feed with one request, sending back the host's `ETag` and `Last-Modified`, so an unchanged feed costs a 304. File addresses are never stored: each download reads the feed again and fetches the file with one GET of the address the feed lists then, following its redirects, so an expiring address on a paid feed still works. Every request names Anypod and its version as its User-Agent.
+- **Paid feeds**: A private feed is an ordinary feed whose `url` is a secret. Anypod does not redact it: it appears wherever a feed's `url` does, in `feeds.yaml`, the admin API, MCP tools and logs.
+- **Not supported**: paged feeds (RFC 5005), and the show's `podcast:chapters` files or chapters embedded in the media.
+
 ### Error Handling and Logging
 
 Anypod tolerates partial failures during feed runs:
@@ -497,7 +509,7 @@ High-level components:
 - Configuration: Pydantic settings (`defaults:` + per-feed YAML + env + CLI)
 - Database: SQLite via SQLModel/SQLAlchemy (async) with automatic startup Alembic migrations
 - Data Coordinator: Enqueuer → Downloader (+ MediaProcessor) → Pruner → RSS generation
-- `yt-dlp` wrapper: async subprocess invocations with source-specific + generic handlers
+- Sources: one `FeedSource` interface; the `yt-dlp` wrapper (async subprocess invocations with source-specific + generic handlers) and the podcast feed mirror (`httpx` and Python's XML parser)
 - File/Path management: consistent on-disk and URL mapping (including subpath `BASE_URL`)
 - HTTP server: FastAPI + Uvicorn serving public RSS/media and private Admin endpoints
 

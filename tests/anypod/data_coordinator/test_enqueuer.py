@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, call
 
+from helpers.sources import no_podcast_source
 import pytest
 
 from anypod.config import FeedConfig
@@ -121,7 +122,9 @@ def enqueuer(
         feed_db=mock_feed_db,
         download_db=mock_download_db,
         event_db=mock_event_db,
-        sources=SourceSelector(YtdlpSource(mock_ytdlp_wrapper, None)),
+        sources=SourceSelector(
+            YtdlpSource(mock_ytdlp_wrapper, None), no_podcast_source()
+        ),
     )
 
 

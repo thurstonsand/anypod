@@ -732,6 +732,91 @@ async def test_manual_feed_uses_discovered_at_for_pubdate(
     assert "20 Jan 2024" in item_pubdate.text
 
 
+@pytest.mark.asyncio
+async def test_a_youtube_episode_publishes_its_url_as_its_guid(
+    rss_generator: RSSFeedGenerator,
+    mock_download_db: MagicMock,
+    test_feed: Feed,
+    sample_downloads: list[Download],
+    capture_rss_write: dict[str, bytes],
+):
+    """An episode of a yt-dlp source keeps its source_url as a permalink GUID and its itunes:summary."""
+    mock_download_db.release.side_effect = _publishing(sample_downloads[:1])
+
+    await rss_generator.update_feed(TEST_FEED_ID, test_feed)
+
+    item = ET.fromstring(capture_rss_write["data"]).find("channel/item")
+    assert item is not None
+    guid = item.find("guid")
+    assert guid is not None
+    assert guid.text == "https://youtube.com/watch?v=video1"
+    assert guid.get("isPermaLink") == "true"
+    assert (
+        item.findtext("{http://www.itunes.com/dtds/podcast-1.0.dtd}summary")
+        == "Description for video 1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_mirrored_episode_publishes_its_id_and_its_html_notes(
+    rss_generator: RSSFeedGenerator,
+    mock_download_db: MagicMock,
+    test_feed: Feed,
+    sample_downloads: list[Download],
+    capture_rss_write: dict[str, bytes],
+):
+    """A podcast feed's episode publishes its ID as a GUID and its notes as the show's HTML."""
+    notes = (
+        '<p>Show notes with <a href="https://x.example/?a=1&amp;b=2">a link</a>.</p>'
+    )
+    test_feed.source_type = SourceType.PODCAST
+    episode = sample_downloads[0].model_copy(
+        update={
+            "id": "3f1c9a0b7d2e4f60",
+            "source_url": "https://show.example.com/episodes/1",
+            "description": notes,
+        }
+    )
+    mock_download_db.release.side_effect = _publishing([episode])
+
+    await rss_generator.update_feed(TEST_FEED_ID, test_feed)
+    xml_bytes = capture_rss_write["data"]
+
+    item = ET.fromstring(xml_bytes).find("channel/item")
+    assert item is not None
+    guid = item.find("guid")
+    assert guid is not None
+    assert guid.text == "3f1c9a0b7d2e4f60"
+    assert guid.get("isPermaLink") == "false"
+    assert item.findtext("link") == "https://show.example.com/episodes/1"
+    assert item.findtext("description") == notes
+    assert f"<description><![CDATA[{notes}]]></description>".encode() in xml_bytes
+    assert item.find("{http://www.itunes.com/dtds/podcast-1.0.dtd}summary") is None
+
+
+@pytest.mark.asyncio
+async def test_mirrored_notes_that_cannot_be_cdata_are_published_escaped(
+    rss_generator: RSSFeedGenerator,
+    mock_download_db: MagicMock,
+    test_feed: Feed,
+    sample_downloads: list[Download],
+    capture_rss_write: dict[str, bytes],
+):
+    """Show notes holding "]]>" are escaped instead, and read back as written."""
+    notes = "<pre>if a[b[0]]>1: pass</pre>"
+    test_feed.source_type = SourceType.PODCAST
+    episode = sample_downloads[0].model_copy(update={"description": notes})
+    mock_download_db.release.side_effect = _publishing([episode])
+
+    await rss_generator.update_feed(TEST_FEED_ID, test_feed)
+    xml_bytes = capture_rss_write["data"]
+
+    item = ET.fromstring(xml_bytes).find("channel/item")
+    assert item is not None
+    assert item.findtext("description") == notes
+    assert b"<![CDATA[" not in xml_bytes
+
+
 # --- Tests for podcast:transcript elements ---
 
 

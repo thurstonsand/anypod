@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
+from helpers.sources import no_podcast_source
 import pytest
 
 from anypod.config import FeedConfig
@@ -156,7 +157,7 @@ def downloader(
     return Downloader(
         mock_download_db,
         mock_file_manager,
-        SourceSelector(YtdlpSource(mock_ytdlp_wrapper, None)),
+        SourceSelector(YtdlpSource(mock_ytdlp_wrapper, None), no_podcast_source()),
         mock_ffprobe,
         mock_ffmpeg,
         mock_media_processor,

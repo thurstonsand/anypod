@@ -172,11 +172,78 @@ async def test_off_preset_leaves_media_untouched(
         media_path=src,
         preset=MediaConversionPreset.OFF,
         embed_thumbnail=False,
+        keep_delivered_audio=False,
     )
 
     assert result.converted is False
     assert result.file_path == src
     assert src.read_bytes() == b"raw-media"
+
+
+def _audio(codec: str) -> MediaStreamInfo:
+    return MediaStreamInfo(
+        video_codec=None,
+        video_codec_tag=None,
+        display_size=None,
+        audio_codec=codec,
+        has_attached_pic=False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("preset", "codec", "keep_delivered_audio", "converted"),
+    [
+        (MediaConversionPreset.LIGHT, "mp3", True, False),
+        (MediaConversionPreset.OPTIMIZED, "aac", True, False),
+        (MediaConversionPreset.LIGHT, "opus", True, True),
+        (MediaConversionPreset.LIGHT, "mp3", False, True),
+    ],
+)
+async def test_built_in_presets_keep_delivered_mp3_and_aac_only_when_asked(
+    path_manager: PathManager,
+    tmp_path: Path,
+    preset: MediaConversionPreset,
+    codec: str,
+    keep_delivered_audio: bool,
+    converted: bool,
+) -> None:
+    """A podcast feed's MP3 or AAC is left as delivered, artwork and all; other audio is converted."""
+    ffprobe = MagicMock(spec=FFProbe)
+    ffprobe.probe_media_streams = AsyncMock(return_value=_audio(codec))
+
+    async def write_output(args: list[str]) -> str:
+        Path(args[-1]).write_bytes(b"converted")
+        return ""
+
+    ffmpeg = MagicMock(spec=FFmpeg)
+    ffmpeg.run_conversion = AsyncMock(side_effect=write_output)
+    processor = MediaProcessor(
+        ffmpeg=ffmpeg,
+        ffprobe=ffprobe,
+        custom_script_path=tmp_path / "post_process.sh",
+    )
+    feed_dir = await path_manager.feed_data_dir("show")
+    src = feed_dir / "ep1.mp3"
+    src.write_bytes(b"delivered-audio")
+    thumb = feed_dir / "ep1.jpg"
+    thumb.write_bytes(b"jpg")
+
+    result = await processor.process(
+        feed_id="show",
+        download_id="ep1",
+        source_url="https://example.com/ep1",
+        media_path=src,
+        preset=preset,
+        embed_thumbnail=True,
+        keep_delivered_audio=keep_delivered_audio,
+        thumbnail_path=thumb,
+    )
+
+    assert ffmpeg.run_conversion.await_count == (1 if converted else 0)
+    if not converted:
+        assert result.file_path == src
+        assert src.read_bytes() == b"delivered-audio"
 
 
 @pytest.mark.asyncio
@@ -216,6 +283,7 @@ echo "converted to mp4"
         media_path=src,
         preset=MediaConversionPreset.CUSTOM,
         embed_thumbnail=False,
+        keep_delivered_audio=False,
     )
 
     assert result.converted is True
@@ -255,6 +323,7 @@ async def test_custom_hook_nonzero_exit_raises_media_processing_error(
             media_path=src,
             preset=MediaConversionPreset.CUSTOM,
             embed_thumbnail=False,
+            keep_delivered_audio=False,
         )
 
     assert exc_info.value.logs is not None
@@ -307,6 +376,7 @@ async def test_custom_hook_invokes_thumbnail_embed_when_enabled(
         media_path=src,
         preset=MediaConversionPreset.CUSTOM,
         embed_thumbnail=True,
+        keep_delivered_audio=False,
         thumbnail_path=thumb,
     )
 

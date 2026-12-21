@@ -10,7 +10,7 @@ from .exceptions import (
     ManualSubmissionUnsupportedURLError,
     SourceError,
 )
-from .sources import SourceSelector
+from .ytdlp_wrapper.ytdlp_source import YtdlpSource
 
 logger = logging.getLogger(__name__)
 
@@ -40,14 +40,17 @@ def normalize_url(url: str) -> str:
 
 
 class ManualSubmissionService:
-    """Validate manual submissions and fetch their metadata from the feed's source.
+    """Validate manual submissions and fetch their metadata with yt-dlp.
+
+    Only yt-dlp reads a URL someone submits: a podcast feed's episodes come
+    from its feed alone, so submissions to one are refused before this runs.
 
     Attributes:
-        _sources: Chooses the source a feed's submissions are fetched from.
+        _ytdlp: The source that reads a submitted URL.
     """
 
-    def __init__(self, sources: SourceSelector) -> None:
-        self._sources = sources
+    def __init__(self, ytdlp: YtdlpSource) -> None:
+        self._ytdlp = ytdlp
 
     async def fetch_submission_download(
         self,
@@ -80,7 +83,7 @@ class ManualSubmissionService:
         )
 
         try:
-            downloads = await self._sources.for_feed(feed).fetch_url(
+            downloads = await self._ytdlp.fetch_url(
                 feed_id, feed_config, normalized_url
             )
         except SourceError as e:

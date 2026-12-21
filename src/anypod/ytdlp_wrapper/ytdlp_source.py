@@ -28,6 +28,20 @@ class YtdlpSource:
         self._wrapper = wrapper
         self._cookies_path = cookies_path
 
+    def has_own_handler(self, url: str) -> bool:
+        """Tell whether yt-dlp reads ``url`` with a handler of its own: YouTube, Patreon or X.
+
+        Args:
+            url: A feed's ``url``.
+
+        Returns:
+            Whether it does, rather than with its generic handler.
+
+        Raises:
+            YtdlpError: If the URL has no hostname.
+        """
+        return self._wrapper.has_own_handler(url)
+
     async def discover(self, feed_id: str, url: str) -> tuple[SourceType, str | None]:
         """Classify a feed's ``url`` and find where its episodes are listed.
 
@@ -252,6 +266,7 @@ class YtdlpSource:
 
     async def download_transcript(
         self,
+        feed_config: FeedConfig,
         download: Download,
         transcript_lang: str,
         transcript_source: TranscriptSource,
@@ -259,6 +274,7 @@ class YtdlpSource:
         """Download the source's captions of an episode into place.
 
         Args:
+            feed_config: The feed's configuration.
             download: The episode.
             transcript_lang: The captions' language code.
             transcript_source: The creator's captions or the automatic ones.

@@ -18,7 +18,7 @@ Stores feed metadata and configuration.
 | ---------------------------- | -------- | -------- | ------------------- | ------------------------------------------------------------------------------------------------ |
 | `id`                         | TEXT     | NO       | -                   | **Primary key**, feed identifier from config                                                     |
 | `is_enabled`                 | BOOLEAN  | NO       | `1`                 | Whether the feed is enabled for processing                                                       |
-| `source_type`                | ENUM     | NO       | -                   | Source type: `CHANNEL`, `PLAYLIST`, `SINGLE_VIDEO`, `MANUAL`, `UNKNOWN`                          |
+| `source_type`                | ENUM     | NO       | -                   | Source type: `CHANNEL`, `PLAYLIST`, `SINGLE_VIDEO`, `MANUAL`, `PODCAST`, `UNKNOWN`               |
 | `source_url`                 | TEXT     | YES      | NULL                | Original source URL                                                                              |
 | `resolved_url`               | TEXT     | YES      | NULL                | URL after redirects                                                                              |
 | `last_successful_sync`       | DATETIME | NO       | `CURRENT_TIMESTAMP` | Last successful sync (UTC)                                                                       |
@@ -79,7 +79,7 @@ Stores download information, status, and media metadata.
 | `playlist_index`       | INTEGER  | YES      | NULL                | 1-based index in multi-attachment posts                                                                                                                                  |
 | `retries`              | INTEGER  | NO       | `0`                 | Retry attempt count                                                                                                                                                      |
 | `last_error`           | TEXT     | YES      | NULL                | Last error message                                                                                                                                                       |
-| `download_logs`        | TEXT     | YES      | NULL                | yt-dlp execution logs                                                                                                                                                    |
+| `download_logs`        | TEXT     | YES      | NULL                | yt-dlp execution logs, or the requests that fetched a podcast feed's file                                                                                                |
 | `downloaded_at`        | DATETIME | YES      | NULL                | Download completion time (UTC)                                                                                                                                           |
 | `transcript_ext`       | TEXT     | YES      | NULL                | Transcript file extension (e.g., "vtt", "srt")                                                                                                                           |
 | `transcript_lang`      | TEXT     | YES      | NULL                | Transcript language code (e.g., "en")                                                                                                                                    |
@@ -185,13 +185,14 @@ The admin API and MCP tools show and count a download as `PROCESSING` (`ShownSta
 
 ### `SourceType`
 
-| Value          | Description                    |
-| -------------- | ------------------------------ |
-| `CHANNEL`      | YouTube channel or equivalent  |
-| `PLAYLIST`     | YouTube playlist or equivalent |
-| `SINGLE_VIDEO` | Individual video URL           |
-| `MANUAL`       | Manual submission feed         |
-| `UNKNOWN`      | Unrecognized source type       |
+| Value          | Description                                 |
+| -------------- | ------------------------------------------- |
+| `CHANNEL`      | YouTube channel or equivalent               |
+| `PLAYLIST`     | YouTube playlist or equivalent              |
+| `SINGLE_VIDEO` | Individual video URL                        |
+| `MANUAL`       | Manual submission feed                      |
+| `PODCAST`      | Plain podcast feed, mirrored without yt-dlp |
+| `UNKNOWN`      | Unrecognized source type                    |
 
 ### `PodcastType`
 

@@ -137,6 +137,7 @@ Notes:
 
 - If you pass your own `-f` / `--format` flag in `yt_args`, Anypod respects it and does not inject a preset format.
 - Audio-only downloads (e.g. `-f bestaudio` or Patreon audio-only posts) stay audio-only in `light` and `optimized` modes (remuxed/transcoded to `.m4a` with `+faststart`, preserving embedded artwork).
+- On a podcast feed, `light` and `optimized` leave audio that is already MP3 or AAC exactly as the show delivered it: no re-encode, no remux, and no embedded artwork.
 - `embed_thumbnail` defaults to `true` for `light` and `optimized` and `false` for `off` and `custom`. When enabled, Anypod embeds the episode thumbnail as an attached picture stream (`attached_pic`) and preserves it through conversion (including after a `custom` hook finishes).
 - Conversions run atomically in `tmp/` before swapping into `media/` so podcast clients never see half-written files.
 
