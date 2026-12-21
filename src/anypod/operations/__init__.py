@@ -32,6 +32,7 @@ from ..path_manager import PathManager
 from ..preview import CaptureStore, SourceCapturer
 from ..run_manager import RunManager
 from ..schedule import FeedScheduler
+from ..sources import SourceSelector
 from ..transcription.queue import TranscriptionQueue
 from ..transcripts import TranscriptIndex, TranscriptStore
 from ..ytdlp_wrapper import YtdlpWrapper
@@ -234,6 +235,7 @@ class Operations:
         config_applier: ConfigApplier,
         manual_submission_service: ManualSubmissionService,
         ytdlp_wrapper: YtdlpWrapper,
+        sources: SourceSelector,
         transcript_store: TranscriptStore,
         transcript_index: TranscriptIndex,
         layer_db: LayerDatabase,
@@ -262,6 +264,7 @@ class Operations:
             manual_submission_service: Fetches the metadata of URLs added to feeds.
             ytdlp_wrapper: Reports the installed yt-dlp version, and captures
                 and replays sources for previews.
+            sources: Tells previews whether a feed is a podcast feed.
             transcript_store: Loads downloads' transcripts.
             transcript_index: The search index over every transcript.
             layer_db: Speakers, voices and spellings over anypod's transcripts.
@@ -341,6 +344,7 @@ class Operations:
                 run_manager,
                 Pruner(feed_db, download_db, file_manager),
                 ytdlp_wrapper,
+                sources,
                 captures,
                 SourceCapturer(ytdlp_wrapper, captures, cookies_path),
             ),

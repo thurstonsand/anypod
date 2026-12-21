@@ -37,7 +37,9 @@ from ..exceptions import (
     InvalidArgumentsError,
     OperationRefusedError,
     RunNotFoundError,
+    SourceFetchError,
     YtdlpProcessError,
+    describe_error,
 )
 from ..preview import (
     Capture,
@@ -53,6 +55,7 @@ from ..preview import (
     replay_arguments,
 )
 from ..run_manager import RunManager
+from ..sources import SourceSelector
 from ..state_reconciler import (
     MIN_SYNC_DATE,
     TranscriptChange,
@@ -294,6 +297,7 @@ class PreviewFeed:
         _run_manager: Starts and executes capture runs.
         _pruner: Finds the downloads a config would archive.
         _ytdlp_wrapper: Replays captures.
+        _sources: Tells whether a url not applied yet is a podcast feed.
         _store: Where captures are kept.
         _capturer: Takes captures.
         _lock: Serializes deciding whether to start a capture.
@@ -311,6 +315,7 @@ class PreviewFeed:
         run_manager: RunManager,
         pruner: Pruner,
         ytdlp_wrapper: YtdlpWrapper,
+        sources: SourceSelector,
         store: CaptureStore,
         capturer: SourceCapturer,
     ) -> None:
@@ -320,6 +325,7 @@ class PreviewFeed:
         self._run_manager = run_manager
         self._pruner = pruner
         self._ytdlp_wrapper = ytdlp_wrapper
+        self._sources = sources
         self._store = store
         self._capturer = capturer
         self._lock = asyncio.Lock()
@@ -358,7 +364,8 @@ class PreviewFeed:
                 invalid configuration.
             YamlEditError: If the edit cannot be spliced.
             OperationRefusedError: If the candidate is a manual feed, which
-                no sync lists, or its capture failed.
+                no sync lists, or a podcast feed, which yt-dlp does not read,
+                or its url could not be fetched, or its capture failed.
             DatabaseOperationError: If a database query fails.
             InvalidArgumentsError: Also if yt-dlp refuses to run the
                 candidate's arguments over the capture.
@@ -385,6 +392,23 @@ class PreviewFeed:
             db_feed = await self._feed_db.get_feed_by_id(feed_id)
         except FeedNotFoundError:
             db_feed = None
+        # The row knows its own url's source; a url not applied yet costs the
+        # one fetch discovery would make, and none for YouTube, Patreon or X.
+        if db_feed is not None and db_feed.source_url == candidate.url:
+            is_podcast = db_feed.source_type == SourceType.PODCAST
+        else:
+            try:
+                is_podcast = await self._sources.is_podcast_feed(feed_id, candidate.url)
+            except SourceFetchError as e:
+                raise OperationRefusedError(
+                    f"The capture of {candidate.url} failed: {describe_error(e)} "
+                    "Call preview_feed again to retry it."
+                ) from e
+        if is_podcast:
+            raise OperationRefusedError(
+                f'Feed "{feed_id}" is a podcast feed, which preview_feed cannot '
+                "test yet."
+            )
 
         captured = await self._capture(
             feed_id,

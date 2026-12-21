@@ -659,6 +659,31 @@ async def test_handle_new_feed_stores_a_podcast_feed_as_podcast(
 
 
 @pytest.mark.asyncio
+async def test_a_podcast_feed_with_yt_args_fails_its_apply(
+    podcast_reconciler: StateReconciler,
+    mock_feed_db: MagicMock,
+    podcast_source: MagicMock,
+    base_feed_config: FeedConfig,
+) -> None:
+    """yt_args on a podcast feed fails the apply, found by discovery or by its row."""
+    config = base_feed_config.model_copy(update={"yt_args": ["--no-playlist"]})
+    existing_feed = MOCK_FEED.model_copy(
+        update={"source_type": SourceType.PODCAST, "source_url": config.url}
+    )
+
+    with pytest.raises(StateReconciliationError):
+        await podcast_reconciler._handle_new_feed(NEW_FEED_ID, config)
+    with pytest.raises(StateReconciliationError):
+        await podcast_reconciler._handle_existing_feed(
+            FEED_ID, config, existing_feed, None
+        )
+
+    podcast_source.is_podcast_feed.assert_awaited_once()
+    podcast_source.fetch_feed.assert_not_awaited()
+    mock_feed_db.upsert_feed.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_handle_existing_feed_metadata_changes(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,

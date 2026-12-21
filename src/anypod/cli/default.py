@@ -491,6 +491,7 @@ async def _init(
         config_applier=config_applier,
         manual_submission_service=ManualSubmissionService(ytdlp_source),
         ytdlp_wrapper=ytdlp_wrapper,
+        sources=sources,
         transcript_store=transcript_store,
         transcript_index=transcript_index,
         layer_db=layer_db,

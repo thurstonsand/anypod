@@ -13,7 +13,14 @@ from pydantic import BaseModel
 from ..config import ConfigStore
 from ..data_coordinator.types import Refresh
 from ..db import DownloadDatabase, EventDatabase, FeedDatabase, RunDatabase
-from ..db.types import DownloadStatus, QueueCause, RunKind, RunStatus, RunTrigger
+from ..db.types import (
+    DownloadStatus,
+    QueueCause,
+    RunKind,
+    RunStatus,
+    RunTrigger,
+    SourceType,
+)
 from ..exceptions import (
     InvalidArgumentsError,
     ManualSubmissionUnavailableError,
@@ -339,8 +346,8 @@ class AddDownload:
 
         Raises:
             UnknownFeedError: If the configuration does not define the feed.
-            OperationRefusedError: If the feed cannot run now, or the URL cannot
-                be read or is not downloadable yet.
+            OperationRefusedError: If the feed cannot run now, is a podcast
+                feed, or the URL cannot be read or is not downloadable yet.
             DatabaseOperationError: If a database operation fails.
         """
         async with refusals_recorded(self._event_db, feed_id, "add_download", url):
@@ -352,6 +359,11 @@ class AddDownload:
                     f'Feed "{feed_id}" has never taken its config, so it cannot '
                     "hold downloads yet. Call sync_feed to apply it, then add the "
                     "URL again."
+                )
+            if feed.source_type == SourceType.PODCAST:
+                raise OperationRefusedError(
+                    f'Feed "{feed_id}" is a podcast feed: its episodes come only '
+                    "from its url."
                 )
             try:
                 download = (

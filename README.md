@@ -480,7 +480,7 @@ A feed whose `url` is a plain podcast RSS feed is mirrored by Anypod itself, wit
 - **Episode IDs**: An episode's ID is derived from its upstream `guid`, and its published GUID is that ID, so it stays the same if the show changes hosts or file addresses.
 - **Fetching**: Each sync reads the feed with one request, sending back the host's `ETag` and `Last-Modified`, so an unchanged feed costs a 304. File addresses are never stored: each download reads the feed again and fetches the file with one GET of the address the feed lists then, following its redirects, so an expiring address on a paid feed still works. Every request names Anypod and its version as its User-Agent.
 - **Paid feeds**: A private feed is an ordinary feed whose `url` is a secret. Anypod does not redact it: it appears wherever a feed's `url` does, in `feeds.yaml`, the admin API, MCP tools and logs.
-- **Not supported**: paged feeds (RFC 5005), and the show's `podcast:chapters` files or chapters embedded in the media.
+- **Not supported**: `yt_args` (an apply with them fails), `preview_feed`, adding episodes by URL, paged feeds (RFC 5005), and the show's `podcast:chapters` files or chapters embedded in the media.
 
 ### Error Handling and Logging
 

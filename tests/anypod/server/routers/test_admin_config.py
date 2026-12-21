@@ -299,6 +299,7 @@ async def server(
         config_applier=applier,
         manual_submission_service=MagicMock(spec=ManualSubmissionService),
         ytdlp_wrapper=ytdlp_wrapper,
+        sources=sources,
         transcript_store=TranscriptStore(path_manager, LayerDatabase(core)),
         transcript_index=TranscriptIndex(
             path_manager.transcript_index_path,

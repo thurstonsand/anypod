@@ -62,16 +62,36 @@ from anypod.file_manager import FileManager
 from anypod.manual_submission_service import ManualSubmissionService
 from anypod.operations import Operations
 from anypod.path_manager import PathManager
+from anypod.podcast_feed import PodcastSource
 from anypod.run_manager import RunManager
 from anypod.schedule import FeedScheduler
 from anypod.server.errors import register_admin_error_handlers
 from anypod.server.mcp import MCP_PATH, McpServer
 from anypod.server.routers import admin
+from anypod.sources import SourceSelector
 from anypod.transcripts import TranscriptIndex, TranscriptStore
+from anypod.ytdlp_wrapper import YtdlpSource
 
 YOUTUBE = SNAPSHOT_URLS["youtube"]
 # The same snapshot under another URL, as a feed whose url changed sees it.
 ELSEWHERE = f"{YOUTUBE}?from=elsewhere"
+PODCAST = "https://feeds.example.com/show.xml"
+UNREACHABLE = "https://feeds.example.com/down.xml"
+PODCAST_RSS = b"""<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Show</title>
+<item><guid>a</guid><title>A</title><pubDate>Mon, 14 Dec 2026 08:00:00 +0000</pubDate>
+<enclosure url="https://cdn.example.com/a.mp3" type="audio/mpeg"/></item>
+</channel></rss>"""
+
+
+def _podcast_host(request: httpx.Request) -> httpx.Response:
+    """Serve PODCAST as a podcast feed, fail at UNREACHABLE, and serve nothing else."""
+    if str(request.url) == PODCAST:
+        return httpx.Response(200, content=PODCAST_RSS)
+    if str(request.url) == UNREACHABLE:
+        return httpx.Response(503)
+    return httpx.Response(404)
+
 
 # The snapshot lists fa4l_jhT_zE (uploaded 2026-11-25, 5484 s) first and
 # i5mxp19n7m8 (2026-11-28, 13221 s) second.
@@ -206,6 +226,17 @@ async def server(
         run_db, event_db, MagicMock(spec=DataCoordinator), store, asyncio.Semaphore(1)
     )
     file_manager = FileManager(path_manager)
+    ytdlp_wrapper = snapshot_ytdlp_wrapper(path_manager)
+    podcast_client = httpx.AsyncClient(transport=httpx.MockTransport(_podcast_host))
+    sources = SourceSelector(
+        YtdlpSource(ytdlp_wrapper, None),
+        PodcastSource(
+            podcast_client,
+            path_manager,
+            MagicMock(spec=FFProbe),
+            MagicMock(spec=FFmpeg),
+        ),
+    )
 
     app = FastAPI()
     app.include_router(admin.router)
@@ -225,7 +256,8 @@ async def server(
         scheduler=MagicMock(spec=FeedScheduler),
         config_applier=MagicMock(spec=ConfigApplier),
         manual_submission_service=MagicMock(spec=ManualSubmissionService),
-        ytdlp_wrapper=snapshot_ytdlp_wrapper(path_manager),
+        ytdlp_wrapper=ytdlp_wrapper,
+        sources=sources,
         transcript_store=TranscriptStore(path_manager, LayerDatabase(core)),
         transcript_index=TranscriptIndex(
             path_manager.transcript_index_path,
@@ -279,6 +311,7 @@ async def server(
     mcp_stop.set()
     await mcp_task
     await run_manager.shutdown()
+    await podcast_client.aclose()
     await core.close()
 
 
@@ -801,6 +834,68 @@ async def test_a_preview_needs_a_feed_with_a_source(
 
     assert response.status_code == status
     assert response.json() == {"error": error}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [{"set": {"url": PODCAST}}, {"set": {"url": PODCAST, "yt_args": LONG_ONLY}}],
+)
+async def test_a_preview_of_a_url_not_applied_yet_refuses_a_podcast_feed(
+    server: Server, body: dict[str, Any]
+) -> None:
+    """A url that discovery would find is a podcast feed is refused before any capture."""
+    before = await server.stored()
+
+    response = await server.admin.post("/feeds/yt/preview", json=body)
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": 'Feed "yt" is a podcast feed, which preview_feed cannot test yet.'
+    }
+    assert await _captures(server) == []
+    assert await server.stored() == before
+
+
+@pytest.mark.asyncio
+async def test_a_preview_of_a_url_that_cannot_be_fetched_is_refused(
+    server: Server,
+) -> None:
+    """A url discovery cannot fetch is refused as a failed capture, and none is started."""
+    response = await server.admin.post(
+        "/feeds/yt/preview", json={"set": {"url": UNREACHABLE}}
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": f"The capture of {UNREACHABLE} failed: The podcast feed answered "
+        "HTTP 503. Call preview_feed again to retry it."
+    }
+    assert await _captures(server) == []
+
+
+@pytest.mark.asyncio
+async def test_a_preview_of_a_feed_whose_row_says_podcast_is_refused(
+    server: Server,
+) -> None:
+    """The row's source type decides for the url it was found at, with no request."""
+    await server.feed_db.upsert_feed(
+        Feed(
+            id="yt",
+            is_enabled=True,
+            source_type=SourceType.PODCAST,
+            source_url=YOUTUBE,
+            last_successful_sync=CURSOR,
+        )
+    )
+
+    response = await server.admin.post("/feeds/yt/preview", json={})
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": 'Feed "yt" is a podcast feed, which preview_feed cannot test yet.'
+    }
+    assert await _captures(server) == []
 
 
 @pytest.mark.asyncio

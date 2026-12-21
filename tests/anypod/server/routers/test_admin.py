@@ -40,7 +40,14 @@ from anypod.data_coordinator import RunTracker
 from anypod.data_coordinator.types import Refresh
 from anypod.db import DownloadDatabase, FeedDatabase, events
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Chapter, Download, DownloadStatus, RunPhase
+from anypod.db.types import (
+    Chapter,
+    Download,
+    DownloadStatus,
+    Feed,
+    RunPhase,
+    SourceType,
+)
 from anypod.exceptions import ManualSubmissionUnsupportedURLError
 from anypod.path_manager import PathManager
 from anypod.run_manager import RunManager
@@ -787,6 +794,35 @@ async def test_add_download_refuses_a_url_yt_dlp_cannot_read(
         "truncated": 0,
         "recorded_since": history["events"][0]["at"],
     }
+
+
+@pytest.mark.asyncio
+async def test_add_download_refuses_a_podcast_feed(
+    client: httpx.AsyncClient, core: SqlalchemyCore, submissions: MagicMock
+) -> None:
+    """A podcast feed takes episodes only from its url, so no URL is read."""
+    await FeedDatabase(core).upsert_feed(
+        Feed(
+            id=SCHEDULED,
+            is_enabled=True,
+            source_type=SourceType.PODCAST,
+            source_url=f"https://example.com/{SCHEDULED}",
+            last_successful_sync=CURSOR,
+        )
+    )
+
+    response = await client.post(
+        f"/feeds/{SCHEDULED}/downloads",
+        json={"url": "https://cdn.example.com/episode.mp3"},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": f'Feed "{SCHEDULED}" is a podcast feed: its episodes come only '
+        "from its url."
+    }
+    submissions.fetch_submission_download.assert_not_called()
+    assert (await client.get("/runs")).json() == {"runs": []}
 
 
 # --- Reading and removing downloads ---

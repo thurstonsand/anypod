@@ -339,6 +339,12 @@ class StateReconciler:
         else:
             source_type = db_feed.source_type
             resolved_url = db_feed.resolved_url
+        if source_type == SourceType.PODCAST and feed_config.yt_args:
+            raise StateReconciliationError(
+                f'Feed "{feed_id}" is a podcast feed, which does not use yt-dlp. '
+                "Unset yt_args.",
+                feed_id=feed_id,
+            )
 
         fetched_feed = await self._sources.for_type(source_type).fetch_feed(
             feed_id, feed_config, source_type, resolved_url

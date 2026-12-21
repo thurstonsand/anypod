@@ -467,6 +467,7 @@ def operations(
     db_core: SqlalchemyCore,
     manual_submission_service: ManualSubmissionService,
     ytdlp_wrapper: YtdlpWrapper,
+    sources: SourceSelector,
     clip_library: ClipLibrary,
     ffprobe: FFProbe,
     cookies_path: Path | None,
@@ -488,6 +489,7 @@ def operations(
         config_applier=config_applier,
         manual_submission_service=manual_submission_service,
         ytdlp_wrapper=ytdlp_wrapper,
+        sources=sources,
         transcript_store=TranscriptStore(path_manager, LayerDatabase(db_core)),
         transcript_index=TranscriptIndex(
             path_manager.transcript_index_path,

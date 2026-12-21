@@ -52,6 +52,7 @@ from anypod.path_manager import PathManager
 from anypod.run_manager import RunManager
 from anypod.schedule import FeedScheduler
 from anypod.server.app import create_admin_app
+from anypod.sources import SourceSelector
 from anypod.transcripts import TranscriptIndex, TranscriptStore
 from anypod.ytdlp_wrapper import YtdlpWrapper
 
@@ -229,6 +230,8 @@ def admin_app(
     scheduler.next_run_at.return_value = None
     ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
     ytdlp_wrapper.yt_dlp_version = AsyncMock(return_value="2026.11.01")
+    sources = MagicMock(spec=SourceSelector)
+    sources.is_podcast_feed = AsyncMock(return_value=False)
     feed_db, download_db = FeedDatabase(core), DownloadDatabase(core)
     file_manager = FileManager(path_manager)
     transcript_store = TranscriptStore(path_manager, LayerDatabase(core))
@@ -252,6 +255,7 @@ def admin_app(
             config_applier=MagicMock(spec=ConfigApplier),
             manual_submission_service=submissions,
             ytdlp_wrapper=ytdlp_wrapper,
+            sources=sources,
             transcript_store=transcript_store,
             transcript_index=transcript_index,
             layer_db=LayerDatabase(core),
