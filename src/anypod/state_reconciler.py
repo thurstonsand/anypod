@@ -331,6 +331,12 @@ class StateReconciler:
             # A manual feed may already have this url; turning it scheduled
             # changes nothing else that would rediscover its source.
             or db_feed.source_type == SourceType.MANUAL
+            # A podcast feed is read from its url itself; any other feed
+            # without a resolved url has never kept the one discovery found.
+            or (
+                db_feed.resolved_url is None
+                and db_feed.source_type != SourceType.PODCAST
+            )
         ):
             # Needs discovery
             source_type, resolved_url = await self._sources.discover(

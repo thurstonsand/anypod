@@ -553,6 +553,17 @@ async def test_handle_existing_feed_url_change(
     assert updated_feed.consecutive_failures == 0
 
 
+def _fetched_as_discovered(**kwargs: Any) -> Feed:
+    """Return MOCK_FEED as yt-dlp fetches it, with the source discovery gave."""
+    return MOCK_FEED.model_copy(
+        update={
+            "source_type": kwargs["source_type"],
+            "source_url": kwargs["source_url"],
+            "resolved_url": kwargs["resolved_url"],
+        }
+    )
+
+
 @pytest.mark.asyncio
 async def test_handle_existing_feed_manual_to_scheduled_rediscovers_the_source(
     state_reconciler: StateReconciler,
@@ -569,17 +580,7 @@ async def test_handle_existing_feed_manual_to_scheduled_rediscovers_the_source(
         SourceType.SINGLE_VIDEO,
         base_feed_config.url,
     )
-
-    def fetched(**kwargs: Any) -> Feed:
-        return MOCK_FEED.model_copy(
-            update={
-                "source_type": kwargs["source_type"],
-                "source_url": kwargs["source_url"],
-                "resolved_url": kwargs["resolved_url"],
-            }
-        )
-
-    mock_ytdlp_wrapper.fetch_playlist_metadata.side_effect = fetched
+    mock_ytdlp_wrapper.fetch_playlist_metadata.side_effect = _fetched_as_discovered
 
     await state_reconciler._handle_existing_feed(
         FEED_ID, base_feed_config, existing_feed, None
@@ -592,6 +593,50 @@ async def test_handle_existing_feed_manual_to_scheduled_rediscovers_the_source(
     )
     updated_feed = mock_feed_db.upsert_feed.call_args[0][0]
     assert updated_feed.source_type == SourceType.SINGLE_VIDEO
+
+
+@pytest.mark.asyncio
+async def test_handle_existing_feed_without_resolved_url_discovers_it_once(
+    state_reconciler: StateReconciler,
+    mock_feed_db: MagicMock,
+    mock_ytdlp_wrapper: MagicMock,
+    base_feed_config: FeedConfig,
+) -> None:
+    """A yt-dlp row without a resolved url is discovered at its next apply and keeps it."""
+    videos_tab = f"{base_feed_config.url}/videos"
+    existing_feed = MOCK_FEED.model_copy(
+        update={
+            "source_type": SourceType.CHANNEL,
+            "source_url": base_feed_config.url,
+            "resolved_url": None,
+        }
+    )
+    mock_ytdlp_wrapper.discover_feed_properties.return_value = (
+        SourceType.CHANNEL,
+        videos_tab,
+    )
+    mock_ytdlp_wrapper.fetch_playlist_metadata.side_effect = _fetched_as_discovered
+
+    first_changed = await state_reconciler._handle_existing_feed(
+        FEED_ID, base_feed_config, existing_feed, None
+    )
+    assert first_changed is True
+    stored_feed, cursor_cause, _ = mock_feed_db.upsert_feed.call_args[0]
+    second_changed = await state_reconciler._handle_existing_feed(
+        FEED_ID, base_feed_config, stored_feed, None
+    )
+
+    mock_ytdlp_wrapper.discover_feed_properties.assert_awaited_once()
+    assert stored_feed.resolved_url == videos_tab
+    assert stored_feed.source_type == SourceType.CHANNEL
+    assert stored_feed.last_successful_sync == existing_feed.last_successful_sync
+    assert cursor_cause is None
+    assert (
+        mock_ytdlp_wrapper.fetch_playlist_metadata.call_args.kwargs["resolved_url"]
+        == videos_tab
+    )
+    assert second_changed is False
+    mock_feed_db.upsert_feed.assert_called_once()
 
 
 @pytest.fixture
@@ -681,6 +726,31 @@ async def test_a_podcast_feed_with_yt_args_fails_its_apply(
     podcast_source.is_podcast_feed.assert_awaited_once()
     podcast_source.fetch_feed.assert_not_awaited()
     mock_feed_db.upsert_feed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_handle_existing_podcast_feed_is_not_rediscovered(
+    podcast_reconciler: StateReconciler,
+    podcast_source: MagicMock,
+    mock_ytdlp_wrapper: MagicMock,
+    base_feed_config: FeedConfig,
+) -> None:
+    """A podcast row, whose resolved url is always empty, is not discovered again."""
+    existing_feed = MOCK_FEED.model_copy(
+        update={
+            "source_type": SourceType.PODCAST,
+            "source_url": base_feed_config.url,
+            "resolved_url": None,
+        }
+    )
+
+    await podcast_reconciler._handle_existing_feed(
+        FEED_ID, base_feed_config, existing_feed, None
+    )
+
+    podcast_source.is_podcast_feed.assert_not_awaited()
+    mock_ytdlp_wrapper.discover_feed_properties.assert_not_awaited()
+    podcast_source.fetch_feed.assert_awaited_once()
 
 
 @pytest.mark.asyncio

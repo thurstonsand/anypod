@@ -851,6 +851,7 @@ The `YtdlpWrapper` is designed to provide a consistent interface for fetching me
     - Anypod first performs a lightweight "discovery" request to identify the URL as a channel page.
     - It then attempts to locate the channel's primary "Videos" tab (e.g., `https://www.youtube.com/@ChannelName/videos`).
     - This resolved "Videos" tab URL is then used for the main metadata fetch. All user-provided `yt_args` are applied to this resolved URL.
+    - The row keeps it as `resolved_url`, which every later fetch, listing and artwork download reads. An apply discovers again only when the feed's `url` changes, it is re-enabled, it turns from manual to scheduled, or its yt-dlp row has no `resolved_url`.
     - _Future enhancement_: Allow configuration to target other tabs like "Live" or "Shorts".
 
 2.  **Playlist URLs** (e.g., `https://www.youtube.com/playlist?list=PL...`, or a specific channel tab URL like `https://www.youtube.com/@ChannelName/videos`):
