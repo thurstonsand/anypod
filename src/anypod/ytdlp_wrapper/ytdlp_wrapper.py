@@ -457,12 +457,12 @@ class YtdlpWrapper:
             cookies_path: Path to cookies.txt file for authentication, or None if not needed.
 
         Returns:
-            A Feed object with extracted metadata.
+            A Feed object with extracted metadata and ``resolved_url``.
 
         Raises:
             YtdlpApiError: If yt-dlp fails to execute or encounters an error.
         """
-        resolved_url = resolved_url or source_url
+        fetch_url = resolved_url or source_url
         log_config: dict[str, Any] = {
             "feed_id": feed_id,
             "source_url": source_url,
@@ -477,7 +477,7 @@ class YtdlpWrapper:
         if cookies_path:
             info_args = info_args.cookies(cookies_path)
 
-        handler = self._handler_selector.select(resolved_url)
+        handler = self._handler_selector.select(fetch_url)
         info_args = self._apply_youtube_cookie_args(
             info_args, handler, user_yt_cli_args, cookies_path
         )
@@ -487,7 +487,7 @@ class YtdlpWrapper:
             "Acquiring playlist metadata.",
             extra=log_config,
         )
-        playlist_result = await YtdlpCore.extract_playlist_info(info_args, resolved_url)
+        playlist_result = await YtdlpCore.extract_playlist_info(info_args, fetch_url)
         if playlist_result.logs:
             logger.debug(
                 "yt-dlp playlist metadata logs.",
@@ -501,6 +501,7 @@ class YtdlpWrapper:
             source_type,
             source_url,
         )
+        extracted_feed.resolved_url = resolved_url
 
         logger.debug(
             "Successfully processed playlist metadata.",

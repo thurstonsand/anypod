@@ -81,7 +81,8 @@ class Feed(SQLModel, table=True):
         is_enabled: Whether the feed is enabled for processing.
         source_type: Type of source (e.g., channel, playlist, single_video).
         source_url: The original source URL for this feed.
-        resolved_url: The URL after any redirects.
+        resolved_url: Where discovery found a yt-dlp feed's episodes listed,
+            such as a channel's Videos tab; None for podcast and manual feeds.
         link: The show's page, which the RSS publishes as its link, if it
             has one. For a yt-dlp source it is ``source_url``; for a podcast
             feed it is the upstream channel's link, since its ``source_url``

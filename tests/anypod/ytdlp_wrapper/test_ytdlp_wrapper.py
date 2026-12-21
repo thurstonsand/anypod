@@ -242,9 +242,10 @@ async def test_fetch_playlist_metadata_returns_feed(
     ytdlp_wrapper: YtdlpWrapper,
     mock_youtube_handler: MagicMock,
 ):
-    """Tests that fetch_playlist_metadata returns a Feed with proper delegation to handler methods."""
+    """fetch_playlist_metadata lists the resolved url and returns the handler's Feed carrying it."""
     feed_id = "test_playlist_feed"
-    url = "https://www.youtube.com/@test/videos"
+    url = "https://www.youtube.com/@test"
+    resolved_url = "https://www.youtube.com/@test/videos"
     yt_cli_args = ["--format", "best"]
 
     # Mock the playlist info call to return valid data
@@ -275,7 +276,7 @@ async def test_fetch_playlist_metadata_returns_feed(
         feed_id=feed_id,
         source_type=SourceType.CHANNEL,
         source_url=url,
-        resolved_url=url,
+        resolved_url=resolved_url,
         user_yt_cli_args=yt_cli_args,
     )
 
@@ -284,6 +285,9 @@ async def test_fetch_playlist_metadata_returns_feed(
         "fetch_playlist_metadata should return a Feed object"
     )
     assert result == expected_feed
+    assert result.source_url == url
+    assert result.resolved_url == resolved_url
+    assert mock_extract_playlist_info.call_args[0][1] == resolved_url
 
     # Verify that the handler method was called with correct parameters
     mock_youtube_handler.extract_feed_metadata.assert_called_once_with(
