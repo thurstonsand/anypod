@@ -53,7 +53,7 @@ uv run basedpyright    # Type checking
 
 All tools are configured in `pyproject.toml`.
 
-GitHub Actions workflows are linted separately, with `jactionlint` through `hk`:
+GitHub Actions workflows are linted separately, with `arbitre` through `hk`:
 
 ```bash
 mise run lint:actions   # Check
