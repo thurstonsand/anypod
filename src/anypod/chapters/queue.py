@@ -39,7 +39,7 @@ from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, FeedDatabase, events
 from ..db.types import Download, Feed
 from ..editor.chapters import run_chapters
-from ..editor.models import chat_model, failure_reason, missing_credentials
+from ..editor.models import EditorFailure, chat_model, missing_credentials
 from ..editor.prompt import EpisodeHeader
 from ..exceptions import SourceError
 from ..metrics import MetricEvent, error_field
@@ -184,7 +184,11 @@ class ChaptersQueue:
         chat = chat_model(model)
         if chat is None:
             return await self._fail(
-                download, model, creators, missing_credentials(model.provider), 0.0
+                download,
+                model,
+                creators,
+                EditorFailure(missing_credentials(model.provider), None),
+                0.0,
             )
         logger.info("Writing chapters.", extra=log_params)
         started = time.monotonic()
@@ -214,7 +218,7 @@ class ChaptersQueue:
                 download,
                 model,
                 creators,
-                failure_reason(model, e),
+                EditorFailure.of(model, e),
                 time.monotonic() - started,
             )
         counts = draft.counts()
@@ -264,7 +268,7 @@ class ChaptersQueue:
         download: Download,
         model: EditorModel,
         creators: list[CreatorChapter],
-        error: str,
+        failure: EditorFailure,
         seconds: float,
     ) -> bool:
         """Store the creator's chapters alone for a run that failed, and record why.
@@ -276,7 +280,9 @@ class ChaptersQueue:
             download,
             creator_only(creators, download.duration),
             failed=True,
-            event=events.chapters_failed(download, str(model), error, len(creators)),
+            event=events.chapters_failed(
+                download, str(model), failure.error, failure.response, len(creators)
+            ),
         )
         logger.warning(
             "Could not write chapters; the creator's stand.",
@@ -287,7 +293,7 @@ class ChaptersQueue:
                 "event": MetricEvent.CHAPTERS_WRITE,
                 "outcome": "failed",
                 "seconds": round(seconds, 1),
-                "error": error_field(error),
+                "error": error_field(failure.error),
             },
         )
         return stored

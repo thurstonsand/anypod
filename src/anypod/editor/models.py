@@ -10,7 +10,9 @@ recorded.
 """
 
 import asyncio
+from dataclasses import dataclass
 import os
+from typing import Any
 
 from anthropic import AsyncAnthropic, NotFoundError as AnthropicNotFound
 from google.genai.errors import ClientError as GoogleClientError
@@ -26,7 +28,12 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
 from ..config.types import EditorModel, EditorProvider
-from ..exceptions import InvalidArgumentsError, OperationRefusedError, describe_error
+from ..exceptions import (
+    EditorRefusedError,
+    InvalidArgumentsError,
+    OperationRefusedError,
+    describe_error,
+)
 
 KEY_VARIABLES: dict[EditorProvider, str] = {
     EditorProvider.OPENAI: "OPENAI_API_KEY",
@@ -193,8 +200,24 @@ def _unreachable(model: EditorModel, error: Exception) -> OperationRefusedError:
     )
 
 
-def failure_reason(model: EditorModel, error: Exception) -> str:
-    """Say why an editor run failed, as a clause ending in a full stop."""
-    if isinstance(error, ModelNotFoundError):
-        return f"{model.provider} has no model named {model.name}."
-    return describe_error(error)
+@dataclass(frozen=True, slots=True)
+class EditorFailure:
+    """Why an editor run failed, as its event records it.
+
+    Attributes:
+        error: Why, as a clause ending in a full stop.
+        response: The response the provider's content filter ended, without
+            the model's encrypted reasoning; None for any other failure.
+    """
+
+    error: str
+    response: list[Any] | None
+
+    @classmethod
+    def of(cls, model: EditorModel, error: Exception) -> EditorFailure:
+        """Describe the error a run on ``model`` raised."""
+        if isinstance(error, ModelNotFoundError):
+            return cls(f"{model.provider} has no model named {model.name}.", None)
+        if isinstance(error, EditorRefusedError):
+            return cls(describe_error(error), error.response)
+        return cls(describe_error(error), None)

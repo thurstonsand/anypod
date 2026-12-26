@@ -51,7 +51,9 @@ def custom_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
 
             semantic_chain_messages.append(str(current_exc))
 
-            current_exc = current_exc.__cause__ or current_exc.__context__
+            current_exc = current_exc.__cause__ or (
+                None if current_exc.__suppress_context__ else current_exc.__context__
+            )
 
         # Only set if there are actual values
         if collected_attrs:

@@ -512,7 +512,19 @@ def transcript_edited(
     )
 
 
-def transcript_edit_failed(download: Download, model: str, error: str) -> Event:
+def _failure_detail(
+    model: str, error: str, response: list[Any] | None
+) -> dict[str, Any]:
+    """The detail of a failed editor run: its model, its error, and any response the provider refused."""
+    detail: dict[str, Any] = {"model": model, "error": error}
+    if response is not None:
+        detail["response"] = response
+    return detail
+
+
+def transcript_edit_failed(
+    download: Download, model: str, error: str, response: list[Any] | None
+) -> Event:
     """Build the event for an edit of a transcript the editor could not finish.
 
     Args:
@@ -520,6 +532,8 @@ def transcript_edit_failed(download: Download, model: str, error: str) -> Event:
         model: The model it ran on, as ``editor_model`` names it.
         error: Why, as a clause ending in a full stop, such as ``openai has
             no model named gpt-6.2-sol.``
+        response: The response the provider's content filter ended, as
+            Pydantic AI serialises it; None for any other failure.
 
     Returns:
         The event.
@@ -529,7 +543,7 @@ def transcript_edit_failed(download: Download, model: str, error: str) -> Event:
         download,
         f"The editor could not run: {error} The transcript is published as transcribed.",
         None,
-        {"model": model, "error": error},
+        _failure_detail(model, error, response),
     )
 
 
@@ -612,7 +626,13 @@ def chapters_written(
     )
 
 
-def chapters_failed(download: Download, model: str, error: str, creators: int) -> Event:
+def chapters_failed(
+    download: Download,
+    model: str,
+    error: str,
+    response: list[Any] | None,
+    creators: int,
+) -> Event:
     """Build the event for a chapters run that failed, leaving the creator's chapters.
 
     Args:
@@ -620,6 +640,8 @@ def chapters_failed(download: Download, model: str, error: str, creators: int) -
         model: The model it ran on, as ``editor_model`` names it.
         error: Why, as a clause ending in a full stop, such as ``openai has
             no model named gpt-6.2-sol.``
+        response: The response the provider's content filter ended, as
+            Pydantic AI serialises it; None for any other failure.
         creators: How many chapters the creator gave.
 
     Returns:
@@ -635,7 +657,7 @@ def chapters_failed(download: Download, model: str, error: str, creators: int) -
         download,
         f"The editor could not write the chapters: {error} {left}",
         None,
-        {"model": model, "error": error, "creators": creators},
+        {**_failure_detail(model, error, response), "creators": creators},
     )
 
 

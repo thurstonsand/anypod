@@ -29,6 +29,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     ModelResponsePart,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     UserPromptPart,
 )
@@ -1076,7 +1077,7 @@ async def test_asking_for_the_edit_edits_a_failed_or_edited_episode_then_its_cha
         taken,
         [],
         failed=True,
-        event=events.chapters_failed(taken, "openai:gpt-test", "no credits.", 0),
+        event=events.chapters_failed(taken, "openai:gpt-test", "no credits.", None, 0),
     )
 
     assert await download_db.queue_edits(FEED, [ep.id]) == 1
@@ -1185,6 +1186,54 @@ async def test_without_an_editor_nothing_is_edited_and_without_a_key_the_edit_fa
         for e in in_file
         if e["event"] == "transcript_edit"
     ] == [("failed", "google:gemini-test")]
+
+
+_ENCRYPTED = "gAAAAB" + "x" * 6000
+"""Encrypted reasoning, as the size OpenAI sends it in a thinking part's signature."""
+
+_REFUSED = "Content filter triggered. Finish reason: 'content_filter'."
+
+
+def _refusal() -> ModelResponse:
+    """A response the provider's content filter ended after the model's reasoning."""
+    return ModelResponse(
+        parts=[ThinkingPart("", signature=_ENCRYPTED, provider_name="openai")],
+        finish_reason="content_filter",
+        provider_details={"finish_reason": "content_filter"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_is_one_line_and_its_response_is_kept_without_the_reasoning(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+    metric_events: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
+) -> None:
+    """The summary, error, status and log carry the filter's message; the detail has the response."""
+    ep = await _transcribe(core, paths)
+
+    with EDITOR.override(model=Script(_refusal()).model):
+        await _drain(_queue(core, edits, config_store))
+
+    [failed] = await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)
+    assert failed.summary == (
+        f"The editor could not run: {_REFUSED} The transcript is published as "
+        "transcribed."
+    )
+    assert failed.detail["error"] == _REFUSED
+    [response] = failed.detail["response"]
+    assert response["finish_reason"] == "content_filter"
+    assert [part["part_kind"] for part in response["parts"]] == ["thinking"]
+    assert "signature" not in response["parts"][0]
+    failures = await DownloadDatabase(core).editor_failures()
+    assert (failures.failed, failures.error) == ({FEED: [ep.id]}, _REFUSED)
+    logged, in_file = metric_events()
+    assert _ENCRYPTED not in json.dumps(logged)
+    assert [e["error"] for e in in_file if e["event"] == "transcript_edit"] == [
+        _REFUSED
+    ]
 
 
 @pytest.mark.asyncio

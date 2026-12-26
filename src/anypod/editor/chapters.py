@@ -28,7 +28,7 @@ from ..chapters.draft import ChapterDraft, Result
 from ..exceptions import EditorReplyIncompleteError
 from ..metrics import MetricEvent, ended_by
 from ..transcripts.transcript import Transcript
-from .agent import SETTINGS, TOOL_RETRIES
+from .agent import SETTINGS, TOOL_RETRIES, refusals, refused
 from .chapters_prompt import (
     ADD_CHAPTER,
     ADD_CHAPTER_DESCRIPTION,
@@ -285,6 +285,8 @@ async def _read_in_parts(
 
     Raises:
         EditorReplyIncompleteError: If the closing reply was cut off or filtered.
+        EditorRefusedError: If the provider's content filter ended a response
+            with nothing to use.
         Exception: Whatever the model's provider or Pydantic AI raised.
     """
     usage = RunUsage()
@@ -292,33 +294,34 @@ async def _read_in_parts(
     result: AgentRunResult[str] | None = None
     while True:
         stopped: Stop | None = None
-        async with CHAPTERS.iter(
-            prompt,
-            message_history=None if result is None else result.all_messages(),
-            model=model,
-            deps=run,
-            instructions=instructions,
-            model_settings=SETTINGS,
-            usage=usage,
-            # The limit is per part (PART_REQUEST_LIMIT); a whole run has none.
-            usage_limits=UsageLimits(request_limit=None),
-        ) as agent_run:
-            try:
-                async for node in agent_run:
-                    if Agent.is_model_request_node(node):
-                        if run.requests >= PART_REQUEST_LIMIT:
-                            stopped = Stop.REQUEST_LIMIT
-                            break
-                        run.requests += 1
-                    elif Agent.is_call_tools_node(node):
-                        run.written = run.reading
-                        if node.model_response.tool_calls:
-                            run.early = 0
-            except BaseException as e:
-                # The requests that were answered are spent all the same.
-                _, ended = ended_by(e)
-                run.log_part(usage, ended, stopped=False)
-                raise
+        with refusals():
+            async with CHAPTERS.iter(
+                prompt,
+                message_history=None if result is None else result.all_messages(),
+                model=model,
+                deps=run,
+                instructions=instructions,
+                model_settings=SETTINGS,
+                usage=usage,
+                # The limit is per part (PART_REQUEST_LIMIT); a whole run has none.
+                usage_limits=UsageLimits(request_limit=None),
+            ) as agent_run:
+                try:
+                    async for node in agent_run:
+                        if Agent.is_model_request_node(node):
+                            if run.requests >= PART_REQUEST_LIMIT:
+                                stopped = Stop.REQUEST_LIMIT
+                                break
+                            run.requests += 1
+                        elif Agent.is_call_tools_node(node):
+                            run.written = run.reading
+                            if node.model_response.tool_calls:
+                                run.early = 0
+                except BaseException as e:
+                    # The requests that were answered are spent all the same.
+                    _, ended = ended_by(refused(e))
+                    run.log_part(usage, ended, stopped=False)
+                    raise
         if stopped is None and not run.ended:
             run.early += 1
             if run.early >= EARLY_REPLY_LIMIT:
@@ -369,6 +372,8 @@ async def run_chapters(
 
     Raises:
         EditorReplyIncompleteError: If the closing reply was cut off or filtered.
+        EditorRefusedError: If the provider's content filter ended a response
+            with nothing to use.
         Exception: Whatever the model's provider or Pydantic AI raised.
     """
     draft = ChapterDraft(transcript, duration, creators, header.episode)

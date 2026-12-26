@@ -695,7 +695,7 @@ async def test_a_changed_chapter_list_is_judged_from_the_row_as_stored_when_the_
         taken,
         [],
         failed=True,
-        event=events.chapters_failed(taken, "openai:gpt-test", "down.", 0),
+        event=events.chapters_failed(taken, "openai:gpt-test", "down.", None, 0),
     )
 
 
@@ -1677,7 +1677,7 @@ async def test_replacing_or_removing_media_forgets_anypods_transcript(
             )
         ],
         failed=True,
-        event=events.chapters_failed(waiting, "openai:gpt-test", "down.", 1),
+        event=events.chapters_failed(waiting, "openai:gpt-test", "down.", None, 1),
     )
     await download_db.release(
         download.feed_id, editor_on=False, publish=AsyncMock(return_value=1)

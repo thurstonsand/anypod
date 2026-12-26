@@ -13,20 +13,22 @@ memory, which the caller commits.
 """
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+import json
 import logging
 from typing import Any
 
 import pydantic_ai
 from pydantic_ai import Agent, AgentRunResult, RunContext, Tool, UsageLimits
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.exceptions import ContentFilterError, UsageLimitExceeded
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition, ToolPrepareFunc
 from pydantic_ai.usage import RunUsage
 
-from ..exceptions import EditorReplyIncompleteError
+from ..exceptions import EditorRefusedError, EditorReplyIncompleteError
 from ..metrics import MetricEvent, ended_by
 from ..transcripts.edit import EpisodeEdit, FixResult, Passage, SpellingFix, tokens
 from ..transcripts.transcript import Transcript
@@ -66,6 +68,37 @@ TOOL_RETRIES = 3
 SETTINGS = ModelSettings(max_tokens=32_000, thinking=True, cache=True)
 """Every request of a run sends the whole conversation so far again, so the
 provider is asked to cache it; Anthropic caches only when asked."""
+
+
+def refused(error: BaseException) -> BaseException:
+    """Return ``error``, or for a response the provider's content filter ended, ``EditorRefusedError``.
+
+    Pydantic AI's ``ContentFilterError`` carries the whole response in its
+    text, with kilobytes of the model's encrypted reasoning; the run's
+    failure is its one-line message, and the response is kept apart,
+    without that reasoning.
+    """
+    if not isinstance(error, ContentFilterError):
+        return error
+    response: list[Any] = json.loads(error.body) if error.body else []
+    for message in response:
+        for part in message.get("parts", []):
+            if part.get("part_kind") == "thinking":
+                part.pop("signature", None)
+    return EditorRefusedError(error.message, response)
+
+
+@contextmanager
+def refusals() -> Generator[None]:
+    """Raise a response the provider's content filter ended as ``EditorRefusedError``.
+
+    Around a whole agent run, since leaving the run raises the run's own error
+    again, whatever its body raised.
+    """
+    try:
+        yield
+    except ContentFilterError as e:
+        raise refused(e) from None
 
 
 def _words(text: str) -> str:
@@ -273,6 +306,8 @@ async def run_editor(
 
     Raises:
         EditorReplyIncompleteError: If the closing reply was cut off or filtered.
+        EditorRefusedError: If the provider's content filter ended a response
+            with nothing to use.
         Exception: Whatever the model's provider or Pydantic AI raised, other
             than reaching the request limit.
     """
@@ -311,50 +346,53 @@ async def run_editor(
         # The closing message sends no part, so the last part is still the one read.
         run.reading = (starts[min(part, parts) - 1], starts[min(part, parts)])
         at = {"part": part, "parts": parts} if part <= parts else {}
-        async with EDITOR.iter(
-            message,
-            message_history=None if result is None else result.all_messages(),
-            model=model,
-            deps=run,
-            model_settings=SETTINGS,
-            usage_limits=UsageLimits(request_limit=PART_REQUEST_LIMIT),
-        ) as agent_run:
-            try:
-                async for _ in agent_run:
-                    pass
-            except UsageLimitExceeded:
-                logger.info(
-                    "The editor was stopped on a part."
-                    if part <= parts
-                    else "The editor was stopped closing.",
-                    extra={
-                        **log_params,
-                        **at,
-                        **_usage_fields(agent_run.usage),
-                        "event": MetricEvent.EDITOR_PART,
-                        "outcome": "ok",
-                        "stopped": True,
-                    },
-                )
-                return EditorRun(stopped=True, note=None, usage=usage + agent_run.usage)
-            except BaseException as e:
-                # The requests that were answered are spent all the same.
-                level, ended = ended_by(e)
-                logger.log(
-                    level,
-                    "The editor did not finish a part."
-                    if part <= parts
-                    else "The editor did not close.",
-                    extra={
-                        **log_params,
-                        **at,
-                        **_usage_fields(agent_run.usage),
-                        "event": MetricEvent.EDITOR_PART,
-                        **ended,
-                        "stopped": False,
-                    },
-                )
-                raise
+        with refusals():
+            async with EDITOR.iter(
+                message,
+                message_history=None if result is None else result.all_messages(),
+                model=model,
+                deps=run,
+                model_settings=SETTINGS,
+                usage_limits=UsageLimits(request_limit=PART_REQUEST_LIMIT),
+            ) as agent_run:
+                try:
+                    async for _ in agent_run:
+                        pass
+                except UsageLimitExceeded:
+                    logger.info(
+                        "The editor was stopped on a part."
+                        if part <= parts
+                        else "The editor was stopped closing.",
+                        extra={
+                            **log_params,
+                            **at,
+                            **_usage_fields(agent_run.usage),
+                            "event": MetricEvent.EDITOR_PART,
+                            "outcome": "ok",
+                            "stopped": True,
+                        },
+                    )
+                    return EditorRun(
+                        stopped=True, note=None, usage=usage + agent_run.usage
+                    )
+                except BaseException as e:
+                    # The requests that were answered are spent all the same.
+                    level, ended = ended_by(refused(e))
+                    logger.log(
+                        level,
+                        "The editor did not finish a part."
+                        if part <= parts
+                        else "The editor did not close.",
+                        extra={
+                            **log_params,
+                            **at,
+                            **_usage_fields(agent_run.usage),
+                            "event": MetricEvent.EDITOR_PART,
+                            **ended,
+                            "stopped": False,
+                        },
+                    )
+                    raise
         usage = usage + agent_run.usage
         result = agent_run.result
         assert result is not None

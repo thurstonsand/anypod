@@ -73,6 +73,24 @@ class EditorReplyIncompleteError(AnypodError):
     """
 
 
+class EditorRefusedError(AnypodError):
+    """Raised when the provider's content filter ended the model's response with nothing to use.
+
+    Its message is the provider's reason, on one line.
+    """
+
+    def __init__(self, message: str, response: list[Any]):
+        super().__init__(message)
+        # Private, so the log, which shows an exception's public attributes,
+        # does not repeat what the event's detail holds.
+        self._response = response
+
+    @property
+    def response(self) -> list[Any]:
+        """The response the filter ended, as Pydantic AI serialises it, without the model's encrypted reasoning."""
+        return self._response
+
+
 class ConfigLoadError(AnypodError):
     """Raised when a configuration file fails to load.
 

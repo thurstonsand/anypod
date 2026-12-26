@@ -255,15 +255,24 @@ async def test_status_lists_what_the_editor_failed_on_until_it_is_asked_again(
             }
         ),
     )
-    assert await download_db.fail_edit(ep3, "openai:gpt-x", "older.")
+    assert await download_db.fail_edit(
+        ep3, events.transcript_edit_failed(ep3, "openai:gpt-x", "older.", None)
+    )
     assert await download_db.write_chapters(
         ep1,
         [],
         failed=True,
-        event=events.chapters_failed(ep1, "openai:gpt-x", "newer.", 0),
+        event=events.chapters_failed(ep1, "openai:gpt-x", "newer.", None, 0),
     )
-    assert await download_db.fail_edit(ep2, "openai:gpt-x", "not downloaded.")
-    assert await download_db.fail_edit(picked, "openai:gpt-x", "not transcribing.")
+    assert await download_db.fail_edit(
+        ep2, events.transcript_edit_failed(ep2, "openai:gpt-x", "not downloaded.", None)
+    )
+    assert await download_db.fail_edit(
+        picked,
+        events.transcript_edit_failed(
+            picked, "openai:gpt-x", "not transcribing.", None
+        ),
+    )
 
     both = (await client.get("/status")).json()["editor"]
     await download_db.queue_chapters(SCHEDULED, ["ep1"])

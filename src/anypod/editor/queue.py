@@ -46,7 +46,7 @@ from ..metrics import MetricEvent, error_field
 from ..transcripts.edit import TranscriptEdits
 from .agent import run_editor
 from .limits import PART_REQUEST_LIMIT
-from .models import chat_model, failure_reason, missing_credentials
+from .models import EditorFailure, chat_model, missing_credentials
 from .prompt import EpisodeHeader
 
 logger = logging.getLogger(__name__)
@@ -154,7 +154,7 @@ class EditorQueue:
         }
         chat = chat_model(model)
         if chat is None:
-            error = missing_credentials(model.provider)
+            failure = EditorFailure(missing_credentials(model.provider), None)
             logger.warning(
                 "Could not edit transcript.",
                 extra={
@@ -162,10 +162,10 @@ class EditorQueue:
                     "event": MetricEvent.TRANSCRIPT_EDIT,
                     "outcome": "failed",
                     "seconds": 0.0,
-                    "error": error_field(error),
+                    "error": error_field(failure.error),
                 },
             )
-            await self._fail(download, model, error)
+            await self._fail(download, model, failure)
             return
         logger.info("Editing transcript.", extra=log_params)
         started = time.monotonic()
@@ -227,7 +227,7 @@ class EditorQueue:
                 },
                 exc_info=e,
             )
-            await self._fail(download, model, failure_reason(model, e))
+            await self._fail(download, model, EditorFailure.of(model, e))
             return
         usage = result.usage
         logger.info(
@@ -251,9 +251,14 @@ class EditorQueue:
             },
         )
 
-    async def _fail(self, download: Download, model: EditorModel, error: str) -> None:
+    async def _fail(
+        self, download: Download, model: EditorModel, failure: EditorFailure
+    ) -> None:
         """Record a failed edit; the episode is not tried again until someone asks."""
-        if not await self._download_db.fail_edit(download, str(model), error):
+        event = events.transcript_edit_failed(
+            download, str(model), failure.error, failure.response
+        )
+        if not await self._download_db.fail_edit(download, event):
             logger.info(
                 "Episode changed while it was edited; its failure is not recorded.",
                 extra={"feed_id": download.feed_id, "download_id": download.id},

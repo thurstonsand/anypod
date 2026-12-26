@@ -1498,13 +1498,12 @@ class DownloadDatabase:
         feed_id_from="download.feed_id",
         download_id_from="download.id",
     )
-    async def fail_edit(self, download: Download, model: str, error: str) -> bool:
+    async def fail_edit(self, download: Download, event: Event) -> bool:
         """Record that the editor could not edit an episode's transcript.
 
         Args:
             download: The episode, as read when its edit started.
-            model: The model the editor ran on.
-            error: Why, as a clause ending in a full stop.
+            event: The ``transcript_edit_failed`` event.
 
         Returns:
             Whether the failure was recorded; it is not when the episode was
@@ -1525,7 +1524,7 @@ class DownloadDatabase:
             )
             if self._db.as_cursor_result(result).rowcount != 1:
                 return False
-            session.add(events.transcript_edit_failed(download, model, error))
+            session.add(event)
             await session.commit()
         return True
 

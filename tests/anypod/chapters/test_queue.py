@@ -24,8 +24,10 @@ from pydantic_ai import models
 from pydantic_ai.exceptions import ModelNotFoundError
 from pydantic_ai.messages import (
     ModelRequest,
+    ModelResponse,
     ModelResponsePart,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     UserPromptPart,
 )
@@ -484,6 +486,37 @@ async def test_a_failed_run_leaves_the_creators_chapters_and_is_not_retried(
     )
     assert await _events(core, EventType.CHAPTERS_WRITTEN) == []
     data_coordinator.regenerate_rss.assert_awaited_once_with(FEED)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_is_recorded_in_one_line_with_the_response_beside_it(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    config_store: ConfigStore,
+    data_coordinator: MagicMock,
+    sources: SourceSelector,
+) -> None:
+    """chapters_failed says the filter's message; its detail keeps the response without the reasoning."""
+    await _transcribe(core, paths)
+    refusal = ModelResponse(
+        parts=[ThinkingPart("", signature="gAAAAB" + "x" * 6000)],
+        finish_reason="content_filter",
+        provider_details={"finish_reason": "content_filter"},
+    )
+
+    queue = _queue(core, paths, config_store, data_coordinator, sources)
+    with CHAPTERS.override(model=Script(refusal).model):
+        assert await queue._step()
+
+    [failed] = await _events(core, EventType.CHAPTERS_FAILED)
+    assert failed.summary == (
+        "The editor could not write the chapters: Content filter triggered. "
+        "Finish reason: 'content_filter'. The episode is published with the "
+        "creator's chapters alone."
+    )
+    [response] = failed.detail["response"]
+    assert response["finish_reason"] == "content_filter"
+    assert "signature" not in response["parts"][0]
 
 
 @pytest.mark.asyncio
