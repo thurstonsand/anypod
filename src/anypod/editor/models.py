@@ -1,9 +1,12 @@
 """The providers the editor runs on: their keys, their models, and checking a model exists.
 
 ``editor_model`` names a provider and its model. The provider's key comes
-from the environment. A model is checked with its provider only when the
-setting is written, by asking the provider for the model; a model retired
-later fails the runs that use it, and each failure is recorded.
+from the environment, and for ``openai-compatible`` the address of its host
+too. A model is checked with its provider only when the setting is written,
+by asking the provider for the model, or an ``openai-compatible`` host for
+its list of models, since such hosts do not all answer for one model; a
+model retired later fails the runs that use it, and each failure is
+recorded.
 """
 
 import asyncio
@@ -16,10 +19,11 @@ from pydantic_ai.exceptions import ModelNotFoundError
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.google import GoogleModel
-from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
 from ..config.types import EditorModel, EditorProvider
 from ..exceptions import InvalidArgumentsError, OperationRefusedError, describe_error
@@ -28,8 +32,12 @@ KEY_VARIABLES: dict[EditorProvider, str] = {
     EditorProvider.OPENAI: "OPENAI_API_KEY",
     EditorProvider.ANTHROPIC: "ANTHROPIC_API_KEY",
     EditorProvider.GOOGLE: "GEMINI_API_KEY",
+    EditorProvider.OPENAI_COMPATIBLE: "OPENAI_COMPATIBLE_API_KEY",
 }
 """The environment variable that holds each provider's key."""
+
+BASE_URL_VARIABLE = "OPENAI_COMPATIBLE_BASE_URL"
+"""The environment variable that holds the address of the ``openai-compatible`` host."""
 
 LOOKUP_SECONDS = 10.0
 """How long the provider has to answer whether it has the model, in total."""
@@ -37,13 +45,25 @@ LOOKUP_SECONDS = 10.0
 _NOT_FOUND = 404
 
 
+def _base_url() -> str | None:
+    """Return the address of the ``openai-compatible`` host, or None when the server has none."""
+    return os.environ.get(BASE_URL_VARIABLE) or None
+
+
 def _api_key(provider: EditorProvider) -> str | None:
-    """Return the server's key for a provider, or None when it has none."""
+    """Return the server's key for a provider, or None when it cannot use the provider.
+
+    An ``openai-compatible`` key is of no use without the host's address.
+    """
+    if provider is EditorProvider.OPENAI_COMPATIBLE and _base_url() is None:
+        return None
     return os.environ.get(KEY_VARIABLES[provider]) or None
 
 
 def _lacks(provider: EditorProvider) -> str:
     """Say what the server lacks to use a provider, as ``has …`` continues it."""
+    if provider is EditorProvider.OPENAI_COMPATIBLE:
+        return f"no address and key for {provider}"
     return f"no key for {provider}"
 
 
@@ -67,14 +87,15 @@ def chat_model(model: EditorModel) -> Model | None:
     """Build the Pydantic AI model that runs the editor.
 
     OpenAI's models take tools and reasoning together only through its
-    Responses API, so an ``openai`` model runs there.
+    Responses API, so an ``openai`` model runs there; an
+    ``openai-compatible`` host is one that speaks its Chat Completions API.
 
     Args:
         model: The model, as ``editor_model`` names it.
 
     Returns:
         The model, ready to be given to an agent run; None when the server
-        has no key for its provider.
+        cannot use its provider.
     """
     key = _api_key(model.provider)
     if key is None:
@@ -88,10 +109,23 @@ def chat_model(model: EditorModel) -> Model | None:
             return AnthropicModel(model.name, provider=AnthropicProvider(api_key=key))
         case EditorProvider.GOOGLE:
             return GoogleModel(model.name, provider=GoogleProvider(api_key=key))
+        case EditorProvider.OPENAI_COMPATIBLE:
+            return OpenAIChatModel(
+                model.name,
+                provider=OpenAICompatibleProvider(
+                    str(model.provider),
+                    base_url=os.environ[BASE_URL_VARIABLE],
+                    api_key=key,
+                ),
+            )
 
 
-async def _ask_for(model: EditorModel, key: str) -> None:
-    """Ask the provider for the model; raise its error when it does not answer with it."""
+async def _ask_for(model: EditorModel, key: str) -> bool:
+    """Ask the provider for the model; raise its error when it cannot say.
+
+    Returns:
+        Whether the provider has the model.
+    """
     match model.provider:
         case EditorProvider.OPENAI:
             async with AsyncOpenAI(api_key=key, max_retries=0) as openai:
@@ -101,6 +135,12 @@ async def _ask_for(model: EditorModel, key: str) -> None:
                 await anthropic.models.retrieve(model.name)
         case EditorProvider.GOOGLE:
             await GoogleProvider(api_key=key).client.aio.models.get(model=model.name)
+        case EditorProvider.OPENAI_COMPATIBLE:
+            async with AsyncOpenAI(
+                api_key=key, base_url=os.environ[BASE_URL_VARIABLE], max_retries=0
+            ) as host:
+                return any([m async for m in host.models.list() if m.id == model.name])
+    return True
 
 
 async def check_model(model: EditorModel) -> None:
@@ -110,8 +150,8 @@ async def check_model(model: EditorModel) -> None:
         model: The model the setting names.
 
     Raises:
-        InvalidArgumentsError: If the server has no key for the provider, or
-            the provider has no such model.
+        InvalidArgumentsError: If the server cannot use the provider, or the
+            provider has no such model.
         OperationRefusedError: If the provider did not confirm the model
             for any other reason: an error it returned, which is passed on
             as it is, since hosts of one provider's API do not agree on what
@@ -122,23 +162,28 @@ async def check_model(model: EditorModel) -> None:
         raise InvalidArgumentsError(_no_key(model.provider))
     try:
         async with asyncio.timeout(LOOKUP_SECONDS):
-            await _ask_for(model, key)
+            found = await _ask_for(model, key)
     except TimeoutError as e:
         raise _unreachable(
             model, TimeoutError(f"it did not answer within {LOOKUP_SECONDS:g} seconds")
         ) from e
     except (OpenAINotFound, AnthropicNotFound) as e:
-        raise InvalidArgumentsError(
-            f"{model.provider} has no model named {model.name}."
-        ) from e
+        if model.provider is EditorProvider.OPENAI_COMPATIBLE:
+            # The host has no list of models; that says nothing of the model.
+            raise _unreachable(model, e) from e
+        raise _no_model(model) from e
     except GoogleClientError as e:
         if e.code == _NOT_FOUND:
-            raise InvalidArgumentsError(
-                f"{model.provider} has no model named {model.name}."
-            ) from e
+            raise _no_model(model) from e
         raise _unreachable(model, e) from e
     except Exception as e:
         raise _unreachable(model, e) from e
+    if not found:
+        raise _no_model(model)
+
+
+def _no_model(model: EditorModel) -> InvalidArgumentsError:
+    return InvalidArgumentsError(f"{model.provider} has no model named {model.name}.")
 
 
 def _unreachable(model: EditorModel, error: Exception) -> OperationRefusedError:

@@ -1447,10 +1447,30 @@ async def test_a_refused_config_tool_call_changes_nothing(
 
 
 class _FakeOpenAI(BaseHTTPRequestHandler):
-    """Answers OpenAI's model lookup: gpt-6.2-sol exists, gpt-slow takes 2 s to say it does not, gpt-broke is refused for want of credit, nothing else exists."""
+    """Answers OpenAI's model lookup: gpt-6.2-sol exists, gpt-slow takes 2 s to say it does not, gpt-broke is refused for want of credit, nothing else exists.
+
+    ``/v1/models`` lists gpt-6.2-sol and kimi-k3.1-pro, though asking for
+    kimi-k3.1-pro alone answers 404, as OpenCode Zen does. Under ``/bare``
+    there is no list.
+    """
 
     def do_GET(self) -> None:
-        """Answer ``GET /v1/models/{model}``."""
+        """Answer ``GET /v1/models`` and ``GET /v1/models/{model}``."""
+        if self.path == "/v1/models":
+            self._answer(
+                200,
+                {
+                    "object": "list",
+                    "data": [
+                        {"id": model, "object": "model", "created": 0, "owned_by": "x"}
+                        for model in ("gpt-6.2-sol", "kimi-k3.1-pro")
+                    ],
+                },
+            )
+            return
+        if self.path == "/bare/v1/models":
+            self._answer(404, None)
+            return
         if self.path == "/v1/models/gpt-slow":
             time.sleep(2)
         found = self.path == "/v1/models/gpt-6.2-sol"
@@ -1467,8 +1487,11 @@ class _FakeOpenAI(BaseHTTPRequestHandler):
                 }
             }
         )
-        payload = json.dumps(body).encode()
-        self.send_response(200 if found else 429 if broke else 404)
+        self._answer(200 if found else 429 if broke else 404, body)
+
+    def _answer(self, status: int, body: dict[str, Any] | None) -> None:
+        payload = b"" if body is None else json.dumps(body).encode()
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -1572,3 +1595,80 @@ async def test_set_config_puts_an_editor_model_the_provider_has_in_force_at_once
     assert not result.is_error
     assert str(server.store.settings.editor_model) == "openai:gpt-6.2-sol"
     assert status["config"]["restart_required"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "base_path", "sentence"),
+    [
+        (
+            "openai-compatible:kimi-k3.1-pro",
+            None,
+            "This server has no address and key for openai-compatible. "
+            "It can use openai.",
+        ),
+        (
+            "openai-compatible:kimi-k9",
+            "/v1",
+            "openai-compatible has no model named kimi-k9.",
+        ),
+        (
+            "openai-compatible:kimi-k3.1-pro",
+            "/bare/v1",
+            "openai-compatible did not confirm the model, so nothing was changed: "
+            "Error code: 404.",
+        ),
+    ],
+)
+async def test_set_config_refuses_an_openai_compatible_model_its_host_does_not_list(
+    server: Server,
+    config_path: Path,
+    fake_openai: str,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    base_path: str | None,
+    sentence: str,
+) -> None:
+    """The host's list of models decides; a host without one passes on its error."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
+    if base_path is None:
+        monkeypatch.delenv("OPENAI_COMPATIBLE_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv(
+            "OPENAI_COMPATIBLE_BASE_URL", fake_openai.removesuffix("/v1") + base_path
+        )
+
+    async with server.mcp() as client:
+        result = await client.call_tool(
+            "set_config",
+            {"section": "settings", "reason": "Edit.", "set": {"editor_model": model}},
+        )
+
+    assert result.is_error
+    assert result.content == [types.TextContent(text=sentence)]
+    assert config_path.read_text(encoding="utf-8") == CONFIG
+
+
+@pytest.mark.asyncio
+async def test_set_config_puts_an_openai_compatible_model_its_host_lists_in_force(
+    server: Server, fake_openai: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model the host lists is written, though the host will not answer for it alone."""
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_BASE_URL", fake_openai)
+
+    async with server.mcp() as client:
+        result = await client.call_tool(
+            "set_config",
+            {
+                "section": "settings",
+                "reason": "Edit on an open-weight model.",
+                "set": {"editor_model": "openai-compatible:kimi-k3.1-pro"},
+            },
+        )
+
+    assert not result.is_error
+    assert str(server.store.settings.editor_model) == "openai-compatible:kimi-k3.1-pro"

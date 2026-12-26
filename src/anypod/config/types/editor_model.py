@@ -13,6 +13,8 @@ class EditorProvider(StrEnum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     GOOGLE = "google"
+    OPENAI_COMPATIBLE = "openai-compatible"
+    """Any host that speaks OpenAI's Chat Completions API."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +45,7 @@ def parse_editor_model(value: Any) -> EditorModel | None:
 
     Raises:
         ValueError: If the value is not ``provider:model`` with one of the
-            three providers.
+            providers.
     """
     match value:
         case None | EditorModel():
@@ -58,7 +60,8 @@ def parse_editor_model(value: Any) -> EditorModel | None:
                 )
             if provider not in EditorProvider:
                 raise ValueError(
-                    f"the provider is openai, anthropic or google, not {provider}."
+                    "the provider is openai, anthropic, google or openai-compatible, "
+                    f"not {provider}."
                 )
             return EditorModel(EditorProvider(provider), name)
         case _:

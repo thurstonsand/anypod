@@ -497,9 +497,10 @@ class AppSettings(BaseSettings):
             "The model that edits each new transcript and writes its chapters: it "
             "fixes name spellings, names the speakers, and marks each topic and ad "
             "as a chapter. Written as `provider:model`, such as "
-            "`openai:gpt-6.2-sol`; the provider is `openai`, `anthropic` or "
-            "`google`. Unset means no editor, so speakers stay numbered, names stay "
-            "as heard, and chapters are inherited from the creator."
+            "`openai:gpt-6.2-sol`; the provider is `openai`, `anthropic`, `google` "
+            "or `openai-compatible`. Unset means no editor, so speakers stay "
+            "numbered, names stay as heard, and chapters are inherited from the "
+            "creator."
         ),
     )
 

@@ -76,6 +76,10 @@ def test_history_retention_is_a_duration_or_null(
             "editor_model: google:gemini-4.0:latest",
             EditorModel(EditorProvider.GOOGLE, "gemini-4.0:latest"),
         ),
+        (
+            "editor_model: openai-compatible:moonshotai/kimi-k3.1-pro",
+            EditorModel(EditorProvider.OPENAI_COMPATIBLE, "moonshotai/kimi-k3.1-pro"),
+        ),
         ("editor_model: null", None),
         ("", None),
     ],
@@ -90,9 +94,17 @@ def test_editor_model_is_a_provider_and_its_model_or_unset(
 
 
 @pytest.mark.parametrize(
-    "value", ["gpt-6.2-sol", "mistral:large", "openai:", ":gpt", "openai:gpt 6"]
+    "value",
+    [
+        "gpt-6.2-sol",
+        "mistral:large",
+        "openai-chat:x",
+        "openai:",
+        ":gpt",
+        "openai:gpt 6",
+    ],
 )
-def test_editor_model_refuses_what_is_not_one_of_the_three_providers_and_a_model(
+def test_editor_model_refuses_what_is_not_one_of_the_providers_and_a_model(
     value: str,
 ) -> None:
     """Without a provider, with another provider or without a model, it is refused."""
