@@ -32,7 +32,6 @@ from pydantic_ai.exceptions import (
 )
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import Model, ModelRequestContext
-from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition, ToolPrepareFunc
 from pydantic_ai.usage import RunUsage
 
@@ -72,11 +71,6 @@ pydantic_ai.BANNER_ENABLED = False
 
 TOOL_RETRIES = 3
 """How often a tool call with malformed arguments is sent back to be made again."""
-
-SETTINGS = ModelSettings(max_tokens=32_000, thinking=True, cache=True)
-"""Every request of a run sends the whole conversation so far again, so the
-provider is asked to cache it; Anthropic caches only when asked."""
-
 
 CONNECTION_RETRY_SECONDS = 10.0
 """How long a request that could not reach the provider waits to be sent once more.
@@ -412,7 +406,6 @@ async def run_editor(
                 message_history=None if result is None else result.all_messages(),
                 model=model,
                 deps=run,
-                model_settings=SETTINGS,
                 usage_limits=UsageLimits(request_limit=PART_REQUEST_LIMIT),
                 capabilities=[RetryConnection(log_params)],
             ) as agent_run:

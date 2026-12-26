@@ -10,8 +10,10 @@ transcript, is real.
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import threading
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1332,6 +1334,91 @@ async def test_a_feeds_editor_edits_its_episodes_in_place_of_the_servers(
 
     [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
     assert edited.detail["model"] == "openai-compatible:kimi-k3.1-pro"
+
+
+@pytest.fixture
+def chat_host() -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    """An openai-compatible host that answers every request with "Done.", at the base URL returned, with each request's body."""
+    bodies: list[dict[str, Any]] = []
+
+    class Host(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            bodies.append(
+                json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            payload = json.dumps(
+                {
+                    "id": "chat",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "kimi-k3.1-pro",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "Done."},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 1,
+                        "completion_tokens": 1,
+                        "total_tokens": 2,
+                    },
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            """Keep the test's output quiet."""
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Host)
+    thread = threading.Thread(target=http.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{http.server_address[1]}/v1", bodies
+    http.shutdown()
+    http.server_close()
+    thread.join()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effort", ["max", None])
+async def test_an_openai_compatible_host_is_sent_the_reasoning_effort_as_written(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+    chat_host: tuple[str, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    effort: str | None,
+) -> None:
+    """Every request of the run carries the feed's effort, and none carries one it does not set."""
+    base_url, bodies = chat_host
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", True)
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
+    config_store.settings.openai_compatible_base_url = base_url
+    config_store.settings.feeds[FEED] = FeedConfig.model_validate(
+        {
+            "url": "https://example.com/decoder",
+            "schedule": "@daily",
+            "editor": {
+                "model": "openai-compatible:kimi-k3.1-pro",
+                "reasoning_effort": effort,
+            },
+        }
+    )
+    await _transcribe(core, paths)
+
+    await _drain(_queue(core, edits, config_store))
+
+    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
+    assert len(bodies) == 2
+    assert [body.get("reasoning_effort", "unsent") for body in bodies] == [
+        effort or "unsent"
+    ] * 2
 
 
 @pytest.mark.asyncio

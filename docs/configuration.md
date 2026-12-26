@@ -191,6 +191,19 @@ With `transcribe: true`, Anypod transcribes each episode itself, on the server's
 With the server setting `editor` set, a language model edits each transcript once, after it is transcribed: it fixes misspelled names of people, organisations, products and places, names the speakers voice matching did not recognise, and gives passages the diarizer put under the wrong speaker to the right one. It reads the episode part by part, about 3,000 words a message, building on what it did in the parts before, with the feed's and the episode's titles and descriptions, who uploaded the episode, the names the podcast has used before and the podcast's remembered spellings already applied. A spelling it marks as wrong wherever the podcast says it is remembered for the podcast, and corrected in every episode of the feed, old and new; on a feed with `remember_spellings: false` it fixes spellings in its episode only, and the feed's remembered spellings stop applying until it is turned back on. Each edit writes a `transcript_edited` event with what it changed, the requests it made and the model's own sentence about any speakers it left unnamed.
 
 - `editor` is a block, read from `feeds.yaml` only. Its `model` is `provider:model`: `openai:gpt-6.2-sol`, `anthropic:claude-sonnet-5-5`, `google:gemini-4-hydrogen` or `openai-compatible:kimi-k3.1-pro`, for example. `openai-compatible` is any host that speaks OpenAI's Chat Completions API. The provider's key comes from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `OPENAI_COMPATIBLE_API_KEY`, and the `openai-compatible` host's address from the server setting `openai_compatible_base_url` (`OPENAI_COMPATIBLE_BASE_URL`). Unset means no editor: speakers stay numbered, names stay as heard, and chapters are the creator's. A feed's own `editor` replaces the server's whole for that feed's transcripts and chapters, and is refused while the server has none.
+- `reasoning_effort`, beside `model`, is `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; unset leaves it to the provider. OpenAI, Anthropic and Google get their nearest level; an `openai-compatible` host gets `reasoning_effort` as written, and one it does not take fails the edit with the host's message.
+
+  ```yaml
+  editor:
+    model: openai:gpt-6.2-sol
+  openai_compatible_base_url: https://opencode.ai/inference/openai/v1
+
+  feeds:
+    darknet-diaries:
+      editor:
+        model: openai-compatible:kimi-k3.1-pro
+        reasoning_effort: high
+  ```
 - Unlike other server settings, it and `openai_compatible_base_url` take effect at once. Setting a new model, the server's or a feed's, through the admin API or MCP asks the provider for the model first, or an `openai-compatible` host for its list of models, and refuses a model the provider does not have, a provider the server has no key or address for, and a provider that does not confirm the model, passing on the error it returned. A hand edit of `feeds.yaml` is checked only for its form.
 - Setting it edits every transcribed episode not yet edited, newest first, one at a time, in the background, and writes each one's chapters again after its edit. Changing it does not edit episodes again, including those the editor failed on; a new transcript of an episode, from `refresh_metadata` with `what: ["transcript"]`, is edited again, and `what: ["edit"]` edits the transcript an episode has again.
 - What the editor got wrong can be corrected afterwards, through MCP (`name_speaker`, `fix_spelling`, `list_spellings`, `remove_spelling`) or the admin API: renaming or naming a speaker, fixing a spelling in one episode or the whole podcast, and removing a remembered spelling, which stays removed until it is set again. A correction applies at once and is never undone by the editor; an editor run open on the same episode is dropped and runs again on the corrected text.
@@ -385,7 +398,7 @@ When single-server mode is enabled, Anypod logs a WARNING at startup:
 
 - **New feeds**: Edit your feeds YAML file (default `/config/feeds.yaml`), or use `PATCH /admin/feeds/{feed_id}`; both take effect without a restart
 - **Shared feed settings**: Put them in the top-level `defaults:` block of `feeds.yaml`, or use `PATCH /admin/config` with `"section": "defaults"`
-- **Server settings in the file**: `PATCH /admin/config` with `"section": "settings"` writes them; they apply at the next restart, and an environment variable for the same setting wins over the file
+- **Server settings in the file**: `PATCH /admin/config` with `"section": "settings"` writes them, the `editor` block as one value such as `{"editor": {"model": "openai:gpt-6.2-sol", "reasoning_effort": "high"}}`; they apply at the next restart, and an environment variable for the same setting wins over the file
 - **Removing a feed**: Delete its block (or `DELETE /admin/feeds/{feed_id}`) to retire it: it stops syncing and its episodes stay served. Add `?purge=true` to delete its data for good
 
 Mount the config directory read-write (`./config:/config`), not `feeds.yaml` on its own: Anypod replaces the file by renaming a new one over it, and a single-file bind mount can see neither that nor an editor's save.

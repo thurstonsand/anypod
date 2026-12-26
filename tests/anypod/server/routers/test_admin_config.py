@@ -35,6 +35,7 @@ from starlette.routing import Route
 
 from anypod.clips import ClipLibrary
 from anypod.config import ConfigStore, FeedConfig
+from anypod.config.types import Editor, EditorModel, EditorProvider
 from anypod.config_applier import ConfigApplier
 from anypod.data_coordinator import DataCoordinator, Downloader, RunTracker
 from anypod.db import (
@@ -1797,3 +1798,63 @@ async def test_a_feed_editor_without_the_servers_is_refused_by_hand_or_by_api(
     assert status["config"]["status"] == "invalid_on_disk"
     assert status["config"]["error"] == sentence
     assert server.store.feeds["vergecast"].editor is None
+
+
+@pytest.mark.asyncio
+async def test_a_feeds_reasoning_effort_is_set_and_unset_by_key(
+    server: Server, config_path: Path, fake_openai: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """editor.reasoning_effort changes alone, is reported by that key, and takes only the six levels."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", fake_openai)
+    await server.admin.patch(
+        "/config",
+        json={
+            "section": "settings",
+            "set": {"editor": {"model": "openai:gpt-6.2-sol"}},
+        },
+    )
+
+    await server.admin.patch(
+        "/feeds/vergecast",
+        params={"wait": 5},
+        json={
+            "set": {
+                "editor.model": "openai:gpt-6.2-sol",
+                "editor.reasoning_effort": "high",
+            }
+        },
+    )
+    raised = await server.admin.patch(
+        "/feeds/vergecast",
+        params={"wait": 5},
+        json={"set": {"editor.reasoning_effort": "max"}},
+    )
+    raised_text = config_path.read_text(encoding="utf-8")
+    refused = await server.admin.patch(
+        "/feeds/vergecast", json={"set": {"editor.reasoning_effort": "extreme"}}
+    )
+    await server.admin.patch(
+        "/feeds/vergecast", json={"unset": ["editor.reasoning_effort"]}
+    )
+
+    assert [
+        e["detail"]["changed_keys"]
+        for e in raised.json()["run"]["events"]
+        if e["type"] == "config_applied"
+    ] == [["editor.reasoning_effort"]]
+    assert (
+        "        keep_last: 5 # trimmed for disk space\n"
+        "        editor:\n"
+        "            model: openai:gpt-6.2-sol\n"
+        "            reasoning_effort: max\n"
+    ) in raised_text
+    assert refused.status_code == 422
+    assert refused.json() == {
+        "error": 'feeds.vergecast.editor.reasoning_effort is "extreme"; expected one '
+        "of minimal, low, medium, high, xhigh or max."
+    }
+    assert server.store.feeds["vergecast"].editor == Editor(
+        model=EditorModel(EditorProvider.OPENAI, "gpt-6.2-sol")
+    )
+    assert "reasoning_effort" not in config_path.read_text(encoding="utf-8")

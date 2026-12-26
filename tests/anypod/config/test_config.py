@@ -119,6 +119,52 @@ def test_an_editor_without_a_model_is_refused() -> None:
         load_settings_from_text("editor: {}\nfeeds: {}\n")
 
 
+@pytest.mark.parametrize(
+    ("effort", "expected"),
+    [("minimal", "minimal"), ("max", "max"), ("null", None), (None, None)],
+)
+def test_reasoning_effort_is_one_of_six_levels_or_unset(
+    effort: str | None, expected: str | None
+) -> None:
+    """Written beside the model; leaving it out is the same as null."""
+    line = "" if effort is None else f"  reasoning_effort: {effort}\n"
+    settings = load_settings_from_text(
+        f"editor:\n  model: openai:gpt-6.2-sol\n{line}feeds: {{}}\n"
+    )
+
+    assert settings.editor is not None
+    assert settings.editor.reasoning_effort == expected
+
+
+@pytest.mark.parametrize("effort", ["extreme", "High", "none", "true"])
+def test_reasoning_effort_refuses_what_is_not_one_of_the_six(effort: str) -> None:
+    """Another word, another case, OpenAI's none and a boolean are refused."""
+    with pytest.raises(ValidationError):
+        load_settings_from_text(
+            "editor:\n  model: openai:gpt-6.2-sol\n"
+            f"  reasoning_effort: {effort}\nfeeds: {{}}\n"
+        )
+
+
+def test_a_feeds_editor_does_not_take_the_servers_reasoning_effort() -> None:
+    """A feed's block replaces the server's whole, effort included."""
+    settings = load_settings_from_text(
+        "editor:\n"
+        "  model: openai:gpt-6.2-sol\n"
+        "  reasoning_effort: low\n"
+        "feeds:\n"
+        "  hacking:\n"
+        "    url: https://example.com/hacking\n"
+        "    schedule: '@daily'\n"
+        "    editor:\n"
+        "      model: openai-compatible:kimi-k3.1-pro\n"
+    )
+
+    hacking = settings.editor_for("hacking")
+    assert hacking is not None
+    assert hacking.reasoning_effort is None
+
+
 def test_editor_is_read_from_the_config_file_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

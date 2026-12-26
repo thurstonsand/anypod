@@ -1,6 +1,7 @@
 """The providers the editor runs on: their keys, their models, and checking a model exists.
 
-``editor.model`` names a provider and its model. The provider's key comes
+``editor.model`` names a provider and its model, and
+``editor.reasoning_effort`` how hard it reasons. The provider's key comes
 from the environment; the address of an ``openai-compatible`` host is the
 server setting ``openai_compatible_base_url``. A model is checked with its provider only when the setting is written,
 by asking the provider for the model, or an ``openai-compatible`` host for
@@ -21,11 +22,16 @@ from pydantic_ai.exceptions import ModelNotFoundError
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.google import GoogleModel
-from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+from pydantic_ai.models.openai import (
+    OpenAIChatModel,
+    OpenAIChatModelSettings,
+    OpenAIResponsesModel,
+)
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
+from pydantic_ai.settings import ModelSettings
 
 from ..config.types import Editor, EditorModel, EditorProvider
 from ..exceptions import (
@@ -42,6 +48,11 @@ KEY_VARIABLES: dict[EditorProvider, str] = {
     EditorProvider.OPENAI_COMPATIBLE: "OPENAI_COMPATIBLE_API_KEY",
 }
 """The environment variable that holds each provider's key."""
+
+SETTINGS = ModelSettings(max_tokens=32_000, thinking=True, cache=True)
+"""What every request of a corrections or chapters run sends. Each request
+sends the whole conversation so far again, so the provider is asked to
+cache it; Anthropic caches only when asked."""
 
 LOOKUP_SECONDS = 10.0
 """How long the provider has to answer whether it has the model, in total."""
@@ -83,8 +94,27 @@ def _no_key(provider: EditorProvider, base_url: str | None) -> str:
     return f"This server has {_lacks(provider)}. It can use {can_use}."
 
 
+def _settings(editor: Editor) -> ModelSettings:
+    """Return ``SETTINGS`` with the editor's reasoning effort, where its provider reads it.
+
+    Pydantic AI's ``thinking`` reaches OpenAI, Anthropic and Google as each
+    one's nearest level, but adds nothing to a Chat Completions request, so
+    an ``openai-compatible`` host is sent ``reasoning_effort`` as written.
+    """
+    effort = editor.reasoning_effort
+    if effort is None:
+        return SETTINGS
+    if editor.model.provider is EditorProvider.OPENAI_COMPATIBLE:
+        compatible: OpenAIChatModelSettings = {
+            **SETTINGS,
+            "openai_reasoning_effort": effort,
+        }
+        return compatible
+    return {**SETTINGS, "thinking": effort}
+
+
 def chat_model(editor: Editor, base_url: str | None) -> Model | None:
-    """Build the Pydantic AI model that runs the editor.
+    """Build the Pydantic AI model that runs the editor, with the settings its requests send.
 
     OpenAI's models take tools and reasoning together only through its
     Responses API, so an ``openai`` model runs there; an
@@ -103,15 +133,20 @@ def chat_model(editor: Editor, base_url: str | None) -> Model | None:
     key = _api_key(model.provider, base_url)
     if key is None:
         return None
+    settings = _settings(editor)
     match model.provider:
         case EditorProvider.OPENAI:
             return OpenAIResponsesModel(
-                model.name, provider=OpenAIProvider(api_key=key)
+                model.name, provider=OpenAIProvider(api_key=key), settings=settings
             )
         case EditorProvider.ANTHROPIC:
-            return AnthropicModel(model.name, provider=AnthropicProvider(api_key=key))
+            return AnthropicModel(
+                model.name, provider=AnthropicProvider(api_key=key), settings=settings
+            )
         case EditorProvider.GOOGLE:
-            return GoogleModel(model.name, provider=GoogleProvider(api_key=key))
+            return GoogleModel(
+                model.name, provider=GoogleProvider(api_key=key), settings=settings
+            )
         case EditorProvider.OPENAI_COMPATIBLE:
             assert base_url is not None
             return OpenAIChatModel(
@@ -121,6 +156,7 @@ def chat_model(editor: Editor, base_url: str | None) -> Model | None:
                     base_url=base_url,
                     api_key=key,
                 ),
+                settings=settings,
             )
 
 

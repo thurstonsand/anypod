@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer
 
@@ -67,11 +67,16 @@ def parse_editor_model(value: Any) -> EditorModel:
             )
 
 
+type ReasoningEffort = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
+"""How hard the editor's model reasons, from least to most."""
+
+
 class Editor(BaseModel):
     """The ``editor`` block: the model that edits transcripts and writes chapters.
 
     Attributes:
         model: The model.
+        reasoning_effort: How hard it reasons; None leaves it to the provider.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -85,4 +90,11 @@ class Editor(BaseModel):
             "Written as `provider:model`, such as `openai:gpt-6.2-sol`; the provider "
             "is `openai`, `anthropic`, `google` or `openai-compatible`."
         )
+    )
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None,
+        description=(
+            "How hard the model reasons: `minimal`, `low`, `medium`, `high`, `xhigh` "
+            "or `max`. Unset leaves it to the provider."
+        ),
     )
