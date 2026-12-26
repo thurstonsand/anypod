@@ -2,6 +2,7 @@
 
 This module provides custom podcast extensions for feedgen, including:
 - Modern iTunes explicit values ("true"/"false")
+- ``<itunes:block>Yes</itunes:block>`` on every channel
 - Podcasting 2.0 transcript support via <podcast:transcript> tag
 - Podcasting 2.0 chapters support via <podcast:chapters> tag
 """
@@ -20,11 +21,16 @@ PODCAST_NS = "https://podcastindex.org/namespace/1.0"
 
 
 class Podcast(BasePodcastExtension):  # type: ignore[misc]
-    """Custom podcast extension that supports modern iTunes explicit values.
+    """Custom podcast extension that supports modern iTunes explicit values and blocks every feed.
 
     feedgen's built-in PodcastExtension only supports "yes", "no", and "clean"
     for itunes:explicit. Modern specs (Apple Podcasts, W3C Validator) require
     "true" or "false". This subclass overrides the behavior to support these values.
+
+    Every channel also gets ``<itunes:block>Yes</itunes:block>``, so no
+    directory lists a feed anypod serves, and Pocket Casts does not match a
+    mirror to the public show it copies. Apple reads only ``Yes``; feedgen's
+    own ``itunes_block`` writes ``yes``.
 
     Named 'Podcast' so it registers as 'podcast' extension in feedgen.
     """
@@ -71,7 +77,8 @@ class Podcast(BasePodcastExtension):  # type: ignore[misc]
         The base class only handles 'yes'/'no'/'clean' for itunes:explicit.
         When we pass 'true'/'false', the base class condition
         `if self.__itunes_explicit in ('yes', 'no', 'clean')` fails,
-        so it doesn't add the explicit tag. We add it ourselves here.
+        so it doesn't add the explicit tag. We add it ourselves here, with
+        ``itunes:block``.
 
         Args:
             rss_feed: The RSS feed element to extend.
@@ -81,11 +88,13 @@ class Podcast(BasePodcastExtension):  # type: ignore[misc]
         """
         # Let the base class handle all other iTunes tags
         rss_feed = super().extend_rss(rss_feed)  # type: ignore[reportUnknownMemberType]
+        channel = rss_feed[0]  # type: ignore[reportUnknownVariableType]
+
+        block_elem = xml_elem(f"{{{ITUNES_NS}}}block", channel)  # type: ignore[reportUnknownVariableType]
+        block_elem.text = "Yes"
 
         # Add explicit tag if set (base class won't handle true/false)
         if self._explicit is not None:
-            channel = rss_feed[0]  # type: ignore[reportUnknownVariableType]
-
             # Check if already exists (shouldn't, since base class won't add it)
             existing = channel.find(  # type: ignore[reportUnknownVariableType, reportUnknownMemberType]
                 f"{{{ITUNES_NS}}}explicit"

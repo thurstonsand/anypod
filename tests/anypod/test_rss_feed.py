@@ -287,6 +287,10 @@ async def test_generated_xml_structure(
     assert itunes_explicit is not None
     assert itunes_explicit.text == "false"
 
+    # Apple honours only "Yes", capitalised.
+    itunes_blocks = channel.findall("itunes:block", itunes_ns)
+    assert [block.text for block in itunes_blocks] == ["Yes"]
+
     itunes_image = channel.find("itunes:image", itunes_ns)
     assert itunes_image is not None
     assert itunes_image.get("href") == "https://example.com/artwork.jpg"

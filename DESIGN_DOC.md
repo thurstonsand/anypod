@@ -735,6 +735,7 @@ The `Scheduler` starts a sync run, and the `RunManager` has the `DataCoordinator
 4.  **RSS Generation Phase**: The `RSSFeedGenerator` creates podcast feeds:
     - Releases the DOWNLOADED items no longer held (sets `released_at`) and fetches the released ones from the database
     - Generates RSS XML and persists it to disk atomically (tmp + rename)
+    - Every channel carries `<itunes:block>Yes</itunes:block>`, so no directory lists it and Pocket Casts does not match a mirror to the show it copies
     - RSS is served directly from filesystem via HTTP `FileResponse`
 
 Each phase includes comprehensive error handling and retry logic. Failed operations increment retry counters and transition downloads to ERROR status when limits are exceeded.
