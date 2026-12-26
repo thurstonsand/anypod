@@ -1676,6 +1676,34 @@ async def test_set_config_puts_an_openai_compatible_model_its_host_lists_in_forc
 
 
 @pytest.mark.asyncio
+async def test_set_config_checks_a_model_at_the_address_the_same_write_sets(
+    server: Server, fake_openai: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host is asked at the new address, not at the one in force."""
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
+    monkeypatch.delenv("OPENAI_COMPATIBLE_BASE_URL", raising=False)
+
+    async with server.mcp() as client:
+        result = await client.call_tool(
+            "set_config",
+            {
+                "section": "settings",
+                "reason": "Edit on an open-weight model.",
+                "set": {
+                    "openai_compatible_base_url": fake_openai,
+                    "editor_model": "openai-compatible:kimi-k3.1-pro",
+                },
+            },
+        )
+    status = (await server.admin.get("/status")).json()
+
+    assert not result.is_error
+    assert server.store.settings.openai_compatible_base_url == fake_openai
+    assert str(server.store.settings.editor_model) == "openai-compatible:kimi-k3.1-pro"
+    assert status["config"]["restart_required"] == []
+
+
+@pytest.mark.asyncio
 async def test_a_feed_editor_model_is_checked_with_its_provider_and_replaces_the_servers(
     server: Server, fake_openai: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

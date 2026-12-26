@@ -1,8 +1,8 @@
 """The providers the editor runs on: their keys, their models, and checking a model exists.
 
 ``editor_model`` names a provider and its model. The provider's key comes
-from the environment, and for ``openai-compatible`` the address of its host
-too. A model is checked with its provider only when the setting is written,
+from the environment; the address of an ``openai-compatible`` host is the
+server setting ``openai_compatible_base_url``. A model is checked with its provider only when the setting is written,
 by asking the provider for the model, or an ``openai-compatible`` host for
 its list of models, since such hosts do not all answer for one model; a
 model retired later fails the runs that use it, and each failure is
@@ -43,26 +43,19 @@ KEY_VARIABLES: dict[EditorProvider, str] = {
 }
 """The environment variable that holds each provider's key."""
 
-BASE_URL_VARIABLE = "OPENAI_COMPATIBLE_BASE_URL"
-"""The environment variable that holds the address of the ``openai-compatible`` host."""
-
 LOOKUP_SECONDS = 10.0
 """How long the provider has to answer whether it has the model, in total."""
 
 _NOT_FOUND = 404
 
 
-def _base_url() -> str | None:
-    """Return the address of the ``openai-compatible`` host, or None when the server has none."""
-    return os.environ.get(BASE_URL_VARIABLE) or None
-
-
-def _api_key(provider: EditorProvider) -> str | None:
+def _api_key(provider: EditorProvider, base_url: str | None) -> str | None:
     """Return the server's key for a provider, or None when it cannot use the provider.
 
-    An ``openai-compatible`` key is of no use without the host's address.
+    An ``openai-compatible`` key is of no use without the host's address,
+    ``base_url``.
     """
-    if provider is EditorProvider.OPENAI_COMPATIBLE and _base_url() is None:
+    if provider is EditorProvider.OPENAI_COMPATIBLE and base_url is None:
         return None
     return os.environ.get(KEY_VARIABLES[provider]) or None
 
@@ -79,9 +72,9 @@ def missing_credentials(provider: EditorProvider) -> str:
     return f"this server has {_lacks(provider)}."
 
 
-def _no_key(provider: EditorProvider) -> str:
+def _no_key(provider: EditorProvider, base_url: str | None) -> str:
     """Refuse a provider the server cannot use, naming the ones it can."""
-    usable = [p.value for p in EditorProvider if _api_key(p) is not None]
+    usable = [p.value for p in EditorProvider if _api_key(p, base_url) is not None]
     if not usable:
         return f"This server has {_lacks(provider)}, or for any other provider."
     can_use = (
@@ -90,7 +83,7 @@ def _no_key(provider: EditorProvider) -> str:
     return f"This server has {_lacks(provider)}. It can use {can_use}."
 
 
-def chat_model(model: EditorModel) -> Model | None:
+def chat_model(model: EditorModel, base_url: str | None) -> Model | None:
     """Build the Pydantic AI model that runs the editor.
 
     OpenAI's models take tools and reasoning together only through its
@@ -99,12 +92,14 @@ def chat_model(model: EditorModel) -> Model | None:
 
     Args:
         model: The model, as ``editor_model`` names it.
+        base_url: The address of the ``openai-compatible`` host, as
+            ``openai_compatible_base_url`` gives it.
 
     Returns:
         The model, ready to be given to an agent run; None when the server
         cannot use its provider.
     """
-    key = _api_key(model.provider)
+    key = _api_key(model.provider, base_url)
     if key is None:
         return None
     match model.provider:
@@ -117,17 +112,18 @@ def chat_model(model: EditorModel) -> Model | None:
         case EditorProvider.GOOGLE:
             return GoogleModel(model.name, provider=GoogleProvider(api_key=key))
         case EditorProvider.OPENAI_COMPATIBLE:
+            assert base_url is not None
             return OpenAIChatModel(
                 model.name,
                 provider=OpenAICompatibleProvider(
                     str(model.provider),
-                    base_url=os.environ[BASE_URL_VARIABLE],
+                    base_url=base_url,
                     api_key=key,
                 ),
             )
 
 
-async def _ask_for(model: EditorModel, key: str) -> bool:
+async def _ask_for(model: EditorModel, key: str, base_url: str | None) -> bool:
     """Ask the provider for the model; raise its error when it cannot say.
 
     Returns:
@@ -144,17 +140,19 @@ async def _ask_for(model: EditorModel, key: str) -> bool:
             await GoogleProvider(api_key=key).client.aio.models.get(model=model.name)
         case EditorProvider.OPENAI_COMPATIBLE:
             async with AsyncOpenAI(
-                api_key=key, base_url=os.environ[BASE_URL_VARIABLE], max_retries=0
+                api_key=key, base_url=base_url, max_retries=0
             ) as host:
                 return any([m async for m in host.models.list() if m.id == model.name])
     return True
 
 
-async def check_model(model: EditorModel) -> None:
+async def check_model(model: EditorModel, base_url: str | None) -> None:
     """Check with the provider that it has the model, before the setting is written.
 
     Args:
         model: The model the setting names.
+        base_url: The address of the ``openai-compatible`` host in the
+            configuration being written.
 
     Raises:
         InvalidArgumentsError: If the server cannot use the provider, or the
@@ -164,12 +162,12 @@ async def check_model(model: EditorModel) -> None:
             as it is, since hosts of one provider's API do not agree on what
             their codes mean, or no answer within ``LOOKUP_SECONDS``.
     """
-    key = _api_key(model.provider)
+    key = _api_key(model.provider, base_url)
     if key is None:
-        raise InvalidArgumentsError(_no_key(model.provider))
+        raise InvalidArgumentsError(_no_key(model.provider, base_url))
     try:
         async with asyncio.timeout(LOOKUP_SECONDS):
-            found = await _ask_for(model, key)
+            found = await _ask_for(model, key, base_url)
     except TimeoutError as e:
         raise _unreachable(
             model, TimeoutError(f"it did not answer within {LOOKUP_SECONDS:g} seconds")

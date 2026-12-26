@@ -1315,7 +1315,7 @@ async def test_a_feeds_editor_model_edits_its_episodes_in_place_of_the_servers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The edit runs on, and is recorded as, the feed's model."""
-    monkeypatch.setenv("OPENAI_COMPATIBLE_BASE_URL", "http://127.0.0.1:9/v1")
+    config_store.settings.openai_compatible_base_url = "http://127.0.0.1:9/v1"
     monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
     config_store.settings.feeds[FEED] = FeedConfig.model_validate(
         {

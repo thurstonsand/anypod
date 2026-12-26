@@ -181,7 +181,7 @@ class ChaptersQueue:
                 },
             )
             return stored
-        chat = chat_model(model)
+        chat = chat_model(model, self._config_store.settings.openai_compatible_base_url)
         if chat is None:
             return await self._fail(
                 download,

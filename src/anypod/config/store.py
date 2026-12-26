@@ -95,7 +95,7 @@ def config_revision(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-LIVE_SETTINGS = frozenset({"editor_model"})
+LIVE_SETTINGS = frozenset({"editor_model", "openai_compatible_base_url"})
 """Server settings the running server reads from the store as it works, so a
 change takes effect at once rather than at the next restart."""
 

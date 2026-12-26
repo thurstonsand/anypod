@@ -325,6 +325,8 @@ class AppSettings(BaseSettings):
         transcription_threads: CPU threads transcription may use.
         editor_model: The model that edits each new transcript; None for no
             editor. Unlike the other settings, a change takes effect at once.
+        openai_compatible_base_url: Address of the ``openai-compatible``
+            host; None when the server has none. A change takes effect at once.
         feeds: Configuration for all podcast feeds.
     """
 
@@ -501,6 +503,14 @@ class AppSettings(BaseSettings):
             "or `openai-compatible`. Unset means no editor, so speakers stay "
             "numbered, names stay as heard, and chapters are inherited from the "
             "creator."
+        ),
+    )
+    openai_compatible_base_url: str | None = Field(
+        default=None,
+        validation_alias="OPENAI_COMPATIBLE_BASE_URL",
+        description=(
+            "Address of the host for an `openai-compatible` `editor_model`, such as "
+            "`https://openrouter.ai/api/v1`."
         ),
     )
 
@@ -821,16 +831,21 @@ class AppSettings(BaseSettings):
             return self.media_conversion_script.expanduser()
         return self.config_file.expanduser().parent / "post_process.sh"
 
-    @field_validator("cookies_path", "media_conversion_script", mode="before")
+    @field_validator(
+        "cookies_path",
+        "media_conversion_script",
+        "openai_compatible_base_url",
+        mode="before",
+    )
     @classmethod
-    def normalize_optional_paths(cls, v: Any) -> Any:
-        """Treat blank optional filesystem paths as unset.
+    def normalize_blank_optionals(cls, v: Any) -> Any:
+        """Treat blank optional paths and addresses as unset.
 
         Args:
             v: Value to parse, can be string, Path, or None.
 
         Returns:
-            Unmodified path value, or None if blank/unset.
+            Unmodified value, or None if blank/unset.
         """
         match v:
             case None:

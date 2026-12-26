@@ -114,7 +114,8 @@ async def check_editor_models(config_store: ConfigStore, text: str) -> None:
     """Refuse an ``editor_model`` its provider does not have, before writing it.
 
     Each model the text names that the configuration in force does not is
-    checked with its provider, whether the server's or a feed's.
+    checked with its provider, whether the server's or a feed's, at the
+    ``openai_compatible_base_url`` the text puts in force.
 
     Args:
         config_store: Holds the configuration in force.
@@ -126,11 +127,10 @@ async def check_editor_models(config_store: ConfigStore, text: str) -> None:
             provider, or the provider has no such model.
         OperationRefusedError: If the provider could not be asked.
     """
-    new = _editor_models(config_store.validate(text)) - _editor_models(
-        config_store.settings
-    )
+    candidate = config_store.validate(text)
+    new = _editor_models(candidate) - _editor_models(config_store.settings)
     for model in sorted(new, key=str):
-        await check_model(model)
+        await check_model(model, candidate.openai_compatible_base_url)
 
 
 def _setting_names_by_key() -> dict[str, str]:

@@ -152,7 +152,7 @@ class EditorQueue:
             "download_id": download.id,
             "editor_model": str(model),
         }
-        chat = chat_model(model)
+        chat = chat_model(model, self._config_store.settings.openai_compatible_base_url)
         if chat is None:
             failure = EditorFailure(missing_credentials(model.provider), None)
             logger.warning(
