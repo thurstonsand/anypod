@@ -10,7 +10,14 @@ from anypod.config.types import (
     PodcastCategories,
     PodcastType,
 )
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSource
+from anypod.db.types import (
+    Download,
+    DownloadStatus,
+    EpisodeType,
+    Feed,
+    SourceType,
+    TranscriptSource,
+)
 from anypod.metadata import merge_download_metadata, merge_feed_metadata
 
 
@@ -510,6 +517,42 @@ def test_merge_download_metadata_is_not_none_preserves_on_none():
     # None should preserve existing values
     assert result.description == "Original description"
     assert result.quality_info == "1080p"
+    assert changed_fields == []
+
+
+def test_merge_download_metadata_takes_the_fetched_episode_numbering_even_when_absent():
+    """An episode's type, season and number are the source's now; a number it no longer gives is cleared."""
+    existing = Download(
+        feed_id="test_feed",
+        id="test_download",
+        source_url="https://example.com/episode",
+        title="Episode",
+        published=datetime(2024, 1, 1, tzinfo=UTC),
+        ext="mp3",
+        mime_type="audio/mpeg",
+        filesize=1000,
+        duration=120,
+        status=DownloadStatus.DOWNLOADED,
+        episode_type=EpisodeType.BONUS,
+        season=2,
+        episode_number=5,
+    )
+    fetched = existing.model_copy(
+        update={
+            "status": DownloadStatus.QUEUED,
+            "episode_type": EpisodeType.TRAILER,
+            "season": 3,
+            "episode_number": None,
+        }
+    )
+
+    result, changed_fields = merge_download_metadata(existing, fetched)
+
+    assert (result.episode_type, result.season, result.episode_number) == (
+        EpisodeType.TRAILER,
+        3,
+        None,
+    )
     assert changed_fields == []
 
 

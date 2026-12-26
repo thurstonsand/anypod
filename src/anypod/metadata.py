@@ -79,7 +79,9 @@ def merge_download_metadata(
     """Merge fetched metadata into a copy of existing download.
 
     Fetched values take precedence over existing values. Existing values are
-    preserved when fetched values are None.
+    preserved when fetched values are None, except an episode's type, season
+    and number, which are always the fetched ones: only a podcast feed sets
+    them, and it gives every episode's as the show publishes them now.
 
     Does not modify status, error tracking, retry state, or file-related fields
     (ext, filesize, thumbnail_ext).
@@ -119,6 +121,12 @@ def merge_download_metadata(
     )
     if updated.uploader != existing.uploader:
         changed.append("uploader")
+
+    # Left out of `changed`, which the metadata_refreshed event shows API and
+    # MCP callers, so those names stay out of what they read.
+    updated.episode_type = fetched.episode_type
+    updated.season = fetched.season
+    updated.episode_number = fetched.episode_number
 
     updated.quality_info = (
         fetched.quality_info

@@ -391,6 +391,9 @@ class PodcastSource:
             remote_thumbnail_url=episode.image_url,
             description=episode.description,
             uploader=episode.author,
+            episode_type=episode.episode_type,
+            season=episode.season,
+            episode_number=episode.episode_number,
             transcript_source=transcript_source,
         )
 

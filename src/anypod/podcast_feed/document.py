@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 
 from ..chapters.description import CreatorChapter, ascending
 from ..config.types import PodcastCategories, PodcastType
+from ..db.types import EpisodeType
 from ..mimetypes import mimetypes
 
 _ITUNES = (
@@ -96,6 +97,11 @@ class PodcastEpisode:
         author: Its author, if the feed names one.
         transcripts: Its WebVTT and SubRip transcripts.
         chapters_url: Where its JSON chapters file is, if it has one.
+        episode_type: Its ``itunes:episodeType``; full when it has none
+            anypod knows.
+        season: Its ``itunes:season``, if that is a positive whole number.
+        episode_number: Its ``itunes:episode``, if that is a positive whole
+            number.
     """
 
     download_id: str
@@ -112,6 +118,9 @@ class PodcastEpisode:
     author: str | None
     transcripts: tuple[PodcastTranscript, ...]
     chapters_url: str | None
+    episode_type: EpisodeType
+    season: int | None
+    episode_number: int | None
 
     def transcript(self, lang: str) -> PodcastTranscript | None:
         """Return the episode's transcript in a language: WebVTT when there is one, else SubRip.
@@ -261,8 +270,11 @@ def _duration(text: str | None) -> int | None:
     return int(seconds) if 1 <= seconds < math.inf else None
 
 
-def _length(text: str | None) -> int | None:
-    """Read an enclosure's length in bytes, which hosts often leave at 0."""
+def _positive_whole_number(text: str | None) -> int | None:
+    """Read a positive whole number in ASCII digits; anything else, 0 included, is None.
+
+    Hosts often leave an enclosure's length at 0, which says nothing.
+    """
     if text is None or not (text.isascii() and text.isdigit()):
         return None
     return int(text) or None
@@ -301,6 +313,12 @@ def _podcast_type(text: str | None) -> PodcastType | None:
             return PodcastType.EPISODIC
         case _:
             return None
+
+
+def _episode_type(text: str | None) -> EpisodeType:
+    """Read ``itunes:episodeType`` in any case; one anypod does not know, or none, is full."""
+    lowered = (text or "").lower()
+    return EpisodeType(lowered) if lowered in EpisodeType else EpisodeType.FULL
 
 
 def _categories(channel: ET.Element) -> PodcastCategories | None:
@@ -389,12 +407,15 @@ def _episode(
         duration=_duration(_text(_child(item, "duration", _ITUNES))),
         file_url=file_url,
         file_type=file_type,
-        file_length=_length(_attribute(enclosure, "length")),
+        file_length=_positive_whole_number(_attribute(enclosure, "length")),
         file_ext=_file_ext(file_url, file_type),
         image_url=_resolve(_attribute(itunes_image, "href"), base_url),
         author=_text(_child(item, "author", _ITUNES)) or show_author,
         transcripts=_transcripts(item, base_url, show_language),
         chapters_url=_chapters_url(item, base_url),
+        episode_type=_episode_type(_text(_child(item, "episodeType", _ITUNES))),
+        season=_positive_whole_number(_text(_child(item, "season", _ITUNES))),
+        episode_number=_positive_whole_number(_text(_child(item, "episode", _ITUNES))),
     )
 
 

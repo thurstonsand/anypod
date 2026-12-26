@@ -15,7 +15,13 @@ import respx
 from respx.models import Call, CallList
 
 from anypod.config import FeedConfig
-from anypod.db.types import Download, RejectionRule, SourceType, TranscriptSource
+from anypod.db.types import (
+    Download,
+    EpisodeType,
+    RejectionRule,
+    SourceType,
+    TranscriptSource,
+)
 from anypod.exceptions import SourceFetchError
 from anypod.ffmpeg import FFmpeg
 from anypod.ffprobe import FFProbe
@@ -618,6 +624,54 @@ async def test_an_episode_that_left_the_feed_fails_and_refreshes_to_nothing(
         )
     assert await source.refresh_episode(_config(), download) is None
     assert list(target_dir.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_refresh_episode_takes_the_type_season_and_number_the_feed_gives_now(
+    source: PodcastSource, respx_mock: respx.Router
+) -> None:
+    """A listed episode carries its type and numbers; a refresh takes the feed's current ones, an absent number included."""
+    numbered = (
+        "<itunes:episodeType>bonus</itunes:episodeType>"
+        "<itunes:season>2</itunes:season><itunes:episode>5</itunes:episode>"
+    )
+    feed_route = respx_mock.get(FEED_URL).mock(
+        return_value=httpx.Response(
+            200,
+            content=_feed(
+                _item("a", 1, "https://cdn.example.com/a.mp3", extra=numbered)
+            ),
+        )
+    )
+    (download,) = await _list(source, _config())
+    feed_route.mock(
+        return_value=httpx.Response(
+            200,
+            content=_feed(
+                _item(
+                    "a",
+                    1,
+                    "https://cdn.example.com/a.mp3",
+                    extra="<itunes:episodeType>Trailer</itunes:episodeType>"
+                    "<itunes:season>3</itunes:season>",
+                )
+            ),
+        )
+    )
+
+    refreshed = await source.refresh_episode(_config(), download)
+
+    assert (download.episode_type, download.season, download.episode_number) == (
+        EpisodeType.BONUS,
+        2,
+        5,
+    )
+    assert refreshed is not None
+    assert (refreshed.episode_type, refreshed.season, refreshed.episode_number) == (
+        EpisodeType.TRAILER,
+        3,
+        None,
+    )
 
 
 @pytest.mark.asyncio

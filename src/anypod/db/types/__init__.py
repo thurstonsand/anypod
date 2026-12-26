@@ -8,6 +8,7 @@ from .config_revision import ConfigRevision
 from .config_source import ConfigSource
 from .download import Download
 from .download_status import DownloadStatus, ShownStatus
+from .episode_type import EpisodeType
 from .event import (
     ArchiveRule,
     CursorCause,
@@ -45,6 +46,7 @@ __all__ = [
     "Download",
     "DownloadStatus",
     "EpisodeFix",
+    "EpisodeType",
     "Event",
     "EventType",
     "Feed",

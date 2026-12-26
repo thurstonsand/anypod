@@ -18,7 +18,14 @@ from anypod.config.types import (
     PodcastType,
 )
 from anypod.db import DownloadDatabase
-from anypod.db.types import Chapter, Download, DownloadStatus, Feed, SourceType
+from anypod.db.types import (
+    Chapter,
+    Download,
+    DownloadStatus,
+    EpisodeType,
+    Feed,
+    SourceType,
+)
 from anypod.exceptions import DatabaseOperationError, RSSGenerationError
 from anypod.path_manager import PathManager
 from anypod.rss.rss_feed import RSSFeedGenerator
@@ -372,10 +379,11 @@ async def test_generated_xml_structure(
     assert itunes_duration is not None
     assert itunes_duration.text == "00:05:00"  # 300 seconds = 5 minutes
 
-    # Verify iTunes episode type
-    itunes_episode_type = first_item.find("itunes:episodeType", itunes_ns)
-    assert itunes_episode_type is not None
-    assert itunes_episode_type.text == "full"
+    # A yt-dlp source's episodes are full and unnumbered.
+    for item in items:
+        assert item.findtext("itunes:episodeType", namespaces=itunes_ns) == "full"
+        assert item.find("itunes:season", itunes_ns) is None
+        assert item.find("itunes:episode", itunes_ns) is None
 
 
 @pytest.mark.asyncio
@@ -797,6 +805,38 @@ async def test_a_mirrored_episode_publishes_its_id_and_its_html_notes(
     assert item.findtext("description") == notes
     assert f"<description><![CDATA[{notes}]]></description>".encode() in xml_bytes
     assert item.find("{http://www.itunes.com/dtds/podcast-1.0.dtd}summary") is None
+
+
+@pytest.mark.asyncio
+async def test_a_mirrored_episode_publishes_its_type_season_and_number(
+    rss_generator: RSSFeedGenerator,
+    mock_download_db: MagicMock,
+    test_feed: Feed,
+    sample_downloads: list[Download],
+    capture_rss_write: dict[str, bytes],
+):
+    """Each item carries the type, season and number stored for it, and only the numbers it has."""
+    test_feed.source_type = SourceType.PODCAST
+    bonus = sample_downloads[0].model_copy(
+        update={"episode_type": EpisodeType.BONUS, "season": 3, "episode_number": 12}
+    )
+    trailer = sample_downloads[1].model_copy(
+        update={"episode_type": EpisodeType.TRAILER, "season": 1}
+    )
+    mock_download_db.release.side_effect = _publishing([bonus, trailer])
+
+    await rss_generator.update_feed(TEST_FEED_ID, test_feed)
+
+    itunes = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+    items = ET.fromstring(capture_rss_write["data"]).findall("channel/item")
+    assert [
+        (
+            item.findtext(f"{itunes}episodeType"),
+            item.findtext(f"{itunes}season"),
+            item.findtext(f"{itunes}episode"),
+        )
+        for item in items
+    ] == [("bonus", "3", "12"), ("trailer", "1", None)]
 
 
 @pytest.mark.asyncio

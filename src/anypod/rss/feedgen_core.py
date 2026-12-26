@@ -231,8 +231,10 @@ class FeedgenCore:
                 title=self._feed.title,
             )
             fe.podcast.itunes_duration(self._format_duration(download.duration))  # type: ignore
-            # Always set episode type to full for now
-            fe.podcast.itunes_episode_type("full")  # type: ignore
+            fe.podcast.itunes_episode_type(download.episode_type.value)  # type: ignore
+            # feedgen writes neither number when given None.
+            fe.podcast.itunes_season(download.season)  # type: ignore
+            fe.podcast.itunes_episode(download.episode_number)  # type: ignore
 
             if download.chapters:
                 fe.podcast.chapters(  # type: ignore

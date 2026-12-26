@@ -7,6 +7,7 @@ import pytest
 
 from anypod.chapters.description import CreatorChapter
 from anypod.config.types import PodcastCategories, PodcastType
+from anypod.db.types import EpisodeType
 from anypod.podcast_feed.document import episode_id, parse_chapters, parse_feed
 
 SHOW = """<?xml version="1.0" encoding="UTF-8"?>
@@ -168,6 +169,50 @@ def test_parse_reads_each_form_of_itunes_duration(
 
     assert document is not None
     assert document.episodes[0].duration == seconds
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        (
+            "<itunes:episodeType>Bonus</itunes:episodeType>"
+            "<itunes:season> 3 </itunes:season><itunes:episode>07</itunes:episode>",
+            (EpisodeType.BONUS, 3, 7),
+        ),
+        (
+            "<itunes:episodeType>TRAILER</itunes:episodeType>",
+            (EpisodeType.TRAILER, None, None),
+        ),
+        (
+            "<itunes:episodeType>special</itunes:episodeType>"
+            "<itunes:season>0</itunes:season><itunes:episode>-2</itunes:episode>",
+            (EpisodeType.FULL, None, None),
+        ),
+        (
+            "<itunes:season>1.5</itunes:season><itunes:episode>S1E4</itunes:episode>",
+            (EpisodeType.FULL, None, None),
+        ),
+        ("", (EpisodeType.FULL, None, None)),
+    ],
+)
+def test_parse_reads_an_episodes_type_season_and_number(
+    tags: str, expected: tuple[EpisodeType, int | None, int | None]
+) -> None:
+    """A type is read in any case and an unknown one is full; a number that is not a positive whole one is absent."""
+    item = f"""
+    <item>
+      <guid>g</guid>
+      <title>T</title>
+      <pubDate>Mon, 14 Dec 2026 08:00:00 +0000</pubDate>
+      {tags}
+      <enclosure url="https://cdn.example.com/a.mp3" length="1" type="audio/mpeg"/>
+    </item>
+    """
+    document = parse_feed(_feed(item), BASE)
+
+    assert document is not None
+    (episode,) = document.episodes
+    assert (episode.episode_type, episode.season, episode.episode_number) == expected
 
 
 def test_parse_reads_a_file_type_python_does_not_name_and_a_length_in_other_digits() -> (

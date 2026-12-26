@@ -12,6 +12,8 @@ from sqlmodel import Field, Relationship, SQLModel
 
 from .chapter import Chapter, ChaptersType
 from .download_status import DownloadStatus
+from .episode_type import EpisodeType
+from .str_enum_column import str_enum_column
 from .timezone_aware_datetime import SQLITE_DATETIME_NOW, TimezoneAwareDatetime
 from .transcript_source import TranscriptSource
 
@@ -45,6 +47,12 @@ class Download(SQLModel, table=True):
                 anypod keeping it.
             quality_info: Optional quality information for the download.
             playlist_index: Optional 1-based index of item within a multi-attachment post.
+
+        Episode Numbering:
+            episode_type: Full, bonus or trailer, as a podcast feed marks it;
+                full for every other source.
+            season: Its season number, if a podcast feed gives one.
+            episode_number: Its episode number, if a podcast feed gives one.
 
         Transcript Metadata:
             transcript_ext: File extension of the transcript (e.g., "vtt", "srt").
@@ -136,6 +144,14 @@ class Download(SQLModel, table=True):
     uploader: str | None = None
     quality_info: str | None = None
     playlist_index: int | None = None
+
+    # Episode numbering
+    episode_type: EpisodeType = Field(
+        default=EpisodeType.FULL,
+        sa_column=str_enum_column(EpisodeType, nullable=False),
+    )
+    season: int | None = None
+    episode_number: int | None = None
 
     # Transcript metadata
     transcript_ext: str | None = None
