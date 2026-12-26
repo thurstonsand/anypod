@@ -154,6 +154,7 @@ def test_feed_returns_block_effective_config_and_keys_from_defaults(
         "transcript_source_priority",
         "transcribe",
         "remember_spellings",
+        "editor_model",
         "download_delay",
         "media_conversion",
         "embed_thumbnail",

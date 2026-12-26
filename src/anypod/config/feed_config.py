@@ -17,7 +17,12 @@ import pytimeparse2  # pyright: ignore[reportMissingTypeStubs]
 
 from ..db.types.transcript_source import TranscriptSource
 from ..ytdlp_grammar import UnreadableYtArgsError, parse_yt_args
-from .types import CronExpression, FeedMetadataOverrides, MediaConversionPreset
+from .types import (
+    CronExpression,
+    EditorModelSetting,
+    FeedMetadataOverrides,
+    MediaConversionPreset,
+)
 
 # yt-dlp options anypod passes itself, and the config field that controls each
 # where one exists.
@@ -71,6 +76,9 @@ class FeedConfig(BaseModel):
         keep_last: Number of latest downloads to keep (prune policy).
         since: Only download newer downloads since this ISO8601 timestamp (prune policy).
         max_errors: Max attempts for downloading before marking as ERROR.
+        editor_model: The model that edits this feed's transcripts and
+            writes its chapters in place of the server's; None for the
+            server's.
         metadata: Podcast metadata overrides for RSS feed generation.
                   Any values not specified here will be extracted from
                   the source content where possible.
@@ -167,6 +175,13 @@ class FeedConfig(BaseModel):
             "Whether spellings fixed in one episode may be remembered and applied "
             "to every episode of this feed. Turn off for a feed that collects "
             "unrelated shows."
+        ),
+    )
+    editor_model: EditorModelSetting = Field(
+        default=None,
+        description=(
+            "The model that edits this feed's transcripts and writes its chapters, "
+            "in place of the server's `editor_model`. Written the same way."
         ),
     )
     download_delay: timedelta | None = Field(

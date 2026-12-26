@@ -12,7 +12,8 @@ episode apart from its description, read live when the source has any
 (``FeedSource.fetch_chapters``), and otherwise the description's; a source
 that cannot give the ones it lists leaves the description's, with a warning.
 With ``editor_model`` set and anypod's transcript in hand, the editor's
-chapters run writes them from the creator's (``editor.chapters``). With no
+chapters run writes them from the creator's (``editor.chapters``), on the
+feed's ``editor_model`` when it has one. With no
 editor, or no transcript, they are the creator's alone. A run that fails
 leaves the creator's alone, records ``chapters_failed`` and is not tried
 again; one the shutdown cancels leaves the episode waiting, and the next
@@ -100,13 +101,13 @@ class ChaptersQueue:
         Returns:
             Whether an episode was taken.
         """
-        model = self._config_store.settings.editor_model
+        settings = self._config_store.settings
         download = await self._download_db.next_for_chapters(
-            editor_on=model is not None
+            editor_on=settings.editor_model is not None
         )
         if download is None:
             return False
-        if await self._write(download, model):
+        if await self._write(download, settings.editor_model_for(download.feed_id)):
             try:
                 await self._data_coordinator.regenerate_rss(download.feed_id)
             except Exception as e:

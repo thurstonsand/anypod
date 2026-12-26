@@ -447,13 +447,18 @@ class ConfigStore:
 
         The config is loaded again with every server setting removed from the
         YAML, so the settings still set came from elsewhere. The feeds stay, so
-        an environment variable that sets part of a feed still validates.
+        an environment variable that sets part of a feed still validates,
+        without their ``editor_model``, which needs the server's.
         """
         feeds_only = {
             key: value
             for key, value in _raw(self.text).items()
             if key in ("feeds", "defaults")
         }
+        feeds = cast(dict[str, Any], feeds_only.get("feeds") or {})
+        for block in (feeds_only.get("defaults"), *feeds.values()):
+            if isinstance(block, dict):
+                cast(dict[str, Any], block).pop("editor_model", None)
         return frozenset(
             load_settings_from_text(yaml.safe_dump(feeds_only)).model_fields_set
         )

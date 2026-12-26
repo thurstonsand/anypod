@@ -34,7 +34,7 @@ import yaml
 
 from ..exceptions import ConfigLoadError
 from .feed_config import FeedConfig
-from .types import EditorModelSetting, FeedMetadataOverrides
+from .types import EditorModel, EditorModelSetting, FeedMetadataOverrides
 from .yaml_edit import has_cycle
 
 logger = logging.getLogger(__name__)
@@ -758,6 +758,35 @@ class AppSettings(BaseSettings):
                     "Anypod will attempt to download every item in the source."
                 )
         return self
+
+    @model_validator(mode="after")
+    def require_server_editor_model(self) -> AppSettings:
+        """Refuse a feed's ``editor_model`` while the server has none.
+
+        The server's setting is the one that turns the editor on; a feed's
+        only replaces it.
+        """
+        if self.editor_model is None and any(
+            feed.editor_model is not None for feed in self.feeds.values()
+        ):
+            raise ValueError(
+                "A feed's `editor_model` replaces the server's, and this server has none."
+            )
+        return self
+
+    def editor_model_for(self, feed_id: str) -> EditorModel | None:
+        """Return the model that edits a feed's episodes: its own, else the server's.
+
+        Args:
+            feed_id: The feed, configured or not.
+
+        Returns:
+            The model; None exactly when the server has no ``editor_model``.
+        """
+        feed = self.feeds.get(feed_id)
+        if feed is not None and feed.editor_model is not None:
+            return feed.editor_model
+        return self.editor_model
 
     @property
     def config_warnings(self) -> list[str]:

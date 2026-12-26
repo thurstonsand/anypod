@@ -35,7 +35,7 @@ from pydantic_ai.messages import (
 import pytest
 import pytest_asyncio
 
-from anypod.config import ConfigStore
+from anypod.config import ConfigStore, FeedConfig
 from anypod.config.types import EditorModel, EditorProvider
 from anypod.data_coordinator import DataCoordinator
 from anypod.db import (
@@ -1185,6 +1185,34 @@ async def test_without_an_editor_nothing_is_edited_and_without_a_key_the_edit_fa
         for e in in_file
         if e["event"] == "transcript_edit"
     ] == [("failed", "google:gemini-test")]
+
+
+@pytest.mark.asyncio
+async def test_a_feeds_editor_model_edits_its_episodes_in_place_of_the_servers(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The edit runs on, and is recorded as, the feed's model."""
+    monkeypatch.setenv("OPENAI_COMPATIBLE_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
+    config_store.settings.feeds[FEED] = FeedConfig.model_validate(
+        {
+            "url": "https://example.com/decoder",
+            "schedule": "@daily",
+            "editor_model": "openai-compatible:kimi-k3.1-pro",
+        }
+    )
+    await _transcribe(core, paths)
+    script = Script([TextPart("Done.")])
+
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
+    assert edited.detail["model"] == "openai-compatible:kimi-k3.1-pro"
 
 
 @pytest.mark.asyncio

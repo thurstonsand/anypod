@@ -5,9 +5,10 @@ of it is newer than its last edit, no redo is about to replace it and the
 editor has not failed on it (``DownloadDatabase.next_for_editor``), newest
 published first. The queue starts once the transcription queue has
 recognised the voices of earlier transcriptions, which an edit needs.
-Nothing waits while ``editor_model`` is unset; the setting is read at every
-step, so setting it starts the queue and changing it moves to the new model,
-without editing again what was edited or what failed. One edit runs at a
+Nothing waits while the server's ``editor_model`` is unset; the setting is
+read at every step, so setting it starts the queue and changing it moves to
+the new model, without editing again what was edited or what failed. Each
+episode is edited by its feed's ``editor_model`` when the feed has one. One edit runs at a
 time, beside syncs and transcription, taking no feed lock.
 
 Nothing of an edit is written until its run ends; a run the server's
@@ -106,17 +107,19 @@ class EditorQueue:
         Returns:
             Whether an episode was taken.
         """
-        model = self._config_store.settings.editor_model
-        if model != self._model:
-            self._model = model
+        settings = self._config_store.settings
+        if settings.editor_model != self._model:
+            self._model = settings.editor_model
             # Setting or unsetting the editor changes which episodes wait
             # for it, and so which are held.
             await self._release(None)
-        if model is None:
+        if settings.editor_model is None:
             return False
         download = await self._download_db.next_for_editor()
         if download is None:
             return False
+        model = settings.editor_model_for(download.feed_id)
+        assert model is not None
         await self._edit(download, model)
         await self._release(download.feed_id)
         return True

@@ -110,3 +110,38 @@ def test_editor_model_refuses_what_is_not_one_of_the_providers_and_a_model(
     """Without a provider, with another provider or without a model, it is refused."""
     with pytest.raises(ValidationError):
         load_settings_from_text(f"editor_model: '{value}'\nfeeds: {{}}\n")
+
+
+def test_a_feeds_editor_model_replaces_the_servers_for_its_episodes() -> None:
+    """A feed without one, and a feed not configured, get the server's."""
+    settings = load_settings_from_text(
+        "editor_model: openai:gpt-6.2-sol\n"
+        "feeds:\n"
+        "  hacking:\n"
+        "    url: https://example.com/hacking\n"
+        "    schedule: '@daily'\n"
+        "    editor_model: openai-compatible:kimi-k3.1-pro\n"
+        "  cooking:\n"
+        "    url: https://example.com/cooking\n"
+        "    schedule: '@daily'\n"
+    )
+
+    assert [
+        str(settings.editor_model_for(feed_id))
+        for feed_id in ("hacking", "cooking", "retired")
+    ] == ["openai-compatible:kimi-k3.1-pro", "openai:gpt-6.2-sol", "openai:gpt-6.2-sol"]
+
+
+@pytest.mark.parametrize("where", ["feeds.hacking", "defaults"])
+def test_a_feeds_editor_model_without_the_servers_is_refused(where: str) -> None:
+    """Only the server's editor_model turns the editor on."""
+    block = "    editor_model: openai:gpt-6.2-sol\n"
+    text = (
+        ("defaults:\n" + block if where == "defaults" else "")
+        + "feeds:\n  hacking:\n    url: https://example.com/hacking\n"
+        + "    schedule: '@daily'\n"
+        + (block if where != "defaults" else "")
+    )
+
+    with pytest.raises(ValidationError):
+        load_settings_from_text(text)

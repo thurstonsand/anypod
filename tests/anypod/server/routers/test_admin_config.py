@@ -661,7 +661,8 @@ async def test_put_with_config_writes_the_object_as_the_block(
             {"set": {"kep_last": 9}},
             "kep_last is not a feed setting. Settings: enabled, url, yt_args, "
             "schedule, keep_last, since, max_errors, transcript_lang, "
-            "transcript_source_priority, transcribe, remember_spellings, download_delay, "
+            "transcript_source_priority, transcribe, remember_spellings, editor_model, "
+            "download_delay, "
             "media_conversion, "
             "embed_thumbnail, metadata.",
         ),
@@ -1672,3 +1673,87 @@ async def test_set_config_puts_an_openai_compatible_model_its_host_lists_in_forc
 
     assert not result.is_error
     assert str(server.store.settings.editor_model) == "openai-compatible:kimi-k3.1-pro"
+
+
+@pytest.mark.asyncio
+async def test_a_feed_editor_model_is_checked_with_its_provider_and_replaces_the_servers(
+    server: Server, fake_openai: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """set_feed asks the host for a new model, and the feed's episodes get it."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", fake_openai)
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_BASE_URL", fake_openai)
+
+    async with server.mcp() as client:
+        await client.call_tool(
+            "set_config",
+            {
+                "section": "settings",
+                "reason": "Edit transcripts.",
+                "set": {"editor_model": "openai:gpt-6.2-sol"},
+            },
+        )
+        unknown = await client.call_tool(
+            "set_feed",
+            {
+                "feed_id": "vergecast",
+                "reason": "OpenAI refuses this show.",
+                "set": {"editor_model": "openai-compatible:kimi-k9"},
+            },
+        )
+        listed = await client.call_tool(
+            "set_feed",
+            {
+                "feed_id": "vergecast",
+                "reason": "OpenAI refuses this show.",
+                "set": {"editor_model": "openai-compatible:kimi-k3.1-pro"},
+            },
+        )
+        config = await client.call_tool("get_config", {})
+
+    assert unknown.is_error
+    assert unknown.content == [
+        types.TextContent(text="openai-compatible has no model named kimi-k9.")
+    ]
+    assert not listed.is_error
+    assert listed.structured_content["run"]["status"] == "succeeded"
+    assert not config.is_error
+    assert [
+        str(server.store.settings.editor_model_for(feed_id))
+        for feed_id in ("vergecast", "picks")
+    ] == ["openai-compatible:kimi-k3.1-pro", "openai:gpt-6.2-sol"]
+
+
+@pytest.mark.asyncio
+async def test_a_feed_editor_model_without_the_servers_is_refused_by_hand_or_by_api(
+    server: Server, config_path: Path
+) -> None:
+    """The server's editor_model turns the editor on; a feed's alone is not a valid config."""
+    sentence = (
+        "A feed's `editor_model` replaces the server's, and this server has none."
+    )
+
+    async with server.mcp() as client:
+        refused = await client.call_tool(
+            "set_feed",
+            {
+                "feed_id": "vergecast",
+                "reason": "OpenAI refuses this show.",
+                "set": {"editor_model": "openai-compatible:kimi-k3.1-pro"},
+            },
+        )
+    config_path.write_text(
+        CONFIG.replace(
+            "keep_last: 5", "keep_last: 5\n        editor_model: openai:gpt-6.2-sol"
+        )
+    )
+    held = await server.admin.patch("/feeds/vergecast", json={"set": {"keep_last": 7}})
+    status = (await server.admin.get("/status")).json()
+
+    assert refused.is_error
+    assert refused.content == [types.TextContent(text=sentence)]
+    assert held.status_code == 409
+    assert status["config"]["status"] == "invalid_on_disk"
+    assert status["config"]["error"] == sentence
+    assert server.store.feeds["vergecast"].editor_model is None

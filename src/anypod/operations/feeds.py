@@ -20,7 +20,13 @@ from ..config_applier import ConfigApplier
 from ..db import EventDatabase, FeedDatabase, RunDatabase
 from ..exceptions import FeedNotFoundError, InvalidArgumentsError, OperationRefusedError
 from ..run_manager import RunManager
-from .config import new_warnings, require_feed_keys, trigger_for, unified_diff
+from .config import (
+    check_editor_models,
+    new_warnings,
+    require_feed_keys,
+    trigger_for,
+    unified_diff,
+)
 from .feed_checks import require_known_feed, unknown_feed_error
 from .feed_listing import FeedDownloadCounts
 from .run_result import RunResult, run_result, run_results
@@ -295,14 +301,18 @@ class SetFeed:
             What the change did, with the apply run.
 
         Raises:
-            InvalidArgumentsError: If the edit is malformed or the result is not
-                a valid configuration.
-            OperationRefusedError: If the file cannot be written now, or the
-                edit cannot be spliced.
+            InvalidArgumentsError: If the edit is malformed, the result is not
+                a valid configuration, or it sets an ``editor_model`` the
+                server cannot use.
+            OperationRefusedError: If the file cannot be written now, the
+                edit cannot be spliced, or the provider of a new
+                ``editor_model`` could not be asked about it.
             FileOperationError: If writing the file fails.
             DatabaseOperationError: If recording the change or the run fails.
         """
-        change = self._config_store.edit(edit.splice(feed_id), source)
+        splice = edit.splice(feed_id)
+        await check_editor_models(self._config_store, splice(self._config_store.text))
+        change = self._config_store.edit(splice, source)
         await self._config_applier.record(change, reason)
         started = await self._config_applier.start_apply(
             feed_id, trigger_for(source), purge=False

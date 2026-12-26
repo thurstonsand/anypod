@@ -26,7 +26,7 @@ from ..config import (
     SettingSource,
     yaml_edit,
 )
-from ..config.types import FeedMetadataOverrides
+from ..config.types import EditorModel, FeedMetadataOverrides
 from ..config_applier import ConfigApplier
 from ..db import ConfigRevisionDatabase, EventDatabase
 from ..db.types import Run, RunTrigger
@@ -102,6 +102,35 @@ def require_feed_keys(keys: Sequence[str], allow_url: bool) -> None:
         raise InvalidArgumentsError(
             f"{key} is not a feed setting. Settings: {_quoted(fields)}."
         )
+
+
+def _editor_models(settings: AppSettings) -> set[EditorModel]:
+    """Return every ``editor_model`` a configuration names: the server's and its feeds'."""
+    named = [settings.editor_model, *(f.editor_model for f in settings.feeds.values())]
+    return {model for model in named if model is not None}
+
+
+async def check_editor_models(config_store: ConfigStore, text: str) -> None:
+    """Refuse an ``editor_model`` its provider does not have, before writing it.
+
+    Each model the text names that the configuration in force does not is
+    checked with its provider, whether the server's or a feed's.
+
+    Args:
+        config_store: Holds the configuration in force.
+        text: The text of ``feeds.yaml`` the write would put in force.
+
+    Raises:
+        ConfigValidationError: If the text is not a valid configuration.
+        InvalidArgumentsError: If the server cannot use a new model's
+            provider, or the provider has no such model.
+        OperationRefusedError: If the provider could not be asked.
+    """
+    new = _editor_models(config_store.validate(text)) - _editor_models(
+        config_store.settings
+    )
+    for model in sorted(new, key=str):
+        await check_model(model)
 
 
 def _setting_names_by_key() -> dict[str, str]:
@@ -385,22 +414,6 @@ class _ConfigWriter:
         self._config_applier = config_applier
         self._run_manager = run_manager
 
-    async def _check_editor_model(self, text: str) -> None:
-        """Refuse a new ``editor_model`` its provider does not have, before writing.
-
-        Args:
-            text: The text of ``feeds.yaml`` the write would put in force.
-
-        Raises:
-            ConfigValidationError: If the text is not a valid configuration.
-            InvalidArgumentsError: If the server has no key for the model's
-                provider, or the provider has no such model.
-            OperationRefusedError: If the provider could not be asked.
-        """
-        model = self._config_store.validate(text).editor_model
-        if model is not None and model != self._config_store.settings.editor_model:
-            await check_model(model)
-
     async def _result(
         self, change: ConfigChange, reason: str | None, wait_seconds: float
     ) -> ConfigWriteResult:
@@ -490,8 +503,7 @@ class SetConfig(_ConfigWriter):
         def splice(text: str) -> str:
             return yaml_edit.set_section_keys(text, section, values, unset)
 
-        if section is Section.SETTINGS:
-            await self._check_editor_model(splice(self._config_store.text))
+        await check_editor_models(self._config_store, splice(self._config_store.text))
         change = self._config_store.edit(splice, source)
         return await self._result(change, reason, wait_seconds)
 
@@ -521,6 +533,6 @@ class ReplaceConfig(_ConfigWriter):
             FileOperationError: If writing the file fails.
             DatabaseOperationError: If recording the change or a run fails.
         """
-        await self._check_editor_model(text)
+        await check_editor_models(self._config_store, text)
         change = self._config_store.replace(text, source)
         return await self._result(change, reason, wait_seconds)

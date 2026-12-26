@@ -486,6 +486,42 @@ async def test_a_failed_run_leaves_the_creators_chapters_and_is_not_retried(
     data_coordinator.regenerate_rss.assert_awaited_once_with(FEED)
 
 
+@pytest.mark.asyncio
+async def test_a_feeds_editor_model_writes_its_chapters_in_place_of_the_servers(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    config_store: ConfigStore,
+    data_coordinator: MagicMock,
+    sources: SourceSelector,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run is on the feed's model, and its failure names it."""
+    monkeypatch.setenv("OPENAI_COMPATIBLE_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
+    config_store.settings.feeds[FEED] = FeedConfig.model_validate(
+        {
+            "url": FEED_URL,
+            "schedule": "0 3 * * *",
+            "editor_model": "openai-compatible:kimi-k3.1-pro",
+        }
+    )
+    await _transcribe(core, paths)
+
+    async def missing() -> Sequence[ModelResponsePart]:
+        raise ModelNotFoundError(model_name="kimi-k3.1-pro", message="not found")
+
+    queue = _queue(core, paths, config_store, data_coordinator, sources)
+    with CHAPTERS.override(model=Script(missing).model):
+        assert await queue._step()
+
+    [failed] = await _events(core, EventType.CHAPTERS_FAILED)
+    assert failed.detail["model"] == "openai-compatible:kimi-k3.1-pro"
+    assert failed.summary.startswith(
+        "The editor could not write the chapters: openai-compatible has no model "
+        "named kimi-k3.1-pro."
+    )
+
+
 # --- The creator's chapters from the feed's source ---
 
 _GUID = "decoder-ep"
