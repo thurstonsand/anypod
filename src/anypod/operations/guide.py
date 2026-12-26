@@ -17,7 +17,7 @@ from pydantic.fields import FieldInfo
 from pydantic_core import to_jsonable_python
 
 from ..config import AppSettings, FeedConfig
-from ..config.types import FeedMetadataOverrides
+from ..config.feed_config import BLOCKS
 
 _GUIDE = resources.files("anypod").joinpath("server", "mcp", "guide")
 
@@ -60,23 +60,32 @@ def _qualifiers(field: FieldInfo, *names: str) -> str:
     return f" ({', '.join(names)})" if names else ""
 
 
+def _block_keys(name: str) -> list[str]:
+    """List the keys of a block, such as ``metadata.title``, under its own line."""
+    block = BLOCKS.get(name)
+    if block is None:
+        return []
+    return [
+        f"  - `{name}.{key}`{_qualifiers(field)}: {field.description}"
+        for key, field in block.model_fields.items()
+    ]
+
+
 def _config_topic() -> str:
     """Build the config topic from the descriptions on the config models."""
     feed_keys: list[str] = []
     for name, field in FeedConfig.model_fields.items():
         feed_keys.append(f"- `{name}`{_qualifiers(field)}: {field.description}")
-        if name == "metadata":
-            feed_keys.extend(
-                f"  - `metadata.{key}`: {meta.description}"
-                for key, meta in FeedMetadataOverrides.model_fields.items()
-            )
+        feed_keys.extend(_block_keys(name))
 
-    settings = [
-        f"- `{name}`{_qualifiers(field, f'`{field.validation_alias}`')}: "
-        f"{field.description}"
-        for name, field in AppSettings.model_fields.items()
-        if name != "feeds"
-    ]
+    settings: list[str] = []
+    for name, field in AppSettings.model_fields.items():
+        if name == "feeds":
+            continue
+        alias = field.validation_alias
+        names = (f"`{alias}`",) if isinstance(alias, str) else ()
+        settings.append(f"- `{name}`{_qualifiers(field, *names)}: {field.description}")
+        settings.extend(_block_keys(name))
 
     return "\n".join(
         [

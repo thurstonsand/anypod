@@ -182,7 +182,7 @@ The pruner archives any status but `SKIPPED`. Removing a download (also a `DOWNL
 | `SKIPPED`    | Removed; a retry run can queue it again                |
 | `ARCHIVED`   | Pruned by retention policy, excluded from RSS          |
 
-The admin API and MCP tools show and count a download as `PROCESSING` (`ShownStatus`) while it is `DOWNLOADED` on a feed with `transcribe` on, has no `released_at`, and waits for transcription, for the editor while `editor_model` is set, or for its chapters. Nothing stores `PROCESSING`: `DownloadDatabase` derives it from the queues' own conditions, and the RSS writer sets `released_at` on every `DOWNLOADED` download no longer held. See "Holding new episodes" in `DESIGN_DOC.md`.
+The admin API and MCP tools show and count a download as `PROCESSING` (`ShownStatus`) while it is `DOWNLOADED` on a feed with `transcribe` on, has no `released_at`, and waits for transcription, for the editor while `editor` is set, or for its chapters. Nothing stores `PROCESSING`: `DownloadDatabase` derives it from the queues' own conditions, and the RSS writer sets `released_at` on every `DOWNLOADED` download no longer held. See "Holding new episodes" in `DESIGN_DOC.md`.
 
 ### `SourceType`
 

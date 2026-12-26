@@ -30,7 +30,7 @@ class RSSFeedGenerator:
 
     Attributes:
         _download_db: Database manager for querying download data.
-        _config_store: Holds ``editor_model``, which decides whether a
+        _config_store: Holds ``editor``, which decides whether a
             transcribed episode is still held for its edit.
         _paths: Path manager for resolving URLs and download paths.
         _feed_locks: One lock per feed, held from reading its downloads to
@@ -59,7 +59,7 @@ class RSSFeedGenerator:
             DatabaseOperationError: If the database query fails.
         """
         return await self._download_db.feeds_to_release(
-            editor_on=self._config_store.settings.editor_model is not None
+            editor_on=self._config_store.settings.editor is not None
         )
 
     async def update_feed(self, feed_id: str, feed: Feed) -> None:
@@ -145,7 +145,7 @@ class RSSFeedGenerator:
         try:
             return await self._download_db.release(
                 feed_id,
-                editor_on=self._config_store.settings.editor_model is not None,
+                editor_on=self._config_store.settings.editor is not None,
                 publish=publish,
             )
         except DatabaseOperationError as e:

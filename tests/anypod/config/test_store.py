@@ -154,7 +154,7 @@ def test_feed_returns_block_effective_config_and_keys_from_defaults(
         "transcript_source_priority",
         "transcribe",
         "remember_spellings",
-        "editor_model",
+        "editor",
         "download_delay",
         "media_conversion",
         "embed_thumbnail",
@@ -626,7 +626,7 @@ def test_settings_info_reports_value_source_and_shadowing(
     )
     assert all(info.description for info in infos.values())
     assert [name for name, info in infos.items() if not info.restart_required] == [
-        "editor_model",
+        "editor",
         "openai_compatible_base_url",
     ]
 

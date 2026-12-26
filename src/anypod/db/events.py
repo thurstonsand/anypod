@@ -471,7 +471,7 @@ def transcript_edited(
 
     Args:
         download: The download edited.
-        model: The model that edited it, as ``editor_model`` names it.
+        model: The model that edited it, as ``editor.model`` names it.
         requests: How many requests the editor made of the model.
         stopped_at: The limit of requests on one part it was stopped at;
             None when it finished.
@@ -529,7 +529,7 @@ def transcript_edit_failed(
 
     Args:
         download: The download whose edit failed.
-        model: The model it ran on, as ``editor_model`` names it.
+        model: The model it ran on, as ``editor.model`` names it.
         error: Why, as a clause ending in a full stop, such as ``openai has
             no model named gpt-6.2-sol.``
         response: The response the provider's content filter ended, as
@@ -586,7 +586,7 @@ def chapters_written(
 
     Args:
         download: The episode.
-        model: The model that wrote them, as ``editor_model`` names it;
+        model: The model that wrote them, as ``editor.model`` names it;
             None when they are the creator's, with no editor.
         requests: How many requests the editor made of the model.
         stopped: Why the run was stopped before its closing sentence; None
@@ -637,7 +637,7 @@ def chapters_failed(
 
     Args:
         download: The episode.
-        model: The model it ran on, as ``editor_model`` names it.
+        model: The model it ran on, as ``editor.model`` names it.
         error: Why, as a clause ending in a full stop, such as ``openai has
             no model named gpt-6.2-sol.``
         response: The response the provider's content filter ended, as

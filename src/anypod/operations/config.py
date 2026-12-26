@@ -26,6 +26,7 @@ from ..config import (
     SettingSource,
     yaml_edit,
 )
+from ..config.feed_config import BLOCKS
 from ..config.types import EditorModel, FeedMetadataOverrides
 from ..config_applier import ConfigApplier
 from ..db import ConfigRevisionDatabase, EventDatabase
@@ -73,7 +74,8 @@ def _quoted(values: Sequence[str]) -> str:
 def require_feed_keys(keys: Sequence[str], allow_url: bool) -> None:
     """Refuse keys that are not feed settings.
 
-    A key is a feed setting, or ``metadata.`` and a metadata setting.
+    A key is a feed setting, or a block's name and one of its settings, as
+    ``metadata.title`` or ``editor.model``.
 
     Args:
         keys: The keys an edit sets.
@@ -88,7 +90,7 @@ def require_feed_keys(keys: Sequence[str], allow_url: bool) -> None:
         head, _, rest = key.partition(".")
         if not rest and head in fields:
             continue
-        if head == "metadata" and rest in metadata:
+        if head in BLOCKS and rest in BLOCKS[head].model_fields:
             continue
         if head == "url" and not allow_url:
             raise InvalidArgumentsError(
@@ -105,13 +107,13 @@ def require_feed_keys(keys: Sequence[str], allow_url: bool) -> None:
 
 
 def _editor_models(settings: AppSettings) -> set[EditorModel]:
-    """Return every ``editor_model`` a configuration names: the server's and its feeds'."""
-    named = [settings.editor_model, *(f.editor_model for f in settings.feeds.values())]
-    return {model for model in named if model is not None}
+    """Return every ``editor.model`` a configuration names: the server's and its feeds'."""
+    named = [settings.editor, *(f.editor for f in settings.feeds.values())]
+    return {editor.model for editor in named if editor is not None}
 
 
 async def check_editor_models(config_store: ConfigStore, text: str) -> None:
-    """Refuse an ``editor_model`` its provider does not have, before writing it.
+    """Refuse an ``editor.model`` its provider does not have, before writing it.
 
     Each model the text names that the configuration in force does not is
     checked with its provider, whether the server's or a feed's, at the
@@ -463,8 +465,8 @@ class SetConfig(_ConfigWriter):
 
         Defaults take effect at once, through an apply run for each feed they
         reach; a server setting takes effect at the next restart, except
-        ``editor_model``, which takes effect at once and is checked with its
-        provider first.
+        ``editor`` and ``openai_compatible_base_url``, which take effect at
+        once; a new ``editor.model`` is checked with its provider first.
 
         Args:
             section: The section to edit.
@@ -480,10 +482,10 @@ class SetConfig(_ConfigWriter):
         Raises:
             InvalidArgumentsError: If the edit is empty, names a key that is
                 not in the section, the result is not a valid configuration,
-                or it sets an ``editor_model`` the server cannot use.
+                or it sets an ``editor.model`` the server cannot use.
             OperationRefusedError: If the file cannot be written now, the
                 edit cannot be spliced, or the provider of a new
-                ``editor_model`` could not be asked about it.
+                ``editor.model`` could not be asked about it.
             FileOperationError: If writing the file fails.
             DatabaseOperationError: If recording the change or a run fails.
         """
@@ -527,9 +529,9 @@ class ReplaceConfig(_ConfigWriter):
 
         Raises:
             InvalidArgumentsError: If ``text`` is not a valid configuration,
-                or sets an ``editor_model`` the server cannot use.
+                or sets an ``editor.model`` the server cannot use.
             OperationRefusedError: If the file cannot be written, or the
-                provider of a new ``editor_model`` could not be asked about it.
+                provider of a new ``editor.model`` could not be asked about it.
             FileOperationError: If writing the file fails.
             DatabaseOperationError: If recording the change or a run fails.
         """

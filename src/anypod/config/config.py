@@ -23,18 +23,23 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
 )
-from pydantic_settings.sources import InitSettingsSource, YamlConfigSettingsSource
+from pydantic_settings.sources import (
+    EnvSettingsSource,
+    InitSettingsSource,
+    YamlConfigSettingsSource,
+)
 import pytimeparse2  # pyright: ignore[reportMissingTypeStubs]
 import yaml
 
 from ..exceptions import ConfigLoadError
 from .feed_config import FeedConfig
-from .types import EditorModel, EditorModelSetting, FeedMetadataOverrides
+from .types import Editor, FeedMetadataOverrides
 from .yaml_edit import has_cycle
 
 logger = logging.getLogger(__name__)
@@ -167,6 +172,23 @@ def _apply_feed_defaults(yaml_data: dict[str, Any]) -> dict[str, Any]:
         merged_feeds[feed_id] = merged_feed
 
     return {**yaml_data, "feeds": merged_feeds}
+
+
+_FILE_ONLY_SETTINGS = frozenset({"editor"})
+"""Server settings no environment variable sets: ``EDITOR`` commonly names a
+text editor, and ``EDITOR__MODEL`` would set part of the block."""
+
+
+class _EnvSettingsSource(EnvSettingsSource):
+    """Environment variables, for every setting but those read from the config file alone."""
+
+    def prepare_field_value(
+        self, field_name: str, field: FieldInfo, value: Any, value_is_complex: bool
+    ) -> Any:
+        """Return the field's value from the environment; None for a file-only setting."""
+        if field_name in _FILE_ONLY_SETTINGS:
+            return None
+        return super().prepare_field_value(field_name, field, value, value_is_complex)
 
 
 class DynamicYamlConfigSettingsSource(YamlConfigSettingsSource):
@@ -323,8 +345,9 @@ class AppSettings(BaseSettings):
         clip_retention: How long a clip is kept after it was last opened;
             None keeps clips forever.
         transcription_threads: CPU threads transcription may use.
-        editor_model: The model that edits each new transcript; None for no
-            editor. Unlike the other settings, a change takes effect at once.
+        editor: The model that edits each new transcript; None for no
+            editor. Read from the config file alone. Unlike most settings, a
+            change takes effect at once.
         openai_compatible_base_url: Address of the ``openai-compatible``
             host; None when the server has none. A change takes effect at once.
         feeds: Configuration for all podcast feeds.
@@ -492,24 +515,20 @@ class AppSettings(BaseSettings):
         description="CPU threads transcription may use.",
     )
 
-    editor_model: EditorModelSetting = Field(
+    editor: Editor | None = Field(
         default=None,
-        validation_alias="EDITOR_MODEL",
         description=(
             "The model that edits each new transcript and writes its chapters: it "
             "fixes name spellings, names the speakers, and marks each topic and ad "
-            "as a chapter. Written as `provider:model`, such as "
-            "`openai:gpt-6.2-sol`; the provider is `openai`, `anthropic`, `google` "
-            "or `openai-compatible`. Unset means no editor, so speakers stay "
-            "numbered, names stay as heard, and chapters are inherited from the "
-            "creator."
+            "as a chapter. Unset means no editor, so speakers stay numbered, names "
+            "stay as heard, and chapters are inherited from the creator."
         ),
     )
     openai_compatible_base_url: str | None = Field(
         default=None,
         validation_alias="OPENAI_COMPATIBLE_BASE_URL",
         description=(
-            "Address of the host for an `openai-compatible` `editor_model`, such as "
+            "Address of the host for an `openai-compatible` `editor.model`, such as "
             "`https://openrouter.ai/api/v1`."
         ),
     )
@@ -770,33 +789,33 @@ class AppSettings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def require_server_editor_model(self) -> AppSettings:
-        """Refuse a feed's ``editor_model`` while the server has none.
+    def require_server_editor(self) -> AppSettings:
+        """Refuse a feed's ``editor`` while the server has none.
 
         The server's setting is the one that turns the editor on; a feed's
         only replaces it.
         """
-        if self.editor_model is None and any(
-            feed.editor_model is not None for feed in self.feeds.values()
+        if self.editor is None and any(
+            feed.editor is not None for feed in self.feeds.values()
         ):
             raise ValueError(
-                "A feed's `editor_model` replaces the server's, and this server has none."
+                "A feed's `editor` replaces the server's, and this server has none."
             )
         return self
 
-    def editor_model_for(self, feed_id: str) -> EditorModel | None:
-        """Return the model that edits a feed's episodes: its own, else the server's.
+    def editor_for(self, feed_id: str) -> Editor | None:
+        """Return the editor of a feed's episodes: its own whole, else the server's.
 
         Args:
             feed_id: The feed, configured or not.
 
         Returns:
-            The model; None exactly when the server has no ``editor_model``.
+            The editor; None exactly when the server has no ``editor``.
         """
         feed = self.feeds.get(feed_id)
-        if feed is not None and feed.editor_model is not None:
-            return feed.editor_model
-        return self.editor_model
+        if feed is not None and feed.editor is not None:
+            return feed.editor
+        return self.editor
 
     @property
     def config_warnings(self) -> list[str]:
@@ -874,7 +893,8 @@ class AppSettings(BaseSettings):
         Args:
             settings_cls: The settings class being configured.
             init_settings: Settings from initialization parameters.
-            env_settings: Settings from environment variables.
+            env_settings: Settings from environment variables; replaced by
+                ``_EnvSettingsSource``, which leaves out ``_FILE_ONLY_SETTINGS``.
             dotenv_settings: Settings from .env files.
             file_secret_settings: Settings from secret files.
 
@@ -883,7 +903,7 @@ class AppSettings(BaseSettings):
         """
         return (
             init_settings,
-            env_settings,
+            _EnvSettingsSource(settings_cls),
             dotenv_settings,
             DynamicYamlConfigSettingsSource(settings_cls=settings_cls),
             file_secret_settings,

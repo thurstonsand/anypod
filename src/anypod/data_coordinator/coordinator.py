@@ -342,7 +342,7 @@ class DataCoordinator:
 
         A feed holds a new episode while it is processed; whatever ends that,
         an outcome of the transcription or editor queue, a change of
-        ``editor_model``, or ``transcribe`` turned off, releases it at the
+        ``editor``, or ``transcribe`` turned off, releases it at the
         feed's next RSS write, which this makes now. Each feed is written
         even when another's write fails.
 

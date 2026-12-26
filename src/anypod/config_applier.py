@@ -239,7 +239,7 @@ class ConfigApplier:
 
         A feed that fails to apply is logged and the others still apply. Then
         every feed whose RSS leaves out an episode it no longer holds is
-        written again: ``editor_model`` may have changed while the server was
+        written again: ``editor`` may have changed while the server was
         stopped, a feed retired before the server bound, or the server may
         have stopped between an episode's last processing and its feed's RSS
         write.

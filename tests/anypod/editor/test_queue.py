@@ -41,7 +41,7 @@ import pytest
 import pytest_asyncio
 
 from anypod.config import ConfigStore, FeedConfig
-from anypod.config.types import EditorModel, EditorProvider
+from anypod.config.types import Editor, EditorModel, EditorProvider
 from anypod.data_coordinator import DataCoordinator
 from anypod.db import (
     DownloadDatabase,
@@ -75,7 +75,7 @@ from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
 from anypod.transcripts.voices import encode
 
 FEED = "decoder"
-SOL = EditorModel(EditorProvider.OPENAI, "gpt-test")
+SOL = Editor(model=EditorModel(EditorProvider.OPENAI, "gpt-test"))
 
 # v1 says 15 words, v2 8 and v3 2: 60 %, 32 % and 8 %.
 _CONVERSATION = [
@@ -280,7 +280,7 @@ async def edits(
 def config_store() -> ConfigStore:
     """A configuration whose editor is ``SOL``."""
     store = config_store_with_feeds({})
-    store.settings.editor_model = SOL
+    store.settings.editor = SOL
     return store
 
 
@@ -852,8 +852,8 @@ async def test_an_episode_is_edited_once_per_transcription(
 
     with EDITOR.override(model=script.model):
         await _drain(queue)
-        config_store.settings.editor_model = EditorModel(
-            EditorProvider.ANTHROPIC, "claude-test"
+        config_store.settings.editor = Editor(
+            model=EditorModel(EditorProvider.ANTHROPIC, "claude-test")
         )
         await _drain(queue)
         edited_once = len(script.requests)
@@ -1039,8 +1039,8 @@ async def test_a_failed_run_is_recorded_and_not_tried_again_by_a_restart_or_anot
     working = Script([TextPart("None are left unnamed.")])
     with EDITOR.override(model=working.model):
         await _drain(_queue(core, edits, config_store))
-        config_store.settings.editor_model = EditorModel(
-            EditorProvider.ANTHROPIC, "claude-test"
+        config_store.settings.editor = Editor(
+            model=EditorModel(EditorProvider.ANTHROPIC, "claude-test")
         )
         await _drain(queue)
 
@@ -1166,16 +1166,16 @@ async def test_without_an_editor_nothing_is_edited_and_without_a_key_the_edit_fa
     config_store: ConfigStore,
     metric_events: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
 ) -> None:
-    """Unset editor_model edits nothing; a provider the server has no key for is a failure."""
+    """Unset editor edits nothing; a provider the server has no key for is a failure."""
     await _transcribe(core, paths)
     script = Script([TextPart("Done.")])
     queue = _queue(core, edits, config_store)
-    config_store.settings.editor_model = None
+    config_store.settings.editor = None
 
     with EDITOR.override(model=script.model):
         assert await queue._step() is False
-        config_store.settings.editor_model = EditorModel(
-            EditorProvider.GOOGLE, "gemini-test"
+        config_store.settings.editor = Editor(
+            model=EditorModel(EditorProvider.GOOGLE, "gemini-test")
         )
         await _drain(queue)
 
@@ -1307,7 +1307,7 @@ async def test_a_failure_other_than_a_connection_is_not_sent_again(
 
 
 @pytest.mark.asyncio
-async def test_a_feeds_editor_model_edits_its_episodes_in_place_of_the_servers(
+async def test_a_feeds_editor_edits_its_episodes_in_place_of_the_servers(
     core: SqlalchemyCore,
     paths: PathManager,
     edits: TranscriptEdits,
@@ -1321,7 +1321,7 @@ async def test_a_feeds_editor_model_edits_its_episodes_in_place_of_the_servers(
         {
             "url": "https://example.com/decoder",
             "schedule": "@daily",
-            "editor_model": "openai-compatible:kimi-k3.1-pro",
+            "editor": {"model": "openai-compatible:kimi-k3.1-pro"},
         }
     )
     await _transcribe(core, paths)

@@ -37,7 +37,7 @@ from ..metrics import MetricEvent, error_field
 from ..validation_sentences import describe_invalid_arguments, describe_yaml_error
 from . import yaml_edit
 from .config import AppSettings, load_settings_from_text
-from .feed_config import FeedConfig
+from .feed_config import BLOCKS, FeedConfig
 from .types import FeedMetadataOverrides
 
 logger = logging.getLogger(__name__)
@@ -95,7 +95,7 @@ def config_revision(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-LIVE_SETTINGS = frozenset({"editor_model", "openai_compatible_base_url"})
+LIVE_SETTINGS = frozenset({"editor", "openai_compatible_base_url"})
 """Server settings the running server reads from the store as it works, so a
 change takes effect at once rather than at the next restart."""
 
@@ -114,17 +114,19 @@ def _raw(text: str) -> dict[str, Any]:
 def feed_changed_keys(previous: FeedConfig, current: FeedConfig) -> frozenset[str]:
     """Return the effective keys that differ between two configs of one feed.
 
-    Metadata keys are reported one by one, as ``metadata.title``.
+    The keys of a block are reported one by one, as ``metadata.title`` and
+    ``editor.model``.
     """
     before, after = previous.model_dump(), current.model_dump()
-    keys = {key for key in before if key != "metadata" and before[key] != after[key]}
-    meta_before = cast(dict[str, Any], before["metadata"] or {})
-    meta_after = cast(dict[str, Any], after["metadata"] or {})
-    keys |= {
-        f"metadata.{key}"
-        for key in FeedMetadataOverrides.model_fields
-        if meta_before.get(key) != meta_after.get(key)
-    }
+    keys = {key for key in before if key not in BLOCKS and before[key] != after[key]}
+    for name, block in BLOCKS.items():
+        block_before = cast(dict[str, Any], before[name] or {})
+        block_after = cast(dict[str, Any], after[name] or {})
+        keys |= {
+            f"{name}.{key}"
+            for key in block.model_fields
+            if block_before.get(key) != block_after.get(key)
+        }
     return frozenset(keys)
 
 
@@ -448,7 +450,7 @@ class ConfigStore:
         The config is loaded again with every server setting removed from the
         YAML, so the settings still set came from elsewhere. The feeds stay, so
         an environment variable that sets part of a feed still validates,
-        without their ``editor_model``, which needs the server's.
+        without their ``editor``, which needs the server's.
         """
         feeds_only = {
             key: value
@@ -458,7 +460,7 @@ class ConfigStore:
         feeds = cast(dict[str, Any], feeds_only.get("feeds") or {})
         for block in (feeds_only.get("defaults"), *feeds.values()):
             if isinstance(block, dict):
-                cast(dict[str, Any], block).pop("editor_model", None)
+                cast(dict[str, Any], block).pop("editor", None)
         return frozenset(
             load_settings_from_text(yaml.safe_dump(feeds_only)).model_fields_set
         )

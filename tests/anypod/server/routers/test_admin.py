@@ -35,7 +35,12 @@ import yaml
 
 from anypod.config import AppSettings, ConfigStore, FeedConfig
 from anypod.config.config import load_settings_from_text
-from anypod.config.types import EditorModel, EditorProvider, FeedMetadataOverrides
+from anypod.config.types import (
+    Editor,
+    EditorModel,
+    EditorProvider,
+    FeedMetadataOverrides,
+)
 from anypod.data_coordinator import RunTracker
 from anypod.data_coordinator.types import Refresh
 from anypod.db import DownloadDatabase, FeedDatabase, events
@@ -229,7 +234,9 @@ async def test_status_lists_what_the_editor_failed_on_until_it_is_asked_again(
     client: httpx.AsyncClient, core: SqlalchemyCore, config_store: ConfigStore
 ) -> None:
     """``editor`` lists the DOWNLOADED episodes of transcribing feeds whose edit or chapters failed, with the newest standing failure's error."""
-    config_store.settings.editor_model = EditorModel(EditorProvider.OPENAI, "gpt-x")
+    config_store.settings.editor = Editor(
+        model=EditorModel(EditorProvider.OPENAI, "gpt-x")
+    )
     feed_db, download_db = FeedDatabase(core), DownloadDatabase(core)
     scheduled = await feed_db.get_feed_by_id(SCHEDULED)
     await feed_db.upsert_feed(scheduled.model_copy(update={"transcribe": True}))
@@ -609,7 +616,7 @@ async def test_refresh_metadata_runs_on_the_named_downloads(
 
 
 @pytest.mark.asyncio
-async def test_refresh_metadata_refuses_an_edit_while_no_editor_model_is_set(
+async def test_refresh_metadata_refuses_an_edit_while_no_editor_is_set(
     client: httpx.AsyncClient, coordinator: MagicMock, config_store: ConfigStore
 ) -> None:
     """Asking for ``edit`` with no editor queues nothing at all; with one, the run gets it."""
@@ -617,7 +624,9 @@ async def test_refresh_metadata_refuses_an_edit_while_no_editor_model_is_set(
         f"/feeds/{SCHEDULED}/refresh-metadata",
         json={"download_ids": None, "what": ["metadata", "edit"]},
     )
-    config_store.settings.editor_model = EditorModel(EditorProvider.OPENAI, "gpt-x")
+    config_store.settings.editor = Editor(
+        model=EditorModel(EditorProvider.OPENAI, "gpt-x")
+    )
     asked = await client.post(
         f"/feeds/{SCHEDULED}/refresh-metadata",
         params={"wait": 5},
@@ -625,9 +634,7 @@ async def test_refresh_metadata_refuses_an_edit_while_no_editor_model_is_set(
     )
 
     assert refused.status_code == 409
-    assert refused.json() == {
-        "error": "No `editor_model` is set, so nothing was queued."
-    }
+    assert refused.json() == {"error": "No `editor` is set, so nothing was queued."}
     assert asked.status_code == 200
     assert coordinator.refresh_metadata.await_count == 1
     assert coordinator.refresh_metadata.call_args.args[3:] == (

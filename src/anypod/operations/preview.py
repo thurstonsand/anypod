@@ -470,7 +470,7 @@ class PreviewFeed:
             await self._download_db.get_shown_downloads(
                 feed_id,
                 [o.download_id for o in outcomes],
-                editor_on=self._config_store.settings.editor_model is not None,
+                editor_on=self._config_store.settings.editor is not None,
             )
             if db_feed is not None
             else {}

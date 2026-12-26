@@ -1577,7 +1577,7 @@ class DownloadDatabase:
         """Return the newest published episode waiting for its chapters.
 
         Args:
-            editor_on: Whether ``editor_model`` is set, so an episode waits
+            editor_on: Whether ``editor`` is set, so an episode waits
                 for its edit first.
 
         Returns:
@@ -1663,7 +1663,7 @@ class DownloadDatabase:
         first two and joins the last; a failed chapters run leaves it.
 
         Args:
-            editor_on: Whether ``editor_model`` is set.
+            editor_on: Whether ``editor`` is set.
         """
         steps = [and_(*self._queued_for_transcription())]
         if editor_on:
@@ -1675,7 +1675,7 @@ class DownloadDatabase:
         """Whether a download is held out of its feed's RSS.
 
         Args:
-            editor_on: Whether ``editor_model`` is set.
+            editor_on: Whether ``editor`` is set.
         """
         return and_(
             col(Download.status) == DownloadStatus.DOWNLOADED,
@@ -1706,7 +1706,7 @@ class DownloadDatabase:
 
         Args:
             feed_id: The feed identifier.
-            editor_on: Whether ``editor_model`` is set.
+            editor_on: Whether ``editor`` is set.
             publish: Writes the feed's RSS from every released DOWNLOADED
                 download of the feed, newest first, and returns how many
                 episodes it lists.
@@ -1756,7 +1756,7 @@ class DownloadDatabase:
         """Return the feeds with a DOWNLOADED download no longer held and not yet released.
 
         Args:
-            editor_on: Whether ``editor_model`` is set.
+            editor_on: Whether ``editor`` is set.
 
         Returns:
             Their feed identifiers.
@@ -1785,7 +1785,7 @@ class DownloadDatabase:
         Args:
             feed_id: The feed identifier.
             download_ids: The downloads; those that do not exist are left out.
-            editor_on: Whether ``editor_model`` is set.
+            editor_on: Whether ``editor`` is set.
 
         Returns:
             Each download and its shown status, by download ID.
@@ -1955,7 +1955,7 @@ class DownloadDatabase:
             published_before: Only downloads published before this time.
             limit: Maximum number of downloads to return.
             offset: Number of matching downloads to skip.
-            editor_on: Whether ``editor_model`` is set.
+            editor_on: Whether ``editor`` is set.
 
         Returns:
             The page of downloads, newest first, each with its shown status,
@@ -1998,7 +1998,7 @@ class DownloadDatabase:
         """Count downloads grouped by feed ID and shown status in a single query.
 
         Args:
-            editor_on: Whether ``editor_model`` is set.
+            editor_on: Whether ``editor`` is set.
 
         Returns:
             Nested mapping of ``feed_id -> {ShownStatus: count}``.

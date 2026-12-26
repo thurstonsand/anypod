@@ -661,7 +661,7 @@ async def test_put_with_config_writes_the_object_as_the_block(
             {"set": {"kep_last": 9}},
             "kep_last is not a feed setting. Settings: enabled, url, yt_args, "
             "schedule, keep_last, since, max_errors, transcript_lang, "
-            "transcript_source_priority, transcribe, remember_spellings, editor_model, "
+            "transcript_source_priority, transcribe, remember_spellings, editor, "
             "download_delay, "
             "media_conversion, "
             "embed_thumbnail, metadata.",
@@ -1565,13 +1565,17 @@ async def test_set_config_refuses_an_editor_model_the_server_cannot_use(
     async with server.mcp() as client:
         result = await client.call_tool(
             "set_config",
-            {"section": "settings", "reason": "Edit.", "set": {"editor_model": model}},
+            {
+                "section": "settings",
+                "reason": "Edit.",
+                "set": {"editor": {"model": model}},
+            },
         )
 
     assert result.is_error
     assert result.content == [types.TextContent(text=sentence)]
     assert config_path.read_text(encoding="utf-8") == CONFIG
-    assert server.store.settings.editor_model is None
+    assert server.store.settings.editor is None
 
 
 @pytest.mark.asyncio
@@ -1588,13 +1592,14 @@ async def test_set_config_puts_an_editor_model_the_provider_has_in_force_at_once
             {
                 "section": "settings",
                 "reason": "Edit transcripts.",
-                "set": {"editor_model": "openai:gpt-6.2-sol"},
+                "set": {"editor": {"model": "openai:gpt-6.2-sol"}},
             },
         )
     status = (await server.admin.get("/status")).json()
 
     assert not result.is_error
-    assert str(server.store.settings.editor_model) == "openai:gpt-6.2-sol"
+    assert server.store.settings.editor is not None
+    assert str(server.store.settings.editor.model) == "openai:gpt-6.2-sol"
     assert status["config"]["restart_required"] == []
 
 
@@ -1645,7 +1650,11 @@ async def test_set_config_refuses_an_openai_compatible_model_its_host_does_not_l
     async with server.mcp() as client:
         result = await client.call_tool(
             "set_config",
-            {"section": "settings", "reason": "Edit.", "set": {"editor_model": model}},
+            {
+                "section": "settings",
+                "reason": "Edit.",
+                "set": {"editor": {"model": model}},
+            },
         )
 
     assert result.is_error
@@ -1667,12 +1676,13 @@ async def test_set_config_puts_an_openai_compatible_model_its_host_lists_in_forc
             {
                 "section": "settings",
                 "reason": "Edit on an open-weight model.",
-                "set": {"editor_model": "openai-compatible:kimi-k3.1-pro"},
+                "set": {"editor": {"model": "openai-compatible:kimi-k3.1-pro"}},
             },
         )
 
     assert not result.is_error
-    assert str(server.store.settings.editor_model) == "openai-compatible:kimi-k3.1-pro"
+    assert server.store.settings.editor is not None
+    assert str(server.store.settings.editor.model) == "openai-compatible:kimi-k3.1-pro"
 
 
 @pytest.mark.asyncio
@@ -1691,7 +1701,7 @@ async def test_set_config_checks_a_model_at_the_address_the_same_write_sets(
                 "reason": "Edit on an open-weight model.",
                 "set": {
                     "openai_compatible_base_url": fake_openai,
-                    "editor_model": "openai-compatible:kimi-k3.1-pro",
+                    "editor": {"model": "openai-compatible:kimi-k3.1-pro"},
                 },
             },
         )
@@ -1699,12 +1709,13 @@ async def test_set_config_checks_a_model_at_the_address_the_same_write_sets(
 
     assert not result.is_error
     assert server.store.settings.openai_compatible_base_url == fake_openai
-    assert str(server.store.settings.editor_model) == "openai-compatible:kimi-k3.1-pro"
+    assert server.store.settings.editor is not None
+    assert str(server.store.settings.editor.model) == "openai-compatible:kimi-k3.1-pro"
     assert status["config"]["restart_required"] == []
 
 
 @pytest.mark.asyncio
-async def test_a_feed_editor_model_is_checked_with_its_provider_and_replaces_the_servers(
+async def test_a_feed_editor_is_checked_with_its_provider_and_replaces_the_servers(
     server: Server, fake_openai: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """set_feed asks the host for a new model, and the feed's episodes get it."""
@@ -1719,7 +1730,7 @@ async def test_a_feed_editor_model_is_checked_with_its_provider_and_replaces_the
             {
                 "section": "settings",
                 "reason": "Edit transcripts.",
-                "set": {"editor_model": "openai:gpt-6.2-sol"},
+                "set": {"editor": {"model": "openai:gpt-6.2-sol"}},
             },
         )
         unknown = await client.call_tool(
@@ -1727,7 +1738,7 @@ async def test_a_feed_editor_model_is_checked_with_its_provider_and_replaces_the
             {
                 "feed_id": "vergecast",
                 "reason": "OpenAI refuses this show.",
-                "set": {"editor_model": "openai-compatible:kimi-k9"},
+                "set": {"editor.model": "openai-compatible:kimi-k9"},
             },
         )
         listed = await client.call_tool(
@@ -1735,7 +1746,7 @@ async def test_a_feed_editor_model_is_checked_with_its_provider_and_replaces_the
             {
                 "feed_id": "vergecast",
                 "reason": "OpenAI refuses this show.",
-                "set": {"editor_model": "openai-compatible:kimi-k3.1-pro"},
+                "set": {"editor.model": "openai-compatible:kimi-k3.1-pro"},
             },
         )
         config = await client.call_tool("get_config", {})
@@ -1748,19 +1759,19 @@ async def test_a_feed_editor_model_is_checked_with_its_provider_and_replaces_the
     assert listed.structured_content["run"]["status"] == "succeeded"
     assert not config.is_error
     assert [
-        str(server.store.settings.editor_model_for(feed_id))
+        str(editor.model)
+        if (editor := server.store.settings.editor_for(feed_id))
+        else None
         for feed_id in ("vergecast", "picks")
     ] == ["openai-compatible:kimi-k3.1-pro", "openai:gpt-6.2-sol"]
 
 
 @pytest.mark.asyncio
-async def test_a_feed_editor_model_without_the_servers_is_refused_by_hand_or_by_api(
+async def test_a_feed_editor_without_the_servers_is_refused_by_hand_or_by_api(
     server: Server, config_path: Path
 ) -> None:
-    """The server's editor_model turns the editor on; a feed's alone is not a valid config."""
-    sentence = (
-        "A feed's `editor_model` replaces the server's, and this server has none."
-    )
+    """The server's editor turns the editor on; a feed's alone is not a valid config."""
+    sentence = "A feed's `editor` replaces the server's, and this server has none."
 
     async with server.mcp() as client:
         refused = await client.call_tool(
@@ -1768,12 +1779,13 @@ async def test_a_feed_editor_model_without_the_servers_is_refused_by_hand_or_by_
             {
                 "feed_id": "vergecast",
                 "reason": "OpenAI refuses this show.",
-                "set": {"editor_model": "openai-compatible:kimi-k3.1-pro"},
+                "set": {"editor.model": "openai-compatible:kimi-k3.1-pro"},
             },
         )
     config_path.write_text(
         CONFIG.replace(
-            "keep_last: 5", "keep_last: 5\n        editor_model: openai:gpt-6.2-sol"
+            "keep_last: 5",
+            "keep_last: 5\n        editor:\n            model: openai:gpt-6.2-sol",
         )
     )
     held = await server.admin.patch("/feeds/vergecast", json={"set": {"keep_last": 7}})
@@ -1784,4 +1796,4 @@ async def test_a_feed_editor_model_without_the_servers_is_refused_by_hand_or_by_
     assert held.status_code == 409
     assert status["config"]["status"] == "invalid_on_disk"
     assert status["config"]["error"] == sentence
-    assert server.store.feeds["vergecast"].editor_model is None
+    assert server.store.feeds["vergecast"].editor is None

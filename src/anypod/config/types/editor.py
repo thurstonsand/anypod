@@ -1,10 +1,10 @@
-"""The ``editor_model`` setting: which provider's model edits transcripts."""
+"""The ``editor`` setting: which provider's model edits transcripts."""
 
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any
 
-from pydantic import BeforeValidator, PlainSerializer
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer
 
 
 class EditorProvider(StrEnum):
@@ -33,25 +33,22 @@ class EditorModel:
         return f"{self.provider}:{self.name}"
 
 
-def parse_editor_model(value: Any) -> EditorModel | None:
-    """Read ``editor_model`` as written in the config or the environment.
+def parse_editor_model(value: Any) -> EditorModel:
+    """Read ``editor.model`` as written in the config.
 
     Args:
-        value: ``provider:model``, an ``EditorModel``, None, or the string
-            ``null`` (how an environment variable says None).
+        value: ``provider:model``, or an ``EditorModel``.
 
     Returns:
-        The model, or None for no editor.
+        The model.
 
     Raises:
         ValueError: If the value is not ``provider:model`` with one of the
             providers.
     """
     match value:
-        case None | EditorModel():
+        case EditorModel():
             return value
-        case str() as text if text.strip().lower() == "null":
-            return None
         case str() as text:
             provider, _, name = text.strip().partition(":")
             if not provider or not name.strip() or any(c.isspace() for c in name):
@@ -70,9 +67,22 @@ def parse_editor_model(value: Any) -> EditorModel | None:
             )
 
 
-type EditorModelSetting = Annotated[
-    EditorModel | None,
-    BeforeValidator(parse_editor_model),
-    PlainSerializer(lambda model: None if model is None else str(model)),
-]
-"""``editor_model`` as a settings field: read from text, written back as text."""
+class Editor(BaseModel):
+    """The ``editor`` block: the model that edits transcripts and writes chapters.
+
+    Attributes:
+        model: The model.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    model: Annotated[
+        EditorModel,
+        BeforeValidator(parse_editor_model),
+        PlainSerializer(str),
+    ] = Field(
+        description=(
+            "Written as `provider:model`, such as `openai:gpt-6.2-sol`; the provider "
+            "is `openai`, `anthropic`, `google` or `openai-compatible`."
+        )
+    )

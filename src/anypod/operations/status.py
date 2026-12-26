@@ -143,7 +143,7 @@ class ListFeeds:
         configs = self._config_store.feeds
         rows = {feed.id: feed for feed in await self._feed_db.get_feeds()}
         counts = await self._download_db.count_downloads_by_feed_and_status(
-            editor_on=self._config_store.settings.editor_model is not None
+            editor_on=self._config_store.settings.editor is not None
         )
         last_runs = await self._run_db.get_last_finished_runs(None)
         apply_errors = await self._run_manager.apply_errors()
@@ -247,7 +247,7 @@ class EditorState(BaseModel):
     """The editor's model and the episodes it failed on.
 
     Attributes:
-        model: ``editor_model``, or None when no editor is set.
+        model: The server's ``editor.model``, or None when no editor is set.
         failed: Each feed's DOWNLOADED episodes whose edit or chapters
             failed and stand that way; ``refresh_metadata`` with ``edit``
             tries them again.
@@ -334,7 +334,7 @@ class GetStatus:
         store = self._config_store
         transcription = await self._transcription_queue.status()
         current = transcription.current
-        model = store.settings.editor_model
+        editor = store.settings.editor
         failures = await self._download_db.editor_failures()
         return Status(
             version=anypod_version(),
@@ -359,7 +359,7 @@ class GetStatus:
                 ),
             ),
             editor=EditorState(
-                model=None if model is None else str(model),
+                model=None if editor is None else str(editor.model),
                 failed=[
                     FailedEpisodes(feed_id=feed_id, download_ids=download_ids)
                     for feed_id, download_ids in failures.failed.items()

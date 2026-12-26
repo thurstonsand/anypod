@@ -1,6 +1,6 @@
 """The providers the editor runs on: their keys, their models, and checking a model exists.
 
-``editor_model`` names a provider and its model. The provider's key comes
+``editor.model`` names a provider and its model. The provider's key comes
 from the environment; the address of an ``openai-compatible`` host is the
 server setting ``openai_compatible_base_url``. A model is checked with its provider only when the setting is written,
 by asking the provider for the model, or an ``openai-compatible`` host for
@@ -27,7 +27,7 @@ from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
-from ..config.types import EditorModel, EditorProvider
+from ..config.types import Editor, EditorModel, EditorProvider
 from ..exceptions import (
     EditorRefusedError,
     InvalidArgumentsError,
@@ -83,7 +83,7 @@ def _no_key(provider: EditorProvider, base_url: str | None) -> str:
     return f"This server has {_lacks(provider)}. It can use {can_use}."
 
 
-def chat_model(model: EditorModel, base_url: str | None) -> Model | None:
+def chat_model(editor: Editor, base_url: str | None) -> Model | None:
     """Build the Pydantic AI model that runs the editor.
 
     OpenAI's models take tools and reasoning together only through its
@@ -91,7 +91,7 @@ def chat_model(model: EditorModel, base_url: str | None) -> Model | None:
     ``openai-compatible`` host is one that speaks its Chat Completions API.
 
     Args:
-        model: The model, as ``editor_model`` names it.
+        editor: The editor, as ``editor`` sets it.
         base_url: The address of the ``openai-compatible`` host, as
             ``openai_compatible_base_url`` gives it.
 
@@ -99,6 +99,7 @@ def chat_model(model: EditorModel, base_url: str | None) -> Model | None:
         The model, ready to be given to an agent run; None when the server
         cannot use its provider.
     """
+    model = editor.model
     key = _api_key(model.provider, base_url)
     if key is None:
         return None

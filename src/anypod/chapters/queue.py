@@ -11,9 +11,9 @@ The creator's chapters are the ones the feed's source publishes for the
 episode apart from its description, read live when the source has any
 (``FeedSource.fetch_chapters``), and otherwise the description's; a source
 that cannot give the ones it lists leaves the description's, with a warning.
-With ``editor_model`` set and anypod's transcript in hand, the editor's
-chapters run writes them from the creator's (``editor.chapters``), on the
-feed's ``editor_model`` when it has one. With no
+With ``editor`` set and anypod's transcript in hand, the editor's
+chapters run writes them from the creator's (``editor.chapters``), with the
+feed's ``editor`` when it has one. With no
 editor, or no transcript, they are the creator's alone. A run that fails
 leaves the creator's alone, records ``chapters_failed`` and is not tried
 again; one the shutdown cancels leaves the episode waiting, and the next
@@ -34,7 +34,7 @@ import time
 from typing import Any
 
 from ..config import ConfigStore
-from ..config.types import EditorModel
+from ..config.types import Editor, EditorModel
 from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, FeedDatabase, events
 from ..db.types import Download, Feed
@@ -60,7 +60,7 @@ class ChaptersQueue:
         _sources: Chooses the source that may publish an episode's chapters.
         _data_coordinator: Writes a feed's RSS again with new chapters.
         _store: Loads each episode's transcript.
-        _config_store: Holds ``editor_model``.
+        _config_store: Holds ``editor``.
         _poll_interval: How often the queue looks again when nothing waits.
     """
 
@@ -103,11 +103,11 @@ class ChaptersQueue:
         """
         settings = self._config_store.settings
         download = await self._download_db.next_for_chapters(
-            editor_on=settings.editor_model is not None
+            editor_on=settings.editor is not None
         )
         if download is None:
             return False
-        if await self._write(download, settings.editor_model_for(download.feed_id)):
+        if await self._write(download, settings.editor_for(download.feed_id)):
             try:
                 await self._data_coordinator.regenerate_rss(download.feed_id)
             except Exception as e:
@@ -136,7 +136,7 @@ class ChaptersQueue:
             return published
         return creator_chapters(download.description, download.duration)
 
-    async def _write(self, download: Download, model: EditorModel | None) -> bool:
+    async def _write(self, download: Download, editor: Editor | None) -> bool:
         """Write one episode's chapters and record how it went.
 
         Returns:
@@ -147,10 +147,10 @@ class ChaptersQueue:
         log_params: dict[str, Any] = {
             "feed_id": download.feed_id,
             "download_id": download.id,
-            "editor_model": None if model is None else str(model),
+            "editor_model": None if editor is None else str(editor.model),
         }
         metric = {**log_params, "event": MetricEvent.CHAPTERS_WRITE}
-        if model is None or transcript_kind(download) != TranscriptKind.ANYPOD:
+        if editor is None or transcript_kind(download) != TranscriptKind.ANYPOD:
             chapters = creator_only(creators, download.duration)
             stored = await self._download_db.write_chapters(
                 download,
@@ -181,7 +181,10 @@ class ChaptersQueue:
                 },
             )
             return stored
-        chat = chat_model(model, self._config_store.settings.openai_compatible_base_url)
+        model = editor.model
+        chat = chat_model(
+            editor, self._config_store.settings.openai_compatible_base_url
+        )
         if chat is None:
             return await self._fail(
                 download,

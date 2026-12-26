@@ -1,7 +1,7 @@
 """Every word the editor's model reads: its prompt, its first message, its tools and their replies.
 
 The owner approved this text word for word. It is anypod's own, sent only to
-the provider of ``editor_model``, and appears on neither MCP nor REST.
+the provider of ``editor.model``, and appears on neither MCP nor REST.
 """
 
 from collections.abc import Sequence

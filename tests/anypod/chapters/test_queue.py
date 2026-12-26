@@ -37,7 +37,7 @@ import respx
 
 from anypod.chapters.queue import ChaptersQueue
 from anypod.config import ConfigStore, FeedConfig
-from anypod.config.types import EditorModel, EditorProvider
+from anypod.config.types import Editor, EditorModel, EditorProvider
 from anypod.data_coordinator import DataCoordinator
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase, LayerDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
@@ -66,7 +66,7 @@ from anypod.ytdlp_wrapper.ytdlp_wrapper import YtdlpWrapper
 
 FEED = "decoder"
 FEED_URL = "https://feeds.example.com/decoder.xml"
-SOL = EditorModel(EditorProvider.OPENAI, "gpt-test")
+SOL = Editor(model=EditorModel(EditorProvider.OPENAI, "gpt-test"))
 
 # Every word lasts half a second: the intro is 0-15 s, the ad 15-30 s and
 # the talk about rockets 30-60 s.
@@ -154,7 +154,7 @@ def config_store() -> ConfigStore:
     store = config_store_with_feeds(
         {FEED: FeedConfig.model_validate({"url": FEED_URL, "schedule": "0 3 * * *"})}
     )
-    store.settings.editor_model = SOL
+    store.settings.editor = SOL
     return store
 
 
@@ -437,8 +437,8 @@ async def test_without_an_editor_the_creators_chapters_are_stored_alone(
     data_coordinator: MagicMock,
     sources: SourceSelector,
 ) -> None:
-    """No editor_model: no model is asked, and the creator's list is published as written."""
-    config_store.settings.editor_model = None
+    """No editor: no model is asked, and the creator's list is published as written."""
+    config_store.settings.editor = None
     await _transcribe(core, paths)
     script = Script([TextPart("Never asked.")])
 
@@ -520,7 +520,7 @@ async def test_a_refusal_is_recorded_in_one_line_with_the_response_beside_it(
 
 
 @pytest.mark.asyncio
-async def test_a_feeds_editor_model_writes_its_chapters_in_place_of_the_servers(
+async def test_a_feeds_editor_writes_its_chapters_in_place_of_the_servers(
     core: SqlalchemyCore,
     paths: PathManager,
     config_store: ConfigStore,
@@ -535,7 +535,7 @@ async def test_a_feeds_editor_model_writes_its_chapters_in_place_of_the_servers(
         {
             "url": FEED_URL,
             "schedule": "0 3 * * *",
-            "editor_model": "openai-compatible:kimi-k3.1-pro",
+            "editor": {"model": "openai-compatible:kimi-k3.1-pro"},
         }
     )
     await _transcribe(core, paths)
@@ -633,7 +633,7 @@ async def test_a_mirrors_chapters_file_gives_the_creators_chapters(
     respx_mock: respx.Router,
 ) -> None:
     """The file the feed lists for the episode now wins over the description's list."""
-    config_store.settings.editor_model = None
+    config_store.settings.editor = None
     download_id = await _waiting(core, SourceType.PODCAST)
     feed = respx_mock.get(FEED_URL).mock(
         return_value=httpx.Response(200, content=_rss(_GUID, _CHAPTERS_TAG))
@@ -659,7 +659,7 @@ async def test_a_mirror_episode_without_a_chapters_file_takes_the_descriptions(
     respx_mock: respx.Router,
 ) -> None:
     """With no JSON podcast:chapters for the episode, only the feed is read and the description's list stands."""
-    config_store.settings.editor_model = None
+    config_store.settings.editor = None
     download_id = await _waiting(core, SourceType.PODCAST)
     feed = respx_mock.get(FEED_URL).mock(
         return_value=httpx.Response(
@@ -723,7 +723,7 @@ async def test_a_chapters_file_that_cannot_be_had_leaves_the_descriptions(
     file: httpx.Response | Exception | None,
 ) -> None:
     """Whatever keeps the file from being read, the description's list is stored and the cause is warned of."""
-    config_store.settings.editor_model = None
+    config_store.settings.editor = None
     download_id = await _waiting(core, SourceType.PODCAST)
     respx_mock.get(FEED_URL).mock(return_value=feed)
     respx_mock.get(_CHAPTERS_URL).mock(
@@ -759,7 +759,7 @@ async def test_a_feed_yt_dlp_reads_sends_no_request_for_chapters(
     ytdlp_wrapper: MagicMock,
 ) -> None:
     """A YouTube playlist's episode takes the description's list, with no request and nothing asked of yt-dlp."""
-    config_store.settings.editor_model = None
+    config_store.settings.editor = None
     download_id = await _waiting(core, SourceType.PLAYLIST)
 
     assert await _queue(core, paths, config_store, data_coordinator, sources)._step()

@@ -116,7 +116,7 @@ One per attempt to write a feed's RSS: `feed_id`, `outcome`, `seconds`, and `epi
 
 ### `episode_release`
 
-One per RSS write that let held episodes into a feed's RSS: `feed_id` and how many it `released`. On a feed with `transcribe` on, a new episode stays out of the RSS until its transcript, and its edit when `editor_model` is set, is done or has failed; this is when it enters. A sync, a transcription or edit, the boot apply and a config change can each release, so it carries `run_id` only when a run released.
+One per RSS write that let held episodes into a feed's RSS: `feed_id` and how many it `released`. On a feed with `transcribe` on, a new episode stays out of the RSS until its transcript, and its edit when `editor` is set, is done or has failed; this is when it enters. A sync, a transcription or edit, the boot apply and a config change can each release, so it carries `run_id` only when a run released.
 
 ## Transcripts
 

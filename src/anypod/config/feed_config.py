@@ -19,7 +19,7 @@ from ..db.types.transcript_source import TranscriptSource
 from ..ytdlp_grammar import UnreadableYtArgsError, parse_yt_args
 from .types import (
     CronExpression,
-    EditorModelSetting,
+    Editor,
     FeedMetadataOverrides,
     MediaConversionPreset,
 )
@@ -66,6 +66,14 @@ def _parses(args: list[str]) -> bool:
     return True
 
 
+BLOCKS: dict[str, type[BaseModel]] = {
+    "metadata": FeedMetadataOverrides,
+    "editor": Editor,
+}
+"""The feed keys whose value is a block of keys, each set and reported on its
+own as ``metadata.title``."""
+
+
 class FeedConfig(BaseModel):
     """Configuration for a single podcast feed.
 
@@ -76,9 +84,8 @@ class FeedConfig(BaseModel):
         keep_last: Number of latest downloads to keep (prune policy).
         since: Only download newer downloads since this ISO8601 timestamp (prune policy).
         max_errors: Max attempts for downloading before marking as ERROR.
-        editor_model: The model that edits this feed's transcripts and
-            writes its chapters in place of the server's; None for the
-            server's.
+        editor: The editor of this feed's transcripts and chapters, in
+            place of the server's whole; None for the server's.
         metadata: Podcast metadata overrides for RSS feed generation.
                   Any values not specified here will be extracted from
                   the source content where possible.
@@ -177,11 +184,11 @@ class FeedConfig(BaseModel):
             "unrelated shows."
         ),
     )
-    editor_model: EditorModelSetting = Field(
+    editor: Editor | None = Field(
         default=None,
         description=(
-            "The model that edits this feed's transcripts and writes its chapters, "
-            "in place of the server's `editor_model`. Written the same way."
+            "The editor for this feed, in place of the server's `editor`. Written "
+            "the same way."
         ),
     )
     download_delay: timedelta | None = Field(

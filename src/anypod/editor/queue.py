@@ -5,10 +5,10 @@ of it is newer than its last edit, no redo is about to replace it and the
 editor has not failed on it (``DownloadDatabase.next_for_editor``), newest
 published first. The queue starts once the transcription queue has
 recognised the voices of earlier transcriptions, which an edit needs.
-Nothing waits while the server's ``editor_model`` is unset; the setting is
+Nothing waits while the server's ``editor`` is unset; the setting is
 read at every step, so setting it starts the queue and changing it moves to
 the new model, without editing again what was edited or what failed. Each
-episode is edited by its feed's ``editor_model`` when the feed has one. One edit runs at a
+episode is edited by its feed's ``editor`` when the feed has one. One edit runs at a
 time, beside syncs and transcription, taking no feed lock.
 
 Nothing of an edit is written until its run ends; a run the server's
@@ -27,7 +27,7 @@ again at once, from the corrected transcript.
 
 A new episode on a transcribing feed is held out of the RSS while it waits
 here with an editor set (``DownloadDatabase.release``), so each edit that
-commits or fails, and each change of ``editor_model``, has the feed's RSS
+commits or fails, and each change of ``editor``, has the feed's RSS
 written again to release what is no longer held.
 """
 
@@ -37,7 +37,7 @@ import logging
 import time
 
 from ..config import ConfigStore
-from ..config.types import EditorModel
+from ..config.types import Editor, EditorModel
 from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, FeedDatabase, events
 from ..db.types import Download
@@ -61,11 +61,11 @@ class EditorQueue:
         _data_coordinator: Writes a feed's RSS again to release held
             episodes.
         _edits: Opens edits of episodes.
-        _config_store: Holds ``editor_model``.
+        _config_store: Holds ``editor``.
         _voices_recognised: Set once the transcription queue has recognised
             the voices of episodes transcribed before speakers existed.
         _poll_interval: How often the queue looks again when nothing waits.
-        _model: The model the last step ran on.
+        _editor: The server's editor at the last step.
     """
 
     def __init__(
@@ -85,7 +85,7 @@ class EditorQueue:
         self._config_store = config_store
         self._voices_recognised = voices_recognised
         self._poll_interval = poll_interval
-        self._model: EditorModel | None = None
+        self._editor: Editor | None = None
 
     async def run(self) -> None:
         """Edit waiting episodes until cancelled, once earlier voices are recognised."""
@@ -108,19 +108,19 @@ class EditorQueue:
             Whether an episode was taken.
         """
         settings = self._config_store.settings
-        if settings.editor_model != self._model:
-            self._model = settings.editor_model
+        if settings.editor != self._editor:
+            self._editor = settings.editor
             # Setting or unsetting the editor changes which episodes wait
             # for it, and so which are held.
             await self._release(None)
-        if settings.editor_model is None:
+        if settings.editor is None:
             return False
         download = await self._download_db.next_for_editor()
         if download is None:
             return False
-        model = settings.editor_model_for(download.feed_id)
-        assert model is not None
-        await self._edit(download, model)
+        editor = settings.editor_for(download.feed_id)
+        assert editor is not None
+        await self._edit(download, editor)
         await self._release(download.feed_id)
         return True
 
@@ -145,14 +145,17 @@ class EditorQueue:
             await self._feed_db.get_feed_by_id(download.feed_id), download
         )
 
-    async def _edit(self, download: Download, model: EditorModel) -> None:
+    async def _edit(self, download: Download, editor: Editor) -> None:
         """Edit one episode and record how it went."""
+        model = editor.model
         log_params = {
             "feed_id": download.feed_id,
             "download_id": download.id,
             "editor_model": str(model),
         }
-        chat = chat_model(model, self._config_store.settings.openai_compatible_base_url)
+        chat = chat_model(
+            editor, self._config_store.settings.openai_compatible_base_url
+        )
         if chat is None:
             failure = EditorFailure(missing_credentials(model.provider), None)
             logger.warning(

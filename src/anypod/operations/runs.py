@@ -247,7 +247,7 @@ class RefreshMetadata:
             UnknownFeedError: If the configuration does not define the feed.
             UnknownDownloadError: If a named download does not exist.
             OperationRefusedError: If the feed cannot run now, or ``what``
-                asks for an edit with no ``editor_model`` set.
+                asks for an edit with no ``editor`` set.
             DatabaseOperationError: If a database operation fails.
         """
         if download_ids == []:
@@ -256,12 +256,9 @@ class RefreshMetadata:
             await require_runnable_feed(
                 self._config_store, self._feed_db, self._run_manager, feed_id
             )
-            if (
-                Refresh.EDIT in what
-                and self._config_store.settings.editor_model is None
-            ):
+            if Refresh.EDIT in what and self._config_store.settings.editor is None:
                 raise OperationRefusedError(
-                    "No `editor_model` is set, so nothing was queued."
+                    "No `editor` is set, so nothing was queued."
                 )
             if download_ids is None:
                 unique_ids = await self._download_db.get_download_ids_by_status(

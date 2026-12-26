@@ -180,7 +180,7 @@ class ListDownloads:
             published_before=before,
             limit=limit,
             offset=offset,
-            editor_on=self._config_store.settings.editor_model is not None,
+            editor_on=self._config_store.settings.editor is not None,
         )
         truncated = (
             f"{total} downloads match and {len(downloads)} are shown. Narrow by "
@@ -279,7 +279,7 @@ class GetDownload:
         found = await self._download_db.get_shown_downloads(
             feed_id,
             [download_id],
-            editor_on=self._config_store.settings.editor_model is not None,
+            editor_on=self._config_store.settings.editor is not None,
         )
         if download_id not in found:
             await require_downloads(self._download_db, feed_id, [download_id])
@@ -475,7 +475,7 @@ class RemoveDownloads:
                 await self._download_db.get_shown_downloads(
                     feed_id,
                     [download.id for download in downloads],
-                    editor_on=self._config_store.settings.editor_model is not None,
+                    editor_on=self._config_store.settings.editor is not None,
                 )
             ).items()
         }

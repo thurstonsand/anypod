@@ -302,11 +302,11 @@ class SetFeed:
 
         Raises:
             InvalidArgumentsError: If the edit is malformed, the result is not
-                a valid configuration, or it sets an ``editor_model`` the
+                a valid configuration, or it sets an ``editor.model`` the
                 server cannot use.
             OperationRefusedError: If the file cannot be written now, the
                 edit cannot be spliced, or the provider of a new
-                ``editor_model`` could not be asked about it.
+                ``editor.model`` could not be asked about it.
             FileOperationError: If writing the file fails.
             DatabaseOperationError: If recording the change or the run fails.
         """

@@ -66,42 +66,43 @@ def test_history_retention_is_a_duration_or_null(
 
 
 @pytest.mark.parametrize(
-    ("line", "expected"),
+    ("block", "expected"),
     [
         (
-            "editor_model: anthropic:claude-sonnet-5-5",
+            "editor:\n  model: anthropic:claude-sonnet-5-5",
             EditorModel(EditorProvider.ANTHROPIC, "claude-sonnet-5-5"),
         ),
         (
-            "editor_model: google:gemini-4.0:latest",
+            "editor:\n  model: google:gemini-4.0:latest",
             EditorModel(EditorProvider.GOOGLE, "gemini-4.0:latest"),
         ),
         (
-            "editor_model: openai-compatible:moonshotai/kimi-k3.1-pro",
+            "editor:\n  model: openai-compatible:moonshotai/kimi-k3.1-pro",
             EditorModel(EditorProvider.OPENAI_COMPATIBLE, "moonshotai/kimi-k3.1-pro"),
         ),
-        ("editor_model: null", None),
+        ("editor: null", None),
         ("", None),
     ],
 )
 def test_editor_model_is_a_provider_and_its_model_or_unset(
-    line: str, expected: EditorModel | None
+    block: str, expected: EditorModel | None
 ) -> None:
     """The text after the first colon is the provider's own name for the model."""
-    settings = load_settings_from_text(f"{line}\nfeeds: {{}}\n")
+    settings = load_settings_from_text(f"{block}\nfeeds: {{}}\n")
 
-    assert settings.editor_model == expected
+    assert (None if settings.editor is None else settings.editor.model) == expected
 
 
 @pytest.mark.parametrize(
     "value",
     [
-        "gpt-6.2-sol",
-        "mistral:large",
-        "openai-chat:x",
-        "openai:",
-        ":gpt",
-        "openai:gpt 6",
+        "'gpt-6.2-sol'",
+        "'mistral:large'",
+        "'openai-chat:x'",
+        "'openai:'",
+        "':gpt'",
+        "'openai:gpt 6'",
+        "null",
     ],
 )
 def test_editor_model_refuses_what_is_not_one_of_the_providers_and_a_model(
@@ -109,33 +110,58 @@ def test_editor_model_refuses_what_is_not_one_of_the_providers_and_a_model(
 ) -> None:
     """Without a provider, with another provider or without a model, it is refused."""
     with pytest.raises(ValidationError):
-        load_settings_from_text(f"editor_model: '{value}'\nfeeds: {{}}\n")
+        load_settings_from_text(f"editor:\n  model: {value}\nfeeds: {{}}\n")
 
 
-def test_a_feeds_editor_model_replaces_the_servers_for_its_episodes() -> None:
+def test_an_editor_without_a_model_is_refused() -> None:
+    """The block names its model."""
+    with pytest.raises(ValidationError):
+        load_settings_from_text("editor: {}\nfeeds: {}\n")
+
+
+def test_editor_is_read_from_the_config_file_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EDITOR, which names a text editor, and EDITOR__MODEL set nothing."""
+    monkeypatch.setenv("EDITOR", "vim")
+    monkeypatch.setenv("EDITOR__MODEL", "anthropic:claude-sonnet-5-5")
+
+    unset = load_settings_from_text("feeds: {}\n")
+    written = load_settings_from_text(
+        "editor:\n  model: openai:gpt-6.2-sol\nfeeds: {}\n"
+    )
+
+    assert unset.editor is None
+    assert written.editor is not None
+    assert str(written.editor.model) == "openai:gpt-6.2-sol"
+
+
+def test_a_feeds_editor_replaces_the_servers_for_its_episodes() -> None:
     """A feed without one, and a feed not configured, get the server's."""
     settings = load_settings_from_text(
-        "editor_model: openai:gpt-6.2-sol\n"
+        "editor:\n"
+        "  model: openai:gpt-6.2-sol\n"
         "feeds:\n"
         "  hacking:\n"
         "    url: https://example.com/hacking\n"
         "    schedule: '@daily'\n"
-        "    editor_model: openai-compatible:kimi-k3.1-pro\n"
+        "    editor:\n"
+        "      model: openai-compatible:kimi-k3.1-pro\n"
         "  cooking:\n"
         "    url: https://example.com/cooking\n"
         "    schedule: '@daily'\n"
     )
 
     assert [
-        str(settings.editor_model_for(feed_id))
+        str(editor.model) if (editor := settings.editor_for(feed_id)) else None
         for feed_id in ("hacking", "cooking", "retired")
     ] == ["openai-compatible:kimi-k3.1-pro", "openai:gpt-6.2-sol", "openai:gpt-6.2-sol"]
 
 
 @pytest.mark.parametrize("where", ["feeds.hacking", "defaults"])
-def test_a_feeds_editor_model_without_the_servers_is_refused(where: str) -> None:
-    """Only the server's editor_model turns the editor on."""
-    block = "    editor_model: openai:gpt-6.2-sol\n"
+def test_a_feeds_editor_without_the_servers_is_refused(where: str) -> None:
+    """Only the server's editor turns the editor on."""
+    block = "    editor:\n      model: openai:gpt-6.2-sol\n"
     text = (
         ("defaults:\n" + block if where == "defaults" else "")
         + "feeds:\n  hacking:\n    url: https://example.com/hacking\n"
