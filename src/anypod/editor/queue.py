@@ -45,7 +45,7 @@ from ..metrics import MetricEvent, error_field
 from ..transcripts.edit import TranscriptEdits
 from .agent import run_editor
 from .limits import PART_REQUEST_LIMIT
-from .models import api_key, chat_model, failure_reason
+from .models import chat_model, failure_reason, missing_credentials
 from .prompt import EpisodeHeader
 
 logger = logging.getLogger(__name__)
@@ -149,9 +149,9 @@ class EditorQueue:
             "download_id": download.id,
             "editor_model": str(model),
         }
-        key = api_key(model.provider)
-        if key is None:
-            error = f"this server has no key for {model.provider}."
+        chat = chat_model(model)
+        if chat is None:
+            error = missing_credentials(model.provider)
             logger.warning(
                 "Could not edit transcript.",
                 extra={
@@ -171,7 +171,7 @@ class EditorQueue:
             result = await run_editor(
                 edit,
                 await self._header(download),
-                chat_model(model, key),
+                chat,
                 log_params,
             )
             counts = edit.counts()

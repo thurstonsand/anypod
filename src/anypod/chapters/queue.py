@@ -38,7 +38,7 @@ from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, FeedDatabase, events
 from ..db.types import Download, Feed
 from ..editor.chapters import run_chapters
-from ..editor.models import api_key, chat_model, failure_reason
+from ..editor.models import chat_model, failure_reason, missing_credentials
 from ..editor.prompt import EpisodeHeader
 from ..exceptions import SourceError
 from ..metrics import MetricEvent, error_field
@@ -180,14 +180,10 @@ class ChaptersQueue:
                 },
             )
             return stored
-        key = api_key(model.provider)
-        if key is None:
+        chat = chat_model(model)
+        if chat is None:
             return await self._fail(
-                download,
-                model,
-                creators,
-                f"this server has no key for {model.provider}.",
-                0.0,
+                download, model, creators, missing_credentials(model.provider), 0.0
             )
         logger.info("Writing chapters.", extra=log_params)
         started = time.monotonic()
@@ -198,7 +194,7 @@ class ChaptersQueue:
                 download.duration,
                 creators,
                 EpisodeHeader.of(feed, download),
-                chat_model(model, key),
+                chat,
                 log_params,
             )
         except asyncio.CancelledError:

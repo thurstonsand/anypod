@@ -37,21 +37,33 @@ LOOKUP_SECONDS = 10.0
 _NOT_FOUND = 404
 
 
-def api_key(provider: EditorProvider) -> str | None:
+def _api_key(provider: EditorProvider) -> str | None:
     """Return the server's key for a provider, or None when it has none."""
     return os.environ.get(KEY_VARIABLES[provider]) or None
 
 
+def _lacks(provider: EditorProvider) -> str:
+    """Say what the server lacks to use a provider, as ``has …`` continues it."""
+    return f"no key for {provider}"
+
+
+def missing_credentials(provider: EditorProvider) -> str:
+    """Say why a run on a provider the server cannot use failed, as a clause ending in a full stop."""
+    return f"this server has {_lacks(provider)}."
+
+
 def _no_key(provider: EditorProvider) -> str:
-    """Refuse a provider the server has no key for, naming the ones it has."""
-    usable = [p.value for p in EditorProvider if api_key(p) is not None]
+    """Refuse a provider the server cannot use, naming the ones it can."""
+    usable = [p.value for p in EditorProvider if _api_key(p) is not None]
     if not usable:
-        return f"This server has no key for {provider}, or for any other provider."
-    can_use = usable[0] if len(usable) == 1 else f"{usable[0]} and {usable[1]}"
-    return f"This server has no key for {provider}. It can use {can_use}."
+        return f"This server has {_lacks(provider)}, or for any other provider."
+    can_use = (
+        usable[0] if len(usable) == 1 else f"{', '.join(usable[:-1])} and {usable[-1]}"
+    )
+    return f"This server has {_lacks(provider)}. It can use {can_use}."
 
 
-def chat_model(model: EditorModel, key: str) -> Model:
+def chat_model(model: EditorModel) -> Model | None:
     """Build the Pydantic AI model that runs the editor.
 
     OpenAI's models take tools and reasoning together only through its
@@ -59,11 +71,14 @@ def chat_model(model: EditorModel, key: str) -> Model:
 
     Args:
         model: The model, as ``editor_model`` names it.
-        key: The provider's key.
 
     Returns:
-        The model, ready to be given to an agent run.
+        The model, ready to be given to an agent run; None when the server
+        has no key for its provider.
     """
+    key = _api_key(model.provider)
+    if key is None:
+        return None
     match model.provider:
         case EditorProvider.OPENAI:
             return OpenAIResponsesModel(
@@ -102,7 +117,7 @@ async def check_model(model: EditorModel) -> None:
             as it is, since hosts of one provider's API do not agree on what
             their codes mean, or no answer within ``LOOKUP_SECONDS``.
     """
-    key = api_key(model.provider)
+    key = _api_key(model.provider)
     if key is None:
         raise InvalidArgumentsError(_no_key(model.provider))
     try:
