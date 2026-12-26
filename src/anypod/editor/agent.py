@@ -15,21 +15,29 @@ memory, which the caller commits.
 import asyncio
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 import json
 import logging
 from typing import Any
 
 import pydantic_ai
 from pydantic_ai import Agent, AgentRunResult, RunContext, Tool, UsageLimits
-from pydantic_ai.exceptions import ContentFilterError, UsageLimitExceeded
-from pydantic_ai.models import Model
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import (
+    ContentFilterError,
+    ModelConnectionError,
+    ModelTimeoutError,
+    RetryModelRequest,
+    UsageLimitExceeded,
+)
+from pydantic_ai.messages import ModelResponse
+from pydantic_ai.models import Model, ModelRequestContext
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition, ToolPrepareFunc
 from pydantic_ai.usage import RunUsage
 
 from ..exceptions import EditorRefusedError, EditorReplyIncompleteError
-from ..metrics import MetricEvent, ended_by
+from ..metrics import MetricEvent, ended_by, error_field
 from ..transcripts.edit import EpisodeEdit, FixResult, Passage, SpellingFix, tokens
 from ..transcripts.transcript import Transcript
 from .limits import PART_REQUEST_LIMIT
@@ -68,6 +76,58 @@ TOOL_RETRIES = 3
 SETTINGS = ModelSettings(max_tokens=32_000, thinking=True, cache=True)
 """Every request of a run sends the whole conversation so far again, so the
 provider is asked to cache it; Anthropic caches only when asked."""
+
+
+CONNECTION_RETRY_SECONDS = 10.0
+"""How long a request that could not reach the provider waits to be sent once more.
+
+The proxy in front of the provider is replaced nightly, and its name does
+not resolve for about six seconds. The OpenAI SDK's own two retries of a
+failed connection all fall within the first second and a half.
+"""
+
+
+@dataclass
+class RetryConnection(AbstractCapability[Any]):
+    """Send a request that could not reach the provider once more, ``CONNECTION_RETRY_SECONDS`` later.
+
+    Only the failed request is sent again, not the requests of the run
+    that were answered. No other failure is retried, a timeout included:
+    the provider may have acted on a request it was slow to answer.
+
+    Attributes:
+        log_params: The episode and the editor model, for the log.
+        _retried: The steps of the run whose request was sent again.
+    """
+
+    log_params: dict[str, str]
+    _retried: set[int] = field(default_factory=set[int])
+
+    async def on_model_request_error(
+        self,
+        ctx: RunContext[Any],
+        *,
+        request_context: ModelRequestContext,
+        error: Exception,
+    ) -> ModelResponse:
+        """Send the request again once after a failed connection; raise anything else."""
+        if (
+            not isinstance(error, ModelConnectionError)
+            or isinstance(error, ModelTimeoutError)
+            or ctx.run_step in self._retried
+        ):
+            raise error
+        self._retried.add(ctx.run_step)
+        logger.warning(
+            "Could not reach the model's provider; sending the request again shortly.",
+            extra={
+                **self.log_params,
+                "error": error_field(error),
+                "retry_seconds": CONNECTION_RETRY_SECONDS,
+            },
+        )
+        await asyncio.sleep(CONNECTION_RETRY_SECONDS)
+        raise RetryModelRequest()
 
 
 def refused(error: BaseException) -> BaseException:
@@ -354,6 +414,7 @@ async def run_editor(
                 deps=run,
                 model_settings=SETTINGS,
                 usage_limits=UsageLimits(request_limit=PART_REQUEST_LIMIT),
+                capabilities=[RetryConnection(log_params)],
             ) as agent_run:
                 try:
                     async for _ in agent_run:

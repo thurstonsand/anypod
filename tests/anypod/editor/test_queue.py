@@ -22,7 +22,11 @@ from helpers.downloads import seed_download
 from helpers.model_script import Script
 from helpers.voices import recognised_as, voiceprint
 from pydantic_ai import models
-from pydantic_ai.exceptions import ModelNotFoundError
+from pydantic_ai.exceptions import (
+    ModelConnectionError,
+    ModelNotFoundError,
+    ModelTimeoutError,
+)
 from pydantic_ai.messages import (
     FinishReason,
     ModelRequest,
@@ -58,6 +62,7 @@ from anypod.db.types import (
     SourceType,
     Spelling,
 )
+from anypod.editor import agent
 from anypod.editor.agent import EDITOR
 from anypod.editor.limits import PART_REQUEST_LIMIT
 from anypod.editor.prompt import SYSTEM_PROMPT
@@ -1234,6 +1239,71 @@ async def test_a_refusal_is_one_line_and_its_response_is_kept_without_the_reason
     assert [e["error"] for e in in_file if e["event"] == "transcript_edit"] == [
         _REFUSED
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("unreachable", "edited"),
+    [(1, True), (2, False)],
+)
+async def test_a_request_that_cannot_connect_is_sent_once_more(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+    monkeypatch: pytest.MonkeyPatch,
+    unreachable: int,
+    edited: bool,
+) -> None:
+    """One failed connection is retried; a second fails the run, which is not tried again."""
+    monkeypatch.setattr(agent, "CONNECTION_RETRY_SECONDS", 0.0)
+    await _transcribe(core, paths)
+    failures = iter(range(unreachable))
+
+    async def connect() -> Sequence[ModelResponsePart]:
+        if next(failures, None) is not None:
+            raise ModelConnectionError(
+                "gpt-test",
+                "Connection error: [Errno -3] Temporary failure in name resolution",
+                phase="connect",
+            )
+        return [TextPart("Done.")]
+
+    script = Script(connect)
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    assert bool(await _events(core, EventType.TRANSCRIPT_EDITED)) is edited
+    failed = await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)
+    assert [event.detail["error"] for event in failed] == (
+        []
+        if edited
+        else ["Connection error: [Errno -3] Temporary failure in name resolution."]
+    )
+    assert len(script.requests) == (3 if edited else 2)
+
+
+@pytest.mark.asyncio
+async def test_a_failure_other_than_a_connection_is_not_sent_again(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    config_store: ConfigStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timeout fails the run at its first request: the provider may have acted on it."""
+    monkeypatch.setattr(agent, "CONNECTION_RETRY_SECONDS", 0.0)
+    await _transcribe(core, paths)
+
+    async def timeout() -> Sequence[ModelResponsePart]:
+        raise ModelTimeoutError("gpt-test", "Request timed out.", phase="read")
+
+    script = Script(timeout)
+    with EDITOR.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+
+    assert len(script.requests) == 1
+    assert len(await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)) == 1
 
 
 @pytest.mark.asyncio

@@ -28,7 +28,7 @@ from ..chapters.draft import ChapterDraft, Result
 from ..exceptions import EditorReplyIncompleteError
 from ..metrics import MetricEvent, ended_by
 from ..transcripts.transcript import Transcript
-from .agent import SETTINGS, TOOL_RETRIES, refusals, refused
+from .agent import SETTINGS, TOOL_RETRIES, RetryConnection, refusals, refused
 from .chapters_prompt import (
     ADD_CHAPTER,
     ADD_CHAPTER_DESCRIPTION,
@@ -305,6 +305,7 @@ async def _read_in_parts(
                 usage=usage,
                 # The limit is per part (PART_REQUEST_LIMIT); a whole run has none.
                 usage_limits=UsageLimits(request_limit=None),
+                capabilities=[RetryConnection(run.log_params)],
             ) as agent_run:
                 try:
                     async for node in agent_run:
