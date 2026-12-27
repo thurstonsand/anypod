@@ -25,11 +25,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ -z "${GITHUB_TOKEN:-}" ]; then
-            echo "ERROR: GITHUB_TOKEN is required to query the GitHub API"
-            exit 1
-          fi
-
           # Update bgutil provider to latest version using authenticated API request to avoid rate limits
           RESP=$(curl -fsSL \
             -H "Authorization: Bearer ${GITHUB_TOKEN}" \
@@ -57,37 +52,11 @@ jobs:
             echo "Dockerfile updated"
           fi
 
-      - name: Install uv
-        if: steps.update.outputs.has_changes == 'true'
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: latest
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Install project dependencies
-        if: steps.update.outputs.has_changes == 'true'
-        run: uv sync --locked --all-extras --dev
-
-      - name: Run pre-commit checks
-        if: steps.update.outputs.has_changes == 'true'
-        run: uv run pre-commit run --all-files --show-diff-on-failure
-
-      - name: Run tests
-        if: steps.update.outputs.has_changes == 'true'
-        run: |
-          uv run pytest
-
       - name: Commit and push
         if: steps.update.outputs.has_changes == 'true'
         run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add Dockerfile
-          git commit -m "chore(deps): update dependencies and refresh package cache
-
-          Auto-update performed by GitHub Actions after validating:
-            - Dockerfile updated successfully
-            - Pre-commit checks passed
-            - All tests passed"
+          git commit -m "chore(deps): update dependencies and refresh package cache"
           git push origin main

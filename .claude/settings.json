@@ -6,7 +6,6 @@
       "Bash(git diff:*)",
       "Bash(git show:*)",
       "Bash(git branch:*)",
-      "Bash(git log:*)",
       "Bash(git rev-parse:*)",
       "Bash(docker build:*)",
       "Bash(docker logs:*)",

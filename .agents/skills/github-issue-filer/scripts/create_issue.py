@@ -78,11 +78,6 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Print JSON metadata about the template instead of creating an issue.",
     )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help=argparse.SUPPRESS,  # internal use only
-    )
     return parser.parse_args()
 
 
@@ -224,42 +219,8 @@ def resolve_title(
     raise ValueError("Issue title is required via --title or --summary")
 
 
-def resolve_labels(template: dict[str, Any]) -> list[str]:
-    """Return labels declared in the template frontmatter."""
-    labels_raw: Any = template.get("labels")
-    if isinstance(labels_raw, str):
-        cleaned = labels_raw.strip()
-        return [cleaned] if cleaned else []
-    if isinstance(labels_raw, list):
-        list_values = cast(list[Any], labels_raw)
-        labels: list[str] = []
-        for raw_label in list_values:
-            text = str(raw_label).strip()
-            if text:
-                labels.append(text)
-        return labels
-    return []
-
-
-def publish_issue(
-    title: str,
-    labels: list[str],
-    body: str,
-    dry_run: bool,
-) -> tuple[str | None, str]:
-    """Create a GitHub issue via gh and return (url, body)."""
-    gh_labels: list[str] = [
-        str(label).strip() for label in labels if str(label).strip()
-    ]
-    repo = DEFAULT_REPO
-    if dry_run:
-        print("--- DRY RUN ---")
-        print(f"Repo   : {repo}")
-        print(f"Title  : {title}")
-        print(f"Labels : {', '.join(gh_labels) if gh_labels else '<none>'}")
-        print("Body:\n" + body)
-        return None, body
-
+def publish_issue(title: str, labels: list[str], body: str) -> str:
+    """Create a GitHub issue via gh and return its URL."""
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as tmp:
@@ -270,13 +231,13 @@ def publish_issue(
             "issue",
             "create",
             "--repo",
-            repo,
+            DEFAULT_REPO,
             "--title",
             title,
             "--body-file",
             str(tmp_path),
         ]
-        for label in gh_labels:
+        for label in labels:
             cmd.extend(["--label", label])
         result = subprocess.run(
             cmd, check=True, capture_output=True, text=True
@@ -290,32 +251,10 @@ def publish_issue(
                 break
         if issue_url is None:
             raise RuntimeError(f"Unable to parse issue URL from gh output: {gh_output}")
-        issue_number = issue_url.rstrip("/").split("/")[-1]
     finally:
         if tmp_path:
             tmp_path.unlink(missing_ok=True)
-
-    verify = subprocess.run(
-        [
-            "gh",
-            "issue",
-            "view",
-            issue_number,
-            "--repo",
-            repo,
-            "--json",
-            "url,body",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    verification = json.loads(verify.stdout)
-    if verification.get("body") != body:
-        print(
-            "Warning: GitHub rendered body differs from local render", file=sys.stderr
-        )
-    return issue_url, verification.get("body", "")
+    return issue_url
 
 
 def main() -> None:
@@ -332,14 +271,8 @@ def main() -> None:
     responses = load_responses(args.data_file)
     body = render_body(sections, responses)
     title = resolve_title(template, args.title, args.summary)
-    labels = resolve_labels(template)
-
-    issue_url, _ = publish_issue(title, labels, body, args.dry_run)
-
-    if issue_url:
-        print(f"Issue created: {issue_url}")
-    else:
-        print("Dry run completed. No issue created.")
+    issue_url = publish_issue(title, template["labels"], body)
+    print(f"Issue created: {issue_url}")
 
 
 if __name__ == "__main__":

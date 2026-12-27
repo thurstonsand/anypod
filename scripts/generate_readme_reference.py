@@ -4,18 +4,15 @@ The admin endpoints come from the admin app's OpenAPI document, and the MCP
 tools from ``surface.py``. Each list sits between a pair of markers in
 ``README.md``; everything outside the markers is written by hand.
 
-    uv run scripts/generate_readme_reference.py          # rewrite README.md
-    uv run scripts/generate_readme_reference.py --check  # exit 1 when stale
+    uv run scripts/generate_readme_reference.py
 
 A test runs the same rendering over the running admin app and fails when the
 committed README differs.
 """
 
-import argparse
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 import re
-import sys
 from typing import Any, cast
 
 from fastapi import FastAPI
@@ -167,21 +164,8 @@ def sections(openapi: Mapping[str, Any]) -> dict[str, str]:
 
 
 def main() -> None:
-    """Rewrite README.md, or with ``--check`` exit 1 when it is stale."""
-    parser = argparse.ArgumentParser(
-        description="Write the README's admin API and MCP tool lists."
-    )
-    parser.add_argument(
-        "--check", action="store_true", help="exit 1 instead of writing"
-    )
-    check = parser.parse_args().check
-    current = README.read_text()
-    updated = write_sections(current, sections(admin_openapi()))
-    if check:
-        if updated != current:
-            sys.exit("README.md is stale; run scripts/generate_readme_reference.py.")
-        return
-    README.write_text(updated)
+    """Rewrite the generated lists in README.md."""
+    README.write_text(write_sections(README.read_text(), sections(admin_openapi())))
 
 
 if __name__ == "__main__":

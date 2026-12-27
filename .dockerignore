@@ -1,4 +1,4 @@
-# Docker-specific ignores (items from .gitignore are already excluded by default)
+# Docker does not read .gitignore, so list here what the image must not copy
 
 # Git repository
 .git/
@@ -22,7 +22,6 @@ coverage_html_report/
 
 # Documentation and examples (keep README.md)
 DESIGN_DOC.md
-TASK_LIST.md
 AGENTS.md
 
 # Scripts (development only)
@@ -30,10 +29,6 @@ scripts/
 
 # Pre-commit hooks
 .pre-commit-config.yaml
-
-# Type checking and linting configs
-pyrightconfig.json
-.ruff.toml
 
 # Container-specific excludes
 Dockerfile*

@@ -53,7 +53,6 @@ Two files are generated from the code, and a test fails when either is stale:
 ```bash
 # README's admin API and MCP tool lists (tests/anypod/server/test_readme.py)
 uv run python scripts/generate_readme_reference.py
-uv run python scripts/generate_readme_reference.py --check   # Exit 1 when stale
 
 # MCP tools/list snapshot (tests/anypod/server/mcp/snapshots/tools_list.json)
 ANYPOD_UPDATE_SNAPSHOTS=1 uv run pytest tests/anypod/server/mcp/test_server.py -k snapshot

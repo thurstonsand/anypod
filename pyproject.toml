@@ -26,10 +26,8 @@ dependencies = [
     "python-json-logger>=4.0.0",
     "pytimeparse2>=1.7.1",
     "pyyaml>=6.0.2",
-    "readerwriterlock>=1.0.9",
     "sherpa-onnx>=2.0.3",
     "sqlalchemy[asyncio]>=2.0.51",
-    "sqlite-utils>=4.2.1",
     "sqlmodel>=0.0.39",
     "uvicorn[standard]>=0.52.3",
     "youtube-transcript-api>=1.2.3",
@@ -97,17 +95,6 @@ directory = "coverage_html_report"
 [tool.ruff]
 line-length = 88
 target-version = "py314"
-exclude = [
-    ".venv",
-    ".git",
-    ".tox",
-    "docs",
-    "venv",
-    "bin",
-    "lib",
-    "deps",
-    "build",
-]
 
 [tool.ruff.lint]
 select = [
@@ -127,7 +114,6 @@ select = [
 ]
 ignore = [
     "E501", # line too long (handled by line-length)
-    "E203", # whitespace before ':'
     "D105", # missing docstring in magic method
     "D107", # missing docstring in init
 ]
@@ -135,7 +121,6 @@ ignore = [
 [tool.ruff.lint.isort]
 combine-as-imports = true
 force-sort-within-sections = true
-known-first-party = ["custom_components.godspeed", "tests"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "yt_dlp".msg = "Only src/anypod/ytdlp_grammar.py imports yt-dlp's library, which only parses yt_args; anything that reaches a source runs the yt-dlp binary."
@@ -150,44 +135,14 @@ convention = "google"
 # A yt-dlp extractor plugin, which yt-dlp itself loads.
 "tests/helpers/snapshot_plugin/yt_dlp_plugins/extractor/anypod_snapshot.py" = ["TID251"]
 
-[tool.ruff.format]
-quote-style = "double"
-indent-style = "space"
-skip-magic-trailing-comma = false
-line-ending = "auto"
-
 [tool.basedpyright]
 include = ["src", "tests", "scripts"]
 exclude = ["**/node_modules", "**/__pycache__", ".venv", "build", "dist"]
-ignore = ["**/legacy/**"]
 typeCheckingMode = "strict"
-strict = ["src", "tests"]
 pythonVersion = "3.14"
 pythonPlatform = "All"
 venvPath = "."
 venv = ".venv"
 extraPaths = ["src", "scripts"]
 useLibraryCodeForTypes = false
-strictListInference = true
-strictDictionaryInference = true
-strictSetInference = true
-reportMissingImports = "error"
-reportMissingTypeStubs = "error"
-reportMissingModuleSource = "warning"
-reportUnusedImport = "warning"
-reportUnusedVariable = "warning"
-reportOptionalMemberAccess = "error"
-reportOptionalCall = "error"
 failOnWarnings = true
-
-# Previous Ty experiment retained here for reference if we revisit it.
-# [tool.ty.environment]
-# python-version = "3.14"
-#
-# [tool.ty.src]
-# include = ["src", "tests"]
-# exclude = ["**/legacy/**"]
-#
-# [tool.ty.terminal]
-# error-on-warning = true
-# output-format = "concise"
