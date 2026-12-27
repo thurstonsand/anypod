@@ -138,83 +138,13 @@ graph TD
 
 ---
 
-## Configuration Example
+## Configuration
 
-```yaml
-feeds:
-  channel:
-    url: https://www.youtube.com/@example
-    yt_args: "-f worst[ext=mp4]"
-    schedule: "0 3 * * *"
-    since: "20220101"
-    keep_last: 3
-    transcript_lang: en
-    transcript_source_priority:
-      - creator
-      - auto
-
-  # Feed with full metadata overrides
-  premium_podcast:
-    url: https://www.youtube.com/@premium/videos
-    schedule: "0 6 * * *"
-    metadata:
-      title: "My Premium Podcast" # Override feed title
-      subtitle: "Daily insights and discussions" # Feed subtitle
-      description: "A daily podcast about technology and culture" # Feed description
-      language: "en" # Language code (e.g., 'en', 'es', 'fr')
-      author: "John Doe" # Podcast author
-      author_email: "john@example.com" # Podcast author email
-      image_url: "https://example.com/podcast-art.jpg" # Original podcast artwork URL (min 1400x1400px, will be downloaded and hosted locally)
-      podcast_type: "episodic" # Podcast type: "episodic" or "serial"
-      explicit: false # Explicit content: true or false (also accepts "yes", "no", "clean"; "clean" means false)
-      category: # Apple Podcasts categories (max 2)
-        - "Technology" # Main category only
-        - "Business > Entrepreneurship" # Main > Sub category
-        # Alternative formats:
-        # - {"main": "Technology"}
-        # - {"main": "Business", "sub": "Entrepreneurship"}
-        # Or as comma-separated string: "Technology, Business > Entrepreneurship"
-```
+[docs/configuration.md](docs/configuration.md) covers `feeds.yaml`, environment variables and CLI flags.
 
 ### Manual submission feeds
 
 Set `schedule: "manual"` when you want to bypass discovery/scheduling and push individual URLs yourself. Manual feeds require `metadata.title` and get episodes through the admin endpoint `POST /admin/feeds/{feed_id}/downloads`, which also works on scheduled feeds. Each submission fetches the URL's metadata and stores the download as `queued`, then starts an `import` run that takes it through the normal download, prune and RSS phases. A URL the feed already has, in any status, is left as it is, and its run downloads nothing.
-
-### Environment Variables
-
-Configure global application settings via environment variables:
-
-```bash
-LOG_FORMAT=json                        # Log format: human, json (default: human)
-LOG_LEVEL=DEBUG                        # Log level: DEBUG, INFO, WARNING, ERROR (default: INFO)
-LOG_INCLUDE_STACKTRACE=true           # Include stack traces in logs (default: false)
-METRICS_FILE=/metrics/anypod-metrics.jsonl  # Also append every metric event to this file (default: unset)
-BASE_URL=https://podcasts.example.com  # Base URL for feeds/media (default: http://localhost:8024)
-CONFIG_FILE=/path/to/feeds.yaml       # Config file path (default: /config/feeds.yaml)
-DATA_DIR=/path/to/data                # Root directory for all application data (default: /data)
-COOKIES_PATH=/path/to/cookies.txt     # Optional cookies.txt file for yt-dlp authentication (default: unset)
-MEDIA_CONVERSION_SCRIPT=/config/convert.sh  # Hook for media_conversion: custom (default: post_process.sh beside CONFIG_FILE)
-TZ=America/New_York                    # Timezone for date parsing (default: system timezone)
-SERVER_HOST=0.0.0.0                   # HTTP server host (default: 0.0.0.0)
-SERVER_PORT=8024                      # HTTP server port (default: 8024)
-ADMIN_SERVER_PORT=8025                 # Admin HTTP server port (default: 8025)
-SINGLE_SERVER_MODE=false               # Serve /admin and /admin/mcp on SERVER_PORT instead (default: false)
-TRUSTED_PROXIES=["192.168.1.0/24"]    # Trusted proxy IPs/networks for reverse proxy support (default: None)
-POT_PROVIDER_URL=http://bgutil-provider:4416  # Optional POT provider URL for YouTube PO tokens (default: None)
-YT_CHANNEL=stable                      # yt-dlp update channel: stable, nightly, master, or version (default: stable)
-YT_DLP_UPDATE_FREQ=12h                 # Minimum interval between yt-dlp --update-to invocations (default: 12h)
-HISTORY_RETENTION=365d                 # How long to keep finished runs and events; null keeps them forever (default: 365d)
-CALL_RETENTION=90d                     # How long to keep recorded admin and MCP calls; null keeps them forever (default: 90d)
-CLIP_RETENTION=90d                     # Delete a clip this long after it was last opened; unset keeps clips forever (default: unset)
-TRANSCRIPTION_THREADS=4                # CPU threads transcription may use (default: 4)
-TRANSCRIPTION_WORKERS=1                # Episodes transcribed at once, each on TRANSCRIPTION_THREADS threads (default: 1)
-OPENAI_COMPATIBLE_BASE_URL=https://... # Address of an openai-compatible editor model's host; takes effect at once (default: unset)
-OPENAI_API_KEY=...                     # The key of the editor model's provider: OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY
-PUID=1000                             # User ID for non-root execution (Docker only)
-PGID=1000                             # Group ID for non-root execution (Docker only)
-```
-
-_The `yt_args` field is split with shell-like syntax into a list of arguments for the `yt-dlp` binary. A `yt_args` that contains an option Anypod reserves (such as `--playlist-items`, set from `keep_last`) is refused._
 
 ---
 
@@ -274,6 +204,7 @@ CREATE TABLE download (
   remote_thumbnail_url TEXT,                    -- Original thumbnail URL from source
   thumbnail_ext        TEXT,                    -- Hosted thumbnail file extension (always "jpg")
   description          TEXT,                    -- description from source
+  uploader             TEXT,                    -- who the source says uploaded it, such as the channel
   quality_info         TEXT,                    -- quality metadata
   playlist_index       INTEGER,                 -- position in the source's listing, when it has one
   episode_type         TEXT NOT NULL DEFAULT 'full', -- full | bonus | trailer, as a podcast feed marks it
@@ -856,7 +787,6 @@ The `YtdlpWrapper` is designed to provide a consistent interface for fetching me
     - It then attempts to locate the channel's primary "Videos" tab (e.g., `https://www.youtube.com/@ChannelName/videos`).
     - This resolved "Videos" tab URL is then used for the main metadata fetch. All user-provided `yt_args` are applied to this resolved URL.
     - The row keeps it as `resolved_url`, which every later fetch, listing and artwork download reads. An apply discovers again only when the feed's `url` changes, it is re-enabled, it turns from manual to scheduled, or its yt-dlp row has no `resolved_url`.
-    - _Future enhancement_: Allow configuration to target other tabs like "Live" or "Shorts".
 
 2.  **Playlist URLs** (e.g., `https://www.youtube.com/playlist?list=PL...`, or a specific channel tab URL like `https://www.youtube.com/@ChannelName/videos`):
     - These are treated as direct playlists. Metadata is fetched for the downloads within this playlist, respecting user-provided `yt_args`.
@@ -899,43 +829,10 @@ The `RSSFeedGenerator` module **persists RSS XML files to disk** under the data 
 
 ### Admin Endpoints (Private/Trusted Access)
 
+[README.md](README.md#admin-endpoints-trustedlocal-access-only) lists them, generated from the code.
+
 Each endpoint is a thin route over one service in `operations/`. Endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50, default 0) and return the run once it finishes or the time is up; a run returned unfinished carries a `note`. Errors are `{"error": "<sentence>"}` with status 422 (invalid arguments), 404 (unknown feed, download, run or clip), 409 (refused) or 500.
 
-| Path                                                            | Description                                                                                                                                            |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /admin/status`                                             | Versions, the config's revision and status, the running run, the queue length, the editor's model and failures, every feed's state                     |
-| `GET /admin/feeds`                                              | Every feed's state: active, disabled, retired or apply_failed, with its last run and download counts                                                   |
-| `GET /admin/feeds/{feed_id}`                                    | One feed in full: its YAML block, effective config, inherited keys, sync cursor, recent runs                                                           |
-| `PATCH /admin/feeds/{feed_id}`                                  | Set and unset keys in a feed's block (creating the feed); returns the diff and the apply run                                                           |
-| `PUT /admin/feeds/{feed_id}`                                    | Replace a feed's block with `yaml` or `config`; returns the diff and the apply run                                                                     |
-| `DELETE /admin/feeds/{feed_id}`                                 | Retire a feed; `purge=true` also deletes its media, RSS, downloads and runs                                                                            |
-| `POST /admin/feeds/{feed_id}/preview`                           | Test the feed's config, or an edit (`set`, `unset`, `yaml`), against a capture of its source; `limit`, `recapture`, `show`. Writes nothing             |
-| `GET /admin/config`                                             | `feeds.yaml`, defaults, every server setting and the last 10 revisions; `revision`, `Accept: application/yaml`                                         |
-| `PUT /admin/config`                                             | Replace the whole file (`application/yaml`); allowed while the file on disk is invalid                                                                 |
-| `PATCH /admin/config`                                           | Set and unset `defaults` or `settings`; returns the apply runs, `restart_required`, `shadowed_by_env`                                                  |
-| `GET /admin/config/revisions`                                   | Versions of `feeds.yaml` that took effect, newest first (`limit`)                                                                                      |
-| `POST /admin/feeds/{feed_id}/sync`                              | Start a sync run; `{"since": "2026-11-05"}` moves the sync cursor back first                                                                           |
-| `POST /admin/feeds/{feed_id}/retry`                             | Start a retry run of `download_ids` (any status), or of every `ERROR` download                                                                         |
-| `POST /admin/feeds/{feed_id}/refresh-metadata`                  | Start a run that refreshes `download_ids` (`null` for every DOWNLOADED one): `what` of `metadata`, `transcript`, `chapters`                            |
-| `GET /admin/feeds/{feed_id}/downloads`                          | List downloads, newest first (`status`, `q`, `published_after`, `published_before`, `limit`, `offset`)                                                 |
-| `GET /admin/feeds/{feed_id}/downloads/{download_id}`            | One download in full: its description as the source gives it, chapters, length, status, transcript kind and source URL, as `get_download`              |
-| `GET /admin/feeds/{feed_id}/downloads/{download_id}/transcript` | One episode's transcript as sentences from `start`, up to 2,000 words (`start`, `end`), with `next_start`                                              |
-| `POST /admin/feeds/{feed_id}/downloads/{download_id}/speakers`  | Name, rename or unname a speaker the episode shows (`speaker`, `name`, `dry_run`); a name in use on the podcast combines the two                       |
-| `POST /admin/feeds/{feed_id}/spellings`                         | Fix a misspelling in one episode (`download_id`) or the whole podcast (`wrong`, `right`, `dry_run`)                                                    |
-| `GET /admin/feeds/{feed_id}/spellings`                          | The spellings the podcast remembers, newest first, 50 at most (`q`)                                                                                    |
-| `DELETE /admin/feeds/{feed_id}/spellings`                       | Stop applying a remembered spelling (`wrong`); it stays removed until set again                                                                        |
-| `GET /admin/transcripts/search`                                 | Episodes that say every word of `q`, best first, each with up to three passages (`feed_id`, `speaker`, `published_after`, `published_before`, `limit`) |
-| `POST /admin/clips`                                             | Cut a clip of an episode, or return the one cut from the same arguments; `?wait` holds for it to render                                                |
-| `GET /admin/clips`                                              | Clips, newest first, 20 at most (`clip_id`, `feed_id`, `download_id`, `q`)                                                                             |
-| `DELETE /admin/clips/{clip_id}`                                 | Delete a clip and its files                                                                                                                            |
-| `POST /admin/feeds/{feed_id}/downloads`                         | Start an import run of one URL on any feed; returns the run, `download_id` and `new`                                                                   |
-| `DELETE /admin/feeds/{feed_id}/downloads/{download_id}`         | Remove a download (`reason` required): deletes its files, rewrites RSS, leaves the row `SKIPPED`                                                       |
-| `GET /admin/runs`                                               | List runs, newest first (`feed_id`, `kind`, `status`, `since`, `limit`)                                                                                |
-| `GET /admin/runs/{run_id}`                                      | One run's status, phase, current download, counts and errors                                                                                           |
-| `GET /admin/calls`                                              | Recorded calls, newest first, with a per-name summary (`interface`, `name`, `outcome`, `since`, `limit`)                                               |
-| `GET /admin/events`                                             | The recorded history, newest first (`feed_id`, `download_id`, `run_id`, `type`, `q`, `since`, `until`, `limit`), with `truncated`                      |
-| `GET /admin/guide`                                              | The operating guide the MCP `read_guide` tool returns, as Markdown (`topic`)                                                                           |
-| `/admin/mcp`                                                    | The MCP server (Streamable HTTP): the same operations as tools, holding up to 20 seconds for a run                                                     |
 
 A finished run returned by any endpoint carries `events`: its newest 50 events, newest first.
 
@@ -958,34 +855,6 @@ A finished run returned by any endpoint carries `events`: its newest 50 events, 
 - **Enhanced Exception Handling:** Custom exceptions carry diagnostic data. The logging system automatically extracts custom attributes from exception chains and builds semantic traces for comprehensive error context.
 - **Security:** Never log secrets (API keys, passwords) or PII. The logging system handles unserializable values gracefully.
 - **Configuration:** Log format (JSON/human), level, stack trace inclusion and the metrics file are configurable via CLI flags or environment variables.
-
----
-
-## Command-Line Flags
-
-### Usage
-
-```bash
-uv run anypod [options]
-```
-
-### Core Flags
-
-- `--config-file PATH` – custom YAML path (default `/config/feeds.yaml`)
-- `--base-url URL` – base URL for feeds/media (default: http://localhost:8024)
-- `--tz TIMEZONE` – timezone for date parsing (default: system timezone)
-
-Every server setting has a flag: its environment variable in kebab case (`--single-server-mode true`, `--history-retention 30d`). `uv run anypod --help` lists them all.
-
-### Logging Flags
-
-- `--log-level {DEBUG,INFO,WARNING,ERROR}` – logging level (default: INFO)
-- `--log-format {human,json}` – log output format (default: human)
-- `--log-include-stacktrace {true,false}` – include stack traces in error logs (default: false)
-
-### Environment Variables
-
-All CLI flags can alternatively be set via environment variables using uppercase names with underscores (e.g., `LOG_LEVEL=DEBUG`).
 
 ---
 
@@ -1035,7 +904,6 @@ yt-dlp compares upload dates at day precision (`YYYYMMDD`). A sync lists its sou
 - Admin dashboard (React + shadcn/ui)
 - Automatic retries with jitter
 - OAuth device-flow
-- Prometheus `/metrics`
 - Consider restricting feed_id and download_id in `PathManager` to alphanumeric characters only (plus maybe hyphens/underscores) to avoid potential filesystem and URL encoding issues
 - include global size limit such that entire app doesnt exeed certain size
   - need to explore options around how to evict downloads if exceeded; some ideas below
@@ -1056,13 +924,8 @@ yt-dlp compares upload dates at day precision (`YYYYMMDD`). A sync lists its sou
 
 - Optimization: Consider merging the enqueuer and downloader into a single component. This would allow immediate downloads for videos that are ready, bypassing the QUEUED state. However, this raises the question of how to handle upcoming videos... maybe a dedicated live handler? but might lead to duplicate download logic.
 - Optimize RSS generation by only regenerating feeds when new content is detected since last sync, using feed-level tracking of last sync timestamp and content changes.
-- User-configurable quality settings with API to change quality preferences after initial setup, including separate download-time vs feed-time quality options.
-- Chapter support for podcasts: extract chapter information from source videos and include in RSS feeds using podcast namespace standards.
 - Add automatic podcast category mapping using yt-dlp metadata: map YouTube categories to Apple Podcasts categories, enhance with tag and description analysis, and support channel-specific overrides. Implement priority-based logic in `ytdlp_wrapper/category_mapper.py` to select the best category based on YouTube category, tags, description keywords, and known channel mappings, with a fallback if no match is found.
-- Support "generic source" after looking at overlap from a few sources
 - crop thumbnails so they are the right ratio
-- configurable channel tab selection: allow users to specify which tab (videos, shorts, live, etc.) to use when discovering channel URLs, with /videos as default
 - Enable conditional conversion of file format to allow for more flexible selectors
 - handle the scenario where adding a new feed with a restrictive filter that doesn't pick up any videos (`since` too recent); in this case, it will error out because it won't have metadata to generate the rss feed. in this case, it should error, but continue generating as normal
-- combine enqueuer and downloader into 1 call -- should be possible by using something like `--no-simulate`
 - store media conversion report

@@ -75,57 +75,7 @@ mkdir -p config && cp example_feeds.yaml config/feeds.yaml
 
 Mount the `config` directory read-write, not `feeds.yaml` on its own. Anypod writes config changes made through the admin API by writing a new file and renaming it over `feeds.yaml`, and editors save hand edits the same way. A bind mount of the single file stays pinned to the old file, so the container would see neither. With only the file mounted, Anypod still runs, read-only: `GET /admin/status` reports `"writable": false` and config writes are refused.
 
-```yaml
-services:
-  anypod:
-    image: ghcr.io/thurstonsand/anypod:latest # or 'nightly' to track main
-    container_name: anypod
-    restart: unless-stopped
-    ports:
-      - "8024:8024" # Public RSS/media server
-      - "127.0.0.1:8025:8025" # Admin API (bound to localhost only)
-    volumes:
-      - ./config:/config # read-write: config writes replace feeds.yaml by rename
-      - ./data:/data
-      # - ./cookies.txt:/cookies/cookies.txt:ro # optional; mount only if you need cookies
-      - /etc/localtime:/etc/localtime:ro
-    environment:
-      PUID: 1000
-      PGID: 1000
-      SERVER_PORT: 8024
-      ADMIN_SERVER_PORT: 8025
-
-      # Set to the URL your podcast app reaches (required for external apps)
-      BASE_URL: http://localhost:8024
-
-      # Optional: mount cookies.txt above and uncomment:
-      # COOKIES_PATH: /cookies/cookies.txt
-
-      # Optional: reverse proxy trusted IPs/CIDRs (comma-separated or JSON array)
-      # TRUSTED_PROXIES: "192.168.1.0/24"
-
-      # Optional: timezone for cron schedules and `since` dates
-      # TZ: "America/New_York"
-
-      # Optional: YouTube PO Token provider
-      POT_PROVIDER_URL: http://bgutil-provider:4416
-    depends_on:
-      bgutil-provider:
-        condition: service_healthy
-
-  bgutil-provider:
-    image: brainicism/bgutil-ytdlp-pot-provider:latest
-    container_name: bgutil-provider
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4416/ping || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-```
-
-Start it:
+[docker-compose.yaml](docker-compose.yaml) holds the full setup. Set its `BASE_URL` to the URL your podcast app reaches, then start it:
 
 ```bash
 docker compose up -d
@@ -446,7 +396,11 @@ Notes:
 
 ### PO Tokens (YouTube)
 
-Some YouTube endpoints and qualities require short-lived Proof-of-Origin (PO) tokens. Anypod defaults to POT disabled; to enable it, run a PO Token provider such as [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) and set `POT_PROVIDER_URL` (included in the Docker Compose quick start above).
+Some YouTube endpoints and qualities require short-lived Proof-of-Origin (PO) tokens. Anypod defaults to POT disabled; to enable it, run a PO Token provider such as [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) and set `POT_PROVIDER_URL` (`docker-compose.yaml` runs one).
+
+### YouTube playlist links
+
+yt-dlp reads a YouTube video URL that carries a playlist (`&list=...`) as the whole playlist, not the one video.
 
 ### Pocket Casts
 
@@ -520,7 +474,6 @@ For details, see `DESIGN_DOC.md`.
 Tracked in [GitHub Issues](https://github.com/thurstonsand/anypod/issues). Planned areas include:
 
 - Web Admin Dashboard
-- AI transcription fallback (Whisper) when a source has no subtitles
 - Global disk-usage cap across all feeds
 - SponsorBlock integration (cut segments)
 
