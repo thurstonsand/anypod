@@ -122,13 +122,33 @@ def _download_format(
     return default_format_for_preset(media_conversion)
 
 
+def _listing_ids(listing: SourceListing, listing_urls: list[str]) -> set[str | None]:
+    """Return the IDs by which a yt-dlp error names the listing, not an entry.
+
+    They are the playlist its entries came from and, for a listing that
+    failed before reaching any entry, the parts of the URLs it was asked for.
+
+    Args:
+        listing: What yt-dlp reported.
+        listing_urls: The URLs of a listing that is not itself an entry. A
+            single video's listing is its entry, so it passes none.
+
+    Returns:
+        The IDs of the listing itself.
+    """
+    ids = {info.get("playlist_id", str) for info in listing.observed}
+    for url in listing_urls:
+        ids.update(_URL_DELIMITERS.split(url))
+    return ids
+
+
 def _sightings(
     listing: SourceListing,
     selection: EntrySelection,
     taken: set[str],
     cursor: date | None,
     since: date | None,
-    listing_urls: list[str],
+    listing_ids: set[str | None],
 ) -> list[Sighting]:
     """Decide, for every entry a listing showed, whether the sync took it and why not.
 
@@ -145,9 +165,8 @@ def _sightings(
         cursor: The day yt-dlp's ``--break-match-filters`` compared uploads
             against, or None when the cursor did not apply.
         since: The feed's ``since`` day, if set.
-        listing_urls: The URLs of a listing that is not itself an entry; an
-            error naming an ID one of them carries is the listing's own. A
-            single video's listing is its entry, so it passes none.
+        listing_ids: The IDs that name the listing itself, whose errors are
+            no entry's.
 
     Returns:
         One sighting per entry, in the order yt-dlp reached them; entries
@@ -171,12 +190,6 @@ def _sightings(
         else:
             rejection = Rejection(RejectionRule.FILTER, {})
         sightings[download_id] = _sighting(printed_info or info, rejection)
-    # An error is an entry's unless it names the listing itself: the playlist
-    # its entries came from, or an ID in the URL it was asked for, as when the
-    # listing failed before reaching any entry.
-    listing_ids = {info.get("playlist_id", str) for info in listing.observed}
-    for url in listing_urls:
-        listing_ids.update(_URL_DELIMITERS.split(url))
     for download_id, error in listing.errors.items():
         if download_id not in sightings and download_id not in listing_ids:
             sightings[download_id] = Sighting(
@@ -995,7 +1008,7 @@ class YtdlpWrapper:
                 set(taken),
                 cursor,
                 cursor,
-                [source_url, fetch_url] if listed else [],
+                _listing_ids(listing, [source_url, fetch_url] if listed else []),
             )
         }
         stop: str | None = None
@@ -1183,7 +1196,8 @@ class YtdlpWrapper:
             The parsed downloads and the sightings, both in source order.
 
         Raises:
-            YtdlpApiError: If yt-dlp fails to execute or encounters an error.
+            YtdlpApiError: If yt-dlp fails to execute, or could not list the
+                whole source, so entries may be missing.
         """
         resolved_url = resolved_url or source_url
         listing = await self.extract_download_entries(
@@ -1196,6 +1210,18 @@ class YtdlpWrapper:
             keep_last,
             cookies_path,
         )
+        listing_ids: set[str | None] = (
+            set()
+            if source_type == SourceType.SINGLE_VIDEO
+            else _listing_ids(listing, [source_url, resolved_url])
+        )
+        for listing_id, error in listing.errors.items():
+            if listing_id in listing_ids:
+                raise YtdlpApiError(
+                    f"yt-dlp could not list the whole source: {error}",
+                    feed_id=feed_id,
+                    url=resolved_url,
+                )
         selection = self.select_download_entries(resolved_url, listing.entries)
         parsed_downloads = (
             await self.parse_downloads(
@@ -1215,9 +1241,7 @@ class YtdlpWrapper:
             {download.id for download in parsed_downloads},
             fetch_since_date.date() if cursor_applied and fetch_since_date else None,
             since.date() if since else None,
-            []
-            if source_type == SourceType.SINGLE_VIDEO
-            else [source_url, resolved_url],
+            listing_ids,
         )
 
         logger.debug(

@@ -486,53 +486,46 @@ async def test_fetch_source_blames_the_date_filter_for_an_entry_with_no_upload_d
 
 
 @pytest.mark.parametrize(
-    "observed,errors,expected_ids",
+    "observed,failed_id,listing_failed",
     [
-        ([], {"UCchannel": "Incomplete data received"}, []),
-        ([], {"vod1": "This video is unavailable"}, ["vod1"]),
-        (
-            ["takenvid"],
-            {
-                "UUuploads": "Incomplete data received",
-                "vod1": "This video is unavailable",
-            },
-            ["takenvid", "vod1"],
-        ),
+        ([], "vod1", False),
+        ([], "UCchannel", True),
+        (["takenvid"], "UUuploads", True),
     ],
-    ids=["listing_failed", "every_entry_failed", "listing_reached_entries"],
+    ids=["entry", "listing_before_any_entry", "listing_partway"],
 )
 @patch.object(YtdlpCore, "extract_downloads_info")
 @pytest.mark.asyncio
-async def test_fetch_source_keeps_entry_errors_and_drops_the_listings_own(
+async def test_fetch_source_keeps_an_entrys_error_and_raises_on_the_listings_own(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
     observed: list[str],
-    errors: dict[str, str],
-    expected_ids: list[str],
+    failed_id: str,
+    listing_failed: bool,
 ):
-    """An entry's error is kept, even when no entry succeeded; the listing's own is not.
+    """An entry's error is a sighting; the listing's own means entries went unseen.
 
     The listing's own error names the playlist its entries came from, or, when
     it failed before reaching any, an ID in the URL it was asked for.
     """
-    url = "https://www.youtube.com/@test/videos"
-    resolved_url = "https://www.youtube.com/channel/UCchannel/videos"
     entries = [
         YtdlpInfo({"id": i, "upload_date": "20261124", "playlist_id": "UUuploads"})
         for i in observed
     ]
     mock_extract_downloads_info.return_value = YtdlpRunResult(
         payload=SourceListing(
-            entries=[], observed=entries, errors=errors, cancelled=False
+            entries=[],
+            observed=entries,
+            errors={failed_id: "HTTP Error 429: Too Many Requests"},
+            cancelled=False,
         ),
         logs=None,
     )
-
-    fetched = await ytdlp_wrapper.fetch_source(
+    fetch = ytdlp_wrapper.fetch_source(
         "test_feed",
         SourceType.PLAYLIST,
-        url,
-        resolved_url,
+        "https://www.youtube.com/@test/videos",
+        "https://www.youtube.com/channel/UCchannel/videos",
         [],
         None,
         None,
@@ -542,7 +535,11 @@ async def test_fetch_source_keeps_entry_errors_and_drops_the_listings_own(
         None,
     )
 
-    assert [s.download_id for s in fetched.sightings] == expected_ids
+    if listing_failed:
+        with pytest.raises(YtdlpApiError):
+            await fetch
+    else:
+        assert [s.download_id for s in (await fetch).sightings] == ["vod1"]
 
 
 @patch.object(YtdlpCore, "extract_downloads_info")
@@ -857,26 +854,29 @@ async def test_fetch_source_from_real_yt_dlp_is_unchanged_by_a_feeds_output_opti
     ]
 
 
-@pytest.mark.parametrize(
-    "path,expected",
-    [
-        ("/all-gone.rss", [("gone", _GONE), ("vanished", _GONE)]),
-        ("/no-such-feed.rss", []),
-    ],
-    ids=["every_entry_failed", "listing_failed"],
-)
 @pytest.mark.asyncio
-async def test_fetch_source_from_real_yt_dlp_keeps_entry_errors_alone(
-    rss_source: str,
-    real_ytdlp_wrapper: YtdlpWrapper,
-    path: str,
-    expected: list[tuple[str, Rejection]],
+async def test_fetch_source_from_real_yt_dlp_keeps_entry_errors(
+    rss_source: str, real_ytdlp_wrapper: YtdlpWrapper
 ):
-    """Entries that all fail are each known by their error; a listing that fails is no entry."""
-    fetched = await _fetch_rss(real_ytdlp_wrapper, f"{rss_source}{path}", [], None)
+    """Entries that all fail are each known by their error."""
+    fetched = await _fetch_rss(
+        real_ytdlp_wrapper, f"{rss_source}/all-gone.rss", [], None
+    )
 
     assert fetched.downloads == []
-    assert [(s.download_id, s.rejection) for s in fetched.sightings] == expected
+    assert [(s.download_id, s.rejection) for s in fetched.sightings] == [
+        ("gone", _GONE),
+        ("vanished", _GONE),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_fetch_source_from_real_yt_dlp_raises_when_the_listing_fails(
+    rss_source: str, real_ytdlp_wrapper: YtdlpWrapper
+):
+    """A listing yt-dlp cannot fetch is an error, not an empty source."""
+    with pytest.raises(YtdlpApiError):
+        await _fetch_rss(real_ytdlp_wrapper, f"{rss_source}/no-such-feed.rss", [], None)
 
 
 @patch.object(YtdlpCore, "extract_downloads_info")

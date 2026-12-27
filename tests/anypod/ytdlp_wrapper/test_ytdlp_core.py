@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from anypod.exceptions import YtdlpApiError
+from anypod.exceptions import YtdlpApiError, YtdlpProcessError
 from anypod.ytdlp_wrapper.core import YtdlpArgs, YtdlpCore
 from anypod.ytdlp_wrapper.core.core import _listing_lines
 
@@ -66,24 +66,29 @@ async def test_extract_downloads_info_ignores_non_network_ytdlp_errors(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("returncode", "stderr"),
+    [
+        (1, b"ERROR: Unable to download webpage: HTTP Error 403: Forbidden"),
+        (1, b"Traceback (most recent call last):\nKeyError: 'contents'"),
+        (2, b"yt-dlp: error: no such option: --bogus"),
+        (-9, b""),
+    ],
+    ids=["refused", "crash", "usage", "killed"],
+)
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
-async def test_extract_downloads_info_ignores_generic_non_network_ytdlp_errors(
-    mock_create_subprocess_exec: AsyncMock,
+async def test_extract_downloads_info_raises_when_yt_dlp_fails_as_a_whole(
+    mock_create_subprocess_exec: AsyncMock, returncode: int, stderr: bytes
 ):
-    """Generic non-network yt-dlp errors return an empty payload without raising."""
+    """A listing that failed outright is no empty listing, or the sync cursor would pass unseen videos."""
     mock_proc = MagicMock()
-    mock_proc.returncode = 1
-    mock_proc.communicate = AsyncMock(
-        return_value=(b"", b"ERROR: Unsupported URL: https://example.com")
-    )
+    mock_proc.returncode = returncode
+    mock_proc.communicate = AsyncMock(return_value=(b"", stderr))
     mock_proc.wait = AsyncMock()
     mock_create_subprocess_exec.return_value = mock_proc
 
-    result = await YtdlpCore.extract_downloads_info(YtdlpArgs(), "https://example.com")
-
-    assert result.payload.entries == []
-    assert result.payload.observed == []
-    assert result.payload.errors == {}
+    with pytest.raises(YtdlpProcessError):
+        await YtdlpCore.extract_downloads_info(YtdlpArgs(), "https://example.com")
 
 
 @pytest.mark.asyncio

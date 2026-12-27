@@ -511,10 +511,11 @@ class YtdlpCore:
             YtdlpRunResult containing what the listing reported and raw yt-dlp logs.
 
         Raises:
-            YtdlpApiError: If extraction fails or an unexpected error occurs.
+            YtdlpProcessError: If yt-dlp failed as a whole, as on a usage
+                error, a crash or a signal, rather than on some entries.
+            YtdlpApiError: If yt-dlp is missing or fails on DNS resolution.
         """
-        listing, _ = await YtdlpCore._list_downloads(args, [url], url, "listing")
-        return listing
+        return await YtdlpCore._list_downloads(args, [url], url, "listing")
 
     @staticmethod
     async def replay_downloads_info(
@@ -538,21 +539,15 @@ class YtdlpCore:
                 error, a crash or a signal, rather than on some entries.
             YtdlpApiError: If yt-dlp is missing.
         """
-        listing, failure = await YtdlpCore._list_downloads(
+        return await YtdlpCore._list_downloads(
             args.simulate().load_info_json(info_json), [], url, "replay"
         )
-        if failure is not None:
-            raise failure
-        return listing
 
     @staticmethod
     async def _list_downloads(
         args: YtdlpArgs, inputs: list[str], url: str, kind: YtdlpCallKind
-    ) -> tuple[YtdlpRunResult[SourceListing], YtdlpProcessError | None]:
+    ) -> YtdlpRunResult[SourceListing]:
         """Run a listing and report what yt-dlp printed and observed.
-
-        A sync reads whatever the listing printed, whatever its exit; the
-        process failure is returned beside it for callers that refuse one.
 
         Args:
             args: The listing's arguments.
@@ -561,10 +556,11 @@ class YtdlpCore:
             kind: Whether it lists the source or replays a stored listing.
 
         Returns:
-            What the listing reported with raw yt-dlp logs, and how the
-            process failed as a whole, if it did.
+            What the listing reported, with raw yt-dlp logs.
 
         Raises:
+            YtdlpProcessError: If yt-dlp failed as a whole, rather than on
+                some entries.
             YtdlpApiError: If yt-dlp is missing or fails on DNS resolution.
         """
         tag = f"anypod-{secrets.token_hex(8)} "
@@ -608,6 +604,9 @@ class YtdlpCore:
                     url=url,
                     logs=combined_logs,
                 )
+            failure = _process_failure(returncode, stderr_text, url, combined_logs)
+            if failure is not None:
+                raise failure
             if not entries and returncode != 101:  # 101 == filtered out
                 logger.warning(
                     "yt-dlp completed with errors and extracted no entries.",
@@ -625,7 +624,7 @@ class YtdlpCore:
                 cancelled=returncode == _CANCELLED,
             ),
             logs=combined_logs,
-        ), _process_failure(returncode, stderr_text, url, combined_logs)
+        )
 
     @staticmethod
     async def process_info_json(
