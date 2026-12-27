@@ -833,7 +833,6 @@ The `RSSFeedGenerator` module **persists RSS XML files to disk** under the data 
 
 Each endpoint is a thin route over one service in `operations/`. Endpoints that start a run, and `GET /admin/runs/{run_id}`, take `?wait=<seconds>` (0 to 50, default 0) and return the run once it finishes or the time is up; a run returned unfinished carries a `note`. Errors are `{"error": "<sentence>"}` with status 422 (invalid arguments), 404 (unknown feed, download, run or clip), 409 (refused) or 500.
 
-
 A finished run returned by any endpoint carries `events`: its newest 50 events, newest first.
 
 ---
