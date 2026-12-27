@@ -333,7 +333,8 @@ async def _write_media(paths: PathManager, download_id: str, content: str) -> No
 def _alive(pid: int) -> bool:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except FileNotFoundError, ProcessLookupError:
+        # The read fails with ESRCH when the process is reaped after the open.
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
