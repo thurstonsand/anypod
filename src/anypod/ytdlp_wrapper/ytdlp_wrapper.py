@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import aiofiles
 import aiofiles.os
@@ -126,6 +127,7 @@ def _listing_ids(listing: SourceListing, listing_urls: list[str]) -> set[str | N
 
     They are the playlist its entries came from and, for a listing that
     failed before reaching any entry, the parts of the URLs it was asked for.
+    The video of a YouTube ``watch?v=...&list=...`` URL is an entry.
 
     Args:
         listing: What yt-dlp reported.
@@ -138,6 +140,8 @@ def _listing_ids(listing: SourceListing, listing_urls: list[str]) -> set[str | N
     ids = {info.get("playlist_id", str) for info in listing.observed}
     for url in listing_urls:
         ids.update(_URL_DELIMITERS.split(url))
+    for url in listing_urls:
+        ids.difference_update(parse_qs(urlsplit(url).query).get("v", []))
     return ids
 
 

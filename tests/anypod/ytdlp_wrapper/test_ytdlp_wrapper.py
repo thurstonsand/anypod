@@ -429,8 +429,14 @@ async def test_fetch_source_blames_the_date_filter_for_an_entry_with_no_upload_d
         ([], "vod1", False),
         ([], "UCchannel", True),
         (["takenvid"], "UUuploads", True),
+        ([], "urlvideo", False),
     ],
-    ids=["entry", "listing_before_any_entry", "listing_partway"],
+    ids=[
+        "entry",
+        "listing_before_any_entry",
+        "listing_partway",
+        "entry_the_url_opens_at",
+    ],
 )
 @patch.object(YtdlpCore, "extract_downloads_info")
 async def test_fetch_source_keeps_an_entrys_error_and_raises_on_the_listings_own(
@@ -461,7 +467,7 @@ async def test_fetch_source_keeps_an_entrys_error_and_raises_on_the_listings_own
     fetch = ytdlp_wrapper.fetch_source(
         "test_feed",
         SourceType.PLAYLIST,
-        "https://www.youtube.com/@test/videos",
+        "https://www.youtube.com/watch?v=urlvideo&list=PLlist",
         "https://www.youtube.com/channel/UCchannel/videos",
         [],
         None,
@@ -476,7 +482,7 @@ async def test_fetch_source_keeps_an_entrys_error_and_raises_on_the_listings_own
         with pytest.raises(YtdlpApiError):
             await fetch
     else:
-        assert [s.download_id for s in (await fetch).sightings] == ["vod1"]
+        assert [s.download_id for s in (await fetch).sightings] == [failed_id]
 
 
 @patch.object(YtdlpCore, "extract_downloads_info")

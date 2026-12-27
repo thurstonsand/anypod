@@ -111,9 +111,18 @@ _CANCELLED = 101
 _TRACEBACK = "Traceback (most recent call last):"
 _FAILURE_LINES = 3
 
+# Errors that mean entries went unlisted, whatever else was printed: any of
+# YouTube's tab and playlist extractor, whose IDs can read "UC.../videos" or
+# "PL... page 2", and yt-dlp giving up under --skip-playlist-after-errors.
+_LISTING_ERROR = re.compile(
+    r"^ERROR: (?:\[youtube:tab\]|Skipping the remaining entries)", re.MULTILINE
+)
+# An entry that links to a page yt-dlp cannot read fails without naming its ID.
+_UNSUPPORTED_ENTRY = re.compile(r"^ERROR: Unsupported URL: ", re.MULTILINE)
+
 
 def _process_failure(
-    returncode: int, stderr: str, url: str | None, logs: str
+    returncode: int, stderr: str, url: str | None, logs: str, reached_entries: bool
 ) -> YtdlpProcessError | None:
     """Return the error of a yt-dlp process that failed as a whole, if it did.
 
@@ -126,6 +135,8 @@ def _process_failure(
         stderr: yt-dlp's stderr.
         url: The URL being listed, if any, for the error.
         logs: The run's output, for the error.
+        reached_entries: Whether yt-dlp got as far as any entry, so that an
+            unsupported URL is an entry's and not the source's.
 
     Returns:
         The error, carrying yt-dlp's last lines, or None for a result.
@@ -133,7 +144,11 @@ def _process_failure(
     if returncode in (0, _CANCELLED) or (
         returncode == _ENTRIES_FAILED
         and _TRACEBACK not in stderr
-        and _entry_errors(stderr)
+        and not _LISTING_ERROR.search(stderr)
+        and (
+            _entry_errors(stderr)
+            or (reached_entries and _UNSUPPORTED_ENTRY.search(stderr))
+        )
     ):
         return None
     lines = [line.strip() for line in stderr.splitlines() if line.strip()]
@@ -249,6 +264,7 @@ def _log_call(
     seconds: float,
     returncode: int,
     stderr: str,
+    reached_entries: bool,
 ) -> None:
     """Log one yt-dlp process's ``ytdlp_call`` metric event.
 
@@ -263,13 +279,14 @@ def _log_call(
         seconds: How long the process ran.
         returncode: Its exit code, negative for a signal.
         stderr: What it printed on stderr.
+        reached_entries: Whether it got as far as any entry.
     """
     errors = [line.strip() for line in stderr.splitlines() if line.startswith("ERROR:")]
     if returncode == 0 or (returncode == _CANCELLED and kind in _LISTING_KINDS):
         outcome = "ok"
     elif (
         kind in ("listing", "replay", "entries")
-        and _process_failure(returncode, stderr, url, "") is None
+        and _process_failure(returncode, stderr, url, "", reached_entries) is None
     ):
         outcome = "partial"
     else:
@@ -397,7 +414,14 @@ async def _run(
         stdout, stderr = await proc.communicate()
     assert proc.returncode is not None
     stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
-    _log_call(kind, url, time.monotonic() - started, proc.returncode, stderr_text)
+    _log_call(
+        kind,
+        url,
+        time.monotonic() - started,
+        proc.returncode,
+        stderr_text,
+        bool(stdout),
+    )
     return proc.returncode, stdout, stderr_text
 
 
@@ -492,7 +516,8 @@ class YtdlpCore:
         Raises:
             YtdlpProcessError: If yt-dlp failed as a whole, as on a usage
                 error, a crash or a signal, rather than on some entries.
-            YtdlpApiError: If yt-dlp is missing or fails on DNS resolution.
+            YtdlpApiError: If yt-dlp is missing or fails on DNS resolution, or
+                the source blocked it as a bot or for its rate.
         """
         return await YtdlpCore._list_downloads(args, [url], url, "listing")
 
@@ -540,7 +565,8 @@ class YtdlpCore:
         Raises:
             YtdlpProcessError: If yt-dlp failed as a whole, rather than on
                 some entries.
-            YtdlpApiError: If yt-dlp is missing or fails on DNS resolution.
+            YtdlpApiError: If yt-dlp is missing or fails on DNS resolution, or
+                the source blocked it as a bot or for its rate.
         """
         tag = f"anypod-{secrets.token_hex(8)} "
         cli_cmd_prefix = (
@@ -585,9 +611,19 @@ class YtdlpCore:
                     url=url,
                     logs=combined_logs,
                 )
-            failure = _process_failure(returncode, stderr_text, url, combined_logs)
+            failure = _process_failure(
+                returncode, stderr_text, url, combined_logs, bool(observed)
+            )
             if failure is not None:
                 raise failure
+            # A block is reported against each video it hits, but it passes:
+            # taken as theirs, the cursor would move past videos never seen.
+            if _BOT_CHECK.search(stderr_text) or _RATE_LIMIT.search(stderr_text):
+                raise YtdlpApiError(
+                    message="The source blocked yt-dlp partway through its listing.",
+                    url=url,
+                    logs=combined_logs,
+                )
             if not entries and returncode != 101:  # 101 == filtered out
                 logger.warning(
                     "yt-dlp completed with errors and extracted no entries.",
@@ -659,10 +695,19 @@ class YtdlpCore:
         stderr_text = stderr.decode("utf-8", errors="replace")
         assert proc.returncode is not None
         _log_call(
-            "entries", None, time.monotonic() - started, proc.returncode, stderr_text
+            "entries",
+            None,
+            time.monotonic() - started,
+            proc.returncode,
+            stderr_text,
+            False,
         )
         failure = _process_failure(
-            proc.returncode, stderr_text, None, _format_run_output("", stderr_text)
+            proc.returncode,
+            stderr_text,
+            None,
+            _format_run_output("", stderr_text),
+            False,
         )
         if failure is not None:
             raise failure

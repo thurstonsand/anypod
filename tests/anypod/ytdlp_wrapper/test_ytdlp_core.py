@@ -70,8 +70,29 @@ async def test_extract_downloads_info_ignores_non_network_ytdlp_errors(
         (1, b"Traceback (most recent call last):\nKeyError: 'contents'"),
         (2, b"yt-dlp: error: no such option: --bogus"),
         (-9, b""),
+        (1, b"ERROR: [youtube:tab] UCchannel/videos: HTTP Error 429"),
+        (
+            1,
+            b"ERROR: [youtube] abc123: This video is private\n"
+            b"ERROR: [youtube:tab] PLlist page 2: HTTP Error 403: Forbidden",
+        ),
+        (
+            1,
+            b"ERROR: [youtube] abc123: This video is private\n"
+            b'ERROR: Skipping the remaining entries in playlist "c" since 1 items failed',
+        ),
+        (1, b"ERROR: Unsupported URL: https://example.com"),
     ],
-    ids=["refused", "crash", "usage", "killed"],
+    ids=[
+        "refused",
+        "crash",
+        "usage",
+        "killed",
+        "youtube_tab",
+        "youtube_page_after_an_entry_error",
+        "gave_up_after_entry_errors",
+        "unsupported_source",
+    ],
 )
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_extract_downloads_info_raises_when_yt_dlp_fails_as_a_whole(
@@ -85,6 +106,27 @@ async def test_extract_downloads_info_raises_when_yt_dlp_fails_as_a_whole(
     mock_create_subprocess_exec.return_value = mock_proc
 
     with pytest.raises(YtdlpProcessError):
+        await YtdlpCore.extract_downloads_info(YtdlpArgs(), "https://example.com")
+
+
+@pytest.mark.parametrize("returncode", [1, 101])
+@patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
+async def test_extract_downloads_info_raises_when_the_source_blocks_entries(
+    mock_create_subprocess_exec: AsyncMock, returncode: int
+):
+    """A bot check names a video, but the video is fine and must be listed again."""
+    mock_proc = MagicMock()
+    mock_proc.returncode = returncode
+    mock_proc.communicate = AsyncMock(
+        return_value=(
+            b"",
+            "ERROR: [youtube] abc123: Sign in to confirm you\u2019re not a bot.".encode(),
+        )
+    )
+    mock_proc.wait = AsyncMock()
+    mock_create_subprocess_exec.return_value = mock_proc
+
+    with pytest.raises(YtdlpApiError):
         await YtdlpCore.extract_downloads_info(YtdlpArgs(), "https://example.com")
 
 
