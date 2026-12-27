@@ -1,6 +1,6 @@
 # pyright: reportPrivateUsage=false
 
-"""Integration tests for StateReconciler startup reconciliation.
+"""Integration tests for StateReconciler.
 
 Tests focus on full end-to-end reconciliation including database operations,
 feed state changes, and retention policy changes.
@@ -28,7 +28,7 @@ from anypod.file_manager import FileManager
 from anypod.image_downloader import ImageDownloader
 from anypod.path_manager import PathManager
 from anypod.sources import SourceSelector
-from anypod.state_reconciler import StateReconciler
+from anypod.state_reconciler import FeedReconcileOutcome, StateReconciler
 from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
 
 # Test constants
@@ -146,10 +146,10 @@ async def test_new_feed_addition(
     }
 
     # Execute reconciliation
-    ready_feeds = await state_reconciler.reconcile_startup_state()
+    outcome = await state_reconciler.reconcile_feed(feed_id, None)
 
     # Verify results
-    assert ready_feeds == [feed_id]
+    assert outcome == FeedReconcileOutcome.CREATED
 
     # Check database state
     feed_config = config_feeds[feed_id]
@@ -206,15 +206,16 @@ async def test_reconciliation_is_idempotent(
     }
 
     # First reconciliation
-    ready_feeds1 = await state_reconciler.reconcile_startup_state()
+    first = await state_reconciler.reconcile_feed("test_feed", None)
     db_feed1 = await feed_db.get_feed_by_id("test_feed")
 
     # Second reconciliation with same config
-    ready_feeds2 = await state_reconciler.reconcile_startup_state()
+    second = await state_reconciler.reconcile_feed("test_feed", None)
     db_feed2 = await feed_db.get_feed_by_id("test_feed")
 
     # Results should be identical
-    assert ready_feeds1 == ready_feeds2 == ["test_feed"]
+    assert first == FeedReconcileOutcome.CREATED
+    assert second == FeedReconcileOutcome.UNCHANGED
     assert db_feed1.updated_at == db_feed2.updated_at  # No changes made
     assert db_feed1 == db_feed2
 
@@ -272,10 +273,10 @@ async def test_feed_removal_retires_feed_and_keeps_its_downloads(
     )
 
     # Execute reconciliation with empty config (feed removed)
-    ready_feeds = await state_reconciler.reconcile_startup_state()
+    outcome = await state_reconciler.reconcile_feed("to_remove", None)
 
     # Verify results
-    assert ready_feeds == []
+    assert outcome == FeedReconcileOutcome.RETIRED
 
     # Check feed is disabled
     db_feed = await feed_db.get_feed_by_id("to_remove")
@@ -329,10 +330,10 @@ async def test_feed_enable_disable_transitions(
             metadata=None,
         )
     }
-    ready_feeds = await state_reconciler.reconcile_startup_state()
+    outcome = await state_reconciler.reconcile_feed("toggle_feed", None)
 
     # Verify enabled and errors cleared
-    assert ready_feeds == ["toggle_feed"]
+    assert outcome == FeedReconcileOutcome.UPDATED
     db_feed = await feed_db.get_feed_by_id("toggle_feed")
     assert db_feed.is_enabled is True
     assert db_feed.consecutive_failures == 0
@@ -340,10 +341,10 @@ async def test_feed_enable_disable_transitions(
 
     # Disable the feed again
     config_feeds["toggle_feed"].enabled = False
-    ready_feeds = await state_reconciler.reconcile_startup_state()
+    outcome = await state_reconciler.reconcile_feed("toggle_feed", None)
 
     # Verify disabled but errors not modified
-    assert ready_feeds == []
+    assert outcome == FeedReconcileOutcome.UPDATED
     db_feed = await feed_db.get_feed_by_id("toggle_feed")
     assert db_feed.is_enabled is False
     assert db_feed.consecutive_failures == 0  # Not changed
@@ -381,7 +382,9 @@ async def test_url_change_resets_error_state(
             metadata=None,
         )
     }
-    await state_reconciler.reconcile_startup_state()
+    outcome = await state_reconciler.reconcile_feed("url_change", None)
+
+    assert outcome == FeedReconcileOutcome.UPDATED
 
     # Verify URL changed and errors cleared
     db_feed = await feed_db.get_feed_by_id("url_change")
@@ -442,7 +445,9 @@ async def test_since_expansion_restores_downloads(
             metadata=None,
         )
     }
-    await state_reconciler.reconcile_startup_state()
+    outcome = await state_reconciler.reconcile_feed("since_test", None)
+
+    assert outcome == FeedReconcileOutcome.UPDATED
 
     # Verify only one download was restored (the one after new since date)
     restored = await download_db.get_downloads_by_status(
@@ -512,7 +517,9 @@ async def test_keep_last_increase_restores_downloads(
             metadata=None,
         )
     }
-    await state_reconciler.reconcile_startup_state()
+    outcome = await state_reconciler.reconcile_feed(feed.id, None)
+
+    assert outcome == FeedReconcileOutcome.UPDATED
 
     # Verify 2 downloads were restored (to reach keep_last=4 total)
     restored = await download_db.get_downloads_by_status(
@@ -585,7 +592,9 @@ async def test_metadata_updates(
             ),
         )
     }
-    await state_reconciler.reconcile_startup_state()
+    outcome = await state_reconciler.reconcile_feed(feed_id, None)
+
+    assert outcome == FeedReconcileOutcome.UPDATED
 
     # Verify all metadata updated
     feed_config = config_feeds[feed_id]
@@ -681,10 +690,18 @@ async def test_multiple_feeds_parallel_changes(
     }
 
     # Execute reconciliation
-    ready_feeds = await state_reconciler.reconcile_startup_state()
+    outcomes = {
+        feed_id: await state_reconciler.reconcile_feed(feed_id, None)
+        for feed_id in ("feed1", "feed2", "feed3", "feed4")
+    }
 
     # Verify results
-    assert set(ready_feeds) == {"feed1", "feed2", "feed4"}
+    assert outcomes == {
+        "feed1": FeedReconcileOutcome.UNCHANGED,
+        "feed2": FeedReconcileOutcome.UPDATED,
+        "feed3": FeedReconcileOutcome.RETIRED,
+        "feed4": FeedReconcileOutcome.CREATED,
+    }
 
     # Check individual feed states
     assert (await feed_db.get_feed_by_id("feed1")).is_enabled is True

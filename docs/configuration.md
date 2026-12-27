@@ -334,12 +334,6 @@ Metric events count and time what anypod does: every HTTP request, yt-dlp call, 
 | ---------------- | ------- | --------------------------------------------------------------------------------------------------- |
 | `CALL_RETENTION` | `90d`   | How long recorded MCP tool calls and admin API requests are kept (`90d`, `36h`), or `null` for ever |
 
-### Debug Settings
-
-| Variable     | Default | Description                                   |
-| ------------ | ------- | --------------------------------------------- |
-| `DEBUG_MODE` | unset   | Debug mode: `ytdlp`, `enqueuer`, `downloader` |
-
 ### Docker Settings
 
 | Variable | Default | Description                                         |

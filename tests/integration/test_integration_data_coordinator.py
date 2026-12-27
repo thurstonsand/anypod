@@ -239,7 +239,10 @@ async def test_sync_complete_success(
             assert await file_manager.download_exists(
                 feed_id, downloaded_item.id, downloaded_item.ext
             ), f"Downloaded file should exist for {downloaded_item.id}"
-            assert downloaded_item.filesize > 0, "Downloaded item should have filesize"
+            media = await file_manager.get_download_file_path(
+                feed_id, downloaded_item.id, downloaded_item.ext
+            )
+            assert downloaded_item.filesize == media.stat().st_size
 
     # Verify no items left in QUEUED status
     queued_items = await download_db.get_downloads_by_status(
@@ -259,6 +262,45 @@ async def test_sync_complete_success(
     updated_feed = await feed_db.get_feed_by_id(feed_id)
     assert updated_feed.last_successful_sync is not None
     assert updated_feed.last_successful_sync > datetime(2024, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_sync_records_a_failed_download_and_downloads_the_rest(
+    data_coordinator: DataCoordinator,
+    run_db: RunDatabase,
+    feed_db: FeedDatabase,
+    download_db: DownloadDatabase,
+):
+    """A video YouTube refuses reaches ERROR; the feed's other video still downloads."""
+    feed_id = "test_failed_download"
+    feed_config = create_feed_config(max_errors=1)
+    await setup_feed_with_initial_sync(
+        feed_db, feed_id, BIG_BUCK_BUNNY_SHORT_URL, SourceType.SINGLE_VIDEO
+    )
+    await seed_download(
+        download_db,
+        Download(
+            feed_id=feed_id,
+            id="missing",
+            source_url="https://www.youtube.com/watch?v=thisvideodoesnotexistxyz",
+            title="Missing",
+            published=datetime.now(UTC),
+            ext="mp4",
+            mime_type="video/mp4",
+            filesize=1,
+            duration=1,
+            status=DownloadStatus.QUEUED,
+        ),
+    )
+    tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
+
+    await data_coordinator.sync(feed_id, feed_config, tracker, since=None)
+
+    assert (tracker.run.downloaded_count, tracker.run.failed_count) == (1, 1)
+    failed = await download_db.get_download_by_id(feed_id, "missing")
+    assert (failed.status, failed.retries) == (DownloadStatus.ERROR, 1)
+    assert failed.last_error is not None
+    assert failed.thumbnail_ext is None
 
 
 @pytest.mark.asyncio
@@ -607,6 +649,7 @@ async def test_date_filtering_behavior(
     data_coordinator: DataCoordinator,
     run_db: RunDatabase,
     feed_db: FeedDatabase,
+    download_db: DownloadDatabase,
     test_case: str,
     url: str,
     source_type: SourceType,
@@ -651,6 +694,11 @@ async def test_date_filtering_behavior(
     # The key assertion: verify expected behavior based on URL type and date range
     assert run.queued_count == expected_enqueue_count, description
     assert run.downloaded_count == expected_enqueue_count, description
+
+    downloads = await download_db.get_downloads_by_status(
+        DownloadStatus.DOWNLOADED, feed_id=feed_id
+    )
+    assert [d.thumbnail_ext for d in downloads] == ["jpg"] * expected_enqueue_count
 
 
 @pytest.mark.asyncio

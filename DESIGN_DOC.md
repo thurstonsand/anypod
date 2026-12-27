@@ -185,7 +185,6 @@ Set `schedule: "manual"` when you want to bypass discovery/scheduling and push i
 Configure global application settings via environment variables:
 
 ```bash
-DEBUG_MODE=enqueuer                    # Debug mode: ytdlp, enqueuer, downloader
 LOG_FORMAT=json                        # Log format: human, json (default: human)
 LOG_LEVEL=DEBUG                        # Log level: DEBUG, INFO, WARNING, ERROR (default: INFO)
 LOG_INCLUDE_STACKTRACE=true           # Include stack traces in logs (default: false)
@@ -973,7 +972,6 @@ uv run anypod [options]
 ### Core Flags
 
 - `--config-file PATH` – custom YAML path (default `/config/feeds.yaml`)
-- `--debug-mode {ytdlp,enqueuer,downloader}` – run specific debug mode instead of full service
 - `--base-url URL` – base URL for feeds/media (default: http://localhost:8024)
 - `--tz TIMEZONE` – timezone for date parsing (default: system timezone)
 
@@ -987,7 +985,7 @@ Every server setting has a flag: its environment variable in kebab case (`--sing
 
 ### Environment Variables
 
-All CLI flags can alternatively be set via environment variables using uppercase names with underscores (e.g., `DEBUG_MODE=enqueuer`, `LOG_LEVEL=DEBUG`).
+All CLI flags can alternatively be set via environment variables using uppercase names with underscores (e.g., `LOG_LEVEL=DEBUG`).
 
 ---
 

@@ -500,7 +500,7 @@ uv run pytest                     # Run tests
 uv run pytest --integration       # Integration tests (hits YouTube)
 ```
 
-For dev server scripts, debug modes, Docker workflows, and coverage, see [docs/development.md](docs/development.md).
+For dev server scripts, Docker workflows, and coverage, see [docs/development.md](docs/development.md).
 
 ## Architecture
 

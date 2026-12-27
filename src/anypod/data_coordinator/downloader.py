@@ -919,14 +919,13 @@ class Downloader:
         return result
 
     async def get_ready_downloads(
-        self, feed_id: str, feed_config: FeedConfig, limit: int = -1
+        self, feed_id: str, feed_config: FeedConfig
     ) -> list[Download]:
         """Return the feed's queued downloads whose download_delay has passed.
 
         Args:
             feed_id: The feed whose queued downloads to return.
             feed_config: The feed's configuration, for its download_delay.
-            limit: The maximum number of queued downloads to consider; -1 for all.
 
         Returns:
             The queued downloads ready to download, newest first.
@@ -939,7 +938,6 @@ class Downloader:
             queued_downloads = await self.download_db.get_downloads_by_status(
                 DownloadStatus.QUEUED,
                 feed_id,
-                limit,
             )
         except DatabaseOperationError as e:
             raise DownloadError(
@@ -1046,60 +1044,3 @@ class Downloader:
             feed_id=download.feed_id,
             download_id=download.id,
         ) from error
-
-    async def download_queued(
-        self,
-        feed: Feed,
-        feed_config: FeedConfig,
-        limit: int = -1,
-    ) -> tuple[int, int]:
-        """Download every ready queued download of a feed.
-
-        This writes no RSS, so a media file a download superseded is deleted
-        at once.
-
-        Args:
-            feed: The feed whose queued items are to be processed.
-            feed_config: The configuration object for the feed, containing yt-dlp arguments
-                         and max error count.
-            limit: The maximum number of queued items to process. If -1 (default),
-                   processes all queued items for the feed.
-
-        Returns:
-            A tuple (success_count, failure_count).
-
-        Raises:
-            DownloadError: If fetching queued items from the database fails.
-        """
-        feed_id = feed.id
-        log_params: dict[str, Any] = {"feed_id": feed_id, "feed_url": feed_config.url}
-        ready_downloads = await self.get_ready_downloads(feed_id, feed_config, limit)
-        if not ready_downloads:
-            logger.debug("No downloads ready for processing.", extra=log_params)
-            return 0, 0
-
-        success_count = 0
-        failure_count = 0
-        for download in ready_downloads:
-            try:
-                downloaded = await self.download_one(download, feed, feed_config, None)
-            except DownloadError:
-                failure_count += 1
-                continue
-            if downloaded is None:
-                continue
-            success_count += 1
-            if downloaded.superseded_media_ext is not None:
-                await self.delete_media_file(
-                    feed_id, download.id, downloaded.superseded_media_ext
-                )
-
-        logger.debug(
-            "Finished processing queued downloads.",
-            extra={
-                **log_params,
-                "success_count": success_count,
-                "failure_count": failure_count,
-            },
-        )
-        return success_count, failure_count

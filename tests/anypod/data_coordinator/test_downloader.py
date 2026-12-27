@@ -9,7 +9,7 @@ media fetching, FileManager for storage, and DownloadDatabase for status updates
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from helpers.sources import no_podcast_source
 import pytest
@@ -733,29 +733,11 @@ async def test_download_artifacts_all_ytdlp_failure_returns_failure(
     )
 
 
-# --- Tests for download_queued ---
+# --- Tests for get_ready_downloads and download_one ---
 
 
 @pytest.mark.asyncio
-async def test_download_queued_no_items_returns_zero_counts(
-    downloader: Downloader, mock_download_db: MagicMock, sample_feed_config: FeedConfig
-):
-    """Tests download_queued returns (0,0) if no items are fetched from DB."""
-    mock_download_db.get_downloads_by_status.return_value = []
-
-    success, failure = await downloader.download_queued(
-        MOCK_FEED, sample_feed_config, limit=5
-    )
-
-    assert success == 0
-    assert failure == 0
-    mock_download_db.get_downloads_by_status.assert_awaited_once_with(
-        DownloadStatus.QUEUED, "test_feed", 5
-    )
-
-
-@pytest.mark.asyncio
-async def test_download_queued_db_fetch_error_raises_downloader_error(
+async def test_get_ready_downloads_db_fetch_error_raises_downloader_error(
     downloader: Downloader, mock_download_db: MagicMock, sample_feed_config: FeedConfig
 ):
     """Tests that DB error when fetching queued items raises DownloadError."""
@@ -763,7 +745,7 @@ async def test_download_queued_db_fetch_error_raises_downloader_error(
     mock_download_db.get_downloads_by_status.side_effect = db_error
 
     with pytest.raises(DownloadError) as exc_info:
-        await downloader.download_queued(MOCK_FEED, sample_feed_config)
+        await downloader.get_ready_downloads("test_feed", sample_feed_config)
 
     assert exc_info.value.feed_id == "test_feed"
     assert exc_info.value.__cause__ is db_error
@@ -771,150 +753,24 @@ async def test_download_queued_db_fetch_error_raises_downloader_error(
 
 @pytest.mark.asyncio
 @patch.object(Downloader, "download_artifacts", new_callable=AsyncMock)
-async def test_download_queued_processes_items_and_counts_success(
-    mock_download_artifacts: AsyncMock,
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    sample_feed_config: FeedConfig,
-    sample_download: Download,
-):
-    """Tests download_queued iterates and counts successful processing."""
-    download2 = sample_download.model_copy(update={"id": "test_dl_id_2"})
-    queued_items = [sample_download, download2]
-    mock_download_db.get_downloads_by_status.return_value = queued_items
-
-    mock_download_artifacts.return_value = ArtifactDownloadResult(
-        media_downloaded=True, thumbnail_downloaded=True, transcript_downloaded=True
-    )
-
-    success, failure = await downloader.download_queued(MOCK_FEED, sample_feed_config)
-
-    assert success == 2
-    assert failure == 0
-    mock_download_artifacts.assert_has_calls(
-        [
-            call(
-                sample_download,
-                MOCK_FEED,
-                sample_feed_config,
-                DownloadArtifact.ALL,
-                None,
-            ),
-            call(download2, MOCK_FEED, sample_feed_config, DownloadArtifact.ALL, None),
-        ],
-        any_order=False,
-    )
-
-
-@pytest.mark.asyncio
-@patch.object(Downloader, "download_artifacts", new_callable=AsyncMock)
 @patch.object(Downloader, "_handle_download_failure", new_callable=AsyncMock)
-async def test_download_queued_processes_items_and_counts_failures(
+async def test_download_one_succeeds_when_only_the_transcript_fails(
     mock_handle_failure: AsyncMock,
     mock_download_artifacts: AsyncMock,
     downloader: Downloader,
-    mock_download_db: MagicMock,
-    sample_feed_config: FeedConfig,
-    sample_download: Download,
-):
-    """Tests download_queued iterates and counts failures from download_artifacts."""
-    download2 = sample_download.model_copy(update={"id": "test_dl_id_2"})
-    queued_items = [sample_download, download2]
-    mock_download_db.get_downloads_by_status.return_value = queued_items
-
-    failure_error = DownloadError("Processing failed")
-    mock_download_artifacts.return_value = ArtifactDownloadResult(
-        media_downloaded=False, errors=[failure_error]
-    )
-
-    success, failure = await downloader.download_queued(MOCK_FEED, sample_feed_config)
-
-    assert success == 0
-    assert failure == 2
-    mock_download_artifacts.assert_has_calls(
-        [
-            call(
-                sample_download,
-                MOCK_FEED,
-                sample_feed_config,
-                DownloadArtifact.ALL,
-                None,
-            ),
-            call(download2, MOCK_FEED, sample_feed_config, DownloadArtifact.ALL, None),
-        ],
-        any_order=False,
-    )
-
-
-@pytest.mark.asyncio
-@patch.object(Downloader, "download_artifacts", new_callable=AsyncMock)
-@patch.object(Downloader, "_handle_download_failure", new_callable=AsyncMock)
-async def test_download_queued_mixed_success_and_failure(
-    mock_handle_failure: AsyncMock,
-    mock_download_artifacts: AsyncMock,
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    sample_feed_config: FeedConfig,
-    sample_download: Download,
-):
-    """Tests download_queued handles a mix of success and failure."""
-    dl1 = sample_download.model_copy(update={"id": "dl1_success"})
-    dl2 = sample_download.model_copy(update={"id": "dl2_fail"})
-    dl3 = sample_download.model_copy(update={"id": "dl3_success"})
-    queued_items = [dl1, dl2, dl3]
-    mock_download_db.get_downloads_by_status.return_value = queued_items
-
-    success_result = ArtifactDownloadResult(
-        media_downloaded=True, thumbnail_downloaded=True, transcript_downloaded=True
-    )
-    failure_error = DownloadError("dl2 failed")
-    failure_result = ArtifactDownloadResult(
-        media_downloaded=False, errors=[failure_error]
-    )
-
-    mock_download_artifacts.side_effect = [
-        success_result,
-        failure_result,
-        success_result,
-    ]
-
-    success, failure = await downloader.download_queued(MOCK_FEED, sample_feed_config)
-
-    assert success == 2
-    assert failure == 1
-    mock_download_artifacts.assert_has_calls(
-        [
-            call(dl1, MOCK_FEED, sample_feed_config, DownloadArtifact.ALL, None),
-            call(dl2, MOCK_FEED, sample_feed_config, DownloadArtifact.ALL, None),
-            call(dl3, MOCK_FEED, sample_feed_config, DownloadArtifact.ALL, None),
-        ],
-        any_order=False,
-    )
-
-
-@pytest.mark.asyncio
-@patch.object(Downloader, "download_artifacts", new_callable=AsyncMock)
-@patch.object(Downloader, "_handle_download_failure", new_callable=AsyncMock)
-async def test_download_queued_counts_success_when_media_succeeds_and_transcript_fails(
-    mock_handle_failure: AsyncMock,
-    mock_download_artifacts: AsyncMock,
-    downloader: Downloader,
-    mock_download_db: MagicMock,
     sample_feed_config: FeedConfig,
     sample_download: Download,
 ):
     """Best-effort transcript failure after media succeeds does not fail or bump retries."""
-    mock_download_db.get_downloads_by_status.return_value = [sample_download]
     mock_download_artifacts.return_value = ArtifactDownloadResult(
         media_downloaded=True,
         thumbnail_downloaded=True,
         transcript_downloaded=False,
     )
 
-    success, failure = await downloader.download_queued(MOCK_FEED, sample_feed_config)
-
-    assert success == 1
-    assert failure == 0
+    assert await downloader.download_one(
+        sample_download, MOCK_FEED, sample_feed_config, None
+    )
     mock_handle_failure.assert_not_awaited()
 
 
@@ -937,9 +793,7 @@ def feed_config_with_delay() -> FeedConfig:
 
 
 @pytest.mark.asyncio
-@patch.object(Downloader, "download_artifacts", new_callable=AsyncMock)
-async def test_download_queued_with_delay_filters_recent_downloads(
-    mock_download_artifacts: AsyncMock,
+async def test_get_ready_downloads_skips_downloads_within_the_delay(
     downloader: Downloader,
     mock_download_db: MagicMock,
     feed_config_with_delay: FeedConfig,
@@ -965,90 +819,20 @@ async def test_download_queued_with_delay_filters_recent_downloads(
         old_download,
         recent_download,
     ]
-    mock_download_artifacts.return_value = ArtifactDownloadResult(
-        media_downloaded=True, thumbnail_downloaded=True, transcript_downloaded=True
-    )
 
-    success, failure = await downloader.download_queued(
-        MOCK_FEED, feed_config_with_delay
-    )
+    ready = await downloader.get_ready_downloads("test_feed", feed_config_with_delay)
 
-    assert success == 1
-    assert failure == 0
-    mock_download_artifacts.assert_called_once_with(
-        old_download, MOCK_FEED, feed_config_with_delay, DownloadArtifact.ALL, None
-    )
+    assert ready == [old_download]
 
 
 @pytest.mark.asyncio
-@patch.object(Downloader, "download_artifacts", new_callable=AsyncMock)
-async def test_download_queued_with_delay_at_boundary(
-    mock_download_artifacts: AsyncMock,
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    feed_config_with_delay: FeedConfig,
-    sample_download: Download,
-):
-    """Downloads exactly at the delay boundary are processed."""
-    now = datetime.now(UTC)
-
-    boundary_download = sample_download.model_copy(
-        update={
-            "id": "boundary_dl",
-            "published": now - timedelta(hours=24),
-        }
-    )
-
-    mock_download_db.get_downloads_by_status.return_value = [boundary_download]
-    mock_download_artifacts.return_value = ArtifactDownloadResult(
-        media_downloaded=True, thumbnail_downloaded=True, transcript_downloaded=True
-    )
-
-    success, failure = await downloader.download_queued(
-        MOCK_FEED, feed_config_with_delay
-    )
-
-    assert success == 1
-    assert failure == 0
-
-
-@pytest.mark.asyncio
-async def test_download_queued_with_delay_all_deferred(
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    feed_config_with_delay: FeedConfig,
-    sample_download: Download,
-):
-    """When all downloads are within delay window, returns (0, 0)."""
-    now = datetime.now(UTC)
-
-    recent_download = sample_download.model_copy(
-        update={
-            "id": "recent_dl",
-            "published": now - timedelta(hours=1),  # 1 hour ago - should skip
-        }
-    )
-
-    mock_download_db.get_downloads_by_status.return_value = [recent_download]
-
-    success, failure = await downloader.download_queued(
-        MOCK_FEED, feed_config_with_delay
-    )
-
-    assert success == 0
-    assert failure == 0
-
-
-@pytest.mark.asyncio
-@patch.object(Downloader, "download_artifacts", new_callable=AsyncMock)
-async def test_download_queued_without_delay_processes_all(
-    mock_download_artifacts: AsyncMock,
+async def test_get_ready_downloads_without_delay_returns_all(
     downloader: Downloader,
     mock_download_db: MagicMock,
     sample_feed_config: FeedConfig,
     sample_download: Download,
 ):
-    """Without download_delay configured, all downloads are processed."""
+    """Without download_delay configured, a download published just now is ready."""
     now = datetime.now(UTC)
 
     recent_download = sample_download.model_copy(
@@ -1059,15 +843,10 @@ async def test_download_queued_without_delay_processes_all(
     )
 
     mock_download_db.get_downloads_by_status.return_value = [recent_download]
-    mock_download_artifacts.return_value = ArtifactDownloadResult(
-        media_downloaded=True, thumbnail_downloaded=True, transcript_downloaded=True
-    )
 
-    success, failure = await downloader.download_queued(MOCK_FEED, sample_feed_config)
+    ready = await downloader.get_ready_downloads("test_feed", sample_feed_config)
 
-    assert success == 1
-    assert failure == 0
-    mock_download_artifacts.assert_called_once()
+    assert ready == [recent_download]
 
 
 # --- Tests for download_thumbnail_for_existing_download ---

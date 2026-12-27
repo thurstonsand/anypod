@@ -41,7 +41,6 @@ from anypod.exceptions import (
     FileOperationError,
     ImageDownloadError,
     StateReconciliationError,
-    YtdlpApiError,
 )
 from anypod.file_manager import FileManager
 from anypod.image_downloader import ImageDownloader
@@ -1747,148 +1746,15 @@ async def test_reconcile_feed_retires_feed_removed_from_config_once(
     mock_feed_db.retire_feed.assert_awaited_once_with(REMOVED_FEED_ID, None)
 
 
-# --- Tests for StateReconciler.reconcile_startup_state ---
-
-
 @pytest.mark.asyncio
-async def test_reconcile_startup_state_all_scenarios(
-    state_reconciler: StateReconciler,
-    mock_feed_db: MagicMock,
-    mock_download_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    base_feed_config: FeedConfig,
-    config_feeds: dict[str, FeedConfig],
-) -> None:
-    """Full startup reconciliation with new, existing, and removed feeds."""
-    # Setup: 1 existing feed, 1 removed feed in DB
-    mock_feed_db.get_feeds.return_value = [MOCK_FEED, MOCK_DISABLED_FEED]
-
-    # Setup config: 1 existing feed (updated), 1 new feed
-    config_feeds |= {
-        FEED_ID: base_feed_config,  # Existing
-        NEW_FEED_ID: FeedConfig(
-            url=NEW_FEED_URL,
-            schedule=TEST_CRON_SCHEDULE,  # type: ignore
-            enabled=True,
-            keep_last=None,
-            since=None,
-            yt_args=None,  # type: ignore
-            metadata=None,
-        ),  # New
-    }
-
-    # Mock behaviors
-    mock_download_db.count_downloads_by_status.return_value = 0
-    mock_download_db.get_downloads_by_status.return_value = []
-
-    def _mock_fetch_playlist_metadata(*, source_url: str, **_: object) -> Feed:
-        feed = deepcopy(MOCK_FEED)
-        feed.source_url = source_url
-        return feed
-
-    mock_ytdlp_wrapper.fetch_playlist_metadata.side_effect = (
-        _mock_fetch_playlist_metadata
-    )
-
-    # Execute
-    ready_feeds = await state_reconciler.reconcile_startup_state()
-
-    # Verify results
-    assert set(ready_feeds) == {FEED_ID, NEW_FEED_ID}
-
-    # Verify new feed was inserted
-    assert mock_feed_db.upsert_feed.call_count >= 1
-    new_feed_call = None
-    for call_args in mock_feed_db.upsert_feed.call_args_list:
-        feed = call_args[0][0]
-        if feed.id == NEW_FEED_ID:
-            new_feed_call = feed
-            break
-    assert new_feed_call is not None
-    assert new_feed_call.source_url == NEW_FEED_URL
-
-    # Verify removed feed was retired
-    mock_feed_db.retire_feed.assert_awaited_once_with(REMOVED_FEED_ID, None)
-
-
-@pytest.mark.asyncio
-async def test_reconcile_startup_state_database_error(
-    state_reconciler: StateReconciler,
-    mock_feed_db: MagicMock,
-) -> None:
-    """Database error during startup fetch is fatal."""
-    mock_feed_db.get_feeds.side_effect = DatabaseOperationError("DB error")
-
-    with pytest.raises(StateReconciliationError):
-        await state_reconciler.reconcile_startup_state()
-
-
-@pytest.mark.asyncio
-async def test_reconcile_startup_state_disabled_feeds_not_ready(
-    state_reconciler: StateReconciler,
-    mock_feed_db: MagicMock,
-    base_feed_config: FeedConfig,
-    config_feeds: dict[str, FeedConfig],
-) -> None:
-    """Disabled feeds are not included in ready list."""
-    mock_feed_db.get_feeds.return_value = [MOCK_FEED]
-
-    disabled_config = deepcopy(base_feed_config)
-    disabled_config.enabled = False
-
-    config_feeds[FEED_ID] = disabled_config
-
-    ready_feeds = await state_reconciler.reconcile_startup_state()
-
-    assert ready_feeds == []
-
-
-@pytest.mark.asyncio
-async def test_reconcile_startup_state_continues_on_individual_errors(
-    state_reconciler: StateReconciler,
-    mock_feed_db: MagicMock,
-    base_feed_config: FeedConfig,
-    config_feeds: dict[str, FeedConfig],
-) -> None:
-    """Individual feed errors don't stop overall reconciliation."""
-    mock_feed_db.get_feeds.return_value = []
-
-    # First feed will fail, second should succeed
-    config_feeds |= {
-        "failing_feed": base_feed_config,
-        NEW_FEED_ID: FeedConfig(
-            url=NEW_FEED_URL,
-            schedule=TEST_CRON_SCHEDULE,  # type: ignore
-            enabled=True,
-            keep_last=None,
-            since=None,
-            yt_args=None,  # type: ignore
-            metadata=None,
-        ),
-    }
-
-    # Make first insert fail, second succeed
-    mock_feed_db.upsert_feed.side_effect = [
-        DatabaseOperationError("Insert failed"),
-        None,
-    ]
-
-    ready_feeds = await state_reconciler.reconcile_startup_state()
-
-    # Only the successful feed should be ready
-    assert ready_feeds == [NEW_FEED_ID]
-    assert mock_feed_db.upsert_feed.call_count == 2
-
-
-@pytest.mark.asyncio
-async def test_manual_feed_not_scheduled_but_inserted(
+async def test_new_manual_feed_is_inserted_without_discovery(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
     mock_ytdlp_wrapper: MagicMock,
     config_feeds: dict[str, FeedConfig],
 ) -> None:
-    """Manual feeds skip discovery and are excluded from scheduler."""
-    mock_feed_db.get_feeds.return_value = []
+    """A new manual feed is inserted without discovery."""
+    mock_feed_db.get_feed_by_id.side_effect = FeedNotFoundError("Feed not found.")
     manual_config = FeedConfig(
         url=None,
         schedule="manual",  # type: ignore[arg-type]
@@ -1897,9 +1763,9 @@ async def test_manual_feed_not_scheduled_but_inserted(
 
     config_feeds["manual"] = manual_config
 
-    ready = await state_reconciler.reconcile_startup_state()
+    outcome = await state_reconciler.reconcile_feed("manual", None)
 
-    assert ready == []
+    assert outcome == FeedReconcileOutcome.CREATED
     mock_ytdlp_wrapper.discover_feed_properties.assert_not_called()
     inserted_feed = mock_feed_db.upsert_feed.await_args[0][0]
     assert inserted_feed.id == "manual"
@@ -2609,37 +2475,3 @@ async def test_reconcile_local_state_retires_removed_and_disables_paused_without
     assert disabled_arg.image_ext == "jpg"
     mock_ytdlp_wrapper.discover_feed_properties.assert_not_called()
     mock_ytdlp_wrapper.fetch_playlist_metadata.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_reconcile_startup_state_continues_after_ytdlp_api_error(
-    state_reconciler: StateReconciler,
-    mock_feed_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    base_feed_config: FeedConfig,
-    config_feeds: dict[str, FeedConfig],
-) -> None:
-    """Transient YtdlpApiError on one feed does not abort reconciling remaining feeds."""
-    mock_feed_db.get_feeds.return_value = []
-
-    second_config = deepcopy(base_feed_config)
-    second_config.url = NEW_FEED_URL
-
-    async def discover_side_effect(
-        feed_id: str, url: str, _cookies_path: object
-    ) -> tuple[SourceType, str]:
-        if feed_id == "failing_feed":
-            raise YtdlpApiError("YouTube 429", feed_id=feed_id, url=url)
-        return SourceType.CHANNEL, url
-
-    mock_ytdlp_wrapper.discover_feed_properties.side_effect = discover_side_effect
-    mock_ytdlp_wrapper.fetch_playlist_metadata.return_value = deepcopy(MOCK_FEED)
-
-    config_feeds |= {
-        "failing_feed": base_feed_config,
-        NEW_FEED_ID: second_config,
-    }
-
-    ready = await state_reconciler.reconcile_startup_state()
-
-    assert ready == [NEW_FEED_ID]

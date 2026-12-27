@@ -25,20 +25,6 @@ Runs the full Anypod service (scheduler + HTTP server).
 - Create `local_feeds.yaml` and `cookies.txt` in the repo root first; neither is checked in, and startup fails when `cookies.txt` is missing
 - This is a long-running process that will not end automatically
 
-### Debug Modes
-
-```bash
-./scripts/run_debug.sh <debug_mode> [--keep]
-```
-
-Same `--keep` and config/directory behavior as `run_dev.sh`. Runs a single component in isolation instead of the full service.
-
-| Mode         | Description            | Implementation                       |
-| ------------ | ---------------------- | ------------------------------------ |
-| `ytdlp`      | Test yt-dlp directly   | `src/anypod/cli/debug_ytdlp.py`      |
-| `enqueuer`   | Test metadata fetching | `src/anypod/cli/debug_enqueuer.py`   |
-| `downloader` | Test download logic    | `src/anypod/cli/debug_downloader.py` |
-
 ## Linting, Formatting, and Type Checking
 
 ```bash

@@ -1,4 +1,4 @@
-from .config import AppSettings, DebugMode
+from .config import AppSettings
 from .feed_config import FeedConfig
 from .store import (
     ConfigChange,
@@ -26,7 +26,6 @@ __all__ = [
     "ConfigStore",
     "ConfigValidationError",
     "ConfigWriteError",
-    "DebugMode",
     "FeedConfig",
     "FeedEntry",
     "MediaConversionPreset",

@@ -7,7 +7,6 @@ YAML file loading capabilities.
 
 from contextvars import ContextVar
 from datetime import datetime, timedelta, tzinfo
-from enum import StrEnum
 import json
 import logging
 import os
@@ -54,18 +53,6 @@ _PENDING_CONFIG_TEXT: ContextVar[str | None] = ContextVar(
 _CANDIDATE_CONFIG_TEXT: ContextVar[str | None] = ContextVar(
     "_CANDIDATE_CONFIG_TEXT", default=None
 )
-
-
-class DebugMode(StrEnum):
-    """Represent available debug modes for the application.
-
-    Debug modes provide isolated testing of specific application components
-    without running the full application workflow.
-    """
-
-    YTDLP = "ytdlp"
-    ENQUEUER = "enqueuer"
-    DOWNLOADER = "downloader"
 
 
 def _block_warnings(owner: dict[str, Any], where: str) -> list[str]:
@@ -343,7 +330,6 @@ class AppSettings(BaseSettings):
     and YAML files.
 
     Attributes:
-        debug_mode: Debug mode to run (ytdlp, enqueuer, downloader, or None).
         log_format: Format for application logs (human or json).
         log_level: Logging level for the application.
         log_include_stacktrace: Include full stack traces in error logs.
@@ -373,11 +359,6 @@ class AppSettings(BaseSettings):
     """
 
     # Global settings
-    debug_mode: DebugMode | None = Field(
-        default=None,
-        validation_alias="DEBUG_MODE",
-        description="Specifies the debug mode to run ('ytdlp', 'enqueuer', or None for default).",
-    )
     log_format: Literal["human", "json"] = Field(
         default="human",
         validation_alias="LOG_FORMAT",
