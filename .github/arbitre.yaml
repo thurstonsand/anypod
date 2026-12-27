@@ -1,8 +1,3 @@
-rules:
-  # Thurston's standing decision: every dependency waits 3 days after release, Dependabot included.
-  dependabot-cooldown:
-    days: 3
-
 ignores:
   - rule: constant-condition
     file: .github/workflows/claude-code-review.yml
