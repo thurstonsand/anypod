@@ -1182,8 +1182,8 @@ def test_serve_transcript_filename_validation(
         # Basic security cases
         ("../../../etc", 404),  # Path traversal - routing returns 404
         ("en$", 422),  # Invalid characters
-        (".", 400),  # Path traversal attempt
-        ("..", 400),  # Path traversal attempt
+        (".", 404),  # Path traversal - routing returns 404
+        ("..", 404),  # Path traversal - routing returns 404
     ],
 )
 def test_serve_transcript_lang_validation(
