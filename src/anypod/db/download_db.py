@@ -5,7 +5,7 @@ including the Download dataclass, DownloadStatus enum, and DownloadDatabase
 class for all database interactions.
 """
 
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1179,12 +1179,28 @@ class DownloadDatabase:
             select(col(Feed.id)).where(col(Feed.transcribe).is_(True))
         )
 
+    def _queued_for_transcription_except(
+        self, excluding: Collection[Download]
+    ) -> list[ColumnElement[bool]]:
+        return [
+            *self._queued_for_transcription(),
+            *(
+                ~((col(Download.feed_id) == d.feed_id) & (col(Download.id) == d.id))
+                for d in excluding
+            ),
+        ]
+
     @handle_db_errors("read the transcription queue")
-    async def next_transcription(self) -> Download | None:
+    async def next_transcription(
+        self, excluding: Collection[Download]
+    ) -> Download | None:
         """Return the episode the transcription queue takes next.
 
+        Args:
+            excluding: Episodes not to take, such as those in progress.
+
         Returns:
-            The episode, or None when the queue is empty.
+            The episode, or None when the queue holds no other.
 
         Raises:
             DatabaseOperationError: If the database query fails.
@@ -1192,7 +1208,7 @@ class DownloadDatabase:
         async with self._db.session() as session:
             result = await session.execute(
                 select(Download)
-                .where(*self._queued_for_transcription())
+                .where(*self._queued_for_transcription_except(excluding))
                 .order_by(
                     col(Download.transcription_queued_at).desc(),
                     col(Download.published).desc(),
@@ -1202,12 +1218,11 @@ class DownloadDatabase:
             return result.scalars().first()
 
     @handle_db_errors("count the transcription queue")
-    async def count_queued_transcriptions(self, excluding: Download | None) -> int:
+    async def count_queued_transcriptions(self, excluding: Collection[Download]) -> int:
         """Count the episodes in the transcription queue.
 
         Args:
-            excluding: An episode not to count, such as the one in progress;
-                None to count every queued episode.
+            excluding: Episodes not to count, such as those in progress.
 
         Returns:
             How many episodes are queued.
@@ -1215,17 +1230,11 @@ class DownloadDatabase:
         Raises:
             DatabaseOperationError: If the database query fails.
         """
-        where = self._queued_for_transcription()
-        if excluding is not None:
-            where.append(
-                ~(
-                    (col(Download.feed_id) == excluding.feed_id)
-                    & (col(Download.id) == excluding.id)
-                )
-            )
         async with self._db.session() as session:
             result = await session.execute(
-                select(func.count(col(Download.id))).where(*where)
+                select(func.count(col(Download.id))).where(
+                    *self._queued_for_transcription_except(excluding)
+                )
             )
             return result.scalar_one()
 

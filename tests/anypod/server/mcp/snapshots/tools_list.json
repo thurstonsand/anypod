@@ -129,16 +129,16 @@
                 "type": "integer"
               },
               "current": {
-                "type": [
-                  "object",
-                  "null"
-                ],
-                "properties": {
-                  "feed_id": {
-                    "type": "string"
-                  },
-                  "download_id": {
-                    "type": "string"
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "feed_id": {
+                      "type": "string"
+                    },
+                    "download_id": {
+                      "type": "string"
+                    }
                   }
                 }
               }

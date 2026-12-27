@@ -363,6 +363,7 @@ class AppSettings(BaseSettings):
         clip_retention: How long a clip is kept after it was last opened;
             None keeps clips forever.
         transcription_threads: CPU threads transcription may use.
+        transcription_workers: Episodes transcribed at once.
         editor: The model that edits each new transcript; None for no
             editor. Read from the config file alone. Unlike most settings, a
             change takes effect at once.
@@ -531,6 +532,12 @@ class AppSettings(BaseSettings):
         ge=1,
         validation_alias="TRANSCRIPTION_THREADS",
         description="CPU threads transcription may use.",
+    )
+    transcription_workers: int = Field(
+        default=1,
+        ge=1,
+        validation_alias="TRANSCRIPTION_WORKERS",
+        description="Episodes transcribed at once, each on `transcription_threads` threads.",
     )
 
     editor: Editor | None = Field(

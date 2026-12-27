@@ -455,6 +455,7 @@ async def _init(
         data_coordinator=data_coordinator,
         index=transcript_index,
         threads=settings.transcription_threads,
+        workers=settings.transcription_workers,
         poll_interval=TRANSCRIPTION_POLL_INTERVAL,
         model_retry=MODEL_DOWNLOAD_RETRY,
     )

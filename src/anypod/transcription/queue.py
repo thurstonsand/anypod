@@ -1,15 +1,17 @@
-"""The background queue that transcribes episodes one at a time.
+"""The background queue that transcribes episodes, ``workers`` of them at once.
 
 The queue lives in the database: an episode is in it while its
 ``transcription_queued_at`` is set, so it survives a restart, and an episode
-that was being transcribed when the server stopped is simply taken again. The
-queue takes no feed lock: it neither waits for syncs nor holds them up. Each
-episode is transcribed in a child process (``worker``), at low priority, so a
-crash or an out-of-memory kill ends only that episode and its memory is given
-back when it is done. Once an episode's transcript is stored, its voices are
-recognised among the speakers already known (``transcripts.voices``), in the
-same transaction, so every transcribed episode's voices belong to speakers,
-and the search index is asked to read it.
+that was being transcribed when the server stopped is simply taken again.
+Which episodes are in progress is kept in memory alone, so two workers never
+take the same one. The queue takes no feed lock: it neither waits for syncs
+nor holds them up. Each episode is transcribed in a child process
+(``worker``), at low priority, with a scratch directory of its worker's own,
+so a crash or an out-of-memory kill ends only that episode and its memory is
+given back when it is done. Once an episode's transcript is stored, its voices
+are recognised among the speakers already known (``transcripts.voices``), in
+the same transaction, so every transcribed episode's voices belong to
+speakers, and the search index is asked to read it.
 """
 
 import asyncio
@@ -63,11 +65,11 @@ class TranscriptionStatus:
 
     Attributes:
         queued: How many episodes wait to be transcribed.
-        current: The episode being transcribed, if any.
+        current: The episodes being transcribed, in the order they were taken.
     """
 
     queued: int
-    current: Download | None
+    current: list[Download]
 
 
 def _failure(returncode: int, output: deque[str]) -> str:
@@ -86,7 +88,7 @@ def _failure(returncode: int, output: deque[str]) -> str:
 
 
 class TranscriptionQueue:
-    """Transcribe queued episodes one at a time, in the background.
+    """Transcribe queued episodes in the background, ``workers`` at a time.
 
     Attributes:
         _download_db: Holds the queue and each episode's transcription state.
@@ -95,10 +97,18 @@ class TranscriptionQueue:
         _data_coordinator: Writes a feed's RSS again once an episode is
             transcribed, or its transcription failed and so released it.
         _index: The search index, asked to read each episode transcribed.
-        _threads: CPU threads a transcription may use.
+        _threads: CPU threads each transcription may use.
+        _workers: How many episodes are transcribed at once.
         _poll_interval: How often an empty queue is checked again.
         _model_retry: How long to wait after the models could not be fetched.
-        _current: The episode being transcribed, if any.
+        _taking: Held while a worker takes an episode, so two never take
+            the same one.
+        _fetching_models: Held while the models are checked and fetched, so
+            they are never fetched twice at once.
+        _taken: The episodes workers have taken and not yet finished with,
+            which no other worker takes.
+        _current: The episodes being transcribed, in the order they were
+            taken.
         voices_recognised: Set once the queue has recognised, or tried to,
             the voices of episodes transcribed before speakers existed.
     """
@@ -111,6 +121,7 @@ class TranscriptionQueue:
         data_coordinator: DataCoordinator,
         index: TranscriptIndex,
         threads: int,
+        workers: int,
         poll_interval: timedelta,
         model_retry: timedelta,
     ) -> None:
@@ -120,13 +131,17 @@ class TranscriptionQueue:
         self._data_coordinator = data_coordinator
         self._index = index
         self._threads = threads
+        self._workers = workers
         self._poll_interval = poll_interval
         self._model_retry = model_retry
-        self._current: Download | None = None
+        self._taking = asyncio.Lock()
+        self._fetching_models = asyncio.Lock()
+        self._taken: list[Download] = []
+        self._current: list[Download] = []
         self.voices_recognised = asyncio.Event()
 
     async def status(self) -> TranscriptionStatus:
-        """Report how many episodes wait and which one is being transcribed.
+        """Report how many episodes wait and which are being transcribed.
 
         Returns:
             The queue's state.
@@ -134,23 +149,25 @@ class TranscriptionQueue:
         Raises:
             DatabaseOperationError: If the database query fails.
         """
-        current = self._current
+        current = list(self._current)
         queued = await self._download_db.count_queued_transcriptions(excluding=current)
         return TranscriptionStatus(queued=queued, current=current)
 
     async def run(self) -> None:
         """Transcribe queued episodes until cancelled.
 
-        An empty queue is checked again every ``poll_interval``. The queue
-        holds only episodes of feeds whose applied config transcribes, so a
-        config change takes the feed's episodes out when it applies. An
-        episode that cannot be transcribed gets a ``transcript_failed`` event
-        and the queue moves on; a failure every episode would share, such as
-        models that cannot be fetched, makes the queue wait and try again,
-        except that an episode held out of the RSS fails instead, so the
-        outage does not keep it out. Cancelling stops the episode in
-        progress, which stays queued and is transcribed again at the next
-        start.
+        Each of ``workers`` workers takes the next episode no other worker
+        has taken, and checks an empty queue again every ``poll_interval``.
+        The queue holds only episodes of feeds whose applied config
+        transcribes, so a config change takes the feed's episodes out when it
+        applies. An episode that cannot be transcribed gets a
+        ``transcript_failed`` event and its worker moves on; a failure every
+        episode would share, such as models that cannot be fetched, makes the
+        worker wait and try again, except that an episode held out of the RSS
+        fails instead, so the outage does not keep it out. Cancelling stops
+        every episode in progress, each of which stays queued and is
+        transcribed again at the next start. Any scratch space a previous
+        server left is removed before the workers start.
 
         First, the voices of episodes transcribed before speakers were
         recognised are recognised, oldest transcription first; then
@@ -165,25 +182,44 @@ class TranscriptionQueue:
                 exc_info=e,
             )
         self.voices_recognised.set()
+        scratch = self._paths.transcription_tmp_dir
+        await self._clear(scratch)
+        async with asyncio.TaskGroup() as workers:
+            for worker in range(1, self._workers + 1):
+                workers.create_task(self._work(scratch / str(worker)))
+
+    async def _work(self, scratch: Path) -> None:
+        """Transcribe queued episodes one after another, until cancelled."""
         while True:
             try:
-                await self._step()
+                await self._step(scratch)
             except Exception as e:
                 logger.error(
                     "Transcription queue step failed; trying again shortly.", exc_info=e
                 )
                 await asyncio.sleep(self._poll_interval.total_seconds())
 
-    async def _step(self) -> None:
-        """Transcribe the next queued episode, or wait for one."""
-        download = await self._download_db.next_transcription()
+    async def _step(self, scratch: Path) -> None:
+        """Take the next episode no other worker has and transcribe it, or wait for one."""
+        async with self._taking:
+            download = await self._download_db.next_transcription(excluding=self._taken)
+            if download is not None:
+                self._taken.append(download)
         if download is None:
             await asyncio.sleep(self._poll_interval.total_seconds())
             return
+        try:
+            await self._process(download, scratch)
+        finally:
+            self._taken.remove(download)
+
+    async def _process(self, download: Download, scratch: Path) -> None:
+        """Transcribe a taken episode and record how that ended."""
         log_params = {"feed_id": download.feed_id, "download_id": download.id}
         started = time.monotonic()
         try:
-            await ensure_models(self._paths.models_dir)
+            async with self._fetching_models:
+                await ensure_models(self._paths.models_dir)
         except ModelDownloadError as e:
             # A held episode would stay out of the RSS for as long as the
             # model host is unreachable, so it fails, which releases it; one
@@ -204,10 +240,10 @@ class TranscriptionQueue:
             )
             reason = _MODELS_UNAVAILABLE
         else:
-            self._current = download
+            self._current.append(download)
             started = time.monotonic()
             try:
-                reason = await self._transcribe(download, log_params)
+                reason = await self._transcribe(download, scratch, log_params)
             except asyncio.CancelledError:
                 logger.info(
                     "Transcription interrupted; the episode stays queued.",
@@ -225,7 +261,7 @@ class TranscriptionQueue:
                 )
                 reason = describe_error(e)
             finally:
-                self._current = None
+                self._current.remove(download)
         if reason is not None:
             logger.warning(
                 "Transcription failed.",
@@ -255,7 +291,7 @@ class TranscriptionQueue:
                 )
 
     async def _transcribe(
-        self, download: Download, log_params: dict[str, str]
+        self, download: Download, scratch: Path, log_params: dict[str, str]
     ) -> str | None:
         """Transcribe one episode in a worker and publish its transcript.
 
@@ -268,7 +304,6 @@ class TranscriptionQueue:
         )
         if not await aiofiles.os.path.isfile(media):
             return "the media file is not on disk."
-        scratch = self._paths.transcription_tmp_dir
         staged = scratch / "transcript.json"
         logger.info("Transcribing episode.", extra=log_params)
         started = time.monotonic()

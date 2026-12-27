@@ -499,7 +499,9 @@ GET_STATUS = Tool(
         transcription=object_of(
             nullable=False,
             queued=INTEGER,
-            current=object_of(nullable=True, feed_id=STRING, download_id=STRING),
+            current=array_of(
+                object_of(nullable=False, feed_id=STRING, download_id=STRING)
+            ),
         ),
         editor=object_of(
             nullable=False,

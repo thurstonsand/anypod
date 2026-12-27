@@ -222,7 +222,7 @@ async def _transcribe(core: SqlalchemyCore, paths: PathManager) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(raw.model_dump_json())
     await download_db.queue_transcriptions(FEED, ["ep"])
-    taken = await download_db.next_transcription()
+    taken = await download_db.next_transcription(excluding=[])
     assert taken is not None
     await download_db.finish_transcription(
         taken,

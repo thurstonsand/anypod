@@ -223,7 +223,7 @@ async def _transcribed(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(raw.model_dump_json())
     await download_db.queue_transcriptions(feed_id, [download_id])
-    taken = await download_db.next_transcription()
+    taken = await download_db.next_transcription(excluding=[])
     assert taken is not None
     await download_db.finish_transcription(
         taken,
@@ -858,7 +858,7 @@ async def test_a_redo_gives_moved_words_back_to_the_diarizers_label(
     moved = await _said(store, ep)
     download_db = DownloadDatabase(core)
     await download_db.queue_transcriptions(TALK, ["ep"])
-    taken = await download_db.next_transcription()
+    taken = await download_db.next_transcription(excluding=[])
     assert taken is not None
 
     await download_db.finish_transcription(
@@ -962,7 +962,7 @@ async def test_an_edit_opened_before_its_episode_is_transcribed_again_is_refused
     edit.name_speaker("Speaker 1", "Nilay Patel")
     download_db = DownloadDatabase(core)
     await download_db.queue_transcriptions(TALK, ["ep"])
-    taken = await download_db.next_transcription()
+    taken = await download_db.next_transcription(excluding=[])
     assert taken is not None
     await download_db.finish_transcription(
         taken,
@@ -1003,7 +1003,7 @@ async def test_an_edit_joining_a_label_to_a_speaker_another_redo_removed_is_refu
     edit.name_speaker(label, "Doug")
     download_db = DownloadDatabase(core)
     await download_db.queue_transcriptions(TALK, ["guest"])
-    taken = await download_db.next_transcription()
+    taken = await download_db.next_transcription(excluding=[])
     assert taken is not None
     await download_db.finish_transcription(
         taken,

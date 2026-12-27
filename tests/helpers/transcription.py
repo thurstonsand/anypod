@@ -35,6 +35,7 @@ def idle_transcription_queue(
         MagicMock(spec=DataCoordinator),
         MagicMock(spec=TranscriptIndex),
         threads=1,
+        workers=1,
         poll_interval=timedelta(seconds=1),
         model_retry=timedelta(seconds=1),
     )

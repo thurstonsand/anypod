@@ -588,7 +588,7 @@ async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_sour
         what=frozenset({Refresh.METADATA, Refresh.TRANSCRIPT}),
     )
 
-    queued = await download_db.next_transcription()
+    queued = await download_db.next_transcription(excluding=[])
     assert tracker.run.failed_count == 1
     assert queued is not None and queued.id == "ep"
     assert [error.message for error in tracker.run.errors] == [
@@ -631,7 +631,7 @@ async def test_refreshing_the_transcript_of_an_episode_without_media_says_it_was
         what=frozenset({Refresh.METADATA, Refresh.TRANSCRIPT}),
     )
 
-    assert await download_db.next_transcription() is None
+    assert await download_db.next_transcription(excluding=[]) is None
     assert tracker.run.failed_count == 0
     assert [error.message for error in tracker.run.errors] == [
         "The transcript was not redone: this episode's media is not stored. "
@@ -781,7 +781,7 @@ async def test_refreshing_the_transcript_of_a_feed_that_does_not_transcribe_fetc
 
     assert not enqueuer.refresh_metadata.called
     assert downloader.refresh_artifacts.await_args.kwargs["force_transcript"] is True
-    assert await download_db.next_transcription() is None
+    assert await download_db.next_transcription(excluding=[]) is None
 
 
 @pytest.mark.asyncio

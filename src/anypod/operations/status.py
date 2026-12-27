@@ -224,11 +224,11 @@ class TranscriptionState(BaseModel):
 
     Attributes:
         queued: How many episodes wait to be transcribed.
-        current: The episode being transcribed, if any.
+        current: The episodes being transcribed.
     """
 
     queued: int
-    current: TranscribingEpisode | None
+    current: list[TranscribingEpisode]
 
 
 class FailedEpisodes(BaseModel):
@@ -333,7 +333,6 @@ class GetStatus:
         )
         store = self._config_store
         transcription = await self._transcription_queue.status()
-        current = transcription.current
         editor = store.settings.editor
         failures = await self._download_db.editor_failures()
         return Status(
@@ -352,11 +351,10 @@ class GetStatus:
             queued_runs=await self._run_db.count_runs(RunStatus.QUEUED),
             transcription=TranscriptionState(
                 queued=transcription.queued,
-                current=(
-                    TranscribingEpisode(feed_id=current.feed_id, download_id=current.id)
-                    if current is not None
-                    else None
-                ),
+                current=[
+                    TranscribingEpisode(feed_id=d.feed_id, download_id=d.id)
+                    for d in transcription.current
+                ],
             ),
             editor=EditorState(
                 model=None if editor is None else str(editor.model),
