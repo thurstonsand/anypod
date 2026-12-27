@@ -2,19 +2,21 @@
 
 """Tests for the correction endpoints: naming speakers, fixing spellings, and a podcast's remembered spellings."""
 
-from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 import math
 from typing import Any
 
-from fastapi import FastAPI
 from helpers.admin_seed import MANUAL, SCHEDULED, make_download
 from helpers.downloads import seed_download
-from helpers.transcripts import captions, store_captions
-from helpers.voices import recognised_as, voiceprint
+from helpers.transcripts import (
+    V2_LINE,
+    captions,
+    store_captions,
+    two_speaker_transcript,
+)
+from helpers.voices import recognised_as
 import httpx
 import pytest
-import pytest_asyncio
 from sqlalchemy import update
 from sqlmodel import col
 
@@ -24,84 +26,12 @@ from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, Event, Feed, Spelling
 from anypod.exceptions import FeedNotFoundError, TranscriptChangedError
 from anypod.path_manager import PathManager
-from anypod.transcripts import (
-    RawTranscript,
-    RawTurn,
-    RawVoice,
-    RawWord,
-    TranscriptIndex,
-)
+from anypod.transcripts import TranscriptIndex
 from anypod.transcripts.edit import Passage, SpellingFix, TranscriptEdits
 from anypod.transcripts.voices import encode
 
-# Each episode: v1 says 60 words, v2 38 and v3 2, each in one stretch.
-_V1 = [
-    "Welcome",
-    "back",
-    "I",
-    "am",
-    "Nilay",
-    "and",
-    "Peace",
-    "go",
-    "is",
-    "here",
-    "with",
-    "Hassan",
-    "today",
-]
 _WHOLE = (-math.inf, math.inf)
 """The whole episode, read as one part."""
-
-_V2 = [
-    "Thanks",
-    "Nilay",
-    "it",
-    "is",
-    "good",
-    "to",
-    "be",
-    "here",
-    "with",
-    "Hassan",
-    "again",
-]
-_V3 = ["Producer", "note."]
-
-
-def _raw() -> RawTranscript:
-    texts = (_V1 * 5)[:60] + (_V2 * 4)[:38] + _V3
-    labels = ["v1"] * 60 + ["v2"] * 38 + ["v3"] * 2
-    turns: list[RawTurn] = []
-    for i, label in enumerate(labels):
-        if turns and turns[-1].label == label:
-            turns[-1] = RawTurn(start=turns[-1].start, end=i * 0.5 + 0.45, label=label)
-        else:
-            turns.append(RawTurn(start=i * 0.5, end=i * 0.5 + 0.45, label=label))
-    return RawTranscript(
-        version=1,
-        duration=60.0,
-        models={"transcriber": "test"},
-        words=[
-            RawWord(start=i * 0.5, end=i * 0.5 + 0.4, text=text)
-            for i, text in enumerate(texts)
-        ],
-        turns=turns,
-        voices=[
-            RawVoice(label="v1", words=60, voiceprint=voiceprint(1.0, 0.0)),
-            RawVoice(label="v2", words=38, voiceprint=voiceprint(0.0, 1.0)),
-        ],
-    )
-
-
-@pytest_asyncio.fixture
-async def client(admin_app: FastAPI) -> AsyncGenerator[httpx.AsyncClient]:
-    """An HTTP client for the admin API, running in the test's event loop."""
-    transport = httpx.ASGITransport(app=admin_app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://anypod.test/admin"
-    ) as http:
-        yield http
 
 
 async def _episode(
@@ -114,7 +44,7 @@ async def _episode(
 ) -> Download:
     """Store an episode anypod transcribed, whose v1 and v2 are the given speakers or new ones."""
     download_db = DownloadDatabase(core)
-    raw = _raw()
+    raw = two_speaker_transcript()
     path = path_manager.raw_transcript_path(feed_id, download_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(raw.model_dump_json())
@@ -196,7 +126,7 @@ async def _remember(core: SqlalchemyCore, remember: bool) -> None:
 def _edited(download: Download) -> Event:
     """The event a committed edit records."""
     return events.transcript_edited(
-        download, "openai:test", 1, None, 0, 0, 0, 0, 0, None
+        download, "openai:test", 1, False, 0, 0, 0, 0, 0, None
     )
 
 
@@ -447,7 +377,7 @@ async def test_name_speaker_refuses_a_speaker_the_editor_moved_every_word_away_f
     await _episode(core, path_manager, SCHEDULED, "later", (None, guest), 2)
     edit = await edits.open(ep)
     moved = edit.move_passage(
-        Passage(" ".join((_V2 * 4)[:34]), "good Producer", "Speaker 1"), _WHOLE
+        Passage(f"{V2_LINE} " * 3 + "Thanks", "good Producer", "Speaker 1"), _WHOLE
     )
     await edit.commit(_edited(ep))
 

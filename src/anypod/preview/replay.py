@@ -28,7 +28,6 @@ from ..ytdlp_grammar import POSTPROCESS_STAGES, parse_yt_args
 from ..ytdlp_wrapper import YtdlpWrapper
 from ..ytdlp_wrapper.core import YtdlpInfo
 from ..ytdlp_wrapper.core.source_options import select_source_options
-from ..ytdlp_wrapper.feed_rules import within_keep_last
 from .capture import LEAN_DROPPED, Capture, CapturedEntry, CaptureStore
 
 
@@ -246,9 +245,12 @@ def replay_arguments(
 
 
 def _within(entry: CapturedEntry, keep_last: int) -> bool:
-    """Return whether a listing that takes ``keep_last`` items reaches an entry."""
-    return within_keep_last(entry.position, keep_last) and (
-        entry.nested_index is None or within_keep_last(entry.nested_index, keep_last)
+    """Return whether a listing that takes ``keep_last`` items reaches an entry.
+
+    yt-dlp applies ``--playlist-items`` at every level of a listing.
+    """
+    return entry.position <= keep_last and (
+        entry.nested_index is None or entry.nested_index <= keep_last
     )
 
 
@@ -377,7 +379,7 @@ async def replay(
         if (
             keep_last is not None
             and error.position is not None
-            and not within_keep_last(error.position, keep_last)
+            and error.position > keep_last
         ):
             rule = PreviewRule.BEYOND_KEEP_LAST
         elif stop_position is not None and (

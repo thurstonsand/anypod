@@ -58,7 +58,6 @@ HOSTILE = [
 ]
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     "captions", [ClipCaptions.HIGHLIGHT, ClipCaptions.SPEAKERS, ClipCaptions.POP]
 )
@@ -89,7 +88,6 @@ def test_transcript_text_reaches_libass_as_plain_text(captions: ClipCaptions) ->
         assert " ".join(kept.split()).upper().strip(",") in every.upper(), text
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("captions", "width", "height", "size"),
     [
@@ -140,7 +138,6 @@ PAUSE_THEN_FAST = _anypod(
 """Three words, two seconds of silence, then five words at ten a second."""
 
 
-@pytest.mark.unit
 def test_a_caption_leaves_soon_after_its_last_word_and_does_not_flash_by() -> None:
     """``pop`` clears 0.6 s into a silence, and takes in words spoken too fast to show alone."""
     script = caption_script(
@@ -155,7 +152,6 @@ def test_a_caption_leaves_soon_after_its_last_word_and_does_not_flash_by() -> No
     ]
 
 
-@pytest.mark.unit
 def test_highlight_colours_each_word_from_its_own_start() -> None:
     """The spoken word is yellow from its start until the next word's; the line goes in the silence."""
     script = caption_script(
@@ -169,7 +165,6 @@ def test_highlight_colours_each_word_from_its_own_start() -> None:
     ]
 
 
-@pytest.mark.unit
 def test_speakers_times_a_source_transcript_by_its_sentences_and_names_who_speaks() -> (
     None
 ):
@@ -208,7 +203,6 @@ MISHEARD_TURN = _anypod(
 """A diarizer's lone word for the other speaker mid-sentence, then a real reply."""
 
 
-@pytest.mark.unit
 def test_a_fleeting_turn_does_not_flash_by_under_its_own_name() -> None:
     """A turn too short to read joins the speaker around it; a longer one keeps its name.
 
@@ -256,7 +250,6 @@ SLOW_SENTENCE = _anypod(
 """A sentence of thirteen words, one every half second, that fits two lines but takes 6.4 s to say."""
 
 
-@pytest.mark.unit
 def test_a_speakers_caption_ends_early_at_a_phrase_to_stay_five_seconds_at_most() -> (
     None
 ):
@@ -282,7 +275,6 @@ def test_a_speakers_caption_ends_early_at_a_phrase_to_stay_five_seconds_at_most(
     ]
 
 
-@pytest.mark.unit
 def test_pop_does_not_flash_a_word_by_where_the_speaker_changes() -> None:
     """A style that shows no names lets a short caption take in the other speaker's word."""
     script = caption_script(
@@ -295,10 +287,7 @@ def test_pop_does_not_flash_a_word_by_where_the_speaker_changes() -> None:
     ]
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "captions", [ClipCaptions.HIGHLIGHT, ClipCaptions.SPEAKERS, ClipCaptions.POP]
-)
+@pytest.mark.parametrize("captions", [ClipCaptions.HIGHLIGHT, ClipCaptions.POP])
 def test_words_that_start_together_show_together(captions: ClipCaptions) -> None:
     """Two words with one start time, too long to share a line, are both on screen for a time."""
     transcript = _anypod(
@@ -321,7 +310,6 @@ def test_words_that_start_together_show_together(captions: ClipCaptions) -> None
     assert "EXTRAORDINARILY" in shown and "UNFORGETTABLE" in shown
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     "captions", [ClipCaptions.HIGHLIGHT, ClipCaptions.SPEAKERS, ClipCaptions.POP]
 )

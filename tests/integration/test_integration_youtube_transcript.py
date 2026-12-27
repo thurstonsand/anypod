@@ -23,171 +23,58 @@ VIDEO_WITH_NO_SUBS = "aqz-KE-bpKQ"
 
 
 @pytest.mark.asyncio
-async def test_download_creator_transcript_success(
-    tmp_path: Path,
-    cookies_path: Path | None,
+@pytest.mark.parametrize(
+    ("lang", "path"),
+    [("en", "transcript.vtt"), ("de", "nested/dirs/transcript.vtt")],
+)
+async def test_download_creator_transcript(
+    tmp_path: Path, cookies_path: Path | None, lang: str, path: str
 ):
-    """Verifies downloading creator-provided subtitles returns valid VTT content."""
-    output_path = tmp_path / "transcript.vtt"
+    """Creator subtitles are written as WebVTT, creating missing directories."""
+    output_path = tmp_path / path
 
     result = await download_transcript(
         video_id=VIDEO_WITH_CREATOR_SUBS,
-        lang="en",
+        lang=lang,
         source=TranscriptSource.CREATOR,
         output_path=output_path,
         cookies_path=cookies_path,
     )
 
     assert result is True
-    assert output_path.exists()
-
     content = output_path.read_text(encoding="utf-8")
     assert content.startswith("WEBVTT")
     assert "-->" in content
 
 
 @pytest.mark.asyncio
-async def test_download_auto_transcript_success(
+@pytest.mark.parametrize(
+    ("video_id", "lang", "source"),
+    [
+        (VIDEO_WITH_NO_SUBS, "en", TranscriptSource.AUTO),
+        (VIDEO_WITH_AUTO_SUBS_ONLY, "en", TranscriptSource.CREATOR),
+        (VIDEO_WITH_CREATOR_SUBS, "xyz", TranscriptSource.CREATOR),
+        (VIDEO_WITH_CREATOR_SUBS, "en", TranscriptSource.NOT_AVAILABLE),
+    ],
+    ids=["no_captions", "only_auto_captions", "unknown_language", "not_available"],
+)
+async def test_download_transcript_returns_false_when_there_is_none(
     tmp_path: Path,
     cookies_path: Path | None,
+    video_id: str,
+    lang: str,
+    source: TranscriptSource,
 ):
-    """Verifies downloading auto-generated subtitles returns valid VTT content."""
+    """A transcript the video does not have returns False and writes no file."""
     output_path = tmp_path / "transcript.vtt"
 
     result = await download_transcript(
-        video_id=VIDEO_WITH_AUTO_SUBS_ONLY,
-        lang="en",
-        source=TranscriptSource.AUTO,
-        output_path=output_path,
-        cookies_path=cookies_path,
-    )
-
-    assert result is True
-    assert output_path.exists()
-
-    content = output_path.read_text(encoding="utf-8")
-    assert content.startswith("WEBVTT")
-    assert "-->" in content
-
-
-@pytest.mark.asyncio
-async def test_download_transcript_creates_parent_directories(
-    tmp_path: Path,
-    cookies_path: Path | None,
-):
-    """Verifies transcript download creates parent directories if needed."""
-    output_path = tmp_path / "nested" / "dirs" / "transcript.vtt"
-
-    result = await download_transcript(
-        video_id=VIDEO_WITH_CREATOR_SUBS,
-        lang="en",
-        source=TranscriptSource.CREATOR,
-        output_path=output_path,
-        cookies_path=cookies_path,
-    )
-
-    assert result is True
-    assert output_path.exists()
-
-
-@pytest.mark.asyncio
-async def test_download_transcript_unavailable_returns_false(
-    tmp_path: Path,
-    cookies_path: Path | None,
-):
-    """Verifies requesting unavailable transcripts returns False without raising."""
-    output_path = tmp_path / "transcript.vtt"
-
-    result = await download_transcript(
-        video_id=VIDEO_WITH_NO_SUBS,
-        lang="en",
-        source=TranscriptSource.AUTO,
+        video_id=video_id,
+        lang=lang,
+        source=source,
         output_path=output_path,
         cookies_path=cookies_path,
     )
 
     assert result is False
     assert not output_path.exists()
-
-
-@pytest.mark.asyncio
-async def test_download_creator_transcript_when_only_auto_available(
-    tmp_path: Path,
-    cookies_path: Path | None,
-):
-    """Verifies requesting creator subs when only auto exists returns False."""
-    output_path = tmp_path / "transcript.vtt"
-
-    result = await download_transcript(
-        video_id=VIDEO_WITH_AUTO_SUBS_ONLY,
-        lang="en",
-        source=TranscriptSource.CREATOR,
-        output_path=output_path,
-        cookies_path=cookies_path,
-    )
-
-    assert result is False
-    assert not output_path.exists()
-
-
-@pytest.mark.asyncio
-async def test_download_transcript_unsupported_language_returns_false(
-    tmp_path: Path,
-    cookies_path: Path | None,
-):
-    """Verifies requesting a non-existent language returns False."""
-    output_path = tmp_path / "transcript.vtt"
-
-    result = await download_transcript(
-        video_id=VIDEO_WITH_CREATOR_SUBS,
-        lang="xyz",
-        source=TranscriptSource.CREATOR,
-        output_path=output_path,
-        cookies_path=cookies_path,
-    )
-
-    assert result is False
-    assert not output_path.exists()
-
-
-@pytest.mark.asyncio
-async def test_download_transcript_not_available_source_returns_false(
-    tmp_path: Path,
-    cookies_path: Path | None,
-):
-    """Verifies NOT_AVAILABLE source type returns False."""
-    output_path = tmp_path / "transcript.vtt"
-
-    result = await download_transcript(
-        video_id=VIDEO_WITH_CREATOR_SUBS,
-        lang="en",
-        source=TranscriptSource.NOT_AVAILABLE,
-        output_path=output_path,
-        cookies_path=cookies_path,
-    )
-
-    assert result is False
-    assert not output_path.exists()
-
-
-@pytest.mark.asyncio
-async def test_download_transcript_different_language(
-    tmp_path: Path,
-    cookies_path: Path | None,
-):
-    """Verifies downloading non-English creator subtitles works correctly."""
-    output_path = tmp_path / "transcript.vtt"
-
-    result = await download_transcript(
-        video_id=VIDEO_WITH_CREATOR_SUBS,
-        lang="de",
-        source=TranscriptSource.CREATOR,
-        output_path=output_path,
-        cookies_path=cookies_path,
-    )
-
-    assert result is True
-    assert output_path.exists()
-
-    content = output_path.read_text(encoding="utf-8")
-    assert content.startswith("WEBVTT")

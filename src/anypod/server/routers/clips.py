@@ -1,7 +1,5 @@
 """Public clip endpoints: a clip's page, and its media file and thumbnail."""
 
-import logging
-
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
@@ -9,8 +7,6 @@ from ...exceptions import UnknownClipError
 from ...mimetypes import mimetypes
 from ..dependencies import ClipPagesDep
 from ..validation import ValidatedExtension, ValidatedFilename
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter()
 

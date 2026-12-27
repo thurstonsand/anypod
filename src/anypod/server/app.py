@@ -13,8 +13,6 @@ import time
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.routing import iter_route_contexts
-
-# from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import Headers
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Mount, Route, compile_path
@@ -239,9 +237,7 @@ async def log_http_exception(request: Request, exc: Exception) -> Response:
     Returns:
         The HTTP exception response with proper JSON formatting.
     """
-    # Type guard - this handler should only receive HTTPException instances
-    if not isinstance(exc, HTTPException):
-        raise exc
+    assert isinstance(exc, HTTPException)
 
     level = logging.ERROR if exc.status_code >= 500 else logging.WARNING
     logger.log(
@@ -306,20 +302,8 @@ def create_app(
         lifespan=lifespan,
     )
 
-    # Add CORS middleware with permissive settings for development
-    # TODO: Enable CORS middleware when admin dashboard API is implemented
-    # app.add_middleware(
-    #     CORSMiddleware,
-    #     allow_origins=["http://localhost:3000"],  # Local admin dashboard only
-    #     allow_credentials=False,
-    #     allow_methods=["GET", "POST", "PUT", "DELETE"],
-    #     allow_headers=["Accept", "Accept-Language", "Content-Type"],
-    # )
-
-    # Register exception handlers
     app.add_exception_handler(HTTPException, log_http_exception)
 
-    # Attach dependencies to app state
     app.state.file_manager = file_manager
     app.state.feed_database = feed_database
     app.state.download_database = download_database
@@ -327,7 +311,6 @@ def create_app(
     app.state.clip_pages = clip_pages
     app.state.transcript_store = transcript_store
 
-    # Include public routers
     app.include_router(static.router, tags=["static"])
     app.include_router(clips.router, tags=["clips"])
     app.include_router(health.router, tags=["health"])  # /api/health on public server
@@ -345,9 +328,7 @@ def create_app(
 
 
 def create_admin_app(
-    file_manager: FileManager,
     feed_database: FeedDatabase,
-    download_database: DownloadDatabase,
     operations: Operations,
 ) -> FastAPI:
     """Create and configure the admin FastAPI application instance.
@@ -357,9 +338,7 @@ def create_admin_app(
     API, the MCP server and the health check.
 
     Args:
-        file_manager: The file manager instance.
         feed_database: The feed database instance.
-        download_database: The download database instance.
         operations: Admin operation services served by the admin routes.
 
     Returns:
@@ -380,16 +359,11 @@ def create_admin_app(
         lifespan=lifespan,
     )
 
-    # Register exception handlers
     app.add_exception_handler(HTTPException, log_http_exception)
 
-    # Attach dependencies to app state
-    app.state.file_manager = file_manager
     app.state.feed_database = feed_database
-    app.state.download_database = download_database
     app.state.operations = operations
 
-    # Include the admin API, MCP server and health routers
     _include_admin(app, operations, mcp)
     app.include_router(health.router, tags=["health"])
 

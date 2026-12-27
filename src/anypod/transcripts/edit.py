@@ -63,8 +63,8 @@ from .index import TranscriptIndex
 from .layers import SpokenWord, apply_spellings, correct
 from .raw import RawTranscript
 from .render import label_numbers, render, spoken_words
-from .store import read_raw, transcript_kind
-from .transcript import Transcript, TranscriptKind
+from .store import read_raw
+from .transcript import Transcript
 
 CONTEXT_WORDS = 4
 """How many words on each side of a fix ``FixResult.first`` shows."""
@@ -325,7 +325,6 @@ class EpisodeEdit:
             case.
         _changes: The speaker changes to write, in order.
         _next_ref: The reference of the next speaker the edit adds.
-        _committed: Whether the edit was written.
     """
 
     def __init__(
@@ -378,7 +377,6 @@ class EpisodeEdit:
         self._changes: list[SpeakerChange] = []
         self._next_ref = -1
         self._give_names()
-        self._committed = False
 
     @property
     def remembers(self) -> bool:
@@ -461,7 +459,6 @@ class EpisodeEdit:
         Raises:
             ValueError: If a fix's wrong side has no words.
         """
-        assert not self._committed
         spellings = [
             Spelling(" ".join(f.wrong.split()), f.right, by_owner=False) for f in fixes
         ]
@@ -518,7 +515,6 @@ class EpisodeEdit:
         Returns:
             What naming it did.
         """
-        assert not self._committed
         name = " ".join(name.split())
         raw_label = self._labels.get(" ".join(label.split()).casefold())
         if not name or LABEL.fullmatch(name):
@@ -640,7 +636,6 @@ class EpisodeEdit:
         Returns:
             What moving it did.
         """
-        assert not self._committed
         label = self._labels.get(" ".join(passage.label.split()).casefold())
         if label is None:
             return MoveResult(
@@ -747,7 +742,6 @@ class EpisodeEdit:
             DatabaseOperationError: If the write fails; nothing of the edit
                 is written then.
         """
-        assert not self._committed
         assert self._download.transcribed_at is not None
         await self._layer_db.commit_edit(
             self._download.feed_id,
@@ -761,7 +755,6 @@ class EpisodeEdit:
             changes=self._changes,
             event=event,
         )
-        self._committed = True
         self._index.request_sync()
 
 
@@ -791,14 +784,9 @@ class TranscriptEdits:
             The edit, holding nothing yet.
 
         Raises:
-            ValueError: If the episode has no transcript of anypod's, or its
-                voices have not been recognised yet.
+            ValueError: If its voices have not been recognised yet.
             FileNotFoundError: If its raw transcript is gone.
         """
-        if transcript_kind(download) != TranscriptKind.ANYPOD:
-            raise ValueError(
-                f"{download.feed_id}/{download.id} has no anypod transcript."
-            )
         raw = await asyncio.to_thread(
             read_raw, self._paths.raw_transcript_path(download.feed_id, download.id)
         )

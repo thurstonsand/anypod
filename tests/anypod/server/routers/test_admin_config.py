@@ -564,21 +564,6 @@ async def test_a_url_change_resets_the_cursor_and_records_why(server: Server) ->
 
 
 @pytest.mark.asyncio
-async def test_a_metadata_change_rewrites_the_rss_of_a_manual_feed(
-    server: Server, coordinator: MagicMock
-) -> None:
-    """A manual feed never syncs on its own, so the apply rewrites its RSS."""
-    response = await server.admin.patch(
-        "/feeds/picks",
-        params={"wait": 5},
-        json={"set": {"metadata.title": "Picks Weekly"}},
-    )
-
-    assert response.json()["run"]["status"] == "succeeded"
-    coordinator.regenerate_rss.assert_awaited_once_with("picks")
-
-
-@pytest.mark.asyncio
 async def test_resending_a_write_whose_rss_rewrite_failed_rewrites_it(
     server: Server, coordinator: MagicMock
 ) -> None:
@@ -592,6 +577,7 @@ async def test_resending_a_write_whose_rss_rewrite_failed_rewrites_it(
     assert failed.json()["run"]["status"] == "failed"
     assert retried.json()["run"]["status"] == "succeeded"
     assert coordinator.regenerate_rss.await_count == 2
+    coordinator.regenerate_rss.assert_awaited_with("picks")
     assert _states((await server.admin.get("/status")).json())["picks"] == "active"
 
 
@@ -999,6 +985,7 @@ async def test_sync_feed_sets_up_a_new_feed_whose_first_apply_failed(
         json={"set": {"url": "https://example.com/decoder", "schedule": "0 6 * * *"}},
     )
     failed_state = (await _feed_status(server, "decoder"))["state"]
+    assert server.scheduler.is_scheduled("decoder")
     unreachable.clear()
 
     sync = (await server.admin.post("/feeds/decoder/sync", params={"wait": 5})).json()
@@ -1517,31 +1504,55 @@ def fake_openai() -> Iterator[str]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("model", "reachable", "sentence"),
+    ("model", "reachable", "compatible_path", "sentence"),
     [
         (
             "google:gemini-4-hydrogen",
             True,
+            None,
             "This server has no key for google. It can use openai and anthropic.",
         ),
-        ("openai:gpt-6.2-soll", True, "openai has no model named gpt-6.2-soll."),
+        ("openai:gpt-6.2-soll", True, None, "openai has no model named gpt-6.2-soll."),
         (
             "openai:gpt-6.2-sol",
             False,
+            None,
             "openai did not confirm the model, so nothing was changed: "
             "Connection error: All connection attempts failed.",
         ),
         (
             "openai:gpt-slow",
             True,
+            None,
             "openai did not confirm the model, so nothing was changed: "
             "it did not answer within 0.5 seconds.",
         ),
         (
             "openai:gpt-broke",
             True,
+            None,
             "openai did not confirm the model, so nothing was changed: "
             "Error code: 429 - You have no credits remaining.",
+        ),
+        (
+            "openai-compatible:kimi-k3.1-pro",
+            True,
+            None,
+            "This server has no address and key for openai-compatible. "
+            "It can use openai and anthropic.",
+        ),
+        (
+            "openai-compatible:kimi-k9",
+            True,
+            "/v1",
+            "openai-compatible has no model named kimi-k9.",
+        ),
+        (
+            "openai-compatible:kimi-k3.1-pro",
+            True,
+            "/bare/v1",
+            "openai-compatible did not confirm the model, so nothing was changed: "
+            "Error code: 404.",
         ),
     ],
 )
@@ -1552,6 +1563,7 @@ async def test_set_config_refuses_an_editor_model_the_server_cannot_use(
     monkeypatch: pytest.MonkeyPatch,
     model: str,
     reachable: bool,
+    compatible_path: str | None,
     sentence: str,
 ) -> None:
     """The provider is asked for the model before anything is written."""
@@ -1561,6 +1573,14 @@ async def test_set_config_refuses_an_editor_model_the_server_cannot_use(
     monkeypatch.setenv(
         "OPENAI_BASE_URL", fake_openai if reachable else "http://127.0.0.1:9/v1"
     )
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
+    if compatible_path is None:
+        monkeypatch.delenv("OPENAI_COMPATIBLE_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv(
+            "OPENAI_COMPATIBLE_BASE_URL",
+            fake_openai.removesuffix("/v1") + compatible_path,
+        )
     monkeypatch.setattr(editor_models, "LOOKUP_SECONDS", 0.5)
 
     async with server.mcp() as client:
@@ -1580,12 +1600,29 @@ async def test_set_config_refuses_an_editor_model_the_server_cannot_use(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "key", "address"),
+    [
+        ("openai:gpt-6.2-sol", "OPENAI_API_KEY", "OPENAI_BASE_URL"),
+        # The host lists this model, but does not answer for it alone.
+        (
+            "openai-compatible:kimi-k3.1-pro",
+            "OPENAI_COMPATIBLE_API_KEY",
+            "OPENAI_COMPATIBLE_BASE_URL",
+        ),
+    ],
+)
 async def test_set_config_puts_an_editor_model_the_provider_has_in_force_at_once(
-    server: Server, fake_openai: str, monkeypatch: pytest.MonkeyPatch
+    server: Server,
+    fake_openai: str,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    key: str,
+    address: str,
 ) -> None:
     """A model the provider answers with is written, and needs no restart."""
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    monkeypatch.setenv("OPENAI_BASE_URL", fake_openai)
+    monkeypatch.setenv(key, "sk-test")
+    monkeypatch.setenv(address, fake_openai)
 
     async with server.mcp() as client:
         result = await client.call_tool(
@@ -1593,97 +1630,15 @@ async def test_set_config_puts_an_editor_model_the_provider_has_in_force_at_once
             {
                 "section": "settings",
                 "reason": "Edit transcripts.",
-                "set": {"editor": {"model": "openai:gpt-6.2-sol"}},
+                "set": {"editor": {"model": model}},
             },
         )
     status = (await server.admin.get("/status")).json()
 
     assert not result.is_error
     assert server.store.settings.editor is not None
-    assert str(server.store.settings.editor.model) == "openai:gpt-6.2-sol"
+    assert str(server.store.settings.editor.model) == model
     assert status["config"]["restart_required"] == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("model", "base_path", "sentence"),
-    [
-        (
-            "openai-compatible:kimi-k3.1-pro",
-            None,
-            "This server has no address and key for openai-compatible. "
-            "It can use openai.",
-        ),
-        (
-            "openai-compatible:kimi-k9",
-            "/v1",
-            "openai-compatible has no model named kimi-k9.",
-        ),
-        (
-            "openai-compatible:kimi-k3.1-pro",
-            "/bare/v1",
-            "openai-compatible did not confirm the model, so nothing was changed: "
-            "Error code: 404.",
-        ),
-    ],
-)
-async def test_set_config_refuses_an_openai_compatible_model_its_host_does_not_list(
-    server: Server,
-    config_path: Path,
-    fake_openai: str,
-    monkeypatch: pytest.MonkeyPatch,
-    model: str,
-    base_path: str | None,
-    sentence: str,
-) -> None:
-    """The host's list of models decides; a host without one passes on its error."""
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
-    if base_path is None:
-        monkeypatch.delenv("OPENAI_COMPATIBLE_BASE_URL", raising=False)
-    else:
-        monkeypatch.setenv(
-            "OPENAI_COMPATIBLE_BASE_URL", fake_openai.removesuffix("/v1") + base_path
-        )
-
-    async with server.mcp() as client:
-        result = await client.call_tool(
-            "set_config",
-            {
-                "section": "settings",
-                "reason": "Edit.",
-                "set": {"editor": {"model": model}},
-            },
-        )
-
-    assert result.is_error
-    assert result.content == [types.TextContent(text=sentence)]
-    assert config_path.read_text(encoding="utf-8") == CONFIG
-
-
-@pytest.mark.asyncio
-async def test_set_config_puts_an_openai_compatible_model_its_host_lists_in_force(
-    server: Server, fake_openai: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A model the host lists is written, though the host will not answer for it alone."""
-    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
-    monkeypatch.setenv("OPENAI_COMPATIBLE_BASE_URL", fake_openai)
-
-    async with server.mcp() as client:
-        result = await client.call_tool(
-            "set_config",
-            {
-                "section": "settings",
-                "reason": "Edit on an open-weight model.",
-                "set": {"editor": {"model": "openai-compatible:kimi-k3.1-pro"}},
-            },
-        )
-
-    assert not result.is_error
-    assert server.store.settings.editor is not None
-    assert str(server.store.settings.editor.model) == "openai-compatible:kimi-k3.1-pro"
 
 
 @pytest.mark.asyncio

@@ -39,27 +39,13 @@ class Podcast(BasePodcastExtension):  # type: ignore[misc]
         super().__init__()  # type: ignore[reportUnknownMemberType]
         self._explicit: str | None = None
 
-    def itunes_explicit(self, itunes_explicit: str | None = None) -> str | None:
-        """Get or set the itunes:explicit value.
+    def itunes_explicit(self, itunes_explicit: str) -> None:
+        """Set the itunes:explicit value.
 
         Args:
             itunes_explicit: Either "true" or "false".
-
-        Returns:
-            The current explicit value.
-
-        Raises:
-            ValueError: If an invalid value is provided.
         """
-        if itunes_explicit is not None:
-            if itunes_explicit not in ("true", "false"):
-                raise ValueError(
-                    f"Invalid value for explicit tag: {itunes_explicit!r}. "
-                    "Must be 'true' or 'false'."
-                )
-            self._explicit = itunes_explicit
-
-        return self._explicit
+        self._explicit = itunes_explicit
 
     def extend_ns(self) -> dict[str, str]:
         """Extend the namespace dictionary with the podcast namespace.
@@ -86,26 +72,14 @@ class Podcast(BasePodcastExtension):  # type: ignore[misc]
         Returns:
             The extended RSS feed element.
         """
-        # Let the base class handle all other iTunes tags
         rss_feed = super().extend_rss(rss_feed)  # type: ignore[reportUnknownMemberType]
         channel = rss_feed[0]  # type: ignore[reportUnknownVariableType]
 
         block_elem = xml_elem(f"{{{ITUNES_NS}}}block", channel)  # type: ignore[reportUnknownVariableType]
         block_elem.text = "Yes"
 
-        # Add explicit tag if set (base class won't handle true/false)
-        if self._explicit is not None:
-            # Check if already exists (shouldn't, since base class won't add it)
-            existing = channel.find(  # type: ignore[reportUnknownVariableType, reportUnknownMemberType]
-                f"{{{ITUNES_NS}}}explicit"
-            )
-            if existing is None:
-                explicit_elem = xml_elem(  # type: ignore[reportUnknownVariableType]
-                    f"{{{ITUNES_NS}}}explicit", channel
-                )
-                explicit_elem.text = self._explicit
-            else:
-                existing.text = self._explicit
+        explicit_elem = xml_elem(f"{{{ITUNES_NS}}}explicit", channel)  # type: ignore[reportUnknownVariableType]
+        explicit_elem.text = self._explicit
 
         return rss_feed  # type: ignore[reportUnknownVariableType]
 
@@ -123,7 +97,6 @@ class PodcastEntryExtension(BasePodcastEntryExtension):  # type: ignore[misc]
         self._transcript_url: str | None = None
         self._transcript_type: str | None = None
         self._transcript_language: str | None = None
-        self._transcript_rel: str | None = None
         self._chapters_url: str | None = None
         self._chapters_type: str | None = None
 
@@ -132,7 +105,6 @@ class PodcastEntryExtension(BasePodcastEntryExtension):  # type: ignore[misc]
         url: str,
         type: str,
         language: str | None = None,
-        rel: str | None = None,
     ) -> None:
         """Set the podcast:transcript tag for this entry.
 
@@ -140,12 +112,10 @@ class PodcastEntryExtension(BasePodcastEntryExtension):  # type: ignore[misc]
             url: Full URL to the transcript file.
             type: MIME type (e.g., "text/vtt", "application/x-subrip").
             language: Optional ISO language code (e.g., "en").
-            rel: Optional relationship type ("captions" for timed captions).
         """
         self._transcript_url = url
         self._transcript_type = type
         self._transcript_language = language
-        self._transcript_rel = rel
 
     def chapters(self, url: str, type: str) -> None:
         """Set the podcast:chapters tag for this entry.
@@ -166,10 +136,8 @@ class PodcastEntryExtension(BasePodcastEntryExtension):  # type: ignore[misc]
         Returns:
             The extended RSS entry element.
         """
-        # Let the base class handle iTunes podcast tags
         entry = super().extend_rss(entry)  # type: ignore[reportUnknownMemberType]
 
-        # Add podcast:transcript if set
         if self._transcript_url and self._transcript_type:
             nsmap = {None: PODCAST_NS}  # type: ignore[var-annotated]
             transcript_elem = SubElement(  # type: ignore[reportUnknownMemberType]
@@ -181,8 +149,7 @@ class PodcastEntryExtension(BasePodcastEntryExtension):  # type: ignore[misc]
             transcript_elem.set("type", self._transcript_type)  # type: ignore[reportUnknownMemberType]
             if self._transcript_language:
                 transcript_elem.set("language", self._transcript_language)  # type: ignore[reportUnknownMemberType]
-            if self._transcript_rel:
-                transcript_elem.set("rel", self._transcript_rel)  # type: ignore[reportUnknownMemberType]
+            transcript_elem.set("rel", "captions")  # type: ignore[reportUnknownMemberType]
 
         if self._chapters_url and self._chapters_type:
             chapters_elem = SubElement(  # type: ignore[reportUnknownMemberType]

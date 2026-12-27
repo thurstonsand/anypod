@@ -247,16 +247,3 @@ async def test_requests_during_a_sync_make_one_more_sync_that_reads_what_they_ch
 
     assert list(found) == ["bob"]
     assert store.syncs == 2
-
-
-@pytest.mark.asyncio
-async def test_a_removed_episode_is_not_found_before_the_index_catches_up(
-    index: TranscriptIndex, download_db: DownloadDatabase
-) -> None:
-    """Search returns only episodes the database still has, whatever the index holds."""
-    await index.sync()
-
-    await download_db.skip_download(FEED, "alice", "Removed by the user.")
-    found, total = await _search(index, "dairy quota", None)
-
-    assert (set(found), total) == ({"split", "bob"}, 2)

@@ -176,7 +176,7 @@ async def test_new_feed_addition(
     assert db_feed.category == metadata.category
     assert db_feed.explicit == metadata.explicit
 
-    # Verify image was downloaded for new feed with image URL override
+    # The override URL returns 404, so the image is the source's own thumbnail
     assert db_feed.image_ext == "jpg"
     image_path = await path_manager.image_path(feed_id, None, "jpg")
     assert image_path.exists()
@@ -324,10 +324,6 @@ async def test_feed_enable_disable_transitions(
             url=COLETDJNZ_CHANNEL_VIDEOS,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
             enabled=True,
-            keep_last=None,
-            since=None,
-            yt_args=None,  # type: ignore
-            metadata=None,
         )
     }
     outcome = await state_reconciler.reconcile_feed("toggle_feed", None)
@@ -376,10 +372,6 @@ async def test_url_change_resets_error_state(
             url=BIG_BUCK_BUNNY_SHORT_URL,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
             enabled=True,
-            keep_last=None,
-            since=None,
-            yt_args=None,  # type: ignore
-            metadata=None,
         )
     }
     outcome = await state_reconciler.reconcile_feed("url_change", None)
@@ -413,19 +405,19 @@ async def test_since_expansion_restores_downloads(
     )
     await feed_db.upsert_feed(feed)
 
-    # Add archived downloads: both AFTER original since, but we'll only restore one
+    # Add archived downloads: both before the original since, one after the new since
     downloads = [
         create_test_download(
             "since_test",
             "should_restore",
             DownloadStatus.ARCHIVED,
-            datetime(2024, 8, 1, tzinfo=UTC),  # After original since AND new since
+            datetime(2024, 8, 1, tzinfo=UTC),  # Before original since, after new since
         ),
         create_test_download(
             "since_test",
             "should_stay_archived",
             DownloadStatus.ARCHIVED,
-            # After original since but BEFORE new since
+            # Before both original since and new since
             datetime(2024, 6, 1, tzinfo=UTC),
         ),
     ]
@@ -440,9 +432,6 @@ async def test_since_expansion_restores_downloads(
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
             enabled=True,
             since=datetime(2024, 7, 15, tzinfo=UTC),  # Between the two downloads
-            keep_last=None,
-            yt_args=None,  # type: ignore
-            metadata=None,
         )
     }
     outcome = await state_reconciler.reconcile_feed("since_test", None)
@@ -512,9 +501,6 @@ async def test_keep_last_increase_restores_downloads(
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
             enabled=True,
             keep_last=4,
-            since=None,
-            yt_args=None,  # type: ignore
-            metadata=None,
         )
     }
     outcome = await state_reconciler.reconcile_feed(feed.id, None)
@@ -575,9 +561,6 @@ async def test_metadata_updates(
             url=COLETDJNZ_CHANNEL_VIDEOS,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
             enabled=True,
-            keep_last=None,
-            since=None,
-            yt_args=None,  # type: ignore
             metadata=FeedMetadataOverrides(
                 title="Updated Title",
                 subtitle="Updated Subtitle",
@@ -663,29 +646,17 @@ async def test_multiple_feeds_parallel_changes(
             url=COLETDJNZ_CHANNEL_VIDEOS,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
             enabled=True,
-            keep_last=None,
-            since=None,
-            yt_args=None,  # type: ignore
-            metadata=None,
         ),
         "feed2": FeedConfig(  # Enable
             url=BIG_BUCK_BUNNY_SHORT_URL,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
             enabled=True,
-            keep_last=None,
-            since=None,
-            yt_args=None,  # type: ignore
-            metadata=None,
         ),
         # feed3 removed
         "feed4": FeedConfig(  # New feed
             url=BIG_BUCK_BUNNY_SHORT_URL,
             schedule=TEST_CRON_SCHEDULE,  # type: ignore
             enabled=True,
-            keep_last=None,
-            since=None,
-            yt_args=None,  # type: ignore
-            metadata=None,
         ),
     }
 

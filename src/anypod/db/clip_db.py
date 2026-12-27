@@ -32,7 +32,9 @@ class ClipDatabase:
 
         Raises:
             DatabaseOperationError: If the insert fails, such as for a clip
-                cut from the same arguments as one already stored.
+                cut from the same arguments, captions among them, as one
+                already stored. Clips cut without a captions argument never
+                conflict.
         """
         async with self._db.session() as session:
             session.add(clip)

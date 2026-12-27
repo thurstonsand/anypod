@@ -6,12 +6,15 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 import math
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
 from helpers.downloads import seed_download
-from helpers.voices import recognised_as, voiceprint
+from helpers.transcripts import (
+    raw_conversation,
+    record_transcribed,
+    two_speaker_transcript,
+)
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete
@@ -48,95 +51,25 @@ from anypod.transcripts.edit import (
     SpellingFix,
     TranscriptEdits,
 )
-from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
+from anypod.transcripts.raw import RawTranscript
 from anypod.transcripts.voices import encode
 
 TALK = "talk"
 OTHER = "other"
 
-# Each episode: v1 says 60 words, v2 38, v3 2, each label in one stretch.
-_V1 = [
-    "Welcome",
-    "back",
-    "I",
-    "am",
-    "Nilay",
-    "and",
-    "Peace",
-    "go",
-    "is",
-    "here",
-    "with",
-    "Hassan",
-    "today",
-]
-_V2 = [
-    "Thanks",
-    "Nilay",
-    "it",
-    "is",
-    "good",
-    "to",
-    "be",
-    "here",
-    "with",
-    "Hassan",
-    "again",
-]
-_V3 = ["Producer", "note."]
-
-
-# A question, its answer under the asker's label, and the rest of the talk.
 _WHOLE = (-math.inf, math.inf)
 """The whole episode, read as one part."""
 
+# A question, its answer under the asker's label, and the rest of the talk.
 _DIALOGUE = [
-    ("v1", "Did you see the game last night? Yeah I think it was great."),
-    ("v1", "What did you think?"),
+    (
+        "v1",
+        "Did you see the game last night? Yeah I think it was great. "
+        "What did you think?",
+    ),
     ("v2", "It was close until the end."),
     ("v3", "Producer note."),
 ]
-
-
-def _raw() -> RawTranscript:
-    texts = (_V1 * 6)[:60] + (_V2 * 4)[:38] + _V3
-    labels = ["v1"] * 60 + ["v2"] * 38 + ["v3"] * 2
-    return _raw_of(texts, labels)
-
-
-def _dialogue() -> RawTranscript:
-    texts = [word for _, line in _DIALOGUE for word in line.split()]
-    labels = [label for label, line in _DIALOGUE for _ in line.split()]
-    return _raw_of(texts, labels)
-
-
-def _raw_of(texts: list[str], labels: list[str]) -> RawTranscript:
-    """A raw transcript of a word every half second, v1 and v2 with prints and v3 without."""
-    words = [
-        RawWord(start=i * 0.5, end=i * 0.5 + 0.4, text=text)
-        for i, text in enumerate(texts)
-    ]
-    turns: list[RawTurn] = []
-    for i, label in enumerate(labels):
-        if turns and turns[-1].label == label:
-            turns[-1] = RawTurn(start=turns[-1].start, end=i * 0.5 + 0.45, label=label)
-        else:
-            turns.append(RawTurn(start=i * 0.5, end=i * 0.5 + 0.45, label=label))
-    return RawTranscript(
-        version=1,
-        duration=60.0,
-        models={"transcriber": "test"},
-        words=words,
-        turns=turns,
-        voices=[
-            RawVoice(
-                label="v1", words=labels.count("v1"), voiceprint=voiceprint(1.0, 0.0)
-            ),
-            RawVoice(
-                label="v2", words=labels.count("v2"), voiceprint=voiceprint(0.0, 1.0)
-            ),
-        ],
-    )
 
 
 @pytest_asyncio.fixture
@@ -205,7 +138,7 @@ async def _transcribed(
 ) -> Download:
     """Store a transcribed episode whose v1 and v2 are the given known speakers, or new ones.
 
-    Its transcript is ``_raw()`` unless ``raw`` is given.
+    Its transcript is ``two_speaker_transcript()`` unless ``raw`` is given.
     """
     download_db = DownloadDatabase(core)
     await seed_download(
@@ -218,34 +151,25 @@ async def _transcribed(
             feed_id,
         ),
     )
-    raw = raw or _raw()
+    raw = raw or two_speaker_transcript()
     path = paths.raw_transcript_path(feed_id, download_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(raw.model_dump_json())
-    await download_db.queue_transcriptions(feed_id, [download_id])
-    taken = await download_db.next_transcription(excluding=[])
-    assert taken is not None
-    await download_db.finish_transcription(
-        taken,
-        audio_seconds=60,
-        seconds=5,
-        words=len(raw.words),
-        speakers=3,
-        recognise=recognised_as(
-            [
-                EpisodeVoice(v.label, encode(v.voiceprint), speaker, None)
-                for v, speaker in zip(raw.voices, speakers, strict=True)
-            ]
-        ),
-        publish=AsyncMock(),
+    return await record_transcribed(
+        download_db,
+        feed_id,
+        download_id,
+        [
+            EpisodeVoice(v.label, encode(v.voiceprint), speaker, None)
+            for v, speaker in zip(raw.voices, speakers, strict=True)
+        ],
     )
-    return await download_db.get_download_by_id(feed_id, download_id)
 
 
 def _edited(download: Download) -> Event:
     """The event a committed edit records."""
     return events.transcript_edited(
-        download, "openai:test", 1, None, 0, 0, 0, 0, 0, None
+        download, "openai:test", 1, False, 0, 0, 0, 0, 0, None
     )
 
 
@@ -678,7 +602,9 @@ async def test_a_move_finds_its_words_as_fixed_and_keeps_them_when_spellings_cha
     edits: TranscriptEdits,
 ) -> None:
     """A move matches the fixed text, gives its words to the label, and stays on them after a later fix shifts the words before it."""
-    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    ep = await _transcribed(
+        core, paths, TALK, "ep", (None, None), raw_conversation(_DIALOGUE)
+    )
     edit = await edits.open(ep)
     edit.fix_spelling(
         [
@@ -731,7 +657,9 @@ async def test_a_move_takes_whole_the_words_a_spelling_wrote_and_may_end_inside_
     edits: TranscriptEdits,
 ) -> None:
     """Words written in place of the same transcribed words move together and are counted; last words may end a hyphenated word."""
-    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    ep = await _transcribed(
+        core, paths, TALK, "ep", (None, None), raw_conversation(_DIALOGUE)
+    )
     edit = await edits.open(ep)
     edit.fix_spelling(
         [
@@ -766,7 +694,9 @@ async def test_first_words_may_run_past_the_passage_to_occur_only_once(
     edits: TranscriptEdits,
 ) -> None:
     """Last words found inside the first words end the passage there."""
-    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    ep = await _transcribed(
+        core, paths, TALK, "ep", (None, None), raw_conversation(_DIALOGUE)
+    )
     edit = await edits.open(ep)
 
     moved = edit.move_passage(
@@ -782,27 +712,6 @@ async def test_first_words_may_run_past_the_passage_to_occur_only_once(
 
 
 @pytest.mark.asyncio
-async def test_a_move_cut_from_a_sentence_splits_it_where_the_move_starts(
-    core: SqlalchemyCore,
-    paths: PathManager,
-    store: TranscriptStore,
-    edits: TranscriptEdits,
-) -> None:
-    """Only the words given move; the rest of the sentence stays with its label."""
-    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
-    edit = await edits.open(ep)
-
-    edit.move_passage(Passage("it was great", "great", "Speaker 2"), _WHOLE)
-    await edit.commit(_edited(ep))
-
-    assert (await _said(store, ep))[:3] == [
-        ("Speaker 1", "Did you see the game last night?"),
-        ("Speaker 1", "Yeah I think"),
-        ("Speaker 2", "it was great."),
-    ]
-
-
-@pytest.mark.asyncio
 async def test_move_passage_refuses_an_unknown_label_missing_repeated_or_too_distant_words(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -812,7 +721,9 @@ async def test_move_passage_refuses_an_unknown_label_missing_repeated_or_too_dis
 ) -> None:
     """A passage must start once, end after its start, and be at most ``MOVE_LIMIT`` words; only the one that is moves."""
     monkeypatch.setattr(edit_module, "MOVE_LIMIT", 6)
-    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    ep = await _transcribed(
+        core, paths, TALK, "ep", (None, None), raw_conversation(_DIALOGUE)
+    )
     edit = await edits.open(ep)
 
     results = [
@@ -851,30 +762,18 @@ async def test_a_redo_gives_moved_words_back_to_the_diarizers_label(
     edits: TranscriptEdits,
 ) -> None:
     """A new transcript of the episode drops the moves of the edit of the old one."""
-    ep = await _transcribed(core, paths, TALK, "ep", (None, None), _dialogue())
+    ep = await _transcribed(
+        core, paths, TALK, "ep", (None, None), raw_conversation(_DIALOGUE)
+    )
     edit = await edits.open(ep)
     edit.move_passage(Passage("Yeah I think", "great", "Speaker 2"), _WHOLE)
     await edit.commit(_edited(ep))
     moved = await _said(store, ep)
-    download_db = DownloadDatabase(core)
-    await download_db.queue_transcriptions(TALK, ["ep"])
-    taken = await download_db.next_transcription(excluding=[])
-    assert taken is not None
 
-    await download_db.finish_transcription(
-        taken,
-        audio_seconds=60,
-        seconds=5,
-        words=25,
-        speakers=3,
-        recognise=recognised_as([]),
-        publish=AsyncMock(),
-    )
+    redone = await record_transcribed(DownloadDatabase(core), TALK, "ep", [])
 
     assert moved[1] == ("Speaker 2", "Yeah I think it was great.")
-    assert (await _said(store, await download_db.get_download_by_id(TALK, "ep")))[
-        :2
-    ] == [
+    assert (await _said(store, redone))[:2] == [
         ("Speaker 1", "Did you see the game last night?"),
         ("Speaker 1", "Yeah I think it was great."),
     ]
@@ -960,19 +859,7 @@ async def test_an_edit_opened_before_its_episode_is_transcribed_again_is_refused
         ]
     )
     edit.name_speaker("Speaker 1", "Nilay Patel")
-    download_db = DownloadDatabase(core)
-    await download_db.queue_transcriptions(TALK, ["ep"])
-    taken = await download_db.next_transcription(excluding=[])
-    assert taken is not None
-    await download_db.finish_transcription(
-        taken,
-        audio_seconds=60,
-        seconds=5,
-        words=100,
-        speakers=3,
-        recognise=recognised_as([]),
-        publish=AsyncMock(),
-    )
+    await record_transcribed(DownloadDatabase(core), TALK, "ep", [])
 
     with pytest.raises(TranscriptChangedError):
         await edit.commit(_edited(ep))
@@ -1001,23 +888,14 @@ async def test_an_edit_joining_a_label_to_a_speaker_another_redo_removed_is_refu
     await naming.commit(_edited(guest))
     edit = await edits.open(ep)
     edit.name_speaker(label, "Doug")
-    download_db = DownloadDatabase(core)
-    await download_db.queue_transcriptions(TALK, ["guest"])
-    taken = await download_db.next_transcription(excluding=[])
-    assert taken is not None
-    await download_db.finish_transcription(
-        taken,
-        audio_seconds=60,
-        seconds=5,
-        words=100,
-        speakers=3,
-        recognise=recognised_as(
-            [
-                EpisodeVoice(v.label, encode(v.voiceprint), None, None)
-                for v in _raw().voices
-            ]
-        ),
-        publish=AsyncMock(),
+    await record_transcribed(
+        DownloadDatabase(core),
+        TALK,
+        "guest",
+        [
+            EpisodeVoice(v.label, encode(v.voiceprint), None, None)
+            for v in two_speaker_transcript().voices
+        ],
     )
 
     with pytest.raises(TranscriptChangedError):

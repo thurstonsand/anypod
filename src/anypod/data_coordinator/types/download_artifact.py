@@ -54,20 +54,3 @@ class ArtifactDownloadResult:
     transcript_downloaded: bool | None = None
     errors: list[AnypodError] = field(default_factory=list)
     superseded_media_ext: str | None = None
-
-    @property
-    def all_succeeded(self) -> bool:
-        """Return True if all requested artifacts were downloaded successfully.
-
-        Unrequested artifacts (None) do not affect this result.
-        """
-        requested_results = [
-            result
-            for result in [
-                self.media_downloaded,
-                self.thumbnail_downloaded,
-                self.transcript_downloaded,
-            ]
-            if result is not None
-        ]
-        return all(requested_results) if requested_results else True

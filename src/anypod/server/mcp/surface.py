@@ -249,7 +249,6 @@ class NameSpeakerArguments(Arguments):
             "If the name is already in use on this podcast, the two speakers are "
             "combined into one. `null` removes the name."
         ),
-        json_schema_extra={"type": ["string", "null"]},
     )
     dry_run: bool = Field(default=False, description=_DRY_RUN)
 

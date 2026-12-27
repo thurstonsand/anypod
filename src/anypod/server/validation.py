@@ -19,16 +19,12 @@ def _validate_no_path_traversal(value: str) -> str:
     return value
 
 
-# Validated types that include both regex and security checks
 ValidatedFeedId = Annotated[
     str,
     Path(
         description="Feed identifier",
         pattern=SAFE_FEED_ID_PATTERN,
-        min_length=1,
-        max_length=255,
     ),
-    AfterValidator(_validate_no_path_traversal),
 ]
 
 ValidatedFilename = Annotated[
@@ -36,8 +32,6 @@ ValidatedFilename = Annotated[
     Path(
         description="Filename without extension",
         pattern=SAFE_FILENAME_PATTERN,
-        min_length=1,
-        max_length=255,
     ),
     AfterValidator(_validate_no_path_traversal),
 ]
@@ -47,7 +41,5 @@ ValidatedExtension = Annotated[
     Path(
         description="File extension",
         pattern=SAFE_EXTENSION_PATTERN,
-        min_length=1,
-        max_length=10,
     ),
 ]

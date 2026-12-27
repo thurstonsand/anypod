@@ -45,8 +45,7 @@ from ..exceptions import TranscriptChangedError
 from ..metrics import MetricEvent, error_field
 from ..transcripts.edit import TranscriptEdits
 from .agent import run_editor
-from .limits import PART_REQUEST_LIMIT
-from .models import EditorFailure, chat_model, missing_credentials
+from .models import EditorFailure, chat_model
 from .prompt import EpisodeHeader
 
 logger = logging.getLogger(__name__)
@@ -140,11 +139,6 @@ class EditorQueue:
                 exc_info=e,
             )
 
-    async def _header(self, download: Download) -> EpisodeHeader:
-        return EpisodeHeader.of(
-            await self._feed_db.get_feed_by_id(download.feed_id), download
-        )
-
     async def _edit(self, download: Download, editor: Editor) -> None:
         """Edit one episode and record how it went."""
         model = editor.model
@@ -153,30 +147,19 @@ class EditorQueue:
             "download_id": download.id,
             "editor_model": str(model),
         }
-        chat = chat_model(
-            editor, self._config_store.settings.openai_compatible_base_url
-        )
-        if chat is None:
-            failure = EditorFailure(missing_credentials(model.provider), None)
-            logger.warning(
-                "Could not edit transcript.",
-                extra={
-                    **log_params,
-                    "event": MetricEvent.TRANSCRIPT_EDIT,
-                    "outcome": "failed",
-                    "seconds": 0.0,
-                    "error": error_field(failure.error),
-                },
-            )
-            await self._fail(download, model, failure)
-            return
+        metric = {**log_params, "event": MetricEvent.TRANSCRIPT_EDIT}
         logger.info("Editing transcript.", extra=log_params)
         started = time.monotonic()
         try:
+            chat = chat_model(
+                editor, self._config_store.settings.openai_compatible_base_url
+            )
             edit = await self._edits.open(download)
             result = await run_editor(
                 edit,
-                await self._header(download),
+                EpisodeHeader.of(
+                    await self._feed_db.get_feed_by_id(download.feed_id), download
+                ),
                 chat,
                 log_params,
             )
@@ -186,7 +169,7 @@ class EditorQueue:
                     download,
                     model=str(model),
                     requests=result.usage.requests,
-                    stopped_at=PART_REQUEST_LIMIT if result.stopped else None,
+                    stopped=result.stopped,
                     spellings_fixed=counts.spellings_fixed,
                     spellings_remembered=counts.spellings_remembered,
                     speakers_named=counts.speakers_named,
@@ -199,8 +182,7 @@ class EditorQueue:
             logger.info(
                 "Edit interrupted; the episode is edited again at the next start.",
                 extra={
-                    **log_params,
-                    "event": MetricEvent.TRANSCRIPT_EDIT,
+                    **metric,
                     "outcome": "interrupted",
                     "seconds": round(time.monotonic() - started, 1),
                 },
@@ -211,8 +193,7 @@ class EditorQueue:
                 "Episode, or a speaker the edit names, changed while it was "
                 "edited; the edit is dropped and the episode edited again.",
                 extra={
-                    **log_params,
-                    "event": MetricEvent.TRANSCRIPT_EDIT,
+                    **metric,
                     "outcome": "dropped",
                     "seconds": round(time.monotonic() - started, 1),
                 },
@@ -222,8 +203,7 @@ class EditorQueue:
             logger.warning(
                 "Could not edit transcript.",
                 extra={
-                    **log_params,
-                    "event": MetricEvent.TRANSCRIPT_EDIT,
+                    **metric,
                     "outcome": "failed",
                     "seconds": round(time.monotonic() - started, 1),
                     "error": error_field(e),
@@ -236,8 +216,7 @@ class EditorQueue:
         logger.info(
             "Edited transcript.",
             extra={
-                **log_params,
-                "event": MetricEvent.TRANSCRIPT_EDIT,
+                **metric,
                 "outcome": "ok",
                 "seconds": round(time.monotonic() - started, 1),
                 "requests": usage.requests,

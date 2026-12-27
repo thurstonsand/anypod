@@ -78,11 +78,6 @@ def _lacks(provider: EditorProvider) -> str:
     return f"no key for {provider}"
 
 
-def missing_credentials(provider: EditorProvider) -> str:
-    """Say why a run on a provider the server cannot use failed, as a clause ending in a full stop."""
-    return f"this server has {_lacks(provider)}."
-
-
 def _no_key(provider: EditorProvider, base_url: str | None) -> str:
     """Refuse a provider the server cannot use, naming the ones it can."""
     usable = [p.value for p in EditorProvider if _api_key(p, base_url) is not None]
@@ -113,7 +108,7 @@ def _settings(editor: Editor) -> ModelSettings:
     return {**SETTINGS, "thinking": effort}
 
 
-def chat_model(editor: Editor, base_url: str | None) -> Model | None:
+def chat_model(editor: Editor, base_url: str | None) -> Model:
     """Build the Pydantic AI model that runs the editor, with the settings its requests send.
 
     OpenAI's models take tools and reasoning together only through its
@@ -126,13 +121,15 @@ def chat_model(editor: Editor, base_url: str | None) -> Model | None:
             ``openai_compatible_base_url`` gives it.
 
     Returns:
-        The model, ready to be given to an agent run; None when the server
-        cannot use its provider.
+        The model, ready to be given to an agent run.
+
+    Raises:
+        OperationRefusedError: If the server cannot use its provider.
     """
     model = editor.model
     key = _api_key(model.provider, base_url)
     if key is None:
-        return None
+        raise OperationRefusedError(f"this server has {_lacks(model.provider)}.")
     settings = _settings(editor)
     match model.provider:
         case EditorProvider.OPENAI:

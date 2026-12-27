@@ -145,34 +145,6 @@ class PathManager:
             ) from e
         return path
 
-    async def feed_data_dir(self, feed_id: str) -> Path:
-        """Return the directory for a feed's downloaded files.
-
-        Creates the directory if it doesn't exist.
-
-        Args:
-            feed_id: Unique identifier for the feed.
-
-        Returns:
-            Path to the feed's data directory.
-
-        Raises:
-            ValueError: If feed_id is empty or whitespace-only.
-            FileOperationError: If the directory cannot be created.
-        """
-        if not feed_id or not feed_id.strip():
-            raise ValueError("feed_id cannot be empty or whitespace-only")
-
-        path = self.base_data_dir / feed_id
-        try:
-            await aiofiles.os.makedirs(path, exist_ok=True)
-        except OSError as e:
-            raise FileOperationError(
-                "Failed to create feed data directory.",
-                file_name=str(path),
-            ) from e
-        return path
-
     async def feed_tmp_dir(self, feed_id: str) -> Path:
         """Return the temporary directory for a feed.
 
@@ -477,23 +449,6 @@ class PathManager:
 
         return f"{self._base_url}/feeds/{feed_id}.xml"
 
-    def feed_media_url(self, feed_id: str) -> str:
-        """Return the base URL for a feed's media files.
-
-        Args:
-            feed_id: Unique identifier for the feed.
-
-        Returns:
-            Base URL for accessing the feed's media files.
-
-        Raises:
-            ValueError: If feed_id is empty or whitespace-only.
-        """
-        if not feed_id or not feed_id.strip():
-            raise ValueError("feed_id cannot be empty or whitespace-only")
-
-        return f"{self._base_url}/media/{feed_id}/"
-
     async def feed_xml_path(self, feed_id: str) -> Path:
         """Return the full file system path for a feed's RSS XML file.
 
@@ -559,10 +514,12 @@ class PathManager:
         Raises:
             ValueError: If feed_id or download_id is empty or whitespace-only.
         """
+        if not feed_id or not feed_id.strip():
+            raise ValueError("feed_id cannot be empty or whitespace-only")
         if not download_id or not download_id.strip():
             raise ValueError("download_id cannot be empty or whitespace-only")
 
-        return f"{self.feed_media_url(feed_id)}{download_id}.{ext}"
+        return f"{self._base_url}/media/{feed_id}/{download_id}.{ext}"
 
     def image_url(self, feed_id: str, download_id: str | None, ext: str) -> str:
         """Return the HTTP URL for an image file.

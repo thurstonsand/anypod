@@ -373,7 +373,7 @@ The event table is the recorded history: one row for each thing that happened, w
 
 What `pre_process` can see is bounded by how yt-dlp lists. Under the lazy `--break-match-filters` on the upload date, the entry that breaks the listing reaches `pre_process` (when the playlist's own listing does not carry the upload date, as on YouTube, Patreon and RSS) and nothing after it does, so the history names at most one entry older than the cursor per sync, and none for an entry the feed already has, which is the usual breaker. `--playlist-items` (`keep_last`) stops the listing, so entries past it are never seen. An entry that fails extraction never reaches `pre_process` and is known only by its ID and error. A `--match-filters` rule on a field the playlist listing already carries, such as the title on YouTube, rejects the entry before extraction, and anypod sees nothing of it.
 
-Other code writes an event with one call: `await event_db.append(events.config_applied(...))` for a type with a builder in `anypod.db.events`, which holds each type's sentence, or `await event_db.record(EventType.<type>, feed_id, "<one sentence>", run_id=..., detail={...})` for any other. Events and finished runs older than `history_retention` (default `365d`, `null` keeps everything) are deleted by a daily maintenance job.
+Other code writes an event with one call, `await event_db.append(events.config_applied(...))`, using the type's builder in `anypod.db.events`, which holds its sentence. Events and finished runs older than `history_retention` (default `365d`, `null` keeps everything) are deleted by a daily maintenance job.
 
 ### Clip Table
 

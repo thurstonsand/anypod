@@ -19,7 +19,6 @@ def _voice(label: str, *values: float) -> RawVoice:
     return RawVoice(label=label, words=100, voiceprint=list(values))
 
 
-@pytest.mark.unit
 def test_match_takes_the_most_alike_speaker_above_the_threshold() -> None:
     """A voice takes the closest known speaker, and nobody when none is close enough."""
     known = known_speakers([(1, encode([1.0, 0.0, 0.0])), (2, encode([0.0, 1.0, 0.0]))])
@@ -39,7 +38,6 @@ def test_match_takes_the_most_alike_speaker_above_the_threshold() -> None:
     assert [m.best for m in matches] == [pytest.approx(near), pytest.approx(far)]
 
 
-@pytest.mark.unit
 def test_match_compares_a_voice_with_the_mean_of_a_speakers_prints() -> None:
     """Being alike one of a speaker's prints is not enough; it is the mean that counts."""
     known = known_speakers([(1, encode([1.0, 0.0, 0.0])), (1, encode([0.0, 1.0, 0.0]))])
@@ -50,7 +48,6 @@ def test_match_compares_a_voice_with_the_mean_of_a_speakers_prints() -> None:
     assert only.best == pytest.approx(0.2 / math.sqrt(2))
 
 
-@pytest.mark.unit
 def test_match_gives_a_speaker_to_one_voice_of_an_episode_the_most_alike() -> None:
     """The voice heard first, less alike the speaker than a later one, starts its own rather than take its second best."""
     known = known_speakers([(1, encode([1.0, 0.0, 0.0])), (2, encode([0.6, 0.8, 0.0]))])
@@ -65,7 +62,6 @@ def test_match_gives_a_speaker_to_one_voice_of_an_episode_the_most_alike() -> No
     assert matches[1].similarity == pytest.approx(1 / math.sqrt(1 + 0.1**2))
 
 
-@pytest.mark.unit
 def test_match_never_compares_voices_of_the_same_episode_with_each_other() -> None:
     """With nobody known, two identical voices are both new; the diarizer told them apart."""
     matches = match([], [_voice("v1", 1.0, 0.0), _voice("v2", 1.0, 0.0)])
@@ -73,7 +69,6 @@ def test_match_never_compares_voices_of_the_same_episode_with_each_other() -> No
     assert matches == [Match("v1", None, None, None), Match("v2", None, None, None)]
 
 
-@pytest.mark.unit
 def test_a_raw_transcript_leaves_out_prints_that_cannot_be_compared() -> None:
     """Prints of the wrong size, with no length or not a number read as no print, and the rest still match."""
     healthy = voiceprint(0.6, 0.8)

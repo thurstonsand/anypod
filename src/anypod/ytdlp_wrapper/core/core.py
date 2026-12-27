@@ -34,27 +34,6 @@ def _format_run_output(stdout: str, stderr: str) -> str:
     return "\n\n".join(sections)
 
 
-_DNS_RESOLUTION_ERROR_MARKERS = ("[Errno -3] Temporary failure in name resolution",)
-
-
-def _looks_like_dns_resolution_error(stderr: str) -> bool:
-    """Return true for yt-dlp DNS-resolution failures.
-
-    This intentionally matches the concrete socket.gaierror text observed from
-    yt-dlp when YouTube metadata extraction cannot resolve a hostname. Other
-    non-network yt-dlp errors are left as non-fatal so playlist processing can
-    continue to tolerate private, deleted, filtered, or otherwise unavailable
-    entries.
-
-    Args:
-        stderr: The raw stderr text from the yt-dlp subprocess.
-
-    Returns:
-        True if stderr contains a known DNS-resolution marker; otherwise False.
-    """
-    return any(marker in stderr for marker in _DNS_RESOLUTION_ERROR_MARKERS)
-
-
 # A line yt-dlp prints for one entry can run to megabytes, such as a YouTube
 # video's automatic captions; the stream reader refuses longer lines.
 _MAX_LINE_BYTES = 256 * 1024 * 1024
@@ -96,9 +75,9 @@ class SourceListing:
 # a tag sets apart from the entries' JSON objects. A file would take a path,
 # which yt-dlp expands as an output template that a feed's yt_args, such as
 # --trim-filenames, can rewrite. The tag is new for each listing, so nothing
-# a feed's own --print writes can pass for an observation. The observed fields
-# are what anypod's own checks need, and none of the formats, which run to
-# megabytes per playlist.
+# another option writes, such as --print-traffic, can pass for an observation.
+# The observed fields are what anypod's own checks need, and none of the
+# formats, which run to megabytes per playlist.
 _OBSERVED_FIELDS = "%(.{id,title,webpage_url,upload_date,playlist_id})j"
 
 _EXTRACTOR_ERROR = re.compile(r"^ERROR: \[[^\]]+\] ([^\s:]+): (.+)$")
@@ -595,7 +574,9 @@ class YtdlpCore:
                                 "exit_code": returncode,
                             },
                         )
-            if _looks_like_dns_resolution_error(stderr_text):
+            # yt-dlp prints a DNS failure like one entry's error, which would
+            # not fail the listing.
+            if "[Errno -3] Temporary failure in name resolution" in stderr_text:
                 raise YtdlpApiError(
                     message=(
                         "yt-dlp downloads metadata extraction failed due to a "
@@ -656,7 +637,8 @@ class YtdlpCore:
             while line := await stdout.readline():
                 if not line.strip():
                     continue
-                # A feed's own --print in yt_args can write other lines.
+                # An option in yt_args, such as --print-traffic, can write other
+                # lines.
                 try:
                     entry = json.loads(line)
                 except json.JSONDecodeError:

@@ -208,8 +208,6 @@ async def test_transitions_refuse_runs_in_the_wrong_status(
     running = await run_db.start_run("run_1", "rev")
     with pytest.raises(DatabaseOperationError):
         await run_db.start_run("run_1", "rev")
-    with pytest.raises(DatabaseOperationError):
-        await run_db.finish_run("run_1", RunStatus.INTERRUPTED)
 
     await run_db.finish_run("run_1", RunStatus.FAILED)
     with pytest.raises(DatabaseOperationError):

@@ -106,35 +106,15 @@ async def test_fetch_submission_download_success(
 
 
 @pytest.mark.asyncio
-async def test_fetch_submission_download_ytdlp_error_raises_unsupported(
+@pytest.mark.parametrize("answer", [YtdlpError("yt-dlp failed"), []])
+async def test_fetch_submission_download_without_media_raises_unsupported(
     manual_submission_service: ManualSubmissionService,
     mock_ytdlp_wrapper: MagicMock,
     feed_config: FeedConfig,
+    answer: YtdlpError | list[Download],
 ) -> None:
-    """YtdlpError from wrapper raises ManualSubmissionUnsupportedURLError."""
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.side_effect = YtdlpError(
-        "yt-dlp failed"
-    )
-
-    with pytest.raises(ManualSubmissionUnsupportedURLError) as exc_info:
-        await manual_submission_service.fetch_submission_download(
-            feed=FEED,
-            feed_config=feed_config,
-            url=TEST_URL,
-        )
-
-    assert exc_info.value.feed_id == FEED_ID
-    assert exc_info.value.url == TEST_URL
-
-
-@pytest.mark.asyncio
-async def test_fetch_submission_download_empty_results_raises_unsupported(
-    manual_submission_service: ManualSubmissionService,
-    mock_ytdlp_wrapper: MagicMock,
-    feed_config: FeedConfig,
-) -> None:
-    """A URL yt-dlp finds no media at is unsupported, not merely not yet available."""
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = []
+    """A URL yt-dlp fails on or finds no media at is unsupported, not merely unavailable."""
+    mock_ytdlp_wrapper.fetch_new_downloads_metadata.side_effect = [answer]
 
     with pytest.raises(ManualSubmissionUnsupportedURLError) as exc_info:
         await manual_submission_service.fetch_submission_download(
@@ -167,26 +147,6 @@ async def test_fetch_submission_download_upcoming_status_raises_unavailable(
 
     assert exc_info.value.feed_id == FEED_ID
     assert exc_info.value.url == TEST_URL
-
-
-@pytest.mark.asyncio
-async def test_fetch_submission_download_allows_non_queued_status(
-    manual_submission_service: ManualSubmissionService,
-    mock_ytdlp_wrapper: MagicMock,
-    feed_config: FeedConfig,
-    sample_download: Download,
-) -> None:
-    """Non-upcoming statuses proceed with a warning instead of failing."""
-    sample_download.status = DownloadStatus.DOWNLOADED
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [sample_download]
-
-    result = await manual_submission_service.fetch_submission_download(
-        feed=FEED,
-        feed_config=feed_config,
-        url=TEST_URL,
-    )
-
-    assert result == sample_download
 
 
 @pytest.mark.asyncio

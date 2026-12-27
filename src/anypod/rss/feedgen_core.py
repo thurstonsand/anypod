@@ -13,7 +13,6 @@ from feedgen.feed import FeedGenerator  # type: ignore
 
 from ..chapters.publish import MEDIA_TYPE as CHAPTERS_TYPE, chapters_digest
 from ..db.types import Download, Feed, SourceType
-from ..exceptions import RSSGenerationError
 from ..mimetypes import mimetypes
 from ..path_manager import PathManager
 from ..transcripts import TranscriptKind, transcript_kind
@@ -41,7 +40,6 @@ class FeedgenCore:
     """
 
     def __init__(self, paths: PathManager, feed_id: str, feed: Feed):
-        # Check if required metadata is available
         if not feed.title:
             raise ValueError("Feed title is required when creating an RSS feed.")
 
@@ -53,13 +51,7 @@ class FeedgenCore:
         # the podcast extension loaded (e.g., fe.podcast.itunes_title()).
         fg.register_extension("podcast", Podcast, PodcastEntryExtension)  # type: ignore
 
-        try:
-            feed_self_url = paths.feed_url(feed_id)
-        except ValueError as e:
-            raise RSSGenerationError(
-                "Invalid feed identifier for RSS URL.",
-                feed_id=feed_id,
-            ) from e
+        feed_self_url = paths.feed_url(feed_id)
         self._link = feed.link or feed_self_url
 
         fg.title(feed.title)  # type: ignore
@@ -73,36 +65,23 @@ class FeedgenCore:
         fg.podcast.itunes_summary(description)  # type: ignore
         fg.language(feed.language or "en")  # type: ignore
 
-        # Handle optional fields with null checks
         fg.category(feed.category.rss_list())  # type: ignore
         fg.podcast.itunes_category(  # type: ignore
             feed.category.itunes_rss_list()
         )
         fg.podcast.itunes_type(feed.podcast_type.rss_str())  # type: ignore
 
-        # Explicit is a boolean, convert to "true"/"false" for RSS
         explicit_str = "true" if feed.explicit else "false"
         fg.podcast.itunes_explicit(explicit_str)  # type: ignore
 
         # Prefer hosted feed image; fall back to remote URL
+        image_url = feed.remote_image_url
         if feed.image_ext:
-            try:
-                hosted_feed_image_url = paths.image_url(feed_id, None, feed.image_ext)
-            except ValueError as e:
-                raise RSSGenerationError(
-                    "Invalid feed identifier for image URL", feed_id=feed_id
-                ) from e
-            fg.podcast.itunes_image(hosted_feed_image_url)  # type: ignore
+            image_url = paths.image_url(feed_id, None, feed.image_ext)
+        if image_url:
+            fg.podcast.itunes_image(image_url)  # type: ignore
             fg.image(  # type: ignore
-                url=hosted_feed_image_url,
-                title=feed.title,
-                link=self._link,
-                description=f"Artwork for {feed.title}",
-            )
-        elif feed.remote_image_url:
-            fg.podcast.itunes_image(feed.remote_image_url)  # type: ignore
-            fg.image(  # type: ignore
-                url=feed.remote_image_url,
+                url=image_url,
                 title=feed.title,
                 link=self._link,
                 description=f"Artwork for {feed.title}",
@@ -151,7 +130,6 @@ class FeedgenCore:
         Returns:
             Self for method chaining.
         """
-        # Set feed publication date to the newest episode date
         if downloads:
             self._fg.pubDate(self._get_rss_pubdate(downloads[0]))  # type: ignore
 
@@ -168,7 +146,6 @@ class FeedgenCore:
             fe.title(download.title)  # type: ignore
             fe.podcast.itunes_title(download.title)  # type: ignore
 
-            # Use description from download if available
             description = download.description or download.title
 
             # A mirrored show's notes are HTML. feedgen writes content alone as
@@ -185,16 +162,9 @@ class FeedgenCore:
 
             # Prefer hosted per-episode thumbnail when thumbnail_ext is present; fall back to remote URL
             if download.thumbnail_ext:
-                try:
-                    thumbnail_url = self._paths.image_url(
-                        download.feed_id, download.id, download.thumbnail_ext
-                    )
-                except ValueError as e:
-                    raise RSSGenerationError(
-                        "Invalid feed or download identifier for image URL",
-                        feed_id=download.feed_id,
-                        download_id=download.id,
-                    ) from e
+                thumbnail_url = self._paths.image_url(
+                    download.feed_id, download.id, download.thumbnail_ext
+                )
                 fe.podcast.itunes_image(thumbnail_url)  # type: ignore
             elif download.remote_thumbnail_url:
                 try:
@@ -209,16 +179,9 @@ class FeedgenCore:
                         },
                     )
 
-            try:
-                media_url = self._paths.media_file_url(
-                    download.feed_id, download.id, download.ext
-                )
-            except ValueError as e:
-                raise RSSGenerationError(
-                    "Invalid feed or download identifier for media URL.",
-                    feed_id=download.feed_id,
-                ) from e
-
+            media_url = self._paths.media_file_url(
+                download.feed_id, download.id, download.ext
+            )
             fe.enclosure(  # type: ignore
                 url=media_url,
                 length=download.filesize or 0,
@@ -255,35 +218,22 @@ class FeedgenCore:
                     ),
                     type="text/vtt",
                     language=self._feed.language,
-                    rel="captions",
                 )
             elif download.transcript_lang and download.transcript_ext:
-                try:
-                    transcript_url = self._paths.transcript_url(
-                        download.feed_id,
-                        download.id,
-                        download.transcript_lang,
-                        download.transcript_ext,
-                    )
-                except ValueError as e:
-                    logger.warning(
-                        "Skipping transcript with invalid URL.",
-                        extra={
-                            "feed_id": download.feed_id,
-                            "download_id": download.id,
-                        },
-                        exc_info=e,
-                    )
-                else:
-                    transcript_type = mimetypes.guess_type(
-                        f"file.{download.transcript_ext}"
-                    )[0]
-                    fe.podcast.transcript(  # type: ignore
-                        url=transcript_url,
-                        type=transcript_type,
-                        language=download.transcript_lang,
-                        rel="captions",  # VTT files are timed captions
-                    )
+                transcript_url = self._paths.transcript_url(
+                    download.feed_id,
+                    download.id,
+                    download.transcript_lang,
+                    download.transcript_ext,
+                )
+                transcript_type = mimetypes.guess_type(
+                    f"file.{download.transcript_ext}"
+                )[0]
+                fe.podcast.transcript(  # type: ignore
+                    url=transcript_url,
+                    type=transcript_type,
+                    language=download.transcript_lang,
+                )
 
         return self
 
@@ -296,9 +246,6 @@ class FeedgenCore:
         Returns:
             Duration in HH:MM:SS format.
         """
-        if seconds < 0:
-            seconds = 0  # Duration must be a positive value
-
         mins, sec = divmod(seconds, 60)
         hr, mins = divmod(mins, 60)
         return f"{int(hr):02d}:{int(mins):02d}:{int(sec):02d}"

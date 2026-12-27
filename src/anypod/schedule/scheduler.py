@@ -63,7 +63,6 @@ class FeedScheduler:
         self._crons: dict[str, str] = {}
         self._first_runs: dict[str, RunTrigger] = {}
 
-        # Register event listeners
         self._scheduler.add_job_completed_listener(Run, self._job_completed_callback)
         self._scheduler.add_job_completed_listener(
             _MaintenanceJobResult, self._maintenance_job_completed_callback
@@ -97,8 +96,6 @@ class FeedScheduler:
         self._scheduler.schedule_job(
             job_id=FeedScheduler._feed_to_job_id(feed_id),
             cron_expression=feed_config.schedule,
-            # TODO: evaluate if we want jitter
-            jitter=0,
             callback=self._sync_feed,
             run_immediately=first_run is not None or feed_id in self._first_runs,
             feed_id=feed_id,
@@ -134,15 +131,15 @@ class FeedScheduler:
         job_id: str,
         interval: timedelta,
         callback: Callable[[], Awaitable[bool]],
-        run_immediately: bool = False,
     ) -> None:
         """Schedule a periodic maintenance job serialized with feed processing.
+
+        Its first run is as soon as the scheduler is running.
 
         Args:
             job_id: Unique maintenance job identifier (should not start with 'feed_').
             interval: Positive interval between runs.
             callback: Async callable to run under the shared feed semaphore.
-            run_immediately: Whether to fire immediately on scheduler start.
         """
         if interval <= timedelta(0):
             return
@@ -155,7 +152,6 @@ class FeedScheduler:
             job_id=job_id,
             interval=interval,
             callback=_guarded,
-            run_immediately=run_immediately,
         )
 
     async def start(self) -> None:
@@ -170,22 +166,13 @@ class FeedScheduler:
             "Feed scheduler started successfully.",
         )
 
-    async def stop(self, wait_for_jobs: bool = True) -> None:
-        """Stop the scheduler gracefully.
-
-        Args:
-            wait_for_jobs: Whether to wait for running jobs to complete.
-        """
+    async def stop(self) -> None:
+        """Stop the scheduler, cancelling its jobs in progress."""
         if not self._scheduler.running:
             logger.debug("Scheduler is not running, nothing to stop.")
             return
 
-        logger.debug(
-            "Stopping feed scheduler.",
-            extra={"wait_for_jobs": wait_for_jobs},
-        )
-
-        self._scheduler.shutdown(wait=wait_for_jobs)
+        self._scheduler.shutdown()
         logger.debug("Feed scheduler stopped successfully.")
 
     @property
@@ -214,15 +201,7 @@ class FeedScheduler:
         Returns:
             List of feed IDs that have scheduled jobs.
         """
-        job_ids = self._scheduler.get_job_ids()
-        feed_ids: list[str] = []
-
-        for job_id in job_ids:
-            feed_id = self._job_to_feed_id(job_id)
-            if feed_id is not None:
-                feed_ids.append(feed_id)
-
-        return feed_ids
+        return list(self._crons)
 
     @staticmethod
     def _feed_to_job_id(feed_id: str) -> str:

@@ -8,7 +8,12 @@ import pytest
 from anypod.chapters.description import CreatorChapter
 from anypod.config.types import PodcastCategories, PodcastType
 from anypod.db.types import EpisodeType
-from anypod.podcast_feed.document import episode_id, parse_chapters, parse_feed
+from anypod.podcast_feed.document import (
+    PodcastEpisode,
+    episode_id,
+    parse_chapters,
+    parse_feed,
+)
 
 SHOW = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"
@@ -60,6 +65,28 @@ BASE = "https://feeds.example.com/show.xml"
 
 def _feed(items: str) -> bytes:
     return SHOW.format(items=items).encode()
+
+
+def _episode(
+    tags: str,
+    enclosure: str = 'url="https://cdn.example.com/a.mp3" length="1" type="audio/mpeg"',
+) -> PodcastEpisode:
+    """Read the one episode of a feed whose item has ``tags`` and ``enclosure``."""
+    document = parse_feed(
+        _feed(f"""
+    <item>
+      <guid>g</guid>
+      <title>T</title>
+      <pubDate>Mon, 14 Dec 2026 08:00:00 +0000</pubDate>
+      {tags}
+      <enclosure {enclosure}/>
+    </item>
+    """),
+        BASE,
+    )
+    assert document is not None
+    (episode,) = document.episodes
+    return episode
 
 
 def test_episode_id_hashes_the_guid_or_else_the_file_url_without_its_query() -> None:
@@ -156,19 +183,9 @@ def test_parse_reads_each_form_of_itunes_duration(
     duration: str, seconds: int | None
 ) -> None:
     """itunes:duration is seconds, MM:SS or HH:MM:SS; zero or infinity is no duration."""
-    item = f"""
-    <item>
-      <guid>g</guid>
-      <title>T</title>
-      <pubDate>Mon, 14 Dec 2026 08:00:00 +0000</pubDate>
-      <itunes:duration>{duration}</itunes:duration>
-      <enclosure url="https://cdn.example.com/a.mp3" length="1" type="audio/mpeg"/>
-    </item>
-    """
-    document = parse_feed(_feed(item), BASE)
+    episode = _episode(f"<itunes:duration>{duration}</itunes:duration>")
 
-    assert document is not None
-    assert document.episodes[0].duration == seconds
+    assert episode.duration == seconds
 
 
 @pytest.mark.parametrize(
@@ -199,19 +216,8 @@ def test_parse_reads_an_episodes_type_season_and_number(
     tags: str, expected: tuple[EpisodeType, int | None, int | None]
 ) -> None:
     """A type is read in any case and an unknown one is full; a number that is not a positive whole one is absent."""
-    item = f"""
-    <item>
-      <guid>g</guid>
-      <title>T</title>
-      <pubDate>Mon, 14 Dec 2026 08:00:00 +0000</pubDate>
-      {tags}
-      <enclosure url="https://cdn.example.com/a.mp3" length="1" type="audio/mpeg"/>
-    </item>
-    """
-    document = parse_feed(_feed(item), BASE)
+    episode = _episode(tags)
 
-    assert document is not None
-    (episode,) = document.episodes
     assert (episode.episode_type, episode.season, episode.episode_number) == expected
 
 
@@ -219,24 +225,17 @@ def test_parse_reads_a_file_type_python_does_not_name_and_a_length_in_other_digi
     None
 ):
     """audio/mp3 is an MP3; a length written in superscript digits is no length."""
-    item = """
-    <item>
-      <guid>g</guid>
-      <title>T</title>
-      <pubDate>Mon, 14 Dec 2026 08:00:00 +0000</pubDate>
-      <enclosure url="https://cdn.example.com/download?id=7" length="²" type="audio/mp3"/>
-    </item>
-    """
-    document = parse_feed(_feed(item), BASE)
+    episode = _episode(
+        "", 'url="https://cdn.example.com/download?id=7" length="²" type="audio/mp3"'
+    )
 
-    assert document is not None
-    assert document.episodes[0].file_ext == "mp3"
-    assert document.episodes[0].file_length is None
+    assert (episode.file_ext, episode.file_length) == ("mp3", None)
 
 
-def test_parse_reads_a_feed_that_starts_with_white_space() -> None:
-    """White space before the XML declaration does not hide the feed."""
-    content = b"\n  " + _feed(ITEM_FULL)
+@pytest.mark.parametrize("prefix", [b"\n  ", b"\xef\xbb\xbf\n"])
+def test_parse_reads_a_feed_that_starts_with_white_space(prefix: bytes) -> None:
+    """White space, or a byte order mark and a newline, before the XML declaration does not hide the feed."""
+    content = prefix + _feed(ITEM_FULL)
 
     document = parse_feed(content, BASE)
 
@@ -271,14 +270,6 @@ def test_parse_returns_none_for_anything_but_rss(content: bytes) -> None:
     assert parse_feed(content, BASE) is None
 
 
-def test_parse_reads_rss_without_episodes_as_a_feed_without_episodes() -> None:
-    """An RSS document whose items have no enclosure has no episodes."""
-    document = parse_feed(_feed("<item><title>Blog post</title></item>"), BASE)
-
-    assert document is not None
-    assert document.episodes == ()
-
-
 def test_transcript_prefers_webvtt_and_takes_the_show_language() -> None:
     """VTT is chosen over SRT; a transcript without a language has the show's, en-us matching en."""
     document = parse_feed(_feed(ITEM_FULL), BASE)
@@ -294,20 +285,10 @@ def test_transcript_takes_srt_when_it_is_all_there_is_and_ignores_other_language
     None
 ):
     """SRT is taken when no VTT is offered in the language; another language is no transcript."""
-    item = """
-    <item>
-      <guid>g</guid>
-      <title>T</title>
-      <pubDate>Mon, 14 Dec 2026 08:00:00 +0000</pubDate>
-      <enclosure url="https://cdn.example.com/a.mp3" type="audio/mpeg"/>
-      <podcast:transcript url="https://cdn.example.com/a.es.vtt" type="text/vtt" language="es"/>
-      <podcast:transcript url="https://cdn.example.com/a.en.srt" type="application/x-subrip" language="en-GB"/>
-    </item>
-    """
-    document = parse_feed(_feed(item), BASE)
-
-    assert document is not None
-    episode = document.episodes[0]
+    episode = _episode(
+        '<podcast:transcript url="https://cdn.example.com/a.es.vtt" type="text/vtt" language="es"/>'
+        '<podcast:transcript url="https://cdn.example.com/a.en.srt" type="application/x-subrip" language="en-GB"/>'
+    )
     english = episode.transcript("en")
     assert english is not None
     assert english.url == "https://cdn.example.com/a.en.srt"
@@ -344,16 +325,6 @@ def test_parse_returns_none_for_an_encoding_the_parser_cannot_read(
     )
 
     assert parse_feed(content, BASE) is None
-
-
-def test_parse_reads_a_feed_that_starts_with_a_byte_order_mark_and_a_newline() -> None:
-    """A UTF-8 byte order mark followed by white space does not hide the feed."""
-    content = b"\xef\xbb\xbf\n" + _feed(ITEM_FULL)
-
-    document = parse_feed(content, BASE)
-
-    assert document is not None
-    assert len(document.episodes) == 1
 
 
 def test_parse_resolves_relative_urls_against_the_url_read_from() -> None:

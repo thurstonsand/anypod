@@ -1,6 +1,5 @@
 """Builder for yt-dlp command-line arguments."""
 
-from datetime import datetime
 import os
 from pathlib import Path
 
@@ -57,10 +56,6 @@ class YtdlpArgs:
         self._playlist_items: str | None = None
         self._break_match_filters: str | None = None
         self._no_match_filters = False
-
-        # Date filtering
-        self._dateafter: datetime | None = None
-        self._datebefore: datetime | None = None
 
         # Output configuration
         self._output: str | None = None
@@ -179,16 +174,6 @@ class YtdlpArgs:
             Self for chaining.
         """
         self._playlist_items = str(item_spec)
-        return self
-
-    def dateafter(self, date: datetime) -> YtdlpArgs:
-        """Only download videos uploaded on or after this date (day granularity)."""
-        self._dateafter = date
-        return self
-
-    def datebefore(self, date: datetime) -> YtdlpArgs:
-        """Only download videos uploaded on or before this date (day granularity)."""
-        self._datebefore = date
         return self
 
     def output(self, template: str) -> YtdlpArgs:
@@ -355,11 +340,6 @@ class YtdlpArgs:
         self._update_to = channel
         return self
 
-    def extend_args(self, args: list[str]) -> YtdlpArgs:
-        """Add additional raw arguments to the end."""
-        self._additional_args.extend(args)
-        return self
-
     def write_subs(self) -> YtdlpArgs:
         """Enable creator-provided subtitle downloading."""
         self._write_subs = True
@@ -445,16 +425,6 @@ class YtdlpArgs:
             self._extractor_args.append(value)
         return self
 
-    @property
-    def additional_args_count(self) -> int:
-        """Get the number of user-provided arguments."""
-        return len(self._additional_args)
-
-    @property
-    def additional_args(self) -> list[str]:
-        """Get a copy of the user-provided arguments."""
-        return self._additional_args.copy()
-
     def to_list(self) -> list[str]:
         """Convert arguments to a complete command list for subprocess execution.
 
@@ -502,12 +472,6 @@ class YtdlpArgs:
             cmd.extend(["--no-match-filters", "--no-break-match-filters"])
         if self._break_match_filters is not None:
             cmd.extend(["--break-match-filters", self._break_match_filters])
-
-        # Date filtering
-        if self._dateafter is not None:
-            cmd.extend(["--dateafter", self._dateafter.strftime("%Y%m%d")])
-        if self._datebefore is not None:
-            cmd.extend(["--datebefore", self._datebefore.strftime("%Y%m%d")])
 
         # Output configuration
         if self._output is not None:

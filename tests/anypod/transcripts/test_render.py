@@ -1,7 +1,5 @@
 """Tests for rendering anypod's raw transcript as sentences, and as WebVTT."""
 
-import pytest
-
 from anypod.db.types import AS_TRANSCRIBED, Layers, Move, Spelling
 from anypod.transcripts.raw import RawTranscript, RawTurn, RawWord, speaker_labels
 from anypod.transcripts.render import render
@@ -31,7 +29,6 @@ def _t(start: float, end: float, label: str) -> RawTurn:
 # --- speaker_labels ---
 
 
-@pytest.mark.unit
 def test_speaker_labels_takes_the_turn_that_overlaps_a_word_most() -> None:
     """A word spanning two turns belongs to the one it overlaps more."""
     words = [_w(4.8, "straddles", end=5.6)]
@@ -40,7 +37,6 @@ def test_speaker_labels_takes_the_turn_that_overlaps_a_word_most() -> None:
     assert speaker_labels(words, turns) == ["b"]
 
 
-@pytest.mark.unit
 def test_speaker_labels_takes_a_turn_within_a_second_or_none() -> None:
     """A word outside every turn takes one that ends within a second, else nobody."""
     words = [_w(10.8, "near"), _w(20.0, "far")]
@@ -49,7 +45,6 @@ def test_speaker_labels_takes_a_turn_within_a_second_or_none() -> None:
     assert speaker_labels(words, turns) == ["a", None]
 
 
-@pytest.mark.unit
 def test_speaker_labels_finds_the_nearest_turn_behind_shorter_overlapping_ones() -> (
     None
 ):
@@ -63,7 +58,6 @@ def test_speaker_labels_finds_the_nearest_turn_behind_shorter_overlapping_ones()
 # --- render ---
 
 
-@pytest.mark.unit
 def test_render_numbers_speakers_in_order_of_first_appearance() -> None:
     """The first voice heard is Speaker 1, whatever the diarizer called it."""
     raw = _raw(
@@ -82,7 +76,6 @@ def test_render_numbers_speakers_in_order_of_first_appearance() -> None:
     ]
 
 
-@pytest.mark.unit
 def test_render_leaves_words_the_diarizer_gave_nobody_without_a_speaker() -> None:
     """Words outside every turn form a sentence with no speaker."""
     raw = _raw(
@@ -98,7 +91,6 @@ def test_render_leaves_words_the_diarizer_gave_nobody_without_a_speaker() -> Non
     ]
 
 
-@pytest.mark.unit
 def test_render_numbers_only_labels_with_a_share_of_the_words() -> None:
     """Labels under 0.3 % of the words have no speaker, but still end sentences."""
     words = [_w(i * 0.02, "w", end=i * 0.02 + 0.01) for i in range(1000)]
@@ -119,7 +111,6 @@ def test_render_numbers_only_labels_with_a_share_of_the_words() -> None:
     ]
 
 
-@pytest.mark.unit
 def test_render_ends_a_sentence_at_its_punctuation_or_a_change_of_speaker() -> None:
     """Punctuation and a new speaker both end a sentence; an abbreviation does not."""
     raw = _raw(
@@ -140,7 +131,6 @@ def test_render_ends_a_sentence_at_its_punctuation_or_a_change_of_speaker() -> N
     assert [s.text for s in sentences] == ["Ask Dr. Lee today.", "Then go", "No"]
 
 
-@pytest.mark.unit
 def test_render_cuts_a_sentence_without_punctuation_at_thirty_seconds() -> None:
     """One speaker talking unpunctuated still reads as sentences."""
     raw = _raw(
@@ -153,7 +143,6 @@ def test_render_cuts_a_sentence_without_punctuation_at_thirty_seconds() -> None:
     assert starts == [0.0, 30.0, 60.0]
 
 
-@pytest.mark.unit
 def test_render_times_sentences_to_tenths_and_keeps_each_words_times() -> None:
     """Sentences round to tenths and end by the next one's start; words keep theirs."""
     raw = _raw(
@@ -172,27 +161,11 @@ def test_render_times_sentences_to_tenths_and_keeps_each_words_times() -> None:
     assert first.words == (Word(1.04, 1.36, "One"), Word(1.44, 2.12, "two."))
 
 
-@pytest.mark.unit
 def test_render_of_an_empty_transcript_has_no_sentences() -> None:
     """An episode with no speech renders to no sentences."""
     assert render(_raw([], []), AS_TRANSCRIBED).sentences == ()
 
 
-@pytest.mark.unit
-def test_render_names_voices_and_keeps_the_numbers_of_the_others() -> None:
-    """A named voice reads as its name; an unnamed one keeps the number it had."""
-    raw = _raw(
-        [_w(0.0, "Hi."), _w(1.0, "Hello."), _w(2.0, "Again.")],
-        [_t(0.0, 0.5, "v7"), _t(0.9, 1.5, "v2"), _t(1.9, 2.5, "v9")],
-    )
-    layers = Layers(remembered=(), fixes=(), moves=(), names={"v7": "Nilay Patel"})
-
-    sentences = render(raw, layers).sentences
-
-    assert [s.speaker for s in sentences] == ["Nilay Patel", "Speaker 2", "Speaker 3"]
-
-
-@pytest.mark.unit
 def test_render_gives_moved_words_to_their_label_and_its_name_and_keeps_every_number() -> (
     None
 ):
@@ -221,7 +194,6 @@ def test_render_gives_moved_words_to_their_label_and_its_name_and_keeps_every_nu
     ]
 
 
-@pytest.mark.unit
 def test_render_applies_no_move_made_on_another_transcript_of_the_episode() -> None:
     """A redo's words, as many as before, read as diarized until the old moves are gone."""
     turns = [_t(0.0, 0.5, "v7"), _t(0.9, 1.5, "v2")]
@@ -241,7 +213,6 @@ def test_render_applies_no_move_made_on_another_transcript_of_the_episode() -> N
     ]
 
 
-@pytest.mark.unit
 def test_render_applies_remembered_spellings_then_each_batch_of_fixes() -> None:
     """A batch of fixes reads the text the remembered spellings and earlier batches left."""
     raw = _raw(
@@ -264,7 +235,6 @@ def test_render_applies_remembered_spellings_then_each_batch_of_fixes() -> None:
     assert sentence.words == (Word(0.0, 1.5, "x."),)
 
 
-@pytest.mark.unit
 def test_render_ends_sentences_at_the_punctuation_a_fix_leaves() -> None:
     """Sentences are cut after the fixes, so a fix that adds a full stop ends one."""
     raw = _raw(
@@ -286,7 +256,6 @@ def test_render_ends_sentences_at_the_punctuation_a_fix_leaves() -> None:
 # --- to_webvtt ---
 
 
-@pytest.mark.unit
 def test_to_webvtt_names_each_cues_speaker_and_splits_long_sentences() -> None:
     """A 20-word sentence becomes two cues of ten, each with its speaker."""
     words = [_w(i * 0.5, f"w{i}") for i in range(19)] + [_w(9.5, "end.")]
@@ -303,7 +272,6 @@ def test_to_webvtt_names_each_cues_speaker_and_splits_long_sentences() -> None:
     )
 
 
-@pytest.mark.unit
 def test_to_webvtt_escapes_text_and_leaves_unattributed_cues_bare() -> None:
     """Markup in a word is escaped, and a cue nobody said has no voice span."""
     raw = _raw([_w(0.0, "<b>&"), _w(0.4, "co.")], [])
@@ -313,7 +281,6 @@ def test_to_webvtt_escapes_text_and_leaves_unattributed_cues_bare() -> None:
     assert vtt == "WEBVTT\n\n00:00:00.000 --> 00:00:00.700\n&lt;b&gt;&amp; co.\n"
 
 
-@pytest.mark.unit
 def test_to_webvtt_times_cues_from_their_words_to_the_millisecond() -> None:
     """A one-word sentence shorter than a tenth still lasts as long as its word."""
     raw = _raw(

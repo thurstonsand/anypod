@@ -159,16 +159,12 @@ class DataCoordinator:
                 redownload_ids.append(download_id)
             else:
                 requeue_ids.append(download_id)
-        count = (
-            await self._download_db.requeue_downloads(
-                feed_id,
-                requeue_ids,
-                from_status=None,
-                cause=QueueCause.RETRY,
-                run_id=run.run_id,
-            )
-            if requeue_ids
-            else 0
+        count = await self._download_db.requeue_downloads(
+            feed_id,
+            requeue_ids,
+            from_status=None,
+            cause=QueueCause.RETRY,
+            run_id=run.run_id,
         )
         await run.count(queued=count + len(redownload_ids))
         return redownload_ids
@@ -525,7 +521,6 @@ class DataCoordinator:
                 updated, changed_fields = download, []
                 thumbnail_url_changed = transcript_metadata_changed = False
             (
-                _,
                 thumbnail_refreshed,
                 transcript_refreshed,
             ) = await self._downloader.refresh_artifacts(

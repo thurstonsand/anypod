@@ -18,7 +18,7 @@ from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
 from helpers.model_script import Script, next_part
-from helpers.voices import recognised_as, voiceprint
+from helpers.transcripts import raw_conversation, record_transcribed
 import httpx
 from pydantic_ai import models
 from pydantic_ai.exceptions import ModelNotFoundError
@@ -60,7 +60,6 @@ from anypod.podcast_feed import PodcastSource
 from anypod.podcast_feed.document import episode_id
 from anypod.sources import SourceSelector
 from anypod.transcripts import TranscriptStore
-from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
 from anypod.ytdlp_wrapper.ytdlp_source import YtdlpSource
 from anypod.ytdlp_wrapper.ytdlp_wrapper import YtdlpWrapper
 
@@ -85,32 +84,6 @@ _CONVERSATION = [
 ]
 
 _DESCRIPTION = "Rockets, and more.\n\n0:00 Intro\n0:14 Squarespace\n0:25 Rockets"
-
-
-def _raw() -> RawTranscript:
-    words: list[RawWord] = []
-    turns: list[RawTurn] = []
-    for label, text in _CONVERSATION:
-        start = len(words) * 0.5
-        for token in text.split():
-            at = len(words) * 0.5
-            words.append(RawWord(start=at, end=at + 0.4, text=token))
-        turns.append(RawTurn(start=start, end=len(words) * 0.5 - 0.05, label=label))
-    return RawTranscript(
-        version=1,
-        duration=60.0,
-        models={"transcriber": "test"},
-        words=words,
-        turns=turns,
-        voices=[
-            RawVoice(
-                label=label,
-                words=sum(len(t.split()) for said, t in _CONVERSATION if said == label),
-                voiceprint=voiceprint(*direction),
-            )
-            for label, direction in (("v1", (1.0, 0.0)), ("v2", (0.0, 1.0)))
-        ],
-    )
 
 
 @pytest.fixture(autouse=True)
@@ -217,23 +190,11 @@ async def _transcribe(core: SqlalchemyCore, paths: PathManager) -> None:
             FEED,
         ).model_copy(update={"description": _DESCRIPTION}),
     )
-    raw = _raw()
+    raw = raw_conversation(_CONVERSATION)
     path = paths.raw_transcript_path(FEED, "ep")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(raw.model_dump_json())
-    await download_db.queue_transcriptions(FEED, ["ep"])
-    taken = await download_db.next_transcription(excluding=[])
-    assert taken is not None
-    await download_db.finish_transcription(
-        taken,
-        audio_seconds=60,
-        seconds=5,
-        words=120,
-        speakers=2,
-        recognise=recognised_as([]),
-        publish=AsyncMock(),
-    )
-    edited = await download_db.get_download_by_id(FEED, "ep")
+    edited = await record_transcribed(download_db, FEED, "ep", [])
     await seed_download(
         download_db,
         edited.model_copy(update={"edited_at": datetime.now(UTC)}),
@@ -258,7 +219,7 @@ async def _events(core: SqlalchemyCore, event_type: EventType) -> list[Event]:
     return events
 
 
-def _creators() -> list[Chapter]:
+def _stored(*chapters: tuple[float, str]) -> list[Chapter]:
     return [
         Chapter(
             start=start,
@@ -268,8 +229,11 @@ def _creators() -> list[Chapter]:
             creator_start=start,
             creator_title=title,
         )
-        for start, title in ((0, "Intro"), (14, "Squarespace"), (25, "Rockets"))
+        for start, title in chapters
     ]
+
+
+_CREATORS = _stored((0, "Intro"), (14, "Squarespace"), (25, "Rockets"))
 
 
 @pytest.mark.asyncio
@@ -448,7 +412,7 @@ async def test_without_an_editor_the_creators_chapters_are_stored_alone(
         )._step()
 
     assert script.requests == []
-    assert (await _episode(core)).chapters == _creators()
+    assert (await _episode(core)).chapters == _CREATORS
     [written] = await _events(core, EventType.CHAPTERS_WRITTEN)
     assert written.summary == "3 chapters: 3 the creator's."
     assert written.detail["model"] is None
@@ -476,7 +440,7 @@ async def test_a_failed_run_leaves_the_creators_chapters_and_is_not_retried(
         assert not await queue._step()
 
     episode = await _episode(core)
-    assert episode.chapters == _creators()
+    assert episode.chapters == _CREATORS
     assert episode.chapters_queued_at is None
     assert episode.chapters_failed_at is not None
     [failed] = await _events(core, EventType.CHAPTERS_FAILED)
@@ -609,20 +573,6 @@ async def _waiting(core: SqlalchemyCore, source_type: SourceType) -> str:
     return download_id
 
 
-def _stored(*chapters: tuple[float, str]) -> list[Chapter]:
-    return [
-        Chapter(
-            start=start,
-            title=title,
-            ad=False,
-            resumed=False,
-            creator_start=start,
-            creator_title=title,
-        )
-        for start, title in chapters
-    ]
-
-
 @pytest.mark.asyncio
 async def test_a_mirrors_chapters_file_gives_the_creators_chapters(
     core: SqlalchemyCore,
@@ -674,7 +624,7 @@ async def test_a_mirror_episode_without_a_chapters_file_takes_the_descriptions(
     assert await _queue(core, paths, config_store, data_coordinator, sources)._step()
 
     episode = await DownloadDatabase(core).get_download_by_id(FEED, download_id)
-    assert episode.chapters == _creators()
+    assert episode.chapters == _CREATORS
     assert feed.call_count == respx_mock.calls.call_count == 1
 
 
@@ -737,7 +687,7 @@ async def test_a_chapters_file_that_cannot_be_had_leaves_the_descriptions(
         )._step()
 
     episode = await DownloadDatabase(core).get_download_by_id(FEED, download_id)
-    assert episode.chapters == _creators()
+    assert episode.chapters == _CREATORS
     assert episode.chapters_failed_at is None
     [warning] = [
         r
@@ -765,6 +715,6 @@ async def test_a_feed_yt_dlp_reads_sends_no_request_for_chapters(
     assert await _queue(core, paths, config_store, data_coordinator, sources)._step()
 
     episode = await DownloadDatabase(core).get_download_by_id(FEED, download_id)
-    assert episode.chapters == _creators()
+    assert episode.chapters == _CREATORS
     assert respx_mock.calls.call_count == 0
     assert ytdlp_wrapper.mock_calls == []

@@ -161,7 +161,8 @@ async def test_off_preset_leaves_media_untouched(
         ffprobe=MagicMock(spec=FFProbe),
         custom_script_path=tmp_path / "post_process.sh",
     )
-    feed_dir = await path_manager.feed_data_dir("show")
+    feed_dir = path_manager.base_data_dir / "show"
+    feed_dir.mkdir(parents=True)
     src = feed_dir / "ep1.mkv"
     src.write_bytes(b"raw-media")
 
@@ -223,7 +224,8 @@ async def test_built_in_presets_keep_delivered_mp3_and_aac_only_when_asked(
         ffprobe=ffprobe,
         custom_script_path=tmp_path / "post_process.sh",
     )
-    feed_dir = await path_manager.feed_data_dir("show")
+    feed_dir = path_manager.base_data_dir / "show"
+    feed_dir.mkdir(parents=True)
     src = feed_dir / "ep1.mp3"
     src.write_bytes(b"delivered-audio")
     thumb = feed_dir / "ep1.jpg"
@@ -272,7 +274,8 @@ echo "converted to mp4"
         custom_script_path=hook,
     )
 
-    feed_dir = await path_manager.feed_data_dir("custom_feed")
+    feed_dir = path_manager.base_data_dir / "custom_feed"
+    feed_dir.mkdir(parents=True)
     src = feed_dir / "vid123.webm"
     src.write_bytes(b"fake-media-bytes")
 
@@ -311,7 +314,8 @@ async def test_custom_hook_nonzero_exit_raises_media_processing_error(
         custom_script_path=hook,
     )
 
-    feed_dir = await path_manager.feed_data_dir("custom_feed")
+    feed_dir = path_manager.base_data_dir / "custom_feed"
+    feed_dir.mkdir(parents=True)
     src = feed_dir / "bad1.mp4"
     src.write_bytes(b"data")
 
@@ -363,7 +367,8 @@ async def test_custom_hook_invokes_thumbnail_embed_when_enabled(
         custom_script_path=hook,
     )
 
-    feed_dir = await path_manager.feed_data_dir("custom_thumb")
+    feed_dir = path_manager.base_data_dir / "custom_thumb"
+    feed_dir.mkdir(parents=True)
     src = feed_dir / "ep1.mp4"
     src.write_bytes(b"original-mp4")
     thumb = tmp_path / "thumb.jpg"

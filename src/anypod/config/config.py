@@ -9,7 +9,6 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, tzinfo
 import json
 import logging
-import os
 from pathlib import Path
 import re
 from typing import Any, Literal, cast
@@ -84,15 +83,9 @@ def _collect_yaml_unknown_key_warnings(
     """Inspect raw YAML data for unrecognized keys and stash warnings for startup logging."""
     warnings: list[str] = []
 
-    valid_top_keys: set[str] = {"defaults"}
-    for name, field_info in settings_cls.model_fields.items():
-        valid_top_keys.add(name)
-        if isinstance(field_info.validation_alias, str):
-            valid_top_keys.add(field_info.validation_alias)
-            valid_top_keys.add(field_info.validation_alias.lower())
-
+    valid_top_keys = {"defaults", *settings_cls.model_fields}
     for key in sorted(yaml_data.keys(), key=str):
-        if key not in valid_top_keys:
+        if str(key).lower() not in valid_top_keys:
             warnings.append(f"Unrecognized top-level config key '{key}' (ignored).")
 
     raw_editor = yaml_data.get("editor")
@@ -171,8 +164,6 @@ def _apply_feed_defaults(yaml_data: dict[str, Any]) -> dict[str, Any]:
                     **default_meta,
                     **cast(dict[str, Any], feed_meta),
                 }
-            elif "metadata" not in feed_dict:
-                merged_feed["metadata"] = dict(default_meta)
 
         merged_feeds[feed_id] = merged_feed
 
@@ -209,7 +200,6 @@ class DynamicYamlConfigSettingsSource(YamlConfigSettingsSource):
     def __init__(self, settings_cls: type[BaseSettings]):
         """Initialize without loading YAML yet (path comes from current_state)."""
         PydanticBaseSettingsSource.__init__(self, settings_cls)
-        self._initialized = False
         self.yaml_file_path: Path | None = None
         self.yaml_file_encoding = "utf-8"
         self.yaml_data: dict[str, Any] = {}
@@ -255,10 +245,6 @@ class DynamicYamlConfigSettingsSource(YamlConfigSettingsSource):
 
     def __call__(self) -> dict[str, Any]:
         """Load YAML and delegate to parent for alias-aware processing."""
-        if self._initialized:
-            return super().__call__()
-
-        self._initialized = True
         path = self._resolve_config_path()
 
         logger.debug("Loading YAML configuration.", extra={"file_path": str(path)})
@@ -654,34 +640,20 @@ class AppSettings(BaseSettings):
         """
         match v:
             case timedelta() as td:
-                if td < timedelta(0):
-                    raise ValueError(
-                        f"yt_dlp_update_freq must be non-negative, got {td}"
-                    )
                 return td
             case bool():
                 raise TypeError("yt_dlp_update_freq cannot be a boolean")
             case int() | float() as num:
-                if num < 0:
-                    raise ValueError(
-                        f"yt_dlp_update_freq must be non-negative, got {num}"
-                    )
                 return timedelta(seconds=num)
             case str() as s:
                 stripped = s.strip()
                 if not stripped:
                     raise ValueError("yt_dlp_update_freq cannot be empty")
-                if stripped == "0":
-                    return timedelta(0)
                 seconds = cast(
                     int | float | None,
                     pytimeparse2.parse(stripped),  # pyright: ignore[reportUnknownMemberType]
                 )
                 if seconds is not None:
-                    if seconds < 0:
-                        raise ValueError(
-                            f"yt_dlp_update_freq must be non-negative, got '{s}'"
-                        )
                     return timedelta(seconds=seconds)
                 # Delegate ISO-8601 (e.g. 'PT12H') or HH:MM:SS to Pydantic
                 return stripped
@@ -695,7 +667,7 @@ class AppSettings(BaseSettings):
     def validate_yt_dlp_update_freq_non_negative(cls, v: timedelta) -> timedelta:
         """Ensure parsed yt_dlp_update_freq is non-negative."""
         if v < timedelta(0):
-            raise ValueError(f"yt_dlp_update_freq must be non-negative, got {v}")
+            raise ValueError("yt_dlp_update_freq must be non-negative")
         return v
 
     @field_validator(
@@ -837,16 +809,10 @@ class AppSettings(BaseSettings):
     def effective_timezone(self) -> tzinfo:
         """Resolve the effective timezone for scheduling and date parsing.
 
-        Precedence: explicit ``tz`` setting -> ``TZ`` env var -> local system timezone -> UTC.
+        Precedence: ``tz`` setting -> local system timezone -> UTC.
         """
         if self.tz is not None:
             return self.tz
-        tz_env = os.environ.get("TZ")
-        if tz_env:
-            try:
-                return ZoneInfo(tz_env.strip())
-            except ZoneInfoNotFoundError:
-                pass
         return datetime.now().astimezone().tzinfo or ZoneInfo("UTC")
 
     @property

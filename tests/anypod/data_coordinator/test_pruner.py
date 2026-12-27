@@ -14,11 +14,9 @@ import pytest
 
 from anypod.data_coordinator.pruner import Pruner
 from anypod.db import DownloadDatabase
-from anypod.db.feed_db import FeedDatabase
 from anypod.db.types import ArchiveRule, Download, DownloadStatus
 from anypod.exceptions import (
     DatabaseOperationError,
-    DownloadNotFoundError,
     DownloadStatusChangedError,
     FileOperationError,
     PruneError,
@@ -31,24 +29,9 @@ RUN_ID = "run_1"
 
 
 @pytest.fixture
-def mock_feed_db() -> MagicMock:
-    """Provides a mock FeedDatabase."""
-    mock = MagicMock(spec=FeedDatabase)
-    # Mock async methods
-    mock.update_total_downloads = AsyncMock()
-    return mock
-
-
-@pytest.fixture
 def mock_download_db() -> MagicMock:
     """Provides a mock DownloadDatabase."""
     mock = MagicMock(spec=DownloadDatabase)
-    # Mock async methods
-    mock.get_downloads_by_status = AsyncMock()
-    mock.get_downloads_to_prune_by_keep_last = AsyncMock()
-    mock.get_downloads_to_prune_by_since = AsyncMock()
-    mock.archive_download = AsyncMock()
-    mock.count_downloads_by_status = AsyncMock()
     return mock
 
 
@@ -61,11 +44,10 @@ def mock_file_manager() -> AsyncMock:
 @pytest.fixture
 def pruner(
     mock_download_db: MagicMock,
-    mock_feed_db: MagicMock,
     mock_file_manager: AsyncMock,
 ) -> Pruner:
     """Provides a Pruner instance with mocked dependencies."""
-    return Pruner(mock_feed_db, mock_download_db, mock_file_manager)
+    return Pruner(mock_download_db, mock_file_manager)
 
 
 @pytest.fixture
@@ -103,46 +85,6 @@ def sample_queued_item() -> Download:
         filesize=0,
         duration=180,
         status=DownloadStatus.QUEUED,
-        discovered_at=base_time,
-        updated_at=base_time,
-    )
-
-
-@pytest.fixture
-def sample_upcoming_item() -> Download:
-    """Provides a sample Download object with UPCOMING status."""
-    base_time = datetime.datetime(2023, 1, 3, 12, 0, 0, tzinfo=datetime.UTC)
-    return Download(
-        feed_id="test_feed",
-        id="test_dl_id_3",
-        source_url="http://example.com/video3",
-        title="Test Video 3",
-        published=base_time,
-        ext="live",
-        mime_type="application/octet-stream",
-        filesize=0,
-        duration=200,
-        status=DownloadStatus.UPCOMING,
-        discovered_at=base_time,
-        updated_at=base_time,
-    )
-
-
-@pytest.fixture
-def sample_skipped_item() -> Download:
-    """Provides a sample Download object with SKIPPED status."""
-    base_time = datetime.datetime(2023, 1, 4, 12, 0, 0, tzinfo=datetime.UTC)
-    return Download(
-        feed_id="test_feed",
-        id="test_dl_id_4",
-        source_url="http://example.com/video4",
-        title="Test Video 4",
-        published=base_time,
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=1024000,
-        duration=220,
-        status=DownloadStatus.SKIPPED,
         discovered_at=base_time,
         updated_at=base_time,
     )
@@ -453,69 +395,6 @@ async def test_handle_file_deletion_file_operation_error_raises_prune_error(
     assert exc_info.value.__cause__ is file_error
 
 
-# --- Tests for Pruner._archive_download ---
-
-
-@pytest.mark.asyncio
-async def test_archive_download_success(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _archive_download successfully archives download."""
-    await pruner._archive_download(
-        sample_downloaded_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-    )
-
-    mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed",
-        sample_downloaded_item.id,
-        sample_downloaded_item.status,
-        ArchiveRule.KEEP_LAST,
-        RUN_ID,
-    )
-
-
-@pytest.mark.asyncio
-async def test_archive_download_db_error_raises_prune_error(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _archive_download raises PruneError on DatabaseOperationError."""
-    db_error = DatabaseOperationError("Archive failed")
-    mock_download_db.archive_download.side_effect = db_error
-
-    with pytest.raises(PruneError) as exc_info:
-        await pruner._archive_download(
-            sample_downloaded_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-        )
-
-    assert exc_info.value.feed_id == "test_feed"
-    assert exc_info.value.download_id == sample_downloaded_item.id
-    assert exc_info.value.__cause__ is db_error
-
-
-@pytest.mark.asyncio
-async def test_archive_download_not_found_error_raises_prune_error(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _archive_download raises PruneError on DownloadNotFoundError."""
-    not_found_error = DownloadNotFoundError("Download not found")
-    mock_download_db.archive_download.side_effect = not_found_error
-
-    with pytest.raises(PruneError) as exc_info:
-        await pruner._archive_download(
-            sample_downloaded_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-        )
-
-    assert exc_info.value.feed_id == "test_feed"
-    assert exc_info.value.download_id == sample_downloaded_item.id
-    assert exc_info.value.__cause__ is not_found_error
-
-
 # --- Tests for Pruner._process_single_download_for_pruning ---
 
 
@@ -571,7 +450,7 @@ async def test_process_single_download_keeps_files_when_archive_does_not_apply(
     """A download whose archive is refused or fails keeps its media, image and transcript."""
     mock_download_db.archive_download.side_effect = archive_error
 
-    with pytest.raises((DownloadStatusChangedError, PruneError)):
+    with pytest.raises((DownloadStatusChangedError, DatabaseOperationError)):
         await pruner._process_single_download_for_pruning(
             sample_downloaded_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
         )
@@ -611,13 +490,17 @@ async def test_process_single_download_downloaded_file_not_found_returns_false(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [DownloadStatus.QUEUED, DownloadStatus.UPCOMING])
 async def test_process_single_download_non_downloaded_no_file_deletion(
     pruner: Pruner,
     mock_download_db: MagicMock,
     mock_file_manager: AsyncMock,
     sample_queued_item: Download,
+    status: DownloadStatus,
 ):
     """Tests _process_single_download_for_pruning skips file deletion for non-DOWNLOADED items."""
+    sample_queued_item.status = status
+
     result = await pruner._process_single_download_for_pruning(
         sample_queued_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
     )
@@ -627,62 +510,7 @@ async def test_process_single_download_non_downloaded_no_file_deletion(
     mock_download_db.archive_download.assert_awaited_once_with(
         "test_feed",
         sample_queued_item.id,
-        sample_queued_item.status,
-        ArchiveRule.KEEP_LAST,
-        RUN_ID,
-    )
-
-
-@pytest.mark.asyncio
-async def test_process_single_download_upcoming_no_file_deletion(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    mock_file_manager: AsyncMock,
-    sample_upcoming_item: Download,
-):
-    """Tests _process_single_download_for_pruning skips file deletion for UPCOMING items but archives them."""
-    result = await pruner._process_single_download_for_pruning(
-        sample_upcoming_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-    )
-
-    assert result is False
-    mock_file_manager.delete_download_file.assert_not_called()
-    mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed",
-        sample_upcoming_item.id,
-        sample_upcoming_item.status,
-        ArchiveRule.KEEP_LAST,
-        RUN_ID,
-    )
-
-
-@pytest.mark.asyncio
-async def test_process_single_download_downloaded_with_image_deletes_both(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _process_single_download_for_pruning deletes both file and image for DOWNLOADED items with thumbnail."""
-    download_with_image = sample_downloaded_item.model_copy(
-        update={"thumbnail_ext": "jpg"}
-    )
-
-    result = await pruner._process_single_download_for_pruning(
-        download_with_image, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-    )
-
-    assert result is True
-    mock_file_manager.delete_download_file.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "mp4"
-    )
-    mock_file_manager.delete_image.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "jpg"
-    )
-    mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed",
-        download_with_image.id,
-        download_with_image.status,
+        status,
         ArchiveRule.KEEP_LAST,
         RUN_ID,
     )
@@ -763,24 +591,6 @@ async def test_process_single_download_transcript_deletion_error_continues(
         ArchiveRule.KEEP_LAST,
         RUN_ID,
     )
-
-
-@pytest.mark.asyncio
-async def test_process_single_download_archive_error_raises_prune_error(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    sample_queued_item: Download,
-):
-    """Tests _process_single_download_for_pruning raises PruneError on archive failure."""
-    db_error = DatabaseOperationError("Archive failed")
-    mock_download_db.archive_download.side_effect = db_error
-
-    with pytest.raises(PruneError) as exc_info:
-        await pruner._process_single_download_for_pruning(
-            sample_queued_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-        )
-
-    assert exc_info.value.__cause__ is db_error
 
 
 # --- Tests for Pruner.prune_feed_downloads ---

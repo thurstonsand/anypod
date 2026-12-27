@@ -100,12 +100,12 @@ LIVE_SETTINGS = frozenset({"editor", "openai_compatible_base_url"})
 change takes effect at once rather than at the next restart."""
 
 
-def _server_setting_names() -> list[str]:
+def server_setting_names() -> list[str]:
     """Return the names of every setting other than the feeds."""
     return [name for name in AppSettings.model_fields if name != "feeds"]
 
 
-def _raw(text: str) -> dict[str, Any]:
+def raw_config(text: str) -> dict[str, Any]:
     """Return the data of config text before defaults are merged into feeds."""
     data = yaml.safe_load(text)
     return {} if data is None else cast(dict[str, Any], data)
@@ -140,15 +140,11 @@ class ConfigDiff:
         feeds_changed: For each feed in both whose effective config differs,
             the keys that differ, with metadata keys as ``metadata.title``. A
             change to ``defaults`` shows here on every feed it reaches.
-        defaults_changed: Whether the ``defaults`` block differs.
-        settings_changed: Server settings whose effective value differs.
     """
 
     feeds_added: frozenset[str]
     feeds_removed: frozenset[str]
     feeds_changed: Mapping[str, frozenset[str]]
-    defaults_changed: bool
-    settings_changed: frozenset[str]
 
     @classmethod
     def between(cls, previous: AppSettings, current: AppSettings) -> ConfigDiff:
@@ -175,13 +171,6 @@ class ConfigDiff:
             feeds_added=frozenset(current.feeds.keys() - previous.feeds.keys()),
             feeds_removed=frozenset(previous.feeds.keys() - current.feeds.keys()),
             feeds_changed=changed,
-            defaults_changed=_raw(previous.config_text).get("defaults")
-            != _raw(current.config_text).get("defaults"),
-            settings_changed=frozenset(
-                name
-                for name in _server_setting_names()
-                if getattr(previous, name) != getattr(current, name)
-            ),
         )
 
 
@@ -401,7 +390,7 @@ class ConfigStore:
         """Return the server settings whose value differs from the one booted with."""
         return tuple(
             name
-            for name in _server_setting_names()
+            for name in server_setting_names()
             if name not in LIVE_SETTINGS
             and getattr(self._settings, name) != getattr(self._boot_settings, name)
         )
@@ -423,12 +412,8 @@ class ConfigStore:
         config = self._settings.feeds.get(feed_id)
         if config is None:
             raise UnknownFeedError(f'No feed "{feed_id}".', feed_id=feed_id)
-        block = cast(dict[str, Any], _raw(self.text)["feeds"][feed_id] or {})
-        from_defaults = [
-            key
-            for key in FeedConfig.model_fields
-            if key not in block and not (key == "metadata" and "metadata" in block)
-        ]
+        block = cast(dict[str, Any], raw_config(self.text)["feeds"][feed_id] or {})
+        from_defaults = [key for key in FeedConfig.model_fields if key not in block]
         block_metadata = block.get("metadata")
         if isinstance(block_metadata, dict):
             from_defaults += [
@@ -454,7 +439,7 @@ class ConfigStore:
         """
         feeds_only = {
             key: value
-            for key, value in _raw(self.text).items()
+            for key, value in raw_config(self.text).items()
             if key in ("feeds", "defaults")
         }
         feeds = cast(dict[str, Any], feeds_only.get("feeds") or {})
@@ -471,21 +456,14 @@ class ConfigStore:
         Returns:
             One entry per server setting, in declaration order.
         """
-        aliases: dict[str, str] = {}
-        for name, field in AppSettings.model_fields.items():
-            aliases[name.lower()] = name
-            if isinstance(field.validation_alias, str):
-                aliases[field.validation_alias.lower()] = name
         # The loader ignores a config file path set inside the file.
-        in_yaml = {
-            aliases[key.lower()] for key in _raw(self.text) if key.lower() in aliases
-        } - {"config_file"}
+        in_yaml = {key.lower() for key in raw_config(self.text)} - {"config_file"}
         values = self._settings.model_dump(mode="json", exclude={"feeds"})
         defaults = AppSettings.model_construct().model_dump(
             mode="json", exclude={"feeds"}
         )
         infos: list[SettingInfo] = []
-        for name in _server_setting_names():
+        for name in server_setting_names():
             from_env = name in self._env_settings
             if from_env:
                 source = SettingSource.ENV

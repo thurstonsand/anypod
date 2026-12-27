@@ -16,15 +16,15 @@ from typing import Any
 from pydantic import BaseModel
 
 from ..config import ConfigSource, ConfigStore, FeedConfig, yaml_edit
-from ..config_applier import ConfigApplier
+from ..config_applier import ConfigApplier, FeedPurge
 from ..db import EventDatabase, FeedDatabase, RunDatabase
+from ..db.types import RunTrigger
 from ..exceptions import FeedNotFoundError, InvalidArgumentsError, OperationRefusedError
 from ..run_manager import RunManager
 from .config import (
     check_editor_models,
     new_warnings,
     require_feed_keys,
-    trigger_for,
     unified_diff,
 )
 from .feed_checks import require_known_feed, unknown_feed_error
@@ -96,27 +96,16 @@ class FeedWriteResult(BaseModel):
     warnings: list[str]
 
 
-class PurgeCounts(BaseModel):
-    """What a purge deleted.
-
-    Attributes:
-        downloads: Downloads deleted.
-        files: Files deleted: media, artwork, transcripts and RSS.
-    """
-
-    downloads: int
-    files: int
-
-
 class FeedRemoval(FeedWriteResult):
     """What retiring, and perhaps purging, a feed did.
 
     Attributes:
-        purged: For a purge whose run finished, what it deleted; null for a
-            retirement without purge, or while the run is still going.
+        purged: What the purge deleted; null for a retirement without purge,
+            while the run is still going, or when the purge was refused or
+            failed.
     """
 
-    purged: PurgeCounts | None
+    purged: FeedPurge | None
 
 
 class FeedDetail(BaseModel):
@@ -315,7 +304,7 @@ class SetFeed:
         change = self._config_store.edit(splice, source)
         await self._config_applier.record(change, reason)
         started = await self._config_applier.start_apply(
-            feed_id, trigger_for(source), purge=False
+            feed_id, RunTrigger(source.value), purge=False
         )
         run = await self._run_manager.wait(started.run.id, wait_seconds)
         return FeedWriteResult(
@@ -403,14 +392,11 @@ class RemoveFeed:
             diff, warnings = "", []
 
         started = await self._config_applier.start_apply(
-            feed_id, trigger_for(source), purge=purge
+            feed_id, RunTrigger(source.value), purge=purge
         )
         run = await self._run_manager.wait(started.run.id, wait_seconds)
         purged = (
-            PurgeCounts(
-                downloads=started.purge.result().downloads,
-                files=started.purge.result().files,
-            )
+            started.purge.result()
             if started.purge is not None and started.purge.done()
             else None
         )

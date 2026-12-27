@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, Mock
 from fastapi import FastAPI
 from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
-from helpers.test_client import ClientProtocol, create_test_client
 import httpx
 import pytest
 from starlette.applications import Starlette
@@ -58,52 +57,7 @@ def mock_operations() -> Mock:
     return Mock(spec=Operations)
 
 
-@pytest.fixture
-def app_with_mocks(
-    mock_file_manager: Mock,
-    mock_feed_database: Mock,
-    mock_download_database: Mock,
-    mock_operations: Mock,
-) -> FastAPI:
-    """Create a FastAPI app with mocked dependencies."""
-    return create_app(
-        file_manager=mock_file_manager,
-        feed_database=mock_feed_database,
-        download_database=mock_download_database,
-        operations=mock_operations,
-        clip_pages=Mock(spec=ClipPages),
-        transcript_store=Mock(spec=TranscriptStore),
-    )
-
-
-@pytest.fixture
-def client(app_with_mocks: FastAPI) -> ClientProtocol:
-    """Create a test client for the FastAPI app."""
-    return create_test_client(app_with_mocks)
-
-
 # --- Tests for create_app ---
-
-
-def test_create_app_basic_creation(
-    mock_file_manager: Mock,
-    mock_feed_database: Mock,
-    mock_download_database: Mock,
-    mock_operations: Mock,
-):
-    """Test that create_app returns a properly configured FastAPI instance."""
-    app = create_app(
-        file_manager=mock_file_manager,
-        feed_database=mock_feed_database,
-        download_database=mock_download_database,
-        operations=mock_operations,
-        clip_pages=Mock(spec=ClipPages),
-        transcript_store=Mock(spec=TranscriptStore),
-    )
-
-    assert app.title == "Anypod"
-    assert app.description == "Thin yt-dlp -> podcast solution"
-    assert app.version == version("anypod")
 
 
 def test_create_app_dependencies_attached(
@@ -126,6 +80,7 @@ def test_create_app_dependencies_attached(
     assert app.state.feed_database is mock_feed_database
     assert app.state.download_database is mock_download_database
     assert app.state.operations is mock_operations
+    assert app.version == version("anypod")
 
 
 # --- Tests for the http_request metric event ---
@@ -160,9 +115,9 @@ async def test_every_route_logs_one_http_request_event_to_the_log_and_the_file(
     """Each route of both servers answers, or fails, with one event naming its template."""
     transcript_store = TranscriptStore(path_manager, LayerDatabase(core))
     public_app = create_app(
-        file_manager=admin_app.state.file_manager,
+        file_manager=FileManager(path_manager),
         feed_database=admin_app.state.feed_database,
-        download_database=admin_app.state.download_database,
+        download_database=DownloadDatabase(core),
         operations=admin_app.state.operations,
         clip_pages=ClipPages(
             ClipDatabase(core),

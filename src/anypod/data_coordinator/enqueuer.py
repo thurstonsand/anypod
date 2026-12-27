@@ -71,7 +71,7 @@ class Enqueuer:
         output: str | None,
         run_id: str | None,
         log_params_base: dict[str, Any],
-    ) -> bool:
+    ) -> None:
         """Attempt to bump retries and log the outcome.
 
         Args:
@@ -83,11 +83,7 @@ class Enqueuer:
             output: What yt-dlp printed for the fetch, if anything.
             run_id: The run that made the fetch, if any.
             log_params_base: Relevant logging parameters.
-
-        Returns:
-            True if transitioned to ERROR state.
         """
-        transitioned_to_error_state = False
         try:
             _, _, transitioned_to_error = await self._download_db.bump_retries(
                 feed_id=feed_id,
@@ -115,45 +111,11 @@ class Enqueuer:
                     "Download transitioned to ERROR due to repeated failures.",
                     extra=log_params_base,
                 )
-                transitioned_to_error_state = True
             else:
                 logger.debug(
                     "Incremented error count for download.",
                     extra=log_params_base,
                 )
-        return transitioned_to_error_state
-
-    # --- Helpers for _handle_existing_upcoming_downloads ---
-
-    async def _get_upcoming_downloads_for_feed(
-        self,
-        feed_id: str,
-        feed_url: str,
-    ) -> list[Download]:
-        """Fetch UPCOMING downloads for a feed from the database.
-
-        Args:
-            feed_id: The feed identifier.
-            feed_url: The feed URL (for error reporting).
-
-        Returns:
-            List of Download objects with UPCOMING status.
-
-        Raises:
-            EnqueueError: If the database fetch fails.
-        """
-        log_params = {"feed_id": feed_id}
-        logger.debug("Fetching upcoming downloads from DB.", extra=log_params)
-        try:
-            return await self._download_db.get_downloads_by_status(
-                DownloadStatus.UPCOMING, feed_id=feed_id
-            )
-        except (DatabaseOperationError, ValueError) as e:
-            raise EnqueueError(
-                "Could not fetch upcoming downloads from DB.",
-                feed_id=feed_id,
-                feed_url=feed_url,
-            ) from e
 
     async def _update_status_to_queued_if_vod(
         self,
@@ -203,14 +165,9 @@ class Enqueuer:
                         extra=download_log_params,
                     )
                     return True
-            case DownloadStatus.UPCOMING:
+            case _:
                 logger.debug(
                     f"Re-fetched download status is still {DownloadStatus.UPCOMING}. No change needed.",
-                    extra=download_log_params,
-                )
-            case _:  # Should ideally not happen if the source returns consistent Download objects
-                logger.warning(
-                    f"Re-fetched upcoming download has unexpected status: {refetched_download.status}. Skipping.",
                     extra=download_log_params,
                 )
         return False
@@ -248,7 +205,6 @@ class Enqueuer:
         )
 
         try:
-            # Re-fetch single video metadata to check if it's now available
             refetched_download = await self._sources.for_feed(feed).refresh_episode(
                 feed_config, db_download
             )
@@ -297,9 +253,6 @@ class Enqueuer:
             feed.id, db_download.id, refetched_download, run_id, download_log_params
         )
 
-    # --- Helpers for _fetch_and_process_feed_downloads ---
-
-    # TODO: if this fails, download is potentially lost forever
     async def _handle_newly_fetched_download(
         self, download: Download, run_id: str | None, log_params: dict[str, Any]
     ) -> bool:
@@ -358,7 +311,6 @@ class Enqueuer:
             existing_db_download, fetched_download
         )
 
-        # Handle status changes and their side effects
         match (existing_db_download.status, fetched_download.status):
             case (DownloadStatus.UPCOMING, DownloadStatus.QUEUED as fetched_status):
                 logger.debug(
@@ -405,7 +357,6 @@ class Enqueuer:
                 )
                 updated_download.status = fetched_status
 
-        # Only upsert if there are actual changes
         if not updated_download.content_equals(existing_db_download):
             logger.debug(
                 "Changes detected, performing database update.",
@@ -507,13 +458,16 @@ class Enqueuer:
         feed_log_params = {"feed_id": feed.id}
         logger.debug("Handling remaining upcoming downloads.", extra=feed_log_params)
 
-        feed_url = feed_config.url
-        # This is guaranteed by earlier filtering
-        assert feed_url is not None, "Scheduled feeds must define url"
-
-        upcoming_db_downloads = await self._get_upcoming_downloads_for_feed(
-            feed.id, feed_url
-        )
+        try:
+            upcoming_db_downloads = await self._download_db.get_downloads_by_status(
+                DownloadStatus.UPCOMING, feed_id=feed.id
+            )
+        except (DatabaseOperationError, ValueError) as e:
+            raise EnqueueError(
+                "Could not fetch upcoming downloads from DB.",
+                feed_id=feed.id,
+                feed_url=feed_config.url,
+            ) from e
 
         if not upcoming_db_downloads:
             logger.debug(
@@ -521,7 +475,6 @@ class Enqueuer:
             )
             return 0
 
-        # Filter to only check downloads with past published dates
         current_time = datetime.now(UTC)
         ready_downloads = [
             download
@@ -580,11 +533,6 @@ class Enqueuer:
             newly set to QUEUED status, sync timestamp)
         """
         feed_log_params = {"feed_id": feed.id, "feed_url": feed_config.url}
-        logger.debug(
-            "Fetching and processing all feed downloads.",
-            extra=feed_log_params,
-        )
-
         logger.debug(
             "Fetching feed downloads.",
             extra={
@@ -650,15 +598,15 @@ class Enqueuer:
         """Fetch media metadata for a feed and enqueue new downloads.
 
         This method performs two main phases:
-        1. Re-polls existing database entries with status UPCOMING for the given feed.
-           If an UPCOMING download is now a VOD (Video on Demand), its status is updated to QUEUED.
-        2. Fetches the latest media metadata from the feed's source, filtered by
+        1. Fetches the latest media metadata from the feed's source, filtered by
            fetch_since_date.
            - For each new download not already in the database:
              - If its parsed status is QUEUED (VOD), it's inserted as QUEUED.
              - If its parsed status is UPCOMING (live/scheduled), it's inserted as UPCOMING.
            - For existing UPCOMING entries that are now found to be VOD (QUEUED status from fetch),
              their status is updated to QUEUED.
+        2. Re-polls the feed's remaining UPCOMING downloads whose published time has passed.
+           If one is now a VOD (Video on Demand), its status is updated to QUEUED.
 
         Args:
             feed_id: The unique identifier for the feed.
@@ -701,7 +649,6 @@ class Enqueuer:
                 feed_url=feed_config.url,
             ) from e
 
-        # Fetch and process all feed downloads first (includes UPCOMING)
         (
             seen_count,
             queued_from_feed_fetch,
@@ -709,12 +656,6 @@ class Enqueuer:
         ) = await self._fetch_and_process_new_downloads(
             feed, feed_config, fetch_since_date, run_id
         )
-        logger.debug(
-            "Downloads processed from feed.",
-            extra={**feed_log_params, "queued_count": queued_from_feed_fetch},
-        )
-
-        # Handle remaining UPCOMING downloads (only those with past published dates)
         queued_from_remaining_upcoming = (
             await self._handle_remaining_upcoming_downloads(feed, feed_config, run_id)
         )
@@ -792,12 +733,10 @@ class Enqueuer:
                 download_id=download_id,
             )
 
-        # Merge metadata
         merged_download, changed_fields = merge_download_metadata(
             existing_download, fetched_download
         )
 
-        # Calculate change indicators from changed_fields
         thumbnail_url_changed = (
             "remote_thumbnail_url" in changed_fields
             and merged_download.remote_thumbnail_url is not None

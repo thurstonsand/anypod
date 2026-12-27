@@ -2,15 +2,13 @@
 
 Events are appended and never changed. The transition methods of the other
 database classes add the events their changes cause in their own
-transaction; ``record`` is the one-call way for any other code to write one.
+transaction; any other code writes one with ``append``.
 """
 
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
 from itertools import batched
-import logging
-from typing import Any
 
 from sqlalchemy import delete, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,8 +19,6 @@ from . import events
 from .decorators import handle_db_errors
 from .sqlalchemy_core import SqlalchemyCore
 from .types import Download, Event, EventType, RejectionRule, Sighting
-
-logger = logging.getLogger(__name__)
 
 # Entry IDs per lookup: a listing can hold tens of thousands, past SQLite's
 # limit on the variables of one statement.
@@ -40,47 +36,6 @@ class EventDatabase:
 
     def __init__(self, db_core: SqlalchemyCore):
         self._db = db_core
-
-    @handle_db_errors("record event")
-    async def record(
-        self,
-        type: EventType,
-        feed_id: str,
-        summary: str,
-        *,
-        download_id: str | None = None,
-        run_id: str | None = None,
-        title: str | None = None,
-        source_url: str | None = None,
-        detail: dict[str, Any] | None = None,
-    ) -> None:
-        """Append one event that happens now.
-
-        Args:
-            type: What happened.
-            feed_id: The feed it happened to.
-            summary: One sentence saying what happened, in anypod's words.
-            download_id: The download or source entry it concerns, if any.
-            run_id: The run it happens in, if any.
-            title: The download's or entry's title, if known.
-            source_url: The download's or entry's URL, if known.
-            detail: Facts specific to the event's type.
-
-        Raises:
-            DatabaseOperationError: If the insert fails.
-        """
-        await self.append(
-            events.new_event(
-                type,
-                feed_id,
-                summary,
-                download_id=download_id,
-                run_id=run_id,
-                title=title,
-                source_url=source_url,
-                detail=detail,
-            )
-        )
 
     @handle_db_errors("append event")
     async def append(self, event: Event) -> None:

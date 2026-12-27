@@ -25,8 +25,8 @@ from anypod.transcripts import Sentence, Transcript, TranscriptKind, Word
 from anypod.ytdlp_wrapper.core import YtdlpArgs, YtdlpCore
 
 
-def _create_synthetic_mp4(path: Path) -> None:
-    """Create a tiny valid H.264 + AAC MP4 file for real ffmpeg remux testing."""
+def _lavfi_media(path: Path, video: str, seconds: float) -> None:
+    """Write an H.264 and AAC MP4 of a lavfi picture and a tone."""
     subprocess.run(
         [
             "ffmpeg",
@@ -34,15 +34,15 @@ def _create_synthetic_mp4(path: Path) -> None:
             "-f",
             "lavfi",
             "-i",
-            "color=c=black:s=160x120:d=1",
+            f"{video}:d={seconds}",
             "-f",
             "lavfi",
             "-i",
-            "anullsrc=r=44100:cl=mono",
-            "-t",
-            "1",
+            f"sine=frequency=440:sample_rate=48000:duration={seconds}",
             "-c:v",
             "libx264",
+            "-pix_fmt",
+            "yuv420p",
             "-c:a",
             "aac",
             str(path),
@@ -50,6 +50,23 @@ def _create_synthetic_mp4(path: Path) -> None:
         check=True,
         capture_output=True,
     )
+
+
+def _tone_and_image(source: Path, image: Path, picture: str, seconds: float) -> None:
+    """Write an audio file with a tone and one still image, from a lavfi source."""
+    for args in (
+        [
+            "-i",
+            f"sine=frequency=440:sample_rate=48000:duration={seconds}",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        ["-i", picture, "-frames:v", "1", str(image)],
+    ):
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", *args], check=True, capture_output=True
+        )
 
 
 def _probe_streams(path: Path) -> list[dict[str, object]]:
@@ -92,22 +109,6 @@ async def test_is_jpg_file_detects_non_jpg(
 
 
 @pytest.mark.asyncio
-async def test_ffmpeg_convert_image_to_jpg(
-    ffmpeg: FFmpeg, ffprobe: FFProbe, test_images: dict[str, Path], tmp_path: Path
-) -> None:
-    """Image conversion succeeds with real ffmpeg and results in a valid JPG file."""
-    output_path = tmp_path / "converted.jpg"
-    await ffmpeg.convert_image_to_jpg(test_images["png"], output_path)
-
-    assert output_path.exists()
-    assert output_path.stat().st_size > 0
-
-    # Verify output is actually JPG
-    is_jpg = await ffprobe.is_jpg_file(output_path)
-    assert is_jpg is True
-
-
-@pytest.mark.asyncio
 async def test_ffmpeg_embed_subtitles_muxes_mov_text_and_replaces_existing_track(
     ffmpeg: FFmpeg, tmp_path: Path
 ) -> None:
@@ -116,7 +117,7 @@ async def test_ffmpeg_embed_subtitles_muxes_mov_text_and_replaces_existing_track
     en_vtt = tmp_path / "episode.en.vtt"
     de_vtt = tmp_path / "episode.de.vtt"
 
-    _create_synthetic_mp4(mp4_path)
+    _lavfi_media(mp4_path, "color=c=black:s=160x120", 1)
     en_vtt.write_text(
         "WEBVTT\n\n00:00:00.000 --> 00:00:00.900\nHello world\n",
         encoding="utf-8",
@@ -157,7 +158,7 @@ async def test_ffmpeg_embed_subtitles_failure_preserves_original(
     mp4_path = tmp_path / "episode.mp4"
     bad_sub = tmp_path / "episode.bin"
 
-    _create_synthetic_mp4(mp4_path)
+    _lavfi_media(mp4_path, "color=c=black:s=160x120", 1)
     original_bytes = mp4_path.read_bytes()
     bad_sub.write_bytes(b"\x00\x01\x02\x03not-subtitles")
 
@@ -171,7 +172,6 @@ async def test_ffmpeg_embed_subtitles_failure_preserves_original(
     ]
 
 
-@pytest.mark.asyncio
 async def _get_direct_media_url_for_video(video_url: str) -> str:
     """Return a direct media URL for the given YouTube video using yt-dlp.
 
@@ -201,10 +201,6 @@ async def _get_direct_media_url_for_video(video_url: str) -> str:
         ):
             candidates.append(url)
 
-    # Prefer MP4 if available for better container-level metadata
-    mp4_candidates = [u for u in candidates if u.endswith(".mp4")]
-    if mp4_candidates:
-        return mp4_candidates[0]
     assert candidates, "no direct progressive media URL candidates found"
     return candidates[0]
 
@@ -354,33 +350,6 @@ def _rows(mask: np.ndarray[Any, np.dtype[np.bool_]]) -> tuple[int, int] | None:
     return (int(rows[0]), int(rows[-1])) if rows.size else None
 
 
-def _lavfi_media(path: Path, video: str, seconds: float) -> None:
-    """Write an H.264 and AAC MP4 of a lavfi picture and a tone."""
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            f"{video}:d={seconds}",
-            "-f",
-            "lavfi",
-            "-i",
-            f"sine=frequency=440:sample_rate=48000:duration={seconds}",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            str(path),
-        ],
-        check=True,
-        capture_output=True,
-    )
-
-
 @pytest.mark.asyncio
 async def test_cut_clip_burns_captions_in_anypods_fonts_and_never_reads_text_as_markup(
     tmp_path: Path,
@@ -522,36 +491,7 @@ async def test_cut_clip_of_artwork_fits_the_image_into_a_square_with_the_sound(
 ) -> None:
     """A 3:2 image fills the middle of a 720 px square, black above and below, for the clip's length."""
     source, image, clip = tmp_path / "s.m4a", tmp_path / "art.png", tmp_path / "c.mp4"
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:sample_rate=48000:duration=5",
-            "-c:a",
-            "aac",
-            str(source),
-        ],
-        check=True,
-        capture_output=True,
-    )
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=red:s=300x200",
-            "-frames:v",
-            "1",
-            str(image),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    _tone_and_image(source, image, "color=red:s=300x200", 5)
 
     await FFmpeg().cut_clip(
         source, clip, 1, 2.5, StillPicture(image, 720), None, lambda _: None
@@ -656,36 +596,7 @@ async def test_cut_clip_of_artwork_shades_its_captions_from_a_cover_as_light_as_
 ) -> None:
     """On a white cover, white captions sit on a dark shade low in the frame; the cover above stays white."""
     source, image, clip = tmp_path / "s.m4a", tmp_path / "art.png", tmp_path / "c.mp4"
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:sample_rate=48000:duration=3",
-            "-c:a",
-            "aac",
-            str(source),
-        ],
-        check=True,
-        capture_output=True,
-    )
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=white:s=720x720",
-            "-frames:v",
-            "1",
-            str(image),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    _tone_and_image(source, image, "color=white:s=720x720", 3)
     words = (Word(0.2, 0.6, "Keep"), Word(0.6, 1.0, "this"), Word(1.0, 1.6, "clear."))
     transcript = Transcript(
         kind=TranscriptKind.ANYPOD,

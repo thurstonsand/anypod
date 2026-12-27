@@ -4,11 +4,11 @@
 """Download table mapped with SQLModel."""
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sqlalchemy import Column, Enum, Index, Integer, text
 from sqlalchemy.sql.schema import FetchedValue
-from sqlmodel import Field, Relationship, SQLModel
+from sqlmodel import Field, SQLModel
 
 from .chapter import Chapter, ChaptersType
 from .download_status import DownloadStatus
@@ -17,15 +17,12 @@ from .str_enum_column import str_enum_column
 from .timezone_aware_datetime import SQLITE_DATETIME_NOW, TimezoneAwareDatetime
 from .transcript_source import TranscriptSource
 
-if TYPE_CHECKING:
-    from .feed import Feed
-
 
 class Download(SQLModel, table=True):
     """Represent a download.
 
     Attributes:
-        feed: The feed identifier.
+        feed_id: The feed identifier.
         id: The download identifier.
         source_url: The source URL for the download.
         title: The download title.
@@ -94,9 +91,6 @@ class Download(SQLModel, table=True):
 
         Processing Timestamps:
             downloaded_at: When the download was completed (UTC).
-
-    Relationships:
-        feed_rel: The feed associated with this download.
     """
 
     # Composite primary key: (feed, id)
@@ -208,10 +202,6 @@ class Download(SQLModel, table=True):
         ),
     )
 
-    # --- Relationships ----------------------------------------------------
-
-    feed: Feed = Relationship(back_populates="downloads")
-
     # Composite indexes
     __table_args__ = (
         Index("idx_feed_status", "feed_id", "status"),
@@ -241,12 +231,9 @@ class Download(SQLModel, table=True):
             the db handles directly.
         """
         dump = self.model_dump()
-        if "discovered_at" in dump and dump["discovered_at"] is None:
-            dump.pop("discovered_at")
-        if "downloaded_at" in dump and dump["downloaded_at"] is None:
-            dump.pop("downloaded_at")
-        if "updated_at" in dump and dump["updated_at"] is None:
-            dump.pop("updated_at")
+        for name in ("discovered_at", "downloaded_at", "updated_at"):
+            if dump.get(name) is None:
+                dump.pop(name, None)
         return dump
 
     def content_equals(self, other: Download) -> bool:

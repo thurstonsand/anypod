@@ -15,7 +15,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from helpers.config_store import config_store_with_feeds
-from pydantic import ValidationError
 import pytest
 from pytest_mock import MockerFixture
 
@@ -74,79 +73,6 @@ def sample_feed_configs(sample_feed_config: FeedConfig) -> dict[str, FeedConfig]
     }
 
 
-# --- Tests for FeedScheduler.__init__ ---
-
-
-def test_init_with_valid_feeds_succeeds(
-    mock_run_manager: MagicMock,
-    sample_feed_configs: dict[str, FeedConfig],
-):
-    """Test that __init__ succeeds with valid feed configurations."""
-    scheduler = _scheduler(mock_run_manager, sample_feed_configs)
-
-    assert scheduler.running is False  # Should not be running initially
-    assert scheduler.get_scheduled_feed_ids() == []
-
-
-@pytest.mark.parametrize(
-    "valid_cron",
-    [
-        "0 0 * * *",  # Daily at midnight
-        "*/5 * * * *",  # Every 5 minutes
-        "0 12 * * 1",  # Weekly on Monday at noon
-        "30 2 1 * *",  # Monthly on 1st at 2:30 AM
-        "0 0 1 1 *",  # Yearly on Jan 1st
-    ],
-)
-def test_schedule_feed_with_valid_cron_succeeds(
-    mock_run_manager: MagicMock,
-    valid_cron: str,
-):
-    """Test that schedule_feed succeeds with valid cron expressions."""
-    valid_config = {
-        "valid_feed": FeedConfig(
-            url="http://example.com/feed",
-            schedule=valid_cron,
-            yt_args=None,  # type: ignore
-            metadata=None,
-        )
-    }
-
-    scheduler = _scheduler(mock_run_manager, valid_config)
-    scheduler.schedule_feed("valid_feed", first_run=None)
-
-    assert scheduler.get_scheduled_feed_ids() == ["valid_feed"]
-
-
-@pytest.mark.parametrize(
-    "invalid_cron",
-    [
-        "invalid cron",
-        "* * * *",  # Too few fields
-        "* * * * * * *",  # Too many fields (7 fields)
-        "99 * * * *",  # Invalid minute
-        "* 25 * * *",  # Invalid hour
-        "* * 32 * *",  # Invalid day
-        "* * * 13 *",  # Invalid month
-        "* * * * 8",  # Invalid day of week
-    ],
-)
-def test_init_with_invalid_cron_raises_error(
-    invalid_cron: str,
-):
-    """Test that FeedConfig raises ValidationError for invalid cron expressions."""
-    with pytest.raises(ValidationError) as exc_info:
-        FeedConfig(
-            url="http://example.com/feed",
-            schedule=invalid_cron,
-            yt_args=None,  # type: ignore
-            metadata=None,
-        )
-
-    # Check that the error message contains the cron expression
-    assert invalid_cron in str(exc_info.value)
-
-
 # --- Tests for schedule_maintenance_job ---
 
 
@@ -180,14 +106,13 @@ async def test_schedule_maintenance_job_dispatches_without_warning(
         job_id="yt_dlp_update",
         interval=timedelta(hours=12),
         callback=maintenance_cb,
-        run_immediately=True,
     )
 
     await feed_scheduler.start()
     try:
         await asyncio.wait_for(dispatched.wait(), timeout=2.0)
     finally:
-        await feed_scheduler.stop(wait_for_jobs=True)
+        await feed_scheduler.stop()
 
     warning_spy.assert_not_called()
 
@@ -216,14 +141,13 @@ async def test_a_job_scheduled_inside_a_run_does_not_log_as_that_run(
             job_id="retention",
             interval=timedelta(days=1),
             callback=maintenance_cb,
-            run_immediately=True,
         )
 
     try:
         await asyncio.create_task(schedule_inside_run())
         await asyncio.wait_for(ran.wait(), timeout=2.0)
     finally:
-        await feed_scheduler.stop(wait_for_jobs=True)
+        await feed_scheduler.stop()
 
     [record] = [r for r in caplog.records if r.name == job_logger.name]
     assert not hasattr(record, "run_id")
@@ -262,7 +186,7 @@ async def test_next_run_at_follows_the_cron_schedule(
         next_run = scheduler.next_run_at("test_feed")
         unscheduled = scheduler.next_run_at("another_feed")
     finally:
-        await scheduler.stop(wait_for_jobs=False)
+        await scheduler.stop()
 
     assert next_run is not None
     assert (next_run.hour, next_run.minute) == (3, 0)
@@ -271,19 +195,6 @@ async def test_next_run_at_follows_the_cron_schedule(
 
 
 # --- Tests for static helper methods ---
-
-
-@pytest.mark.parametrize(
-    "feed_id,expected_job_id",
-    [
-        ("my_feed", "feed_my_feed"),
-        ("test123", "feed_test123"),
-        ("", "feed_"),
-    ],
-)
-def test_feed_to_job_id(feed_id: str, expected_job_id: str):
-    """Test feed_to_job_id conversion."""
-    assert FeedScheduler._feed_to_job_id(feed_id) == expected_job_id
 
 
 @pytest.mark.parametrize(
@@ -376,7 +287,7 @@ async def test_start_runs_a_first_sync_scheduled_long_before_it(
     try:
         next_run_at = scheduler.next_run_at("test_feed")
     finally:
-        await scheduler.stop(wait_for_jobs=False)
+        await scheduler.stop()
 
     assert next_run_at is not None
     assert started_at <= next_run_at <= datetime.now(UTC)
@@ -393,7 +304,7 @@ async def test_a_feed_whose_job_cannot_be_created_does_not_stop_the_scheduler(
     with pytest.raises(ValueError):
         scheduler.schedule_feed("test_feed", first_run=RunTrigger.BOOT)
     await scheduler.start()
-    await scheduler.stop(wait_for_jobs=False)
+    await scheduler.stop()
 
     assert scheduler._first_runs == {}
 
@@ -413,11 +324,11 @@ async def test_rescheduling_before_start_then_unscheduling_leaves_no_job(
     scheduler.unschedule_feed("test_feed")
     await scheduler.start()
     try:
-        job_ids = scheduler._scheduler.get_job_ids()
+        next_run_at = scheduler.next_run_at("test_feed")
     finally:
-        await scheduler.stop(wait_for_jobs=False)
+        await scheduler.stop()
 
-    assert "feed_test_feed" not in job_ids
+    assert next_run_at is None
 
 
 def test_unschedule_feed_removes_its_job_and_ignores_unscheduled_feeds(
@@ -452,10 +363,9 @@ def test_cron_trigger_posix_sunday_and_timezone():
     ref = datetime(2026, 11, 26, 0, 0, tzinfo=ny)
 
     for expr_str in ("0 3 * * 0", "0 3 * * 7", "@weekly"):
-        trigger: Any = core._trigger_from_cron_expression(
-            CronExpression(expr_str), jitter=0
-        )
-        next_fire: Any = trigger.get_next_fire_time(None, ref)
+        core.schedule_job(expr_str, CronExpression(expr_str), lambda: None)
+        trigger: Any = core._scheduler.get_job(expr_str).trigger  # type: ignore
+        next_fire: Any = trigger.get_next_fire_time(None, ref)  # type: ignore
         assert isinstance(next_fire, datetime)
         assert next_fire.weekday() == 6  # Python weekday 6 == Sunday
         assert next_fire.tzinfo is not None

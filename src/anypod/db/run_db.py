@@ -87,18 +87,14 @@ class RunDatabase:
 
     @handle_db_errors("create run")
     async def create_run(self, run: Run) -> None:
-        """Insert a new run, which must be QUEUED.
+        """Insert a new QUEUED run.
 
         Args:
-            run: The run to insert.
+            run: The run to insert, with status QUEUED.
 
         Raises:
-            DatabaseOperationError: If the run is not QUEUED or the insert fails.
+            DatabaseOperationError: If the insert fails.
         """
-        if run.status != RunStatus.QUEUED:
-            raise DatabaseOperationError(
-                f"A new run must be queued, not {run.status}.", feed_id=run.feed_id
-            )
         async with self._db.session() as session:
             session.add(run)
             await session.commit()
@@ -177,45 +173,13 @@ class RunDatabase:
 
         Raises:
             RunNotFoundError: If no run has this ID.
-            DatabaseOperationError: If ``status`` is not SUCCEEDED or FAILED, the
-                run is not RUNNING, or the update fails.
+            DatabaseOperationError: If the run is not RUNNING or the update fails.
         """
-        if status not in (RunStatus.SUCCEEDED, RunStatus.FAILED):
-            raise DatabaseOperationError(
-                f"A run cannot finish as {status}; use succeeded or failed."
-            )
         return await self._transition(
             run_id,
             (RunStatus.RUNNING,),
             {
                 "status": status,
-                "finished_at": datetime.now(UTC),
-                "current_download_id": None,
-                "current_title": None,
-                "current_started_at": None,
-            },
-            events.run_finished,
-        )
-
-    @handle_db_errors("interrupt run")
-    async def interrupt_run(self, run_id: str) -> Run:
-        """Mark a QUEUED or RUNNING run INTERRUPTED because it was cancelled.
-
-        Args:
-            run_id: The run identifier.
-
-        Returns:
-            The interrupted run.
-
-        Raises:
-            RunNotFoundError: If no run has this ID.
-            DatabaseOperationError: If the run already finished or the update fails.
-        """
-        return await self._transition(
-            run_id,
-            _UNFINISHED,
-            {
-                "status": RunStatus.INTERRUPTED,
                 "finished_at": datetime.now(UTC),
                 "current_download_id": None,
                 "current_title": None,

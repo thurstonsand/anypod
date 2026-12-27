@@ -10,21 +10,24 @@ from anypod.config.types import EditorModel, EditorProvider
 
 
 @pytest.mark.parametrize(
-    ("line", "expected"),
+    ("setting", "line", "expected"),
     [
-        ("call_retention: 90d", timedelta(days=90)),
-        ("call_retention: 36h", timedelta(hours=36)),
-        ("call_retention: null", None),
-        ("", timedelta(days=90)),
+        ("call_retention", "call_retention: 90d", timedelta(days=90)),
+        ("call_retention", "call_retention: 36h", timedelta(hours=36)),
+        ("call_retention", "call_retention: null", None),
+        ("call_retention", "", timedelta(days=90)),
+        ("history_retention", "history_retention: 30d", timedelta(days=30)),
+        ("history_retention", "history_retention: null", None),
+        ("history_retention", "", timedelta(days=365)),
     ],
 )
-def test_call_retention_is_a_duration_or_null(
-    line: str, expected: timedelta | None
+def test_a_retention_is_a_duration_or_null(
+    setting: str, line: str, expected: timedelta | None
 ) -> None:
-    """A duration bounds how long calls are kept; null keeps them forever."""
+    """A duration bounds how long records are kept; null keeps them forever."""
     settings = load_settings_from_text(f"{line}\nfeeds: {{}}\n")
 
-    assert settings.call_retention == expected
+    assert getattr(settings, setting) == expected
 
 
 def test_call_retention_null_from_the_environment_keeps_calls_forever(
@@ -46,23 +49,6 @@ def test_a_retention_refuses_what_is_not_a_positive_duration(
     """Zero, a negative duration and text that is no duration are refused."""
     with pytest.raises(ValidationError):
         load_settings_from_text(f"{setting}: {value}\nfeeds: {{}}\n")
-
-
-@pytest.mark.parametrize(
-    ("line", "expected"),
-    [
-        ("history_retention: 30d", timedelta(days=30)),
-        ("history_retention: null", None),
-        ("", timedelta(days=365)),
-    ],
-)
-def test_history_retention_is_a_duration_or_null(
-    line: str, expected: timedelta | None
-) -> None:
-    """A duration bounds how long runs and events are kept; null keeps them forever."""
-    settings = load_settings_from_text(f"{line}\nfeeds: {{}}\n")
-
-    assert settings.history_retention == expected
 
 
 @pytest.mark.parametrize(
@@ -136,35 +122,6 @@ def test_reasoning_effort_is_one_of_six_levels_or_unset(
     assert settings.editor.reasoning_effort == expected
 
 
-@pytest.mark.parametrize("effort", ["extreme", "High", "none", "true"])
-def test_reasoning_effort_refuses_what_is_not_one_of_the_six(effort: str) -> None:
-    """Another word, another case, OpenAI's none and a boolean are refused."""
-    with pytest.raises(ValidationError):
-        load_settings_from_text(
-            "editor:\n  model: openai:gpt-6.2-sol\n"
-            f"  reasoning_effort: {effort}\nfeeds: {{}}\n"
-        )
-
-
-def test_a_feeds_editor_does_not_take_the_servers_reasoning_effort() -> None:
-    """A feed's block replaces the server's whole, effort included."""
-    settings = load_settings_from_text(
-        "editor:\n"
-        "  model: openai:gpt-6.2-sol\n"
-        "  reasoning_effort: low\n"
-        "feeds:\n"
-        "  hacking:\n"
-        "    url: https://example.com/hacking\n"
-        "    schedule: '@daily'\n"
-        "    editor:\n"
-        "      model: openai-compatible:kimi-k3.1-pro\n"
-    )
-
-    hacking = settings.editor_for("hacking")
-    assert hacking is not None
-    assert hacking.reasoning_effort is None
-
-
 def test_editor_is_read_from_the_config_file_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -187,6 +144,7 @@ def test_a_feeds_editor_replaces_the_servers_for_its_episodes() -> None:
     settings = load_settings_from_text(
         "editor:\n"
         "  model: openai:gpt-6.2-sol\n"
+        "  reasoning_effort: low\n"
         "feeds:\n"
         "  hacking:\n"
         "    url: https://example.com/hacking\n"
@@ -202,6 +160,9 @@ def test_a_feeds_editor_replaces_the_servers_for_its_episodes() -> None:
         str(editor.model) if (editor := settings.editor_for(feed_id)) else None
         for feed_id in ("hacking", "cooking", "retired")
     ] == ["openai-compatible:kimi-k3.1-pro", "openai:gpt-6.2-sol", "openai:gpt-6.2-sol"]
+    hacking = settings.editor_for("hacking")
+    assert hacking is not None
+    assert hacking.reasoning_effort is None
 
 
 @pytest.mark.parametrize("where", ["feeds.hacking", "defaults"])

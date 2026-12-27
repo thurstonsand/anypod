@@ -15,14 +15,12 @@ import requests
 from requests.exceptions import RequestException
 from youtube_transcript_api import (
     AgeRestricted,
-    IpBlocked,
+    CouldNotRetrieveTranscript,
     NoTranscriptFound,
-    RequestBlocked,
     TranscriptsDisabled,
     VideoUnavailable,
     YouTubeTranscriptApi,
 )
-from youtube_transcript_api._errors import YouTubeRequestFailed
 from youtube_transcript_api.formatters import WebVTTFormatter
 
 from ..db.types import TranscriptSource
@@ -71,8 +69,8 @@ async def _fetch_and_format_transcript(
         YouTubeTranscriptUnavailableError: When the video has no transcripts
             available (disabled, unavailable, age-restricted) or when the
             requested source/language combination is not found.
-        YouTubeTranscriptError: When YouTube blocks the request or network
-            errors occur.
+        YouTubeTranscriptError: When YouTube refuses the request or a network
+            error occurs.
     """
     api = _create_api(cookies_path)
 
@@ -80,15 +78,9 @@ async def _fetch_and_format_transcript(
         transcript_list = await asyncio.to_thread(api.list, video_id)
     except (TranscriptsDisabled, VideoUnavailable, AgeRestricted) as e:
         raise YouTubeTranscriptUnavailableError(video_id=video_id) from e
-    except (IpBlocked, RequestBlocked) as e:
+    except (CouldNotRetrieveTranscript, RequestException) as e:
         raise YouTubeTranscriptError(
-            message="YouTube blocked transcript request.",
-            video_id=video_id,
-        ) from e
-    except RequestException as e:
-        raise YouTubeTranscriptError(
-            message="Network error fetching transcript list.",
-            video_id=video_id,
+            message="Could not fetch transcript list.", video_id=video_id
         ) from e
 
     if source == TranscriptSource.CREATOR:
@@ -107,21 +99,9 @@ async def _fetch_and_format_transcript(
 
     try:
         fetched_transcript = await asyncio.to_thread(transcript.fetch)
-    except (IpBlocked, RequestBlocked) as e:
+    except (CouldNotRetrieveTranscript, RequestException) as e:
         raise YouTubeTranscriptError(
-            message="YouTube blocked transcript fetch request.",
-            video_id=video_id,
-            lang=lang,
-        ) from e
-    except YouTubeRequestFailed as e:
-        raise YouTubeTranscriptError(
-            message="YouTube request failed during transcript fetch.",
-            video_id=video_id,
-            lang=lang,
-        ) from e
-    except RequestException as e:
-        raise YouTubeTranscriptError(
-            message="Network error fetching transcript content.",
+            message="Could not fetch transcript content.",
             video_id=video_id,
             lang=lang,
         ) from e
@@ -167,8 +147,8 @@ async def download_transcript(
         transcript is not available for the video.
 
     Raises:
-        YouTubeTranscriptError: When YouTube blocks the request (IP block,
-            request block) or network errors occur.
+        YouTubeTranscriptError: When YouTube refuses the request, such as by
+            an IP block, or a network error occurs.
     """
     log_params = {
         "video_id": video_id,

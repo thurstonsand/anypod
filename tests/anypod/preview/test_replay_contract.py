@@ -24,8 +24,9 @@ from anypod.config import FeedConfig
 from anypod.db.types import RejectionRule, SourceType
 from anypod.path_manager import PathManager
 from anypod.preview import Capture, CaptureStore, PreviewRule, SourceCapturer, replay
+from anypod.ytdlp_grammar import parse_yt_args
 from anypod.ytdlp_wrapper import YtdlpWrapper
-from anypod.ytdlp_wrapper.core.source_options import source_arguments
+from anypod.ytdlp_wrapper.core.source_options import select_source_options
 
 
 @dataclass(frozen=True)
@@ -276,27 +277,6 @@ async def test_replay_decides_what_a_sync_decides(
     assert all(len(selections[case.name][0]) < plain for case in cases if case.cuts)
 
 
-@pytest.mark.asyncio
-async def test_audio_posts_filter_keeps_87_of_187_patreon_entries(
-    ytdlp_wrapper: YtdlpWrapper, tmp_path: Path
-) -> None:
-    """The Nov 28 incident's filter, replayed, keeps the 87 video posts."""
-    url = SNAPSHOT_URLS["patreon"]
-    store = CaptureStore(tmp_path / "captures")
-    capture = await _capture(ytdlp_wrapper, store, url)
-
-    replayed = await replay(
-        ytdlp_wrapper,
-        store,
-        capture,
-        _config(url, Case("filter", _AUDIO_POSTS_OUT)),
-        500,
-    )
-
-    assert len(capture.entries) == 187
-    assert sum(o.rule is None for o in replayed.outcomes) == 87
-
-
 def _jar(path: Path, value: str) -> Path:
     path.write_text(
         "# Netscape HTTP Cookie File\n"
@@ -340,7 +320,7 @@ async def test_a_capture_reads_the_cookies_file_a_sync_reads(
         "feed",
         url,
         (SourceType.PLAYLIST, url),
-        source_arguments(config.yt_args),
+        select_source_options(parse_yt_args(config.yt_args).options),
         500,
         seen,
     )

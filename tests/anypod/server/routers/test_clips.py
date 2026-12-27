@@ -45,7 +45,8 @@ from anypod.ffmpeg import (
 from anypod.ffprobe import MediaStreamInfo
 from anypod.path_manager import PathManager
 from anypod.server.routers.clips import router
-from anypod.transcripts import RawTurn, RawWord, TranscriptIndex, TranscriptStore
+from anypod.transcripts import TranscriptIndex, TranscriptStore
+from anypod.transcripts.raw import RawTurn, RawWord
 
 QUOTAS = {
     "feed_id": SCHEDULED,
@@ -54,16 +55,6 @@ QUOTAS = {
     "end": "2:10",
     "title": "Quotas",
 }
-
-
-@pytest_asyncio.fixture
-async def client(admin_app: FastAPI) -> AsyncGenerator[httpx.AsyncClient]:
-    """An HTTP client for the admin API, running in the test's event loop."""
-    transport = httpx.ASGITransport(app=admin_app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://anypod.test/admin"
-    ) as http:
-        yield http
 
 
 @pytest_asyncio.fixture
@@ -126,8 +117,9 @@ async def _transcribed(
     path_manager: PathManager,
     download_id: str,
     words: list[tuple[float, float, str]],
+    *turns: RawTurn,
 ) -> None:
-    """Store a one-minute episode anypod transcribed with these words and no speakers."""
+    """Store a one-minute episode anypod transcribed with these words and speaker turns."""
     episode = make_download(
         download_id,
         DownloadStatus.DOWNLOADED,
@@ -139,19 +131,13 @@ async def _transcribed(
         path_manager,
         episode,
         [RawWord(start=start, end=end, text=text) for start, end, text in words],
-        [],
+        list(turns),
     )
 
 
 @pytest_asyncio.fixture
 async def interview(core: SqlalchemyCore, path_manager: PathManager) -> None:
     """A one-minute episode anypod transcribed: two speakers, a silence, then a short word close before another."""
-    episode = make_download(
-        "interview",
-        DownloadStatus.DOWNLOADED,
-        "The interview",
-        datetime(2026, 11, 3, tzinfo=UTC),
-    ).model_copy(update={"duration": 60})
     words = [
         (10.0, 10.3, "So,"),
         (10.4, 10.7, "tell"),
@@ -167,15 +153,13 @@ async def interview(core: SqlalchemyCore, path_manager: PathManager) -> None:
         (21.1, 21.4, "word"),
         (22.0, 22.4, "here."),
     ]
-    await store_raw_transcript(
-        DownloadDatabase(core),
+    await _transcribed(
+        core,
         path_manager,
-        episode,
-        [RawWord(start=start, end=end, text=text) for start, end, text in words],
-        [
-            RawTurn(start=9.9, end=12.0, label="a"),
-            RawTurn(start=12.5, end=18.0, label="b"),
-        ],
+        "interview",
+        words,
+        RawTurn(start=9.9, end=12.0, label="a"),
+        RawTurn(start=12.5, end=18.0, label="b"),
     )
 
 
@@ -935,26 +919,15 @@ async def test_a_sentence_spanning_a_clip_with_no_word_in_it_is_not_said_in_it(
     transcript_index: TranscriptIndex,
 ) -> None:
     """Listed from the transcript or the index, a clip inside interleaved sentences holds only the one with a word in it."""
-    episode = make_download(
-        "crosstalk",
-        DownloadStatus.DOWNLOADED,
-        "Crosstalk",
-        datetime(2026, 11, 3, tzinfo=UTC),
-    ).model_copy(update={"duration": 60})
-    await store_raw_transcript(
-        DownloadDatabase(core),
+    await _transcribed(
+        core,
         path_manager,
-        episode,
-        [
-            RawWord(start=start, end=end, text=text)
-            for start, end, text in INTERLEAVED_WORDS
-        ],
-        [
-            RawTurn(start=9.9, end=10.39, label="a"),
-            RawTurn(start=10.35, end=10.65, label="b"),
-            RawTurn(start=10.61, end=13.7, label="a"),
-            RawTurn(start=13.9, end=14.5, label="b"),
-        ],
+        "crosstalk",
+        INTERLEAVED_WORDS,
+        RawTurn(start=9.9, end=10.39, label="a"),
+        RawTurn(start=10.35, end=10.65, label="b"),
+        RawTurn(start=10.61, end=13.7, label="a"),
+        RawTurn(start=13.9, end=14.5, label="b"),
     )
     clip = await _cut(client, download_id="crosstalk", start="0:11.7", end="0:12.4")
 

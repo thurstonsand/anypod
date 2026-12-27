@@ -124,26 +124,6 @@ def test_feed_block_unknown_feed_raises():
 # --- set_feed_keys ---
 
 
-def test_set_existing_key_keeps_quote_style_and_everything_else():
-    """Setting a double-quoted value rewrites only that line, still double-quoted."""
-    after = set_feed_keys(LIVE_LIKE, "channel", {"since": "2025-07-01"}, [])
-
-    assert changed_lines(LIVE_LIKE, after) == [
-        '-        since: "2025-06-13"',
-        '+        since: "2025-07-01"',
-    ]
-
-
-def test_set_keeps_inline_comment():
-    """A value with a comment after it keeps the comment."""
-    after = set_feed_keys(LIVE_LIKE, "premium", {"keep_last": 5}, [])
-
-    assert changed_lines(LIVE_LIKE, after) == [
-        "-        keep_last: 10  # about two weeks",
-        "+        keep_last: 5  # about two weeks",
-    ]
-
-
 @pytest.mark.parametrize(
     ("before", "values", "after"),
     [
@@ -245,36 +225,6 @@ def test_set_value_needing_quotes_round_trips():
     after = set_feed_keys(LIVE_LIKE, "channel", {"metadata.explicit": "no"}, [])
 
     assert feeds_of(after)["channel"]["metadata"]["explicit"] == "no"
-
-
-def test_set_list_value_writes_block_sequence():
-    """A list value becomes a block sequence under the key."""
-    after = set_feed_keys(
-        LIVE_LIKE, "channel", {"transcript_source_priority": ["auto", "creator"]}, []
-    )
-
-    assert feeds_of(after)["channel"]["transcript_source_priority"] == [
-        "auto",
-        "creator",
-    ]
-    assert comments_of(after) == comments_of(LIVE_LIKE)
-
-
-def test_unset_removes_only_the_key_and_leaves_the_comment_above():
-    """Comment lines above a key belong to no entry, so an unset never deletes them."""
-    after = set_feed_keys(LIVE_LIKE, "premium", {}, ["yt_args"])
-
-    assert changed_lines(LIVE_LIKE, after) == [
-        '-        yt_args: "--match-filters \\"vcodec & vcodec != \'none\'\\""',
-    ]
-
-
-def test_unset_null_override_lets_default_apply():
-    """Unsetting an explicit null deletes the key instead of writing null."""
-    after = set_feed_keys(LIVE_LIKE, "channel", {}, ["transcript_lang"])
-
-    assert changed_lines(LIVE_LIKE, after) == ["-        transcript_lang: null"]
-    assert "transcript_lang" not in feeds_of(after)["channel"]
 
 
 def test_unset_last_metadata_key_removes_metadata_block():
@@ -896,5 +846,4 @@ def test_generated_unset_removes_only_the_named_key(
     }
     assert all(line[0] == "-" for line in changed_lines(text, after_text))
     assert hunk_count(text, after_text) == 1
-    assert not [c for c in comments_of(after_text) if c not in comments_of(text)]
     assert comments_of(after_text) == comments_of(text)

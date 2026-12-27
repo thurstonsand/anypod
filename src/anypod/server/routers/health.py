@@ -30,7 +30,7 @@ class HealthResponse(BaseModel):
         version: Version of the service.
     """
 
-    status: Literal["healthy", "degraded", "unhealthy"]
+    status: Literal["healthy", "unhealthy"]
     timestamp: datetime
     service: str
     version: str
@@ -53,7 +53,7 @@ async def health_check(
     Returns:
         Health status response.
     """
-    status: Literal["healthy", "degraded", "unhealthy"] = "healthy"
+    status: Literal["healthy", "unhealthy"] = "healthy"
     try:
         await feed_db.get_feeds(enabled=True)
     except DatabaseOperationError as e:

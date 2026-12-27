@@ -8,12 +8,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from anypod.db.types import Download, DownloadStatus, SourceType
+from anypod.db.types import DownloadStatus, SourceType
+from anypod.exceptions import YtdlpDataError
 from anypod.ytdlp_wrapper.core import YtdlpArgs, YtdlpCore, YtdlpInfo, YtdlpRunResult
 from anypod.ytdlp_wrapper.handlers.twitter_handler import (
     TwitterEntry,
     TwitterHandler,
-    YtdlpTwitterDataError,
 )
 
 FEED_ID = "twitter_feed"
@@ -75,26 +75,6 @@ def entry_info(entry_payload: dict[str, Any]) -> YtdlpInfo:
 # --- TwitterEntry tests -------------------------------------------------------
 
 
-def test_twitter_entry_fields(
-    entry_info: YtdlpInfo, entry_payload: dict[str, Any]
-) -> None:
-    """Ensure entry exposes core metadata."""
-    entry = TwitterEntry(entry_info, FEED_ID)
-
-    assert entry.feed_id == FEED_ID
-    assert entry.download_id == entry_payload["id"]
-    assert entry.title == entry_payload["title"]
-    assert entry.uploader == entry_payload["uploader"]
-    assert entry.extractor == entry_payload["extractor"]
-    assert entry.description == entry_payload["description"]
-
-
-def test_twitter_entry_mime_type(entry_info: YtdlpInfo) -> None:
-    """MIME type is derived from the extension."""
-    entry = TwitterEntry(entry_info, FEED_ID)
-    assert entry.mime_type == "video/mp4"
-
-
 def test_twitter_entry_missing_extension_raises() -> None:
     """Missing ext triggers data error."""
     payload = {
@@ -104,7 +84,7 @@ def test_twitter_entry_missing_extension_raises() -> None:
     }
     entry = TwitterEntry(YtdlpInfo(payload), FEED_ID)
 
-    with pytest.raises(YtdlpTwitterDataError):
+    with pytest.raises(YtdlpDataError):
         _ = entry.ext
 
 
@@ -150,24 +130,6 @@ def test_extract_feed_metadata(
 
 
 @pytest.mark.asyncio
-async def test_extract_download_metadata_success(
-    twitter_handler: TwitterHandler,
-    entry_info: YtdlpInfo,
-    entry_payload: dict[str, Any],
-) -> None:
-    """Download metadata is parsed correctly."""
-    download = await twitter_handler.extract_download_metadata(FEED_ID, entry_info)
-
-    assert download.feed_id == FEED_ID
-    assert download.id == entry_payload["id"]
-    assert download.source_url == STATUS_URL
-    assert download.ext == entry_payload["ext"]
-    assert download.mime_type == "video/mp4"
-    assert download.duration == 11
-    assert download.status == DownloadStatus.QUEUED
-
-
-@pytest.mark.asyncio
 async def test_extract_download_metadata_missing_filesize(
     twitter_handler: TwitterHandler,
     entry_payload: dict[str, Any],
@@ -181,28 +143,6 @@ async def test_extract_download_metadata_missing_filesize(
     )
 
     assert download.filesize == 1
-
-
-def test_prepare_methods_return_unchanged(twitter_handler: TwitterHandler) -> None:
-    """Prepare helpers are pass-through for Twitter."""
-    base_args = YtdlpArgs()
-    download = Download(
-        feed_id=FEED_ID,
-        id="123",
-        source_url=STATUS_URL,
-        title="Episode",
-        published=datetime.now(UTC),
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=1,
-        duration=10,
-        status=DownloadStatus.QUEUED,
-    )
-
-    assert twitter_handler.prepare_playlist_info_args(base_args) is base_args
-    assert twitter_handler.prepare_thumbnail_args(base_args) is base_args
-    assert twitter_handler.prepare_downloads_info_args(base_args) is base_args
-    assert twitter_handler.prepare_media_download_args(base_args, download) is base_args
 
 
 # --- Real yt-dlp snapshot tests ---
@@ -248,6 +188,9 @@ async def test_extract_download_metadata_from_snapshot(
 
     assert download.id == download_id
     assert download.source_url == source_url
+    assert download.feed_id == FEED_ID
+    assert download.ext == "mp4"
+    assert download.description == raw.get("description")
     assert download.published == published
     assert download.duration == duration
     assert download.uploader == uploader

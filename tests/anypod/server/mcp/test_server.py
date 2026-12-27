@@ -328,7 +328,6 @@ async def test_a_removal_whose_rss_rewrite_fails_deletes_no_file(
 
 @pytest.mark.asyncio
 async def test_a_run_still_going_after_the_hold_returns_with_a_note(
-    http: httpx2.AsyncClient,
     connect: Connect,
     coordinator: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
@@ -461,7 +460,6 @@ async def test_add_download_starts_an_import_by_mcp(
 )
 async def test_a_call_that_fails_returns_one_sentence_and_is_recorded(
     connect: Connect,
-    http: httpx2.AsyncClient,
     coordinator: MagicMock,
     name: str,
     arguments: dict[str, Any],

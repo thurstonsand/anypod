@@ -1,12 +1,10 @@
 """Core yt-dlp metadata functionality and typed data access."""
 
-from types import UnionType
-from typing import Any, Union, get_origin
+from typing import Any, get_origin
 
 from ...db.types import TranscriptSource
 from ...exceptions import YtdlpFieldInvalidError, YtdlpFieldMissingError
 from .thumbnails import YtdlpThumbnails
-from .transcript import YtdlpTranscript
 
 
 class YtdlpInfo:
@@ -64,11 +62,8 @@ class YtdlpInfo:
 
         field = self._info_dict[field_name]
 
-        origin = get_origin(tpe)
-        # if it's a parameterized generic (e.g. list[int]), we need to use the origin type (e.g. list)
-        # if it's anything else, including Union (e.g. int | str), we use the type itself
-        # this is a limitation of isinstance
-        check_type = origin if origin not in (None, Union, UnionType) else tpe
+        # isinstance refuses a parameterized generic, such as list[int]
+        check_type = get_origin(tpe) or tpe
 
         if isinstance(field, check_type):
             return field
@@ -159,44 +154,31 @@ class YtdlpInfo:
 
         return YtdlpThumbnails(raw_thumbnails)
 
-    def transcript(
+    def transcript_source(
         self,
-        lang: str,
-        source_priority: list[TranscriptSource],
-    ) -> YtdlpTranscript | None:
-        """Get transcript data for a language with source information.
+        lang: str | None,
+        source_priority: list[TranscriptSource] | None,
+    ) -> TranscriptSource:
+        """Get the first source in priority order that has subtitles in a language.
 
-        Checks sources in priority order. Language matching is case-insensitive
-        since different extractors use different casing (e.g., Twitter uses "EN"
-        while YouTube uses "en").
+        Language matching is case-insensitive since different extractors use
+        different casing (e.g., Twitter uses "EN" while YouTube uses "en").
 
         Args:
-            lang: Language code to check (e.g., "en").
-            source_priority: Ordered list of sources to try.
+            lang: Language code to check (e.g., "en"), or None to check nothing.
+            source_priority: Ordered list of sources to try, or None.
 
         Returns:
-            YtdlpTranscript object for accessing transcript data, or None if
-            no transcript is available for the language in any prioritized source.
+            The source, or NOT_AVAILABLE when none has the language.
         """
-        subtitles = self.get("subtitles", dict[str, list[dict[str, Any]]])
-        automatic_captions = self.get(
-            "automatic_captions", dict[str, list[dict[str, Any]]]
-        )
-
-        def get_lang(
-            d: dict[str, list[dict[str, Any]]] | None,
-        ) -> list[dict[str, Any]] | None:
-            if not d:
-                return None
-            lang_lower = lang.lower()
-            return next((v for k, v in d.items() if k.lower() == lang_lower), None)
-
+        if lang is None or source_priority is None:
+            return TranscriptSource.NOT_AVAILABLE
+        tracks = {
+            TranscriptSource.CREATOR: "subtitles",
+            TranscriptSource.AUTO: "automatic_captions",
+        }
         for source in source_priority:
-            if source == TranscriptSource.CREATOR and (data := get_lang(subtitles)):
-                return YtdlpTranscript(data, TranscriptSource.CREATOR)
-            if source == TranscriptSource.AUTO and (
-                data := get_lang(automatic_captions)
-            ):
-                return YtdlpTranscript(data, TranscriptSource.AUTO)
-
-        return None
+            by_lang = self.get(tracks[source], dict[str, list[dict[str, Any]]]) or {}
+            if any(k.lower() == lang.lower() and v for k, v in by_lang.items()):
+                return source
+        return TranscriptSource.NOT_AVAILABLE

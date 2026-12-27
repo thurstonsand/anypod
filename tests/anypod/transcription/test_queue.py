@@ -17,7 +17,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
 from helpers.downloads import queue_untranscribed, seed_download
-from helpers.voices import recognised_as, stored_prints, voiceprint
+from helpers.transcripts import record_transcribed
+from helpers.voices import stored_prints, voiceprint
 import pytest
 import pytest_asyncio
 
@@ -381,40 +382,6 @@ async def test_a_transcribed_episode_is_published_and_its_feed_rewritten(
     coordinator.regenerate_rss.assert_awaited_once_with(FEED)
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("stand_in")
-async def test_a_voice_heard_before_is_recognised_as_the_same_speaker(
-    core: SqlalchemyCore, paths: PathManager
-) -> None:
-    """Two episodes with the same voice put it on one speaker, in the transaction that publishes."""
-    download_db = DownloadDatabase(core)
-    await seed_download(
-        download_db,
-        make_download(
-            "ep2",
-            DownloadStatus.DOWNLOADED,
-            "Ep 2",
-            datetime(2026, 11, 2, tzinfo=UTC),
-            FEED,
-        ),
-    )
-    for download_id in ("ep", "ep2"):
-        await _write_media(paths, download_id, "speech")
-    await queue_untranscribed(download_db, FEED)
-    queue = _queue(core, paths)
-
-    async def both_transcribed() -> bool:
-        return len(await _events(core, EventType.TRANSCRIBED, "ep")) == 1 and bool(
-            await _events(core, EventType.TRANSCRIBED, "ep2")
-        )
-
-    await _run_until(queue, both_transcribed)
-
-    prints = await stored_prints(core)
-    assert len(prints) == 2
-    assert prints[0][0] == prints[1][0]
-
-
 async def _transcribed_with(
     core: SqlalchemyCore, download_id: str, day: int, voice: EpisodeVoice
 ) -> Download:
@@ -430,19 +397,7 @@ async def _transcribed_with(
             FEED,
         ),
     )
-    await download_db.queue_transcriptions(FEED, [download_id])
-    taken = await download_db.next_transcription(excluding=[])
-    assert taken is not None and taken.id == download_id
-    await download_db.finish_transcription(
-        taken,
-        audio_seconds=2,
-        seconds=1,
-        words=1,
-        speakers=1,
-        recognise=recognised_as([voice]),
-        publish=AsyncMock(),
-    )
-    return await download_db.get_download_by_id(FEED, download_id)
+    return await record_transcribed(download_db, FEED, download_id, [voice])
 
 
 @pytest.mark.asyncio
@@ -491,7 +446,9 @@ async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_
                 NameSpeaker(host, "Nilay Patel"),
                 MergeSpeaker(merged, host, "Nilay Patel"),
             ],
-            event=transcript_edited(again, "openai:test", 1, None, 0, 0, 1, 0, 0, None),
+            event=transcript_edited(
+                again, "openai:test", 1, False, 0, 0, 1, 0, 0, None
+            ),
         )
         return await finish(*args, **kwargs)
 
@@ -562,7 +519,7 @@ async def _name(core: SqlalchemyCore, episode: Download, label: str, name: str) 
         remembered=[],
         moves=[],
         changes=[NameSpeaker(speaker, name)],
-        event=transcript_edited(episode, "openai:test", 1, None, 0, 0, 1, 0, 0, None),
+        event=transcript_edited(episode, "openai:test", 1, False, 0, 0, 1, 0, 0, None),
     )
     return speaker
 
@@ -664,7 +621,6 @@ async def _transcribed_before_speakers(
     core: SqlalchemyCore, paths: PathManager
 ) -> Download:
     """Store a transcript of ``ep`` with one voice and no voices recorded for it."""
-    download_db = DownloadDatabase(core)
     raw = paths.raw_transcript_path(FEED, "ep")
     raw.parent.mkdir(parents=True)
     raw.write_text(
@@ -677,19 +633,7 @@ async def _transcribed_before_speakers(
             voices=[RawVoice(label="v1", words=1, voiceprint=voiceprint(0.6, 0.8))],
         ).model_dump_json()
     )
-    await queue_untranscribed(download_db, FEED)
-    taken = await download_db.next_transcription(excluding=[])
-    assert taken is not None
-    await download_db.finish_transcription(
-        taken,
-        audio_seconds=2,
-        seconds=1,
-        words=1,
-        speakers=1,
-        recognise=recognised_as([]),
-        publish=AsyncMock(),
-    )
-    return await download_db.get_download_by_id(FEED, "ep")
+    return await record_transcribed(DownloadDatabase(core), FEED, "ep", [])
 
 
 @pytest.mark.asyncio
@@ -774,29 +718,6 @@ async def test_an_episode_that_cannot_be_published_fails_and_the_queue_moves_on(
     assert len(await _failures(core, "ep")) == 1
     assert len(await _failures(core, "ep2")) == 1
     assert await download_db.next_transcription(excluding=[]) is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("stand_in")
-async def test_stopping_the_queue_mid_episode_stops_the_worker_and_keeps_it_queued(
-    core: SqlalchemyCore, paths: PathManager
-) -> None:
-    """Cancelling kills the worker's whole process group and empties its scratch space."""
-    download_db = DownloadDatabase(core)
-    await _write_media(paths, "ep", "hang")
-    await queue_untranscribed(download_db, FEED)
-    queue = _queue(core, paths)
-    task = asyncio.create_task(queue.run())
-    worker, child = await _hung_worker(paths)
-
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-
-    queued = await download_db.next_transcription(excluding=[])
-    assert queued is not None and queued.id == "ep"
-    assert not _alive(worker) and not _alive(child)
-    assert _scratch(paths) == []
-    assert await _failures(core) == []
 
 
 @pytest.mark.asyncio

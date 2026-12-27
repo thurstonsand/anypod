@@ -5,7 +5,6 @@ import pytest
 from anypod.chapters.description import CreatorChapter, creator_chapters
 
 
-@pytest.mark.unit
 def test_a_list_from_0_00_with_three_ascending_entries_is_read_in_its_forms() -> None:
     """Times before or after titles, in brackets or not, with separators, under a heading, among other text."""
     description = """Nilay talks to Jon Favreau about politics.
@@ -26,7 +25,6 @@ Links: https://example.com 4:00 isn't a chapter."""
     ]
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     "description",
     [
@@ -44,7 +42,6 @@ def test_a_list_not_from_0_00_or_under_three_entries_or_broken_by_text_gives_non
     assert creator_chapters(description, 4000) == []
 
 
-@pytest.mark.unit
 def test_an_entry_out_of_order_or_past_the_end_is_left_out() -> None:
     """A creator's typo drops that entry, not the rest of the list."""
     description = (
@@ -59,7 +56,6 @@ def test_an_entry_out_of_order_or_past_the_end_is_left_out() -> None:
     ]
 
 
-@pytest.mark.unit
 def test_a_patreon_description_is_read_through_its_html() -> None:
     """Patreon stores HTML: paragraphs and line breaks are lines, and entities are text."""
     description = (

@@ -27,22 +27,30 @@ READ_WORDS = 2000
 NO_TRANSCRIPT = "This episode has no transcript."
 
 
-class TranscriptPassage(BaseModel):
-    """A few sentences of an episode where the words searched for were said.
+class TranscriptSentence(BaseModel):
+    """One sentence of a transcript.
 
     Attributes:
         start: When it starts.
         end: When it ends.
         speaker: Who says it, or None when the transcript does not say.
         text: What is said.
-        source_url_at_start: The episode at its source, opened at ``start``,
-            or None when the source's links cannot carry a time.
     """
 
     start: str
     end: str
     speaker: str | None
     text: str
+
+
+class TranscriptPassage(TranscriptSentence):
+    """A few sentences of an episode where the words searched for were said.
+
+    Attributes:
+        source_url_at_start: The episode at its source, opened at ``start``,
+            or None when the source's links cannot carry a time.
+    """
+
     source_url_at_start: str | None
 
 
@@ -169,22 +177,6 @@ class SpeakerShare(BaseModel):
 
     speaker: str
     share: float
-
-
-class TranscriptSentence(BaseModel):
-    """One sentence of a transcript.
-
-    Attributes:
-        start: When it starts.
-        end: When it ends.
-        speaker: Who says it, or None when the transcript does not say.
-        text: What is said.
-    """
-
-    start: str
-    end: str
-    speaker: str | None
-    text: str
 
 
 class TranscriptPage(BaseModel):

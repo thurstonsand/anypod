@@ -3,7 +3,6 @@
 """Tests for the admin API through HTTP, over a real database and run manager."""
 
 import asyncio
-from collections.abc import AsyncGenerator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
@@ -12,7 +11,6 @@ import sqlite3
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-from fastapi import FastAPI
 from helpers.admin_seed import (
     CURSOR,
     DISABLED,
@@ -58,17 +56,6 @@ from anypod.path_manager import PathManager
 from anypod.run_manager import RunManager
 from anypod.transcripts import TranscriptIndex
 
-
-@pytest_asyncio.fixture
-async def client(admin_app: FastAPI) -> AsyncGenerator[httpx.AsyncClient]:
-    """An HTTP client for the admin API, running in the test's event loop."""
-    transport = httpx.ASGITransport(app=admin_app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://anypod.test/admin"
-    ) as http:
-        yield http
-
-
 # --- Errors shared by every endpoint ---
 
 
@@ -77,6 +64,7 @@ async def client(admin_app: FastAPI) -> AsyncGenerator[httpx.AsyncClient]:
     ("method", "path", "known_feeds"),
     [
         ("POST", "/feeds/vergecast/sync", f"{DISABLED}, {MANUAL}, {SCHEDULED}"),
+        ("POST", "/feeds/vergecast/retry", f"{DISABLED}, {MANUAL}, {SCHEDULED}"),
         (
             "GET",
             "/feeds/vergecast/downloads",
@@ -136,6 +124,18 @@ async def test_unknown_feed_lists_the_feed_ids(
             "download in ERROR.",
         ),
         (
+            "POST",
+            f"/feeds/{MANUAL}/downloads",
+            {"json": {"url": ""}},
+            "url is empty.",
+        ),
+        (
+            "POST",
+            f"/feeds/{MANUAL}/downloads",
+            {"json": {}},
+            "url is required. Parameters: url.",
+        ),
+        (
             "GET",
             "/guide",
             {"params": {"topic": "history"}},
@@ -164,26 +164,6 @@ async def test_invalid_arguments_are_refused_in_anypods_words(
     assert response.status_code == 422
     assert response.json() == {"error": sentence}
     assert not coordinator.mock_calls
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("method", "path"),
-    [
-        ("POST", f"/feeds/{SCHEDULED}/refresh"),
-        ("POST", f"/feeds/{SCHEDULED}/reset-sync"),
-        ("POST", f"/feeds/{SCHEDULED}/requeue"),
-        ("POST", f"/feeds/{SCHEDULED}/downloads/ep2/requeue"),
-        ("POST", f"/feeds/{SCHEDULED}/downloads/ep1/refresh-metadata"),
-    ],
-)
-async def test_replaced_paths_are_gone(
-    client: httpx.AsyncClient, method: str, path: str
-) -> None:
-    """The paths the reshaped endpoints replace are removed, not aliased."""
-    response = await client.request(method, path)
-
-    assert response.status_code in (404, 405)
 
 
 # --- Status and feeds ---
@@ -364,11 +344,13 @@ async def test_run_queues_behind_another_reports_progress_and_finishes(
     finished = (
         await client.get(f"/runs/{second['run_id']}", params={"wait": 5})
     ).json()
+    first_finished = (await client.get(f"/runs/{first['run_id']}")).json()
 
     assert second["status"] == "queued"
     assert (first["kind"], first["trigger"]) == ("sync", "api")
     assert progress["status"] == "running"
     assert progress["note"] == RUNNING_NOTE
+    assert progress["events"] is None
     assert progress["phase"] == "download"
     assert progress["current"]["download_id"] == "ep9"
     assert progress["current"]["title"] == "Episode Nine"
@@ -381,6 +363,9 @@ async def test_run_queues_behind_another_reports_progress_and_finishes(
     }
     assert waiting["status"] == "queued"
     assert waiting["note"] == queued_note(first["run_id"])
+    assert waiting["started_at"] is None
+    assert first_finished["counts"]["downloaded"] == 1
+    assert first_finished["current"] is None
     assert finished["status"] == "succeeded"
     assert finished["note"] is None
     assert finished["current"] is None
@@ -435,30 +420,6 @@ async def test_sync_with_wait_returns_the_finished_run(
         ),
         ("run_started", "Sync started, asked for by api."),
     ]
-
-
-@pytest.mark.asyncio
-async def test_a_run_still_going_carries_no_events(
-    client: httpx.AsyncClient, coordinator: MagicMock
-) -> None:
-    """A run carries its events once it finishes, not before."""
-    release = asyncio.Event()
-
-    async def sync(
-        feed_id: str, feed_config: FeedConfig, run: RunTracker, since: datetime | None
-    ) -> None:
-        await release.wait()
-
-    coordinator.sync.side_effect = sync
-
-    started = (await client.post(f"/feeds/{SCHEDULED}/sync")).json()
-    release.set()
-    finished = (
-        await client.get(f"/runs/{started['run_id']}", params={"wait": 5})
-    ).json()
-
-    assert started["events"] is None
-    assert [e["type"] for e in finished["events"]] == ["run_finished", "run_started"]
 
 
 @pytest.mark.asyncio
@@ -703,7 +664,10 @@ async def test_add_download_of_a_new_url_stores_it_and_runs_an_import(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [DownloadStatus.SKIPPED, DownloadStatus.ERROR])
+@pytest.mark.parametrize(
+    "status",
+    [DownloadStatus.DOWNLOADED, DownloadStatus.SKIPPED, DownloadStatus.ERROR],
+)
 async def test_add_download_of_a_url_the_feed_has_changes_nothing(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,

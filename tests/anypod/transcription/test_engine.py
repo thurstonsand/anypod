@@ -43,36 +43,23 @@ def _silence(tmp_path: Path, seconds: int) -> engine.Audio:
     return engine.Audio(pcm)
 
 
-@pytest.mark.unit
-def test_a_long_stretch_is_decoded_a_chunk_at_a_time(tmp_path: Path) -> None:
-    """Twenty minutes of a second look reach the recogniser as minute-long chunks."""
+@pytest.mark.parametrize(
+    ("seconds", "start", "end", "heard"),
+    [(1500, 100.0, 1300.0, [60.0] * 23 + [50.0]), (120, 30.0, 72.5, [42.5])],
+    ids=["twenty minutes in chunks", "a usual second look whole"],
+)
+def test_a_stretch_is_decoded_a_chunk_at_a_time(
+    tmp_path: Path, seconds: int, start: float, end: float, heard: list[float]
+) -> None:
+    """Only a stretch longer than a minute reaches the recogniser in chunks."""
     recognizer = _Recognizer()
-    audio = _silence(tmp_path, 1500)
 
     engine._decode(
         cast(sherpa_onnx.OfflineRecognizer, recognizer),
-        audio,
-        100.0,
-        1300.0,
+        _silence(tmp_path, seconds),
+        start,
+        end,
         lambda _: None,
     )
 
-    assert max(recognizer.heard) == 60.0
-    assert len(recognizer.heard) == 24
-
-
-@pytest.mark.unit
-def test_a_stretch_no_longer_than_a_chunk_is_decoded_whole(tmp_path: Path) -> None:
-    """A usual second look, a blank and ten seconds either side, is one decode."""
-    recognizer = _Recognizer()
-    audio = _silence(tmp_path, 120)
-
-    engine._decode(
-        cast(sherpa_onnx.OfflineRecognizer, recognizer),
-        audio,
-        30.0,
-        72.5,
-        lambda _: None,
-    )
-
-    assert recognizer.heard == [42.5]
+    assert recognizer.heard == heard

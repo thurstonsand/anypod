@@ -11,14 +11,16 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from anypod.db.types import Download, DownloadStatus, SourceType
-from anypod.exceptions import YtdlpApiError
+from anypod.exceptions import (
+    YtdlpApiError,
+    YtdlpDataError,
+    YtdlpDownloadFilteredOutError,
+)
 from anypod.ytdlp_wrapper.core import YtdlpArgs, YtdlpCore, YtdlpRunResult
 from anypod.ytdlp_wrapper.handlers.youtube_handler import (
     YoutubeEntry,
     YoutubeHandler,
     YtdlpInfo,
-    YtdlpYoutubeDataError,
-    YtdlpYoutubeVideoFilteredOutError,
 )
 
 # --- Fixtures ---
@@ -172,39 +174,16 @@ async def test_parse_single_video_entry_success_basic(
     assert download.feed_id == FEED_ID
 
 
+@pytest.mark.parametrize("filesize", [{}, {"filesize": 0}])
 @pytest.mark.asyncio
-async def test_parse_single_video_entry_success_no_description(
-    youtube_handler: YoutubeHandler, valid_video_entry_data: dict[str, Any]
-):
-    """Tests successful parsing when description is missing."""
-    del valid_video_entry_data["description"]
-    ytdlp_info = YtdlpInfo(valid_video_entry_data)
-
-    download = await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
-
-    assert download.description is None
-
-
-@pytest.mark.asyncio
-async def test_parse_single_video_entry_uses_placeholder_when_filesize_missing(
-    youtube_handler: YoutubeHandler, valid_video_entry_data: dict[str, Any]
+async def test_parse_single_video_entry_uses_placeholder_without_a_filesize(
+    youtube_handler: YoutubeHandler,
+    valid_video_entry_data: dict[str, Any],
+    filesize: dict[str, int],
 ) -> None:
-    """Missing filesize metadata should fall back to placeholder size."""
-    valid_video_entry_data.pop("filesize")
-    ytdlp_info = YtdlpInfo(valid_video_entry_data)
-
-    download = await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
-
-    assert download.filesize == 1
-
-
-@pytest.mark.asyncio
-async def test_parse_single_video_entry_uses_placeholder_when_filesize_zero(
-    youtube_handler: YoutubeHandler, valid_video_entry_data: dict[str, Any]
-) -> None:
-    """Zero filesize should be treated as missing and fall back to placeholder size."""
-    valid_video_entry_data["filesize"] = 0
-    ytdlp_info = YtdlpInfo(valid_video_entry_data)
+    """A missing or zero filesize falls back to the placeholder size."""
+    del valid_video_entry_data["filesize"]
+    ytdlp_info = YtdlpInfo(valid_video_entry_data | filesize)
 
     download = await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
 
@@ -220,12 +199,6 @@ async def test_parse_single_video_entry_uses_placeholder_when_filesize_zero(
         ("webm", "video/webm"),
         ("mkv", "video/x-matroska"),
         ("flac", "audio/flac"),
-        # Test with dot prefix
-        (".mp3", "audio/mpeg"),
-        (".mp4", "video/mp4"),
-        # Test special case
-        ("live", "application/octet-stream"),
-        (".live", "application/octet-stream"),
     ],
 )
 @pytest.mark.asyncio
@@ -252,7 +225,7 @@ async def test_parse_single_video_entry_mime_type_unknown_type(
     valid_video_entry_data["ext"] = "totallyfakeext"
     ytdlp_info = YtdlpInfo(valid_video_entry_data)
 
-    with pytest.raises(YtdlpYoutubeDataError) as exc_info:
+    with pytest.raises(YtdlpDataError) as exc_info:
         await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
 
     assert exc_info.value.feed_id == FEED_ID
@@ -261,36 +234,29 @@ async def test_parse_single_video_entry_mime_type_unknown_type(
     assert valid_video_entry_data["ext"] in str(exc_info.value)
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "published"),
+    [
+        ("upload_date", "20230315", datetime(2023, 3, 15, tzinfo=UTC)),
+        ("release_timestamp", 1678881600, datetime(2023, 3, 15, 12, tzinfo=UTC)),
+    ],
+)
 @pytest.mark.asyncio
-async def test_parse_single_video_entry_success_with_upload_date(
+async def test_parse_single_video_entry_published_without_timestamp(
     youtube_handler: YoutubeHandler,
     valid_video_entry_data: dict[str, Any],
+    field: str,
+    value: Any,
+    published: datetime,
 ):
-    """Tests successful parsing when 'timestamp' is missing but 'upload_date' is present."""
+    """Without a timestamp, the upload date or release timestamp dates the entry."""
     del valid_video_entry_data["timestamp"]
-    expected_published = datetime(2023, 3, 15, 0, 0, 0, tzinfo=UTC)
-    valid_video_entry_data["upload_date"] = expected_published.strftime("%Y%m%d")
+    valid_video_entry_data[field] = value
     ytdlp_info = YtdlpInfo(valid_video_entry_data)
 
     download = await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
 
-    assert download.published == expected_published
-
-
-@pytest.mark.asyncio
-async def test_parse_single_video_entry_success_with_release_timestamp(
-    youtube_handler: YoutubeHandler,
-    valid_video_entry_data: dict[str, Any],
-):
-    """Tests successful parsing when only 'release_timestamp' is present."""
-    del valid_video_entry_data["timestamp"]
-    expected_published = datetime(2023, 3, 15, 12, 0, 0, tzinfo=UTC)
-    valid_video_entry_data["release_timestamp"] = expected_published.timestamp()
-    ytdlp_info = YtdlpInfo(valid_video_entry_data)
-
-    download = await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
-
-    assert download.published == expected_published
+    assert download.published == published
 
 
 @pytest.mark.asyncio
@@ -342,24 +308,13 @@ async def test_parse_single_video_entry_source_url_priority(
     )
 
 
-@pytest.mark.asyncio
-async def test_parse_single_video_entry_duration_as_int(
-    youtube_handler: YoutubeHandler, valid_video_entry_data: dict[str, Any]
-):
-    """Tests parsing when duration is an integer."""
-    valid_video_entry_data["duration"] = 120
-    ytdlp_info = YtdlpInfo(valid_video_entry_data)
-    download = await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
-    assert download.duration == 120
-
-
 def test_parse_single_video_entry_error_missing_id(
     valid_video_entry_data: dict[str, Any],
 ):
-    """Tests YtdlpYoutubeDataError when video ID is missing during YoutubeEntry creation."""
+    """Tests YtdlpDataError when video ID is missing during YoutubeEntry creation."""
     data_no_id = valid_video_entry_data.copy()
     del data_no_id["id"]
-    with pytest.raises(YtdlpYoutubeDataError) as e:
+    with pytest.raises(YtdlpDataError) as e:
         YoutubeEntry(YtdlpInfo(data_no_id), FEED_ID)
     assert e.value.feed_id == FEED_ID
     assert e.value.download_id == "<missing_id>"
@@ -370,11 +325,11 @@ async def test_parse_single_video_entry_error_video_filtered_out(
     youtube_handler: YoutubeHandler,
     valid_video_entry_data: dict[str, Any],
 ):
-    """Tests YtdlpYoutubeVideoFilteredOutError when video is filtered out (no ext/url/format_id)."""
+    """Tests YtdlpDownloadFilteredOutError when video is filtered out (no ext/url/format_id)."""
     del valid_video_entry_data["ext"]
     ytdlp_info = YtdlpInfo(valid_video_entry_data)
 
-    with pytest.raises(YtdlpYoutubeVideoFilteredOutError) as e:
+    with pytest.raises(YtdlpDownloadFilteredOutError) as e:
         await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
     assert e.value.feed_id == FEED_ID
     assert e.value.download_id == valid_video_entry_data["id"]
@@ -390,12 +345,12 @@ async def test_parse_single_video_entry_error_invalid_title(
     bad_title: str | None,
     valid_video_entry_data: dict[str, Any],
 ):
-    """Tests YtdlpYoutubeDataError for missing or invalid titles."""
+    """Tests YtdlpDataError for missing or invalid titles."""
     entry_id = valid_video_entry_data["id"]
     valid_video_entry_data["title"] = bad_title
     ytdlp_info = YtdlpInfo(valid_video_entry_data)
 
-    with pytest.raises(YtdlpYoutubeDataError) as e:
+    with pytest.raises(YtdlpDataError) as e:
         await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
 
     if bad_title is None:
@@ -410,11 +365,11 @@ async def test_parse_single_video_entry_error_missing_all_dts(
     youtube_handler: YoutubeHandler,
     valid_video_entry_data: dict[str, Any],
 ):
-    """Tests YtdlpYoutubeDataError when all date/timestamp fields are missing."""
+    """Tests YtdlpDataError when all date/timestamp fields are missing."""
     del valid_video_entry_data["timestamp"]
     ytdlp_info = YtdlpInfo(valid_video_entry_data)
 
-    with pytest.raises(YtdlpYoutubeDataError) as e:
+    with pytest.raises(YtdlpDataError) as e:
         await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
     assert "Missing published datetime" in str(e.value)
 
@@ -436,29 +391,14 @@ async def test_parse_single_video_entry_error_invalid_date_formats_for_dts(
     expected_msg_part: str,
     valid_video_entry_data: dict[str, Any],
 ):
-    """Tests YtdlpYoutubeDataError for various invalid date/timestamp formats."""
+    """Tests YtdlpDataError for various invalid date/timestamp formats."""
     del valid_video_entry_data["timestamp"]
     valid_video_entry_data[key] = bad_value
     ytdlp_info = YtdlpInfo(valid_video_entry_data)
 
-    with pytest.raises(YtdlpYoutubeDataError) as e:
+    with pytest.raises(YtdlpDataError) as e:
         await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
     assert expected_msg_part in str(e.value)
-    assert e.value.download_id == valid_video_entry_data["id"]
-
-
-@pytest.mark.asyncio
-async def test_parse_single_video_entry_error_missing_extension(
-    youtube_handler: YoutubeHandler,
-    valid_video_entry_data: dict[str, Any],
-):
-    """Tests YtdlpYoutubeVideoFilteredOutError if 'ext' is missing (filtered out by yt-dlp)."""
-    del valid_video_entry_data["ext"]
-    ytdlp_info = YtdlpInfo(valid_video_entry_data)
-
-    with pytest.raises(YtdlpYoutubeVideoFilteredOutError) as e:
-        await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
-    assert e.value.feed_id == FEED_ID
     assert e.value.download_id == valid_video_entry_data["id"]
 
 
@@ -478,11 +418,11 @@ async def test_parse_single_video_entry_error_invalid_duration(
     expected_msg_part: str,
     valid_video_entry_data: dict[str, Any],
 ):
-    """Tests YtdlpYoutubeDataError for invalid or unparsable duration values."""
+    """Tests YtdlpDataError for invalid or unparsable duration values."""
     valid_video_entry_data["duration"] = bad_duration
     ytdlp_info = YtdlpInfo(valid_video_entry_data)
 
-    with pytest.raises(YtdlpYoutubeDataError) as e:
+    with pytest.raises(YtdlpDataError) as e:
         await youtube_handler.extract_download_metadata(FEED_ID, ytdlp_info)
     assert expected_msg_part in str(e.value)
 
@@ -490,183 +430,83 @@ async def test_parse_single_video_entry_error_invalid_duration(
 # --- Tests for YoutubeHandler.determine_fetch_strategy ---
 
 
-@pytest.mark.asyncio
-@patch.object(YtdlpCore, "extract_playlist_info", new_callable=AsyncMock)
-async def test_determine_fetch_strategy_single_video(
-    mock_extract_playlist_info: AsyncMock,
-    youtube_handler: YoutubeHandler,
-    base_args: YtdlpArgs,
-):
-    """Tests strategy determination for a single YouTube video URL."""
-    initial_url = "https://www.youtube.com/watch?v=video123"
-    mock_extract_info_return = YtdlpInfo(
-        {
-            "extractor": "youtube",
-            "webpage_url": initial_url,
-            "id": "video123",
-        }
-    )
-
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        mock_extract_info_return, None
-    )
-
-    fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-
-    mock_extract_playlist_info.assert_called_once()
-    assert fetch_url == initial_url
-    assert ref_type == SourceType.SINGLE_VIDEO
+def _tab(url: str) -> dict[str, Any]:
+    """A channel tab as yt-dlp lists it among a channel's entries."""
+    return {"_type": "playlist", "id": url, "webpage_url": url}
 
 
+_CHANNEL = "https://www.youtube.com/@channel"
+_PLAYLIST = "https://www.youtube.com/playlist?list=PL123"
+_VIDEO = "https://www.youtube.com/watch?v=video123"
+
+
+@pytest.mark.parametrize(
+    ("extractor", "webpage_url", "entries", "expected"),
+    [
+        ("youtube", _VIDEO, None, (_VIDEO, SourceType.SINGLE_VIDEO)),
+        (
+            "youtube:tab",
+            _CHANNEL,
+            [_tab(f"{_CHANNEL}/{tab}") for tab in ("shorts", "videos", "playlists")],
+            (f"{_CHANNEL}/videos", SourceType.CHANNEL),
+        ),
+        (
+            "youtube:tab",
+            f"{_CHANNEL}/featured",
+            [_tab(f"{_CHANNEL}/shorts")],
+            (f"{_CHANNEL}/featured", SourceType.CHANNEL),
+        ),
+        ("youtube:tab", _CHANNEL, [], (_CHANNEL, SourceType.CHANNEL)),
+        (
+            "youtube:tab",
+            f"{_CHANNEL}/videos",
+            [],
+            (f"{_CHANNEL}/videos", SourceType.PLAYLIST),
+        ),
+        ("youtube:tab", _PLAYLIST, [{"id": "v1"}], (_PLAYLIST, SourceType.PLAYLIST)),
+        (
+            "someother:extractor",
+            "https://other.site/1",
+            None,
+            ("https://other.site/1", SourceType.UNKNOWN),
+        ),
+    ],
+    ids=[
+        "single_video",
+        "channel_videos_tab",
+        "channel_without_videos_tab",
+        "empty_channel",
+        "empty_channel_tab",
+        "playlist",
+        "unknown_extractor",
+    ],
+)
 @pytest.mark.asyncio
 @patch.object(YtdlpCore, "extract_playlist_info")
-async def test_determine_fetch_strategy_channel_main_page_finds_videos_tab(
+async def test_determine_fetch_strategy(
     mock_extract_playlist_info: AsyncMock,
     youtube_handler: YoutubeHandler,
     base_args: YtdlpArgs,
+    extractor: str,
+    webpage_url: str,
+    entries: list[dict[str, Any]] | None,
+    expected: tuple[str, SourceType],
 ):
-    """Tests strategy for a main channel page, successfully finding the 'Videos' tab."""
-    initial_url = "https://www.youtube.com/@channelhandle"
-    videos_tab_url = "https://www.youtube.com/@channelhandle/videos"
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        YtdlpInfo(
-            {
-                "extractor": "youtube:tab",
-                "_type": "playlist",
-                "webpage_url": initial_url,  # or some resolved channel URL
-                "id": "channelhandle_id",  # Main ID for YoutubeEntry
-                "entries": [
-                    {
-                        "_type": "playlist",
-                        "id": "shorts_tab_id",
-                        "webpage_url": "https://www.youtube.com/@channelhandle/shorts",
-                    },
-                    {
-                        "_type": "playlist",
-                        "id": "videos_tab_id",
-                        "webpage_url": videos_tab_url,
-                    },
-                    {
-                        "_type": "playlist",
-                        "id": "playlists_tab_id",
-                        "webpage_url": "https://www.youtube.com/@channelhandle/playlists",
-                    },
-                ],
-            }
-        ),
-        None,
+    """The resolved URL and source type follow from what yt-dlp discovered."""
+    info: dict[str, Any] = {
+        "id": "x",
+        "extractor": extractor,
+        "webpage_url": webpage_url,
+    }
+    if entries is not None:
+        info |= {"_type": "playlist", "entries": entries}
+    mock_extract_playlist_info.return_value = YtdlpRunResult(YtdlpInfo(info), None)
+
+    result = await youtube_handler.determine_fetch_strategy(
+        FEED_ID, "https://www.youtube.com/asked", base_args
     )
 
-    fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-
-    mock_extract_playlist_info.assert_called_once()
-    assert fetch_url == videos_tab_url
-    assert ref_type == SourceType.CHANNEL
-
-
-@pytest.mark.asyncio
-@patch.object(YtdlpCore, "extract_playlist_info")
-async def test_determine_fetch_strategy_channel_main_page_no_videos_tab(
-    mock_extract_playlist_info: AsyncMock,
-    youtube_handler: YoutubeHandler,
-    base_args: YtdlpArgs,
-):
-    """Tests strategy for a main channel page where 'Videos' tab is not found, defaulting to the resolved URL."""
-    initial_url = "https://www.youtube.com/channel/UCxxxx"
-    resolved_channel_url = (
-        "https://www.youtube.com/channel/UCxxxx/resolved"  # Mock a resolved URL
-    )
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        YtdlpInfo(
-            {
-                "extractor": "youtube:tab",
-                "_type": "playlist",
-                "webpage_url": resolved_channel_url,
-                "id": "UCxxxx_id",
-                "entries": [
-                    {
-                        "_type": "playlist",
-                        "id": "UCxxxx_shorts_id",
-                        "webpage_url": "https://www.youtube.com/channel/UCxxxx/shorts",
-                    },
-                    # No "/videos" tab
-                ],
-            }
-        ),
-        None,
-    )
-
-    fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-
-    assert fetch_url == resolved_channel_url
-    assert ref_type == SourceType.CHANNEL
-
-
-@pytest.mark.asyncio
-@patch("anypod.ytdlp_wrapper.handlers.youtube_handler.YtdlpCore.extract_playlist_info")
-async def test_determine_fetch_strategy_channel_videos_tab_direct(
-    mock_extract_playlist_info: AsyncMock,
-    youtube_handler: YoutubeHandler,
-    base_args: YtdlpArgs,
-):
-    """Tests strategy for a direct URL to a channel's 'Videos' tab."""
-    initial_url = "https://www.youtube.com/@channelhandle/videos"
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        YtdlpInfo(
-            {
-                "extractor": "youtube:tab",
-                "_type": "playlist",
-                "webpage_url": initial_url,
-                "id": "videos_page_id",
-                "entries": [{"id": "v1"}, {"id": "v2"}],
-            }
-        ),
-        None,
-    )
-
-    fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-    assert fetch_url == initial_url
-    assert ref_type == SourceType.PLAYLIST
-
-
-@pytest.mark.asyncio
-async def test_determine_fetch_strategy_playlist_url(
-    youtube_handler: YoutubeHandler, base_args: YtdlpArgs
-):
-    """Tests strategy for a regular playlist URL."""
-    initial_url = "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxx"
-    mock_extract_info_return = YtdlpInfo(
-        {
-            "extractor": "youtube:tab",
-            "_type": "playlist",
-            "webpage_url": initial_url,
-            "id": "playlist_id",
-            "entries": [{"id": "v1"}, {"id": "v2"}, {"id": "v3"}],
-        }
-    )
-
-    with patch.object(
-        YtdlpCore, "extract_playlist_info", new_callable=AsyncMock
-    ) as mock_extract_playlist_info:
-        mock_extract_playlist_info.return_value = YtdlpRunResult(
-            payload=mock_extract_info_return, logs=None
-        )
-
-        fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-            FEED_ID, initial_url, base_args
-        )
-
-        mock_extract_playlist_info.assert_called_once()
-        assert fetch_url == initial_url
-        assert ref_type == SourceType.PLAYLIST
+    assert result == expected
 
 
 @pytest.mark.asyncio
@@ -676,7 +516,7 @@ async def test_determine_fetch_strategy_playlists_tab_error(
     youtube_handler: YoutubeHandler,
     base_args: YtdlpArgs,
 ):
-    """Tests that a 'playlists' tab URL raises YtdlpYoutubeDataError."""
+    """Tests that a 'playlists' tab URL raises YtdlpDataError."""
     initial_url = "https://www.youtube.com/@channelhandle/playlists"
     mock_extract_playlist_info.return_value = YtdlpRunResult(
         YtdlpInfo(
@@ -688,7 +528,7 @@ async def test_determine_fetch_strategy_playlists_tab_error(
         ),
         None,
     )
-    with pytest.raises(YtdlpYoutubeDataError):
+    with pytest.raises(YtdlpDataError):
         await youtube_handler.determine_fetch_strategy(FEED_ID, initial_url, base_args)
 
 
@@ -710,356 +550,7 @@ async def test_determine_fetch_strategy_discovery_fails(
         await youtube_handler.determine_fetch_strategy(FEED_ID, initial_url, base_args)
 
 
-@pytest.mark.asyncio
-@patch.object(YtdlpCore, "extract_playlist_info")
-async def test_determine_fetch_strategy_unknown_extractor(
-    mock_extract_playlist_info: AsyncMock,
-    youtube_handler: YoutubeHandler,
-    base_args: YtdlpArgs,
-):
-    """Tests strategy for an unhandled extractor type."""
-    initial_url = "https://some.other.video.site/video1"
-    resolved_url_from_yt_dlp = "https://resolved.other.site/video1"
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        YtdlpInfo(
-            {
-                "extractor": "someother:extractor",
-                "webpage_url": resolved_url_from_yt_dlp,
-                "id": "other_site_video_id",
-            }
-        ),
-        None,
-    )
-
-    fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-
-    assert fetch_url == resolved_url_from_yt_dlp
-    assert ref_type == SourceType.UNKNOWN
-
-
-@pytest.mark.asyncio
-@patch.object(YtdlpCore, "extract_playlist_info")
-async def test_determine_fetch_strategy_channel_with_no_videos_but_has_entries(
-    mock_extract_playlist_info: AsyncMock,
-    youtube_handler: YoutubeHandler,
-    base_args: YtdlpArgs,
-):
-    """Tests channel identification when entries exist but Videos tab is not found."""
-    initial_url = "https://www.youtube.com/@newchannel"
-    resolved_channel_url = "https://www.youtube.com/@newchannel/featured"
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        YtdlpInfo(
-            {
-                "extractor": "youtube:tab",
-                "_type": "playlist",
-                "webpage_url": resolved_channel_url,
-                "id": "newchannel_id",
-                "entries": [
-                    {
-                        "_type": "playlist",
-                        "id": "shorts_tab_id",
-                        "webpage_url": "https://www.youtube.com/@newchannel/shorts",
-                    },
-                    {
-                        "_type": "playlist",
-                        "id": "community_tab_id",
-                        "webpage_url": "https://www.youtube.com/@newchannel/community",
-                    },
-                    # No videos tab
-                ],
-            }
-        ),
-        None,
-    )
-
-    fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-
-    # Should fallback to using the resolved URL as CHANNEL type
-    assert fetch_url == resolved_channel_url
-    assert ref_type == SourceType.CHANNEL
-
-
-@pytest.mark.asyncio
-@patch.object(YtdlpCore, "extract_playlist_info")
-async def test_determine_fetch_strategy_channel_with_empty_entries(
-    mock_extract_playlist_info: AsyncMock,
-    youtube_handler: YoutubeHandler,
-    base_args: YtdlpArgs,
-):
-    """Tests channel identification when channel has no entries (empty/new channel)."""
-    initial_url = "https://www.youtube.com/@emptychannel"
-    resolved_channel_url = "https://www.youtube.com/@emptychannel/featured"
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        YtdlpInfo(
-            {
-                "extractor": "youtube:tab",
-                "_type": "playlist",
-                "webpage_url": resolved_channel_url,
-                "id": "emptychannel_id",
-                "entries": [],  # Empty channel
-            }
-        ),
-        None,
-    )
-
-    fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-
-    # Should identify as channel even with empty entries
-    assert fetch_url == resolved_channel_url
-    assert ref_type == SourceType.CHANNEL
-
-
-@pytest.mark.asyncio
-@patch.object(YtdlpCore, "extract_playlist_info")
-async def test_determine_fetch_strategy_existing_channel_tab_not_main_page(
-    mock_extract_playlist_info: AsyncMock,
-    youtube_handler: YoutubeHandler,
-    base_args: YtdlpArgs,
-):
-    """Tests that existing channel tabs are not treated as main channel pages."""
-    initial_url = "https://www.youtube.com/@channel/shorts"
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        YtdlpInfo(
-            {
-                "extractor": "youtube:tab",
-                "_type": "playlist",
-                "webpage_url": initial_url,
-                "id": "channel_shorts_id",
-                "entries": [
-                    {"id": "short1"},
-                    {"id": "short2"},
-                ],
-            }
-        ),
-        None,
-    )
-
-    fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-
-    # Should be treated as COLLECTION, not attempt channel tab resolution
-    assert fetch_url == initial_url
-    assert ref_type == SourceType.PLAYLIST
-
-
-# --- Tests for YoutubeHandler source_type preservation and channel classification ---
-
-
-@pytest.mark.asyncio
-@patch.object(YtdlpCore, "extract_playlist_info")
-async def test_determine_fetch_strategy_preserves_channel_classification(
-    mock_extract_playlist_info: AsyncMock,
-    youtube_handler: YoutubeHandler,
-    base_args: YtdlpArgs,
-):
-    """Test that channel classification is properly preserved through the discovery process.
-
-    This test covers the YouTube channel classification fix where the source_type
-    was being lost during the feed metadata synchronization process.
-    """
-    initial_url = "https://www.youtube.com/@testchannel"
-    videos_tab_url = "https://www.youtube.com/@testchannel/videos"
-
-    # Mock yt-dlp discovery response for a channel with videos tab
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        YtdlpInfo(
-            {
-                "extractor": "youtube:tab",
-                "_type": "playlist",
-                "webpage_url": initial_url,
-                "id": "testchannel_main",
-                "title": "Test Channel",
-                "description": "A test channel description",
-                "uploader": "Test Channel Creator",
-                "thumbnail": "https://yt3.googleusercontent.com/testchannel_image",
-                "epoch": 1678886400,
-                "entries": [
-                    {
-                        "_type": "playlist",
-                        "id": "testchannel_videos",
-                        "webpage_url": videos_tab_url,
-                        "title": "Videos",
-                    },
-                    {
-                        "_type": "playlist",
-                        "id": "testchannel_playlists",
-                        "webpage_url": "https://www.youtube.com/@testchannel/playlists",
-                        "title": "Playlists",
-                    },
-                    {
-                        "_type": "playlist",
-                        "id": "testchannel_about",
-                        "webpage_url": "https://www.youtube.com/@testchannel/about",
-                        "title": "About",
-                    },
-                ],
-            }
-        ),
-        None,
-    )
-
-    fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-
-    # Verify that the fetch strategy correctly identifies this as a channel
-    assert fetch_url == videos_tab_url
-    assert ref_type == SourceType.CHANNEL
-
-    # Verify that if we extract feed metadata from this discovery result,
-    # the source_type is correctly set to CHANNEL
-    discovery_result = mock_extract_playlist_info.return_value.payload
-    extracted_feed = youtube_handler.extract_feed_metadata(
-        FEED_ID, discovery_result, ref_type, initial_url
-    )
-
-    # THE CRITICAL ASSERTION: source_type should be CHANNEL, not UNKNOWN
-    assert extracted_feed.source_type == SourceType.CHANNEL
-    assert extracted_feed.title == "Test Channel"
-    assert extracted_feed.description == "A test channel description"
-    assert extracted_feed.author == "Test Channel Creator"
-    assert (
-        extracted_feed.remote_image_url
-        == "https://yt3.googleusercontent.com/testchannel_image"
-    )
-
-
-@pytest.mark.asyncio
-@patch.object(YtdlpCore, "extract_playlist_info")
-async def test_determine_fetch_strategy_channel_without_videos_tab_still_classified_correctly(
-    mock_extract_playlist_info: AsyncMock,
-    youtube_handler: YoutubeHandler,
-    base_args: YtdlpArgs,
-):
-    """Test that channels without explicit videos tab are still classified as CHANNEL."""
-    initial_url = "https://www.youtube.com/@newchannel"
-    resolved_channel_url = "https://www.youtube.com/@newchannel/featured"
-
-    # Mock yt-dlp discovery response for a channel with no videos tab but still channel-like
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        YtdlpInfo(
-            {
-                "extractor": "youtube:tab",
-                "_type": "playlist",
-                "webpage_url": resolved_channel_url,
-                "id": "newchannel_id",
-                "title": "New Channel",
-                "description": "A new channel with no videos yet",
-                "uploader": "New Channel Creator",
-                "thumbnail": "https://yt3.googleusercontent.com/newchannel_default",
-                "epoch": 1678886400,  # yt-dlp request timestamp
-                "entries": [
-                    {
-                        "_type": "playlist",
-                        "id": "newchannel_community_id",
-                        "webpage_url": "https://www.youtube.com/@newchannel/community",
-                        "title": "Community",
-                    },
-                    # No videos tab available
-                ],
-            }
-        ),
-        None,
-    )
-
-    fetch_url, ref_type = await youtube_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-
-    # Should still be classified as channel even without videos tab
-    assert fetch_url == resolved_channel_url
-    assert ref_type == SourceType.CHANNEL
-
-    # Extract feed metadata and verify source_type preservation
-    discovery_result = mock_extract_playlist_info.return_value.payload
-    extracted_feed = youtube_handler.extract_feed_metadata(
-        FEED_ID, discovery_result, ref_type, initial_url
-    )
-
-    # Should still be CHANNEL, not UNKNOWN
-    assert extracted_feed.source_type == SourceType.CHANNEL
-    assert extracted_feed.title == "New Channel"
-
-
-def test_extract_feed_metadata_channel_specific_fields():
-    """Test that channel-specific metadata fields are properly extracted."""
-    feed_id = "test_channel_metadata"
-
-    # Comprehensive channel metadata from yt-dlp
-    channel_ytdlp_data = {
-        "id": "channel_id_123",
-        "title": "Amazing Tech Channel",
-        "description": "We review the latest technology and gadgets",
-        "uploader": "Tech Reviewer",
-        "channel": "Amazing Tech Channel",  # Fallback for author
-        "thumbnail": "https://yt3.googleusercontent.com/amazing_tech_channel_image",
-        "uploader_id": "UCamazingtech123",
-        "channel_id": "UCamazingtech123",
-        "webpage_url": "https://www.youtube.com/@amazingtech",
-        "epoch": 1678886400,  # yt-dlp request timestamp
-    }
-
-    youtube_handler = YoutubeHandler()
-    ytdlp_info = YtdlpInfo(channel_ytdlp_data)
-
-    extracted_feed = youtube_handler.extract_feed_metadata(
-        feed_id,
-        ytdlp_info,
-        SourceType.CHANNEL,
-        "https://www.youtube.com/@amazingtech",
-    )
-
-    # Verify all metadata is correctly extracted
-    assert extracted_feed.source_type == SourceType.CHANNEL
-    assert extracted_feed.title == "Amazing Tech Channel"
-    assert extracted_feed.description == "We review the latest technology and gadgets"
-    assert (
-        extracted_feed.author == "Tech Reviewer"
-    )  # uploader takes precedence over channel
-    assert (
-        extracted_feed.remote_image_url
-        == "https://yt3.googleusercontent.com/amazing_tech_channel_image"
-    )
-    assert extracted_feed.subtitle is None  # Not available from yt-dlp
-    assert extracted_feed.language is None  # Not available from yt-dlp
-    assert extracted_feed.id == feed_id
-    assert extracted_feed.is_enabled is True
-
-
 # --- Tests for thumbnail URL query parameter preservation ---
-
-
-def test_clean_thumbnail_url_preserves_query_parameters():
-    """Test that _clean_thumbnail_url preserves query parameters required for YouTube thumbnails."""
-    original_url = "https://i.ytimg.com/pl_c/PL8mG-RkN2uTw7PhlnAr4pZZz2QubIbujH/studio_square_thumbnail.jpg?sqp=CNnJ9cQG-oaymwEICOADEOADSFqi85f_AwYIwe77sQY%3D&rs=AOn4CLB5y7iZmQcD8vHcdJ4WtzLCK_wOuQ"
-
-    # Create a YoutubeEntry instance to access the _clean_thumbnail_url method
-    video_data = {
-        "id": "test_video_123",
-        "title": "Test Video",
-        "timestamp": 1678886400,
-        "ext": "mp4",
-        "duration": 120,
-        "webpage_url": "https://www.youtube.com/watch?v=test_video_123",
-        "thumbnail": original_url,
-        "epoch": 1678886400,
-    }
-
-    video_entry = YoutubeEntry(YtdlpInfo(video_data), "test_feed")
-    url = video_entry.thumbnail
-
-    # Query parameters should be preserved as they are required for YouTube thumbnails
-    assert url is not None
-    assert "sqp=CNnJ9cQG-oaymwEICOADEOADSFqi85f_AwYIwe77sQY%3D" in url
-    assert "rs=AOn4CLB5y7iZmQcD8vHcdJ4WtzLCK_wOuQ" in url
-    assert url == original_url
 
 
 def test_thumbnail_property_preserves_query_parameters(youtube_handler: YoutubeHandler):

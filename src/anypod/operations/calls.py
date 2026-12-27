@@ -221,18 +221,7 @@ class ListCalls:
         )
         return CallList(
             calls=[
-                CallResult(
-                    at=call.at,
-                    interface=call.interface,
-                    name=call.name,
-                    client=call.client,
-                    arguments=call.arguments,
-                    outcome=call.outcome,
-                    error=call.error,
-                    duration_ms=call.duration_ms,
-                    run_id=call.run_id,
-                )
-                for call in calls
+                CallResult.model_validate(call, from_attributes=True) for call in calls
             ],
             truncated=truncated,
             summary=summary,

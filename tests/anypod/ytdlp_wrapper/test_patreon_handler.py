@@ -8,13 +8,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from anypod.db.types import SourceType
+from anypod.exceptions import YtdlpDataError, YtdlpDownloadFilteredOutError
 from anypod.ffprobe import FFProbe
 from anypod.ytdlp_wrapper.core import YtdlpArgs, YtdlpCore, YtdlpInfo, YtdlpRunResult
-from anypod.ytdlp_wrapper.handlers import (
-    PatreonHandler,
-    YtdlpPatreonDataError,
-    YtdlpPatreonPostFilteredOutError,
-)
+from anypod.ytdlp_wrapper.handlers import PatreonHandler
 
 FEED_ID = "patreon_feed"
 PATREON_SNAPSHOT = Path(__file__).parent / "snapshots" / "patreon_lemonade_stand.jsonl"
@@ -167,29 +164,18 @@ async def test_extract_download_metadata_uploader_is_campaign_not_poster(
 
 
 @pytest.mark.asyncio
-async def test_extract_download_metadata_uses_placeholder_when_filesize_missing(
+@pytest.mark.parametrize("filesize", [None, 0])
+async def test_extract_download_metadata_uses_placeholder_without_filesize(
     patreon_handler: PatreonHandler,
     valid_video_entry_data: dict[str, Any],
+    filesize: int | None,
 ) -> None:
-    """Missing filesize metadata should fall back to placeholder size."""
-    valid_video_entry_data.pop("filesize")
-    download_info = YtdlpInfo(valid_video_entry_data)
+    """A missing or zero filesize falls back to the placeholder size."""
+    valid_video_entry_data["filesize"] = filesize
 
-    download = await patreon_handler.extract_download_metadata(FEED_ID, download_info)
-
-    assert download.filesize == 1
-
-
-@pytest.mark.asyncio
-async def test_extract_download_metadata_uses_placeholder_when_filesize_zero(
-    patreon_handler: PatreonHandler,
-    valid_video_entry_data: dict[str, Any],
-) -> None:
-    """Zero filesize should be treated as missing and fall back to placeholder."""
-    valid_video_entry_data["filesize"] = 0
-    download_info = YtdlpInfo(valid_video_entry_data)
-
-    download = await patreon_handler.extract_download_metadata(FEED_ID, download_info)
+    download = await patreon_handler.extract_download_metadata(
+        FEED_ID, YtdlpInfo(valid_video_entry_data)
+    )
 
     assert download.filesize == 1
 
@@ -206,10 +192,7 @@ async def test_extract_download_metadata_probes_duration_when_missing(
         {
             "ext": "mp4",
             "duration": 0,
-            # preferred candidate comes from requested_downloads
-            "requested_downloads": [
-                {"url": "https://mux.com/video.mp4"},
-            ],
+            "url": "https://mux.com/video.mp4",
             "filesize": 3_100_000,
         }
     )
@@ -230,7 +213,7 @@ async def test_extract_download_metadata_filtered_when_ext_missing(
     minimal_entry_data: dict[str, Any],
 ):
     """Test extract_download_metadata with ext missing."""
-    with pytest.raises(YtdlpPatreonPostFilteredOutError):
+    with pytest.raises(YtdlpDownloadFilteredOutError):
         await patreon_handler.extract_download_metadata(
             FEED_ID, YtdlpInfo(minimal_entry_data)
         )
@@ -244,7 +227,7 @@ async def test_extract_download_metadata_error_when_timestamp_missing(
     """Test extract_download_metadata with timestamp missing."""
     data = valid_video_entry_data.copy()
     data.pop("timestamp")
-    with pytest.raises(YtdlpPatreonDataError) as e:
+    with pytest.raises(YtdlpDataError) as e:
         await patreon_handler.extract_download_metadata(FEED_ID, YtdlpInfo(data))
     assert e.value.feed_id == FEED_ID
     assert e.value.download_id == data["id"]
@@ -258,7 +241,7 @@ async def test_extract_download_metadata_error_when_mime_unknown(
     """Test extract_download_metadata with mime unknown."""
     data = valid_video_entry_data.copy()
     data["ext"] = "totallyfakeext"
-    with pytest.raises(YtdlpPatreonDataError) as e:
+    with pytest.raises(YtdlpDataError) as e:
         await patreon_handler.extract_download_metadata(FEED_ID, YtdlpInfo(data))
     assert e.value.feed_id == FEED_ID
     assert e.value.download_id == data["id"]
@@ -268,73 +251,62 @@ async def test_extract_download_metadata_error_when_mime_unknown(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "extractor", "info_type", "expected"),
+    [
+        (
+            "https://patreon.com/creator",
+            "patreon:campaign",
+            "playlist",
+            SourceType.PLAYLIST,
+        ),
+        (
+            "https://patreon.com/posts/123",
+            "patreon",
+            "video",
+            SourceType.SINGLE_VIDEO,
+        ),
+    ],
+)
 @patch.object(YtdlpCore, "extract_playlist_info", new_callable=AsyncMock)
-async def test_determine_fetch_strategy_playlist(
+async def test_determine_fetch_strategy(
     mock_extract_playlist_info: AsyncMock,
     patreon_handler: PatreonHandler,
     base_args: YtdlpArgs,
-):
-    """Test determine_fetch_strategy with playlist."""
-    initial_url = "https://patreon.com/creator"
+    url: str,
+    extractor: str,
+    info_type: str,
+    expected: SourceType,
+) -> None:
+    """A creator page is a playlist and a post is a single video."""
     mock_extract_playlist_info.return_value = YtdlpRunResult(
         YtdlpInfo(
             {
-                "extractor": "patreon:campaign",
-                "_type": "playlist",
-                "webpage_url": initial_url,
+                "extractor": extractor,
+                "_type": info_type,
+                "webpage_url": url,
                 "id": "123",
-                "epoch": 1700000000,
-                "title": "Creator",
             }
         ),
         None,
     )
-    fetch_url, st = await patreon_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-    assert fetch_url == initial_url
-    assert st == SourceType.PLAYLIST
 
-
-@pytest.mark.asyncio
-@patch.object(YtdlpCore, "extract_playlist_info", new_callable=AsyncMock)
-async def test_determine_fetch_strategy_single(
-    mock_extract_playlist_info: AsyncMock,
-    patreon_handler: PatreonHandler,
-    base_args: YtdlpArgs,
-):
-    """Test determine_fetch_strategy with single video."""
-    initial_url = "https://patreon.com/posts/123"
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        YtdlpInfo(
-            {
-                "extractor": "patreon",
-                "_type": "video",
-                "webpage_url": initial_url,
-                "id": "123",
-                "epoch": 1700000000,
-                "title": "Post",
-            }
-        ),
-        None,
+    assert await patreon_handler.determine_fetch_strategy(FEED_ID, url, base_args) == (
+        url,
+        expected,
     )
-    fetch_url, st = await patreon_handler.determine_fetch_strategy(
-        FEED_ID, initial_url, base_args
-    )
-    assert fetch_url == initial_url
-    assert st == SourceType.SINGLE_VIDEO
 
 
 # --- Attachment filtering tests ---
 
 
-def test_prepare_downloads_info_args_passes_user_match_filters_unchanged(
+def test_prepare_args_passes_user_match_filters_unchanged(
     patreon_handler: PatreonHandler,
 ) -> None:
     """A feed's --match-filters reach yt-dlp alone, so yt-dlp cannot OR them wider."""
     user_args = ["--match-filters", "vcodec & vcodec != 'none'"]
 
-    cmd = patreon_handler.prepare_downloads_info_args(YtdlpArgs(user_args)).to_list()
+    cmd = patreon_handler.prepare_args(YtdlpArgs(user_args)).to_list()
 
     filters = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--match-filters"]
     assert filters == ["vcodec & vcodec != 'none'"]

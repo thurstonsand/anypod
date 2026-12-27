@@ -91,18 +91,14 @@ def create_server(
 
 def create_admin_server(
     settings: AppSettings,
-    file_manager: FileManager,
     feed_database: FeedDatabase,
-    download_database: DownloadDatabase,
     operations: Operations,
 ) -> uvicorn.Server:
     """Create and configure a uvicorn HTTP server for the admin FastAPI app.
 
     Args:
         settings: Application settings containing admin server configuration.
-        file_manager: The file manager instance.
         feed_database: The feed database instance.
-        download_database: The download database instance.
         operations: Admin operation services served by the admin routes.
 
     Returns:
@@ -110,9 +106,7 @@ def create_admin_server(
     """
     logger.debug("Creating FastAPI admin application.")
     app = create_admin_app(
-        file_manager=file_manager,
         feed_database=feed_database,
-        download_database=download_database,
         operations=operations,
     )
 

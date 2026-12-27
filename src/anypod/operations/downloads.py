@@ -53,33 +53,6 @@ class DownloadSummary(BaseModel):
     source_url: str
     transcript: TranscriptKind
 
-    @classmethod
-    def from_download(cls, download: Download, status: ShownStatus) -> DownloadSummary:
-        """Build the summary from a download's row.
-
-        Args:
-            download: The download's database row.
-            status: Its status as shown.
-
-        Returns:
-            The download as listed.
-        """
-        return cls(
-            download_id=download.id,
-            title=download.title,
-            status=status,
-            published=download.published,
-            duration=download.duration,
-            ext=download.ext,
-            filesize=download.filesize,
-            discovered_at=download.discovered_at,
-            downloaded_at=download.downloaded_at,
-            retries=download.retries,
-            last_error=download.last_error,
-            source_url=download.source_url,
-            transcript=transcript_kind(download),
-        )
-
 
 class DownloadList(BaseModel):
     """One page of a feed's downloads, newest first.
@@ -191,7 +164,22 @@ class ListDownloads:
         return DownloadList(
             feed_id=feed_id,
             downloads=[
-                DownloadSummary.from_download(d, shown) for d, shown in downloads
+                DownloadSummary(
+                    download_id=download.id,
+                    title=download.title,
+                    status=shown,
+                    published=download.published,
+                    duration=download.duration,
+                    ext=download.ext,
+                    filesize=download.filesize,
+                    discovered_at=download.discovered_at,
+                    downloaded_at=download.downloaded_at,
+                    retries=download.retries,
+                    last_error=download.last_error,
+                    source_url=download.source_url,
+                    transcript=transcript_kind(download),
+                )
+                for download, shown in downloads
             ],
             total=total,
             truncated=truncated,

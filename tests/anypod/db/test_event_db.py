@@ -16,6 +16,7 @@ import pytest_asyncio
 
 from anypod.config import FeedConfig
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
+from anypod.db.events import new_event
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     Download,
@@ -265,12 +266,14 @@ async def test_list_events_filters_newest_first_and_counts_what_it_cut(
         "run_1",
         [_sighting("aOHO7o9ZjlM", _FILTER), _sighting("QqtW2q9ftu0", None)],
     )
-    await event_db.record(
-        EventType.REQUEST_REJECTED,
-        FEED_ID,
-        "Refused add_download: yt-dlp could not read it.",
-        source_url="https://example.com/QqtW2q9ftu0-mirror",
-        detail={"operation": "add_download", "error": "yt-dlp could not read it."},
+    await event_db.append(
+        new_event(
+            EventType.REQUEST_REJECTED,
+            FEED_ID,
+            "Refused add_download: yt-dlp could not read it.",
+            source_url="https://example.com/QqtW2q9ftu0-mirror",
+            detail={"operation": "add_download", "error": "yt-dlp could not read it."},
+        )
     )
 
     by_url, by_url_total = await _list(event_db, query="qqtw2q9ftu0")
@@ -293,7 +296,7 @@ async def test_list_events_since_and_until_are_inclusive(
     event_db: EventDatabase,
 ) -> None:
     """Both ends of the since-until window are inclusive."""
-    await event_db.record(EventType.CURSOR_MOVED, FEED_ID, "Moved.")
+    await event_db.append(new_event(EventType.CURSOR_MOVED, FEED_ID, "Moved."))
     (event,), _ = await _list(event_db)
 
     at_both_ends, _ = await _list(event_db, since=event.at, until=event.at)
@@ -354,9 +357,9 @@ async def test_delete_before_removes_only_older_events(
     event_db: EventDatabase,
 ) -> None:
     """Retention deletes events before the cutoff and keeps the rest."""
-    await event_db.record(EventType.CURSOR_MOVED, FEED_ID, "First.")
+    await event_db.append(new_event(EventType.CURSOR_MOVED, FEED_ID, "First."))
     (first,), _ = await _list(event_db)
-    await event_db.record(EventType.CURSOR_MOVED, FEED_ID, "Second.")
+    await event_db.append(new_event(EventType.CURSOR_MOVED, FEED_ID, "Second."))
 
     deleted = await event_db.delete_before(first.at + timedelta(microseconds=1))
 

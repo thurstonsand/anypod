@@ -5,7 +5,6 @@ setup for the Anypod application, supporting both human-readable and JSON
 output formats with enhanced error information and context tracking.
 """
 
-from collections.abc import Mapping
 from contextvars import ContextVar
 import json
 import logging
@@ -146,30 +145,16 @@ class HumanReadableExtrasFormatter(logging.Formatter):
     """A custom formatter for human-readable logs with extra fields.
 
     Includes a base human-readable format and dynamically appends any 'extra'
-    fields passed to the logger. Also includes the context_id if set and
-    provides enhanced exception formatting with semantic trace information.
-
-    Attributes:
-        Standard logging.Formatter attributes plus custom formatting logic.
+    fields passed to the logger. Also provides enhanced exception formatting
+    with semantic trace information.
     """
-
-    def __init__(
-        self,
-        fmt: str | None = None,
-        datefmt: str | None = None,
-        style: Literal["%", "{", "$"] = "%",
-        validate: bool = True,
-        *,
-        defaults: Mapping[str, Any] | None = None,
-    ):
-        super().__init__(fmt, datefmt, style, validate, defaults=defaults)
 
     def format(self, record: logging.LogRecord) -> str:
         """Format a log record with human-readable output and extra fields.
 
         Creates a formatted log message that includes timestamp, level, logger name,
-        context ID, extra fields, and the main message, with enhanced exception
-        formatting when available.
+        extra fields, and the main message, with enhanced exception formatting
+        when available.
 
         Args:
             record: The log record to format.
@@ -298,21 +283,10 @@ class CustomJsonFormatter(JsonFormatter):
         """
         super().add_fields(log_data, record, message_dict)
 
-        # Always include semantic_trace if available
-        semantic_trace = getattr(record, "semantic_trace", None)
-        if semantic_trace:
-            log_data["semantic_trace"] = semantic_trace
-
-        # Always include exc_custom_attrs if available
-        exc_custom_attrs = getattr(record, "exc_custom_attrs", None)
-        if exc_custom_attrs:
-            log_data["exc_custom_attrs"] = exc_custom_attrs
-
         # Only include exc_info if stacktrace should be included
         if record.exc_info and not _should_include_stacktrace:
             # Remove exc_info from the log record to suppress the stacktrace
             log_data.pop("exc_info", None)
-            log_data.pop("exc_text", None)
 
 
 class MetricsFileFormatter(CustomJsonFormatter):
@@ -392,12 +366,6 @@ LOGGING_CONFIG: dict[str, Any] = {
             "level": "INFO",
             "propagate": False,
         },
-        "uvicorn.access": {
-            "handlers": ["console_handler"],
-            "level": "INFO",
-            "propagate": False,
-            "filters": ["color_message_filter"],
-        },
         "uvicorn.error": {
             "handlers": ["console_handler"],
             "level": "INFO",
@@ -449,13 +417,9 @@ def setup_logging(
     LOGGING_CONFIG["handlers"]["console_handler"]["level"] = log_level_upper
     LOGGING_CONFIG["loggers"]["anypod"]["level"] = min(log_level_val, logging.INFO)
 
-    actual_log_format = log_format_type.lower()
-    if actual_log_format == "json":
-        LOGGING_CONFIG["handlers"]["console_handler"]["formatter"] = "json_formatter"
-    elif actual_log_format == "human":
-        LOGGING_CONFIG["handlers"]["console_handler"]["formatter"] = (
-            "human_readable_formatter"
-        )
+    LOGGING_CONFIG["handlers"]["console_handler"]["formatter"] = (
+        "json_formatter" if log_format_type == "json" else "human_readable_formatter"
+    )
 
     LOGGING_CONFIG["handlers"].pop("metrics_file_handler", None)
     LOGGING_CONFIG["loggers"]["anypod"]["handlers"] = ["console_handler"]

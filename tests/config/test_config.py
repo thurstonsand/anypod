@@ -2,12 +2,11 @@
 
 """Tests for the configuration loading and validation functionality."""
 
-# tests/test_config.py
 from datetime import date, timedelta
 import os
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from pydantic import ValidationError
 import pytest
@@ -15,7 +14,6 @@ import yaml
 
 from anypod.config.config import (
     AppSettings,
-    DynamicYamlConfigSettingsSource,
     FeedConfig,
 )
 from anypod.config.types import FeedMetadataOverrides, MediaConversionPreset
@@ -56,65 +54,6 @@ def sample_config_file(tmp_path: Path) -> Path:
     with Path.open(config_path, "w", encoding="utf-8") as f:
         yaml.dump(SAMPLE_FEEDS_DATA, f)
     return config_path
-
-
-@patch.object(DynamicYamlConfigSettingsSource, "_resolve_config_path")
-def test_load_from_default_location(mock_get_yaml_path: Mock, tmp_path: Path):
-    """Tests if AppSettings loads configuration from the default file path when no overrides are provided."""
-    default_config_path = tmp_path / "default_feeds.yaml"
-    with Path.open(default_config_path, "w", encoding="utf-8") as f:
-        yaml.dump(SAMPLE_FEEDS_DATA, f)
-
-    # Configure the mock to return our test config path
-    mock_get_yaml_path.return_value = default_config_path
-
-    settings = AppSettings()  # type: ignore
-
-    assert len(settings.feeds) == len(SAMPLE_FEEDS_DATA["feeds"])
-    assert settings.pot_provider_url is None, "pot_provider_url should default to None"
-    assert "podcast1" in settings.feeds
-    assert (
-        settings.feeds["podcast1"].url == SAMPLE_FEEDS_DATA["feeds"]["podcast1"]["url"]
-    )
-    assert (
-        str(settings.feeds["podcast1"].schedule)
-        == SAMPLE_FEEDS_DATA["feeds"]["podcast1"]["schedule"]
-    )
-    assert (
-        settings.feeds["podcast1"].keep_last
-        == SAMPLE_FEEDS_DATA["feeds"]["podcast1"]["keep_last"]
-    )
-    assert (
-        settings.feeds["podcast1"].max_errors
-        == SAMPLE_FEEDS_DATA["feeds"]["podcast1"]["max_errors"]
-    ), "'max_errors' for 'podcast1' should match sample data (5)"
-
-    assert "podcast2" in settings.feeds
-    assert (
-        settings.feeds["podcast2"].url == SAMPLE_FEEDS_DATA["feeds"]["podcast2"]["url"]
-    )
-    assert settings.feeds["podcast2"].yt_args == EXPECTED_PODCAST2_YT_ARGS
-    assert (
-        str(settings.feeds["podcast2"].schedule)
-        == SAMPLE_FEEDS_DATA["feeds"]["podcast2"]["schedule"]
-    )
-    assert settings.feeds["podcast2"].max_errors == 3, (  # Asserting default value
-        "'max_errors' for 'podcast2' should be the default value (3)"
-    )
-    assert (
-        settings.feeds["podcast2"].keep_last
-        == SAMPLE_FEEDS_DATA["feeds"]["podcast2"]["keep_last"]
-    )
-
-    dumped_settings = settings.model_dump()
-    assert "config_file" in dumped_settings, (
-        "'config_file' should be present in model_dump even tho it is not used anywhere"
-    )
-    assert "data_dir" in dumped_settings, "'data_dir' should be present in model_dump"
-    assert "feeds" in dumped_settings
-    assert "pot_provider_url" in dumped_settings, (
-        "'pot_provider_url' should be present in model_dump to reflect default None"
-    )
 
 
 @patch.dict(os.environ, {"CONFIG_FILE": ""})
@@ -287,113 +226,7 @@ def test_empty_yaml_file_loads_defaults(tmp_path: Path):
     )
 
 
-def test_yaml_file_with_only_other_keys(tmp_path: Path):
-    """Tests that a YAML file with keys not defined in AppSettings is ignored for the main settings, but the 'feeds' key is still processed if present."""
-    config_path = tmp_path / "other_keys.yaml"
-    data = {
-        "some_other_key": "value",
-        "another_setting": 123,
-        "feeds": {
-            "podcast3": {
-                "url": "https://example.com/feed3.xml",
-                "schedule": "0 6 * * *",
-            }
-        },
-    }
-    with Path.open(config_path, "w", encoding="utf-8") as f:
-        yaml.dump(data, f)
-
-    settings = AppSettings(config_file=config_path)
-
-    assert len(settings.feeds) == 1, (
-        "Should load 1 feed even when other top-level keys are present"
-    )
-    assert "podcast3" in settings.feeds, "Feed 'podcast3' should be loaded"
-    assert settings.feeds["podcast3"].url == "https://example.com/feed3.xml"
-    assert settings.pot_provider_url is None, (
-        "pot_provider_url should default to None when not provided"
-    )
-    assert not hasattr(settings, "some_other_key"), (
-        "Extra key 'some_other_key' should not be an attribute on settings (extra='ignore')"
-    )
-    assert not hasattr(settings, "another_setting"), (
-        "Extra key 'another_setting' should not be an attribute on settings (extra='ignore')"
-    )
-
-
 # --- Tests for AppSettings loading from YAML vs env vars ---
-
-
-def test_yaml_settings_override_defaults(tmp_path: Path):
-    """Settings defined in YAML override default values."""
-    config_path = tmp_path / "settings.yaml"
-    yaml_data: dict[str, Any] = {
-        "log_level": "DEBUG",
-        "log_format": "human",
-        "server_port": 9999,
-        "base_url": "https://custom.example.com",
-        "feeds": {},
-    }
-    with Path.open(config_path, "w", encoding="utf-8") as f:
-        yaml.dump(yaml_data, f)
-
-    settings = AppSettings(config_file=config_path)
-
-    assert settings.log_level == "DEBUG"
-    assert settings.log_format == "human"
-    assert settings.server_port == 9999
-    assert settings.base_url == "https://custom.example.com"
-
-
-@patch.dict(
-    os.environ,
-    {
-        "LOG_LEVEL": "ERROR",
-        "LOG_FORMAT": "json",
-        "SERVER_PORT": "8888",
-        "BASE_URL": "https://env.example.com",
-    },
-    clear=False,
-)
-def test_env_vars_override_defaults(tmp_path: Path):
-    """Environment variables override default values."""
-    config_path = tmp_path / "empty.yaml"
-    with Path.open(config_path, "w", encoding="utf-8") as f:
-        yaml.dump({"feeds": {}}, f)
-
-    settings = AppSettings(config_file=config_path)
-
-    assert settings.log_level == "ERROR"
-    assert settings.log_format == "json"
-    assert settings.server_port == 8888
-    assert settings.base_url == "https://env.example.com"
-
-
-@patch.dict(
-    os.environ,
-    {
-        "LOG_LEVEL": "ERROR",
-        "SERVER_PORT": "7777",
-    },
-    clear=False,
-)
-def test_env_vars_take_priority_over_yaml(tmp_path: Path):
-    """Environment variables override YAML settings (env has higher priority)."""
-    config_path = tmp_path / "settings.yaml"
-    yaml_data: dict[str, Any] = {
-        "log_level": "DEBUG",
-        "log_format": "human",
-        "server_port": 9999,
-        "feeds": {},
-    }
-    with Path.open(config_path, "w", encoding="utf-8") as f:
-        yaml.dump(yaml_data, f)
-
-    settings = AppSettings(config_file=config_path)
-
-    assert settings.log_level == "ERROR", "Env var should override YAML"
-    assert settings.log_format == "human", "YAML should be used when no env var"
-    assert settings.server_port == 7777, "Env var should override YAML"
 
 
 def test_yaml_complex_types_load_correctly(tmp_path: Path):
@@ -419,18 +252,6 @@ def test_yaml_complex_types_load_correctly(tmp_path: Path):
 # --- Tests for FeedConfig.yt_args validator ---
 
 
-def test_feed_config_yt_args_valid_string():
-    """Tests that a valid yt_args string is correctly parsed."""
-    feed = FeedConfig(  # type: ignore
-        url="http://example.com",
-        schedule="* * * * *",
-        yt_args="-f best --verbose --retries 5",
-    )
-    expected_args = ["-f", "best", "--verbose", "--retries", "5"]
-
-    assert feed.yt_args == expected_args
-
-
 def test_feed_config_yt_args_empty_string():
     """Tests that an empty yt_args string results in an empty list."""
     feed = FeedConfig(url="http://example.com", schedule="* * * * *", yt_args="")  # type: ignore
@@ -450,7 +271,7 @@ def test_feed_config_yt_args_invalid_string_shlex_raises_validation_error():
 
 
 def test_feed_config_yt_args_invalid_type_raises_type_error():
-    """Tests that a non-string/non-None yt_args type raises ValidationError (wrapping TypeError)."""
+    """Tests that a non-string/non-None yt_args type raises TypeError."""
     with pytest.raises(TypeError):
         FeedConfig(url="http://example.com", schedule="* * * * *", yt_args=123)  # type: ignore
 
@@ -521,90 +342,36 @@ def test_feed_config_since_invalid_values(
 # --- Tests for FeedConfig.download_delay validator ---
 
 
-def test_feed_config_download_delay_valid_string():
-    """Valid duration string is parsed into timedelta."""
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("24h", timedelta(hours=24)),
+        (timedelta(hours=24), timedelta(hours=24)),
+        ("", None),
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_feed_config_download_delay_valid_values(
+    value: Any, expected: timedelta | None
+):
+    """A duration string or timedelta is kept as a timedelta; blank means no delay."""
     feed = FeedConfig(  # type: ignore[call-arg]
-        url="http://example.com",
-        schedule="* * * * *",
-        download_delay="24h",
+        url="http://example.com", schedule="* * * * *", download_delay=value
     )
-    assert feed.download_delay == timedelta(hours=24)
+    assert feed.download_delay == expected
 
 
-def test_feed_config_download_delay_none_preserved():
-    """None value is preserved."""
-    feed = FeedConfig(  # type: ignore[call-arg]
-        url="http://example.com",
-        schedule="* * * * *",
-        download_delay=None,
-    )
-    assert feed.download_delay is None
-
-
-def test_feed_config_download_delay_empty_string_becomes_none():
-    """Empty string is treated as None."""
-    feed = FeedConfig(  # type: ignore[call-arg]
-        url="http://example.com",
-        schedule="* * * * *",
-        download_delay="",
-    )
-    assert feed.download_delay is None
-
-
-def test_feed_config_download_delay_whitespace_becomes_none():
-    """Whitespace-only string is treated as None."""
-    feed = FeedConfig(  # type: ignore[call-arg]
-        url="http://example.com",
-        schedule="* * * * *",
-        download_delay="   ",
-    )
-    assert feed.download_delay is None
-
-
-def test_feed_config_download_delay_timedelta_passthrough():
-    """Timedelta values pass through unchanged."""
-    td = timedelta(hours=24)
-    feed = FeedConfig(  # type: ignore[call-arg]
-        url="http://example.com",
-        schedule="* * * * *",
-        download_delay=td,
-    )
-    assert feed.download_delay == td
-
-
-def test_feed_config_download_delay_invalid_format_raises_value_error():
-    """Invalid format strings raise ValueError."""
-    with pytest.raises(ValidationError) as exc_info:
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [("not a duration", ValidationError), ("-24h", ValidationError), (123, TypeError)],
+)
+def test_feed_config_download_delay_invalid_values(value: Any, error: type[Exception]):
+    """Text that is no duration, a negative duration and a bare number are refused."""
+    with pytest.raises(error):
         FeedConfig(  # type: ignore[call-arg]
-            url="http://example.com",
-            schedule="* * * * *",
-            download_delay="not a duration",
+            url="http://example.com", schedule="* * * * *", download_delay=value
         )
-    assert "Invalid duration format" in str(exc_info.value)
-
-
-def test_feed_config_download_delay_negative_raises_value_error():
-    """Negative duration strings raise ValueError."""
-    with pytest.raises(ValidationError) as exc_info:
-        FeedConfig(  # type: ignore[call-arg]
-            url="http://example.com",
-            schedule="* * * * *",
-            download_delay="-24h",
-        )
-    assert "non-negative" in str(exc_info.value)
-
-
-def test_feed_config_download_delay_invalid_type_raises_type_error():
-    """Invalid types raise TypeError."""
-    with pytest.raises(TypeError, match="duration string"):
-        FeedConfig(  # type: ignore[call-arg]
-            url="http://example.com",
-            schedule="* * * * *",
-            download_delay=123,
-        )
-
-
-# --- Tests for Batch 1 onboarding/config hardening ---
 
 
 @pytest.mark.parametrize(

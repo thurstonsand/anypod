@@ -8,7 +8,6 @@ which keeps the peak to the largest stage: the diarizer hearing one window.
 
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
 import gc
 from pathlib import Path
 import subprocess
@@ -33,13 +32,6 @@ class TranscriptionFailure(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
-
-
-_NO_AUDIO_MARKERS = (
-    "does not contain any stream",
-    "matches no streams",
-    "Output file is empty",
-)
 
 
 def decode_audio(media: Path, pcm: Path, threads: int) -> None:
@@ -78,7 +70,7 @@ def decode_audio(media: Path, pcm: Path, threads: int) -> None:
         check=False,
     )
     error = result.stderr.strip()
-    if any(marker in error for marker in _NO_AUDIO_MARKERS) or (
+    if "does not contain any stream" in error or (
         result.returncode == 0 and pcm.stat().st_size == 0
     ):
         raise TranscriptionFailure("the media file has no audio stream.")
@@ -111,18 +103,6 @@ class Audio:
         return samples
 
 
-@dataclass(frozen=True, slots=True)
-class Diarization:
-    """Who spoke when, with each voice's stretches linked across windows.
-
-    Attributes:
-        turns: Every stretch of speech, in order of start, under its voice's
-            final label.
-    """
-
-    turns: list[RawTurn]
-
-
 def _embed(
     extractor: sherpa_onnx.SpeakerEmbeddingExtractor,
     audio: Audio,
@@ -140,7 +120,7 @@ def _embed(
 
 def diarize(
     audio: Audio, models: ModelPaths, threads: int, log: Callable[[str], None]
-) -> Diarization:
+) -> list[RawTurn]:
     """Find who spoke when, one window at a time, then link the windows' voices.
 
     Args:
@@ -150,7 +130,7 @@ def diarize(
         log: Reports progress.
 
     Returns:
-        Every stretch of speech under its voice's label.
+        Every stretch of speech, in order of start, under its voice's label.
     """
     embedding = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
         model=str(models.diarizer_embedding), num_threads=threads
@@ -204,7 +184,7 @@ def diarize(
         turn.model_copy(update={"label": merged.get(turn.label, turn.label)})
         for turn in turns
     ]
-    return Diarization(turns=pipeline.renumber(linked))
+    return pipeline.renumber(linked)
 
 
 def _decode(
@@ -245,7 +225,7 @@ def transcribe(
     models: ModelPaths,
     threads: int,
     log: Callable[[str], None],
-) -> tuple[list[RawWord], int]:
+) -> list[RawWord]:
     """Write every word with its times, then decode blanks that hold speech again.
 
     Args:
@@ -256,7 +236,7 @@ def transcribe(
         log: Reports progress.
 
     Returns:
-        Every word, in order of start, and how many words the second look added.
+        Every word, in order of start.
     """
     recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
         encoder=str(models.transcriber_encoder),
@@ -286,7 +266,7 @@ def transcribe(
     gc.collect()
     filled = pipeline.fill_gaps(words, found)
     log(f"second look at {len(gaps)} blanks added {len(filled) - len(words)} words")
-    return filled, len(filled) - len(words)
+    return filled
 
 
 def voiceprints(
@@ -355,9 +335,9 @@ def run(
     decode_audio(media, pcm, threads)
     audio = Audio(pcm)
     log(f"decoded {audio.duration:.0f} s of audio")
-    diarization = diarize(audio, models, threads, log)
-    words, _ = transcribe(audio, diarization.turns, models, threads, log)
-    voices = voiceprints(audio, words, diarization.turns, models, threads)
+    turns = diarize(audio, models, threads, log)
+    words = transcribe(audio, turns, models, threads, log)
+    voices = voiceprints(audio, words, turns, models, threads)
     return RawTranscript(
         version=RAW_VERSION,
         duration=audio.duration,
@@ -368,7 +348,7 @@ def run(
         ],
         turns=[
             RawTurn(start=round(t.start, 3), end=round(t.end, 3), label=t.label)
-            for t in diarization.turns
+            for t in turns
         ],
         voices=voices,
     )

@@ -39,7 +39,7 @@ from ..data_coordinator import DataCoordinator
 from ..db import DownloadDatabase, FeedDatabase, events
 from ..db.types import Download, Feed
 from ..editor.chapters import run_chapters
-from ..editor.models import EditorFailure, chat_model, missing_credentials
+from ..editor.models import EditorFailure, chat_model
 from ..editor.prompt import EpisodeHeader
 from ..exceptions import SourceError
 from ..metrics import MetricEvent, error_field
@@ -182,20 +182,12 @@ class ChaptersQueue:
             )
             return stored
         model = editor.model
-        chat = chat_model(
-            editor, self._config_store.settings.openai_compatible_base_url
-        )
-        if chat is None:
-            return await self._fail(
-                download,
-                model,
-                creators,
-                EditorFailure(missing_credentials(model.provider), None),
-                0.0,
-            )
         logger.info("Writing chapters.", extra=log_params)
         started = time.monotonic()
         try:
+            chat = chat_model(
+                editor, self._config_store.settings.openai_compatible_base_url
+            )
             transcript = await self._store.load(download)
             draft, result = await run_chapters(
                 transcript,

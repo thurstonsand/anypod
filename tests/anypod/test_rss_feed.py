@@ -5,7 +5,6 @@
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from types import TracebackType
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock
 from xml.etree import ElementTree as ET
@@ -142,73 +141,12 @@ def rss_generator(
 
 
 @pytest.fixture
-def capture_rss_write(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
-    """Capture bytes written by RSSFeedGenerator to avoid disk IO in unit tests.
-
-    Patches aiofiles.open to return an async writer that buffers bytes in memory,
-    and patches aiofiles.os.replace/makedirs as no-ops.
-    """
-    captured: dict[str, bytes] = {"data": b""}
-
-    class _DummyWriter:
-        def __init__(self) -> None:
-            self._buf = bytearray()
-
-        async def __aenter__(self) -> _DummyWriter:
-            return self
-
-        async def __aexit__(
-            self,
-            exc_type: type[BaseException] | None,
-            exc: BaseException | None,
-            tb: TracebackType | None,
-        ) -> bool:
-            captured["data"] = bytes(self._buf)
-            return False
-
-        async def write(self, data: bytes) -> None:
-            self._buf.extend(data)
-
-    def _fake_open(path: Path | str, mode: str = "rb") -> _DummyWriter:
-        return _DummyWriter()
-
-    async def _fake_replace(src: Path | str, dst: Path | str) -> None:
-        return None
-
-    async def _fake_makedirs(path: Path | str, exist_ok: bool = True) -> None:
-        return None
-
-    monkeypatch.setattr("aiofiles.open", _fake_open)
-    monkeypatch.setattr("aiofiles.os.replace", _fake_replace)
-    monkeypatch.setattr("aiofiles.os.makedirs", _fake_makedirs)
-    return captured
+def feed_xml(path_manager: PathManager) -> Path:
+    """Return where the generator publishes the feed's XML."""
+    return path_manager.base_feeds_dir / f"{TEST_FEED_ID}.xml"
 
 
 # --- Tests for RSSFeedGenerator.update_feed ---
-
-
-@pytest.mark.asyncio
-async def test_update_feed_success(
-    rss_generator: RSSFeedGenerator,
-    mock_download_db: MagicMock,
-    test_feed: Feed,
-    sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
-):
-    """Test successful feed generation and file persistence."""
-    feed_id = TEST_FEED_ID
-    mock_download_db.release.side_effect = _publishing(sample_downloads)
-
-    await rss_generator.update_feed(feed_id, test_feed)
-
-    mock_download_db.release.assert_called_once_with(
-        feed_id, editor_on=False, publish=ANY
-    )
-
-    # Verify feed XML was written (captured via monkeypatch)
-    xml_bytes = capture_rss_write["data"]
-    assert isinstance(xml_bytes, bytes)
-    assert len(xml_bytes) > 0
 
 
 @pytest.mark.asyncio
@@ -244,14 +182,17 @@ async def test_generated_xml_structure(
     mock_download_db: MagicMock,
     test_feed: Feed,
     sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """Test that generated XML has correct RSS structure and content."""
     feed_id = TEST_FEED_ID
     mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
+    mock_download_db.release.assert_called_once_with(
+        feed_id, editor_on=False, publish=ANY
+    )
+    xml_bytes = feed_xml.read_bytes()
 
     # Parse XML and verify structure
     root = ET.fromstring(xml_bytes)
@@ -374,6 +315,15 @@ async def test_generated_xml_structure(
     assert enclosure.get("type") == "video/mp4"
     assert enclosure.get("length") == "1048576"
 
+    second = items[1].find("enclosure")
+    assert second is not None
+    assert second.get("url") == f"{TEST_BASE_URL}/media/{TEST_FEED_ID}/video2.m4a"
+    assert second.get("type") == "audio/mp4"
+
+    assert [
+        image.get("href") for image in channel.findall("item/itunes:image", itunes_ns)
+    ] == ["https://example.com/thumb1.jpg", "https://example.com/thumb2.jpg"]
+
     # Verify iTunes duration
     itunes_duration = first_item.find("itunes:duration", itunes_ns)
     assert itunes_duration is not None
@@ -391,7 +341,7 @@ async def test_a_category_listed_alone_and_with_a_subcategory_is_published(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
     test_feed: Feed,
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """A main category beside its own subcategory does not stop the RSS write."""
     test_feed.category = PodcastCategories("Sports, Sports > Soccer")
@@ -400,7 +350,7 @@ async def test_a_category_listed_alone_and_with_a_subcategory_is_published(
     await rss_generator.update_feed(TEST_FEED_ID, test_feed)
 
     itunes = "{http://www.itunes.com/dtds/podcast-1.0.dtd}category"
-    published = ET.fromstring(capture_rss_write["data"]).iter(itunes)
+    published = ET.fromstring(feed_xml.read_bytes()).iter(itunes)
     assert {c.get("text") for c in published} == {"Sports", "Soccer"}
 
 
@@ -410,7 +360,7 @@ async def test_channel_and_items_use_hosted_images_when_exts_present(
     mock_download_db: MagicMock,
     test_feed: Feed,
     sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """When feed.image_ext and download.thumbnail_ext are set, hosted URLs are used."""
     feed_id = TEST_FEED_ID
@@ -423,7 +373,7 @@ async def test_channel_and_items_use_hosted_images_when_exts_present(
     mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
+    xml_bytes = feed_xml.read_bytes()
 
     root = ET.fromstring(xml_bytes)
     channel = root.find("channel")
@@ -462,180 +412,6 @@ async def test_channel_and_items_use_hosted_images_when_exts_present(
     )
 
 
-@pytest.mark.asyncio
-async def test_items_use_original_thumbnail_when_no_ext(
-    rss_generator: RSSFeedGenerator,
-    mock_download_db: MagicMock,
-    test_feed: Feed,
-    sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
-):
-    """When thumbnail_ext is absent, original thumbnail URLs should be used."""
-    feed_id = TEST_FEED_ID
-    # Ensure no hosted image ext is set for items
-    for dl in sample_downloads:
-        dl.thumbnail_ext = None
-
-    mock_download_db.release.side_effect = _publishing(sample_downloads)
-
-    await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
-
-    root = ET.fromstring(xml_bytes)
-    channel = root.find("channel")
-    assert channel is not None
-
-    itunes_ns = {"itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd"}
-    items = channel.findall("item")
-    assert len(items) == 2
-
-    first_item = items[0]
-    first_itunes_image = first_item.find("itunes:image", itunes_ns)
-    assert first_itunes_image is not None
-    assert first_itunes_image.get("href") == "https://example.com/thumb1.jpg"
-
-    second_item = items[1]
-    second_itunes_image = second_item.find("itunes:image", itunes_ns)
-    assert second_itunes_image is not None
-    assert second_itunes_image.get("href") == "https://example.com/thumb2.jpg"
-
-
-@pytest.mark.asyncio
-async def test_generated_xml_enclosure_urls(
-    rss_generator: RSSFeedGenerator,
-    mock_download_db: MagicMock,
-    test_feed: Feed,
-    sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
-):
-    """Test that enclosure URLs are correctly formatted."""
-    feed_id = TEST_FEED_ID
-    mock_download_db.release.side_effect = _publishing(sample_downloads)
-
-    await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
-
-    root = ET.fromstring(xml_bytes)
-    channel = root.find("channel")
-    assert channel is not None
-    items = channel.findall("item")
-
-    # Check video file enclosure
-    video_item = items[0]  # Should be video1 (newest first)
-    video_enclosure = video_item.find("enclosure")
-    assert video_enclosure is not None
-    assert (
-        video_enclosure.get("url") == f"{TEST_BASE_URL}/media/{TEST_FEED_ID}/video1.mp4"
-    )
-    assert video_enclosure.get("type") == "video/mp4"
-
-    # Check audio file enclosure
-    audio_item = items[1]  # Should be video2 (older)
-    audio_enclosure = audio_item.find("enclosure")
-    assert audio_enclosure is not None
-    assert (
-        audio_enclosure.get("url") == f"{TEST_BASE_URL}/media/{TEST_FEED_ID}/video2.m4a"
-    )
-    assert audio_enclosure.get("type") == "audio/mp4"
-
-
-@pytest.mark.asyncio
-async def test_generated_xml_mime_types(
-    rss_generator: RSSFeedGenerator,
-    mock_download_db: MagicMock,
-    test_feed: Feed,
-    capture_rss_write: dict[str, bytes],
-):
-    """Test that MIME types are correctly preserved in enclosures."""
-    feed_id = TEST_FEED_ID
-    downloads_with_various_types = [
-        Download(
-            feed_id=TEST_FEED_ID,
-            id="video_mp4",
-            source_url="https://example.com/video",
-            title="MP4 Video",
-            published=datetime(2023, 1, 1, tzinfo=UTC),
-            ext="mp4",
-            mime_type="video/mp4",
-            filesize=1000000,
-            duration=300,
-            status=DownloadStatus.DOWNLOADED,
-            discovered_at=datetime(2023, 1, 2, tzinfo=UTC),
-            updated_at=datetime(2023, 1, 2, tzinfo=UTC),
-        ),
-        Download(
-            feed_id=TEST_FEED_ID,
-            id="audio_m4a",
-            source_url="https://example.com/audio",
-            title="M4A Audio",
-            published=datetime(2023, 1, 2, tzinfo=UTC),
-            ext="m4a",
-            mime_type="audio/mp4",
-            filesize=500000,
-            duration=180,
-            status=DownloadStatus.DOWNLOADED,
-            discovered_at=datetime(2023, 1, 3, tzinfo=UTC),
-            updated_at=datetime(2023, 1, 3, tzinfo=UTC),
-        ),
-    ]
-
-    mock_download_db.release.side_effect = _publishing(downloads_with_various_types)
-
-    await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
-
-    root = ET.fromstring(xml_bytes)
-    channel = root.find("channel")
-    assert channel is not None
-    items = channel.findall("item")
-
-    # Find the M4A item
-    m4a_item = None
-    mp4_item = None
-    for item in items:
-        enclosure = item.find("enclosure")
-        if enclosure is not None:
-            if enclosure.get("type") == "audio/mp4":
-                m4a_item = item
-            elif enclosure.get("type") == "video/mp4":
-                mp4_item = item
-
-    assert m4a_item is not None, "M4A item should be found"
-    assert mp4_item is not None, "MP4 item should be found"
-
-    # Verify the MIME types are correctly set
-    m4a_enclosure = m4a_item.find("enclosure")
-    assert m4a_enclosure is not None and m4a_enclosure.get("type") == "audio/mp4"
-
-    mp4_enclosure = mp4_item.find("enclosure")
-    assert mp4_enclosure is not None and mp4_enclosure.get("type") == "video/mp4"
-
-
-@pytest.mark.asyncio
-async def test_empty_downloads_list(
-    rss_generator: RSSFeedGenerator,
-    mock_download_db: MagicMock,
-    test_feed: Feed,
-    capture_rss_write: dict[str, bytes],
-):
-    """Test RSS generation with no downloads."""
-    feed_id = "empty_feed"
-    mock_download_db.release.side_effect = _publishing([])
-
-    await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
-
-    root = ET.fromstring(xml_bytes)
-    channel = root.find("channel")
-    assert channel is not None
-    items = channel.findall("item")
-
-    # Should have valid RSS structure but no items
-    title_elem = channel.find("title")
-    assert title_elem is not None and title_elem.text == TEST_PODCAST_TITLE
-    assert len(items) == 0
-
-
 # --- Tests for FeedgenCore feed metadata validation ---
 
 
@@ -651,7 +427,7 @@ def test_feed_config_without_metadata_fails():
         source_url="https://www.youtube.com/@testchannel",
         last_successful_sync=datetime.min.replace(tzinfo=UTC),
         title=None,  # Missing required title
-        description=None,  # Missing required description
+        description=None,
     )
 
     paths = PathManager(Path("/tmp/data"), TEST_BASE_URL)
@@ -662,49 +438,23 @@ def test_feed_config_without_metadata_fails():
 
 
 @pytest.mark.asyncio
-async def test_channel_publication_date_set_to_newest_episode(
-    rss_generator: RSSFeedGenerator,
-    mock_download_db: MagicMock,
-    test_feed: Feed,
-    sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
-):
-    """Test that channel pubDate is set to the newest episode date."""
-    feed_id = TEST_FEED_ID
-    mock_download_db.release.side_effect = _publishing(sample_downloads)
-
-    await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
-
-    root = ET.fromstring(xml_bytes)
-    channel = root.find("channel")
-    assert channel is not None
-
-    # Check that pubDate is set
-    pubdate = channel.find("pubDate")
-    assert pubdate is not None
-    assert pubdate.text is not None
-    # Should be the publication date of the newest episode (video1 - Jan 15, 2023)
-    assert "15 Jan 2023" in pubdate.text
-
-
-@pytest.mark.asyncio
 async def test_channel_publication_date_absent_when_no_episodes(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
     test_feed: Feed,
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """Test that channel pubDate is not set when there are no episodes."""
     feed_id = TEST_FEED_ID
     mock_download_db.release.side_effect = _publishing([])  # No episodes
 
     await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
+    xml_bytes = feed_xml.read_bytes()
 
     root = ET.fromstring(xml_bytes)
     channel = root.find("channel")
     assert channel is not None
+    assert channel.findall("item") == []
 
     # Check that pubDate is not set when there are no episodes
     pubdate = channel.find("pubDate")
@@ -717,7 +467,7 @@ async def test_manual_feed_uses_discovered_at_for_pubdate(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
     test_feed: Feed,
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """Test that manual feeds use discovered_at instead of published for pubDate."""
     feed_id = TEST_FEED_ID
@@ -746,7 +496,7 @@ async def test_manual_feed_uses_discovered_at_for_pubdate(
     mock_download_db.release.side_effect = _publishing(downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
+    xml_bytes = feed_xml.read_bytes()
 
     root = ET.fromstring(xml_bytes)
     channel = root.find("channel")
@@ -769,14 +519,14 @@ async def test_a_youtube_episode_publishes_its_url_as_its_guid(
     mock_download_db: MagicMock,
     test_feed: Feed,
     sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """An episode of a yt-dlp source keeps its source_url as a permalink GUID and its itunes:summary."""
     mock_download_db.release.side_effect = _publishing(sample_downloads[:1])
 
     await rss_generator.update_feed(TEST_FEED_ID, test_feed)
 
-    item = ET.fromstring(capture_rss_write["data"]).find("channel/item")
+    item = ET.fromstring(feed_xml.read_bytes()).find("channel/item")
     assert item is not None
     guid = item.find("guid")
     assert guid is not None
@@ -794,7 +544,7 @@ async def test_a_mirrored_episode_publishes_its_id_and_its_html_notes(
     mock_download_db: MagicMock,
     test_feed: Feed,
     sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """A podcast feed's episode publishes its ID as a GUID and its notes as the show's HTML."""
     notes = (
@@ -811,7 +561,7 @@ async def test_a_mirrored_episode_publishes_its_id_and_its_html_notes(
     mock_download_db.release.side_effect = _publishing([episode])
 
     await rss_generator.update_feed(TEST_FEED_ID, test_feed)
-    xml_bytes = capture_rss_write["data"]
+    xml_bytes = feed_xml.read_bytes()
 
     item = ET.fromstring(xml_bytes).find("channel/item")
     assert item is not None
@@ -831,7 +581,7 @@ async def test_a_mirrored_episode_publishes_its_type_season_and_number(
     mock_download_db: MagicMock,
     test_feed: Feed,
     sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """Each item carries the type, season and number stored for it, and only the numbers it has."""
     test_feed.source_type = SourceType.PODCAST
@@ -846,7 +596,7 @@ async def test_a_mirrored_episode_publishes_its_type_season_and_number(
     await rss_generator.update_feed(TEST_FEED_ID, test_feed)
 
     itunes = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
-    items = ET.fromstring(capture_rss_write["data"]).findall("channel/item")
+    items = ET.fromstring(feed_xml.read_bytes()).findall("channel/item")
     assert [
         (
             item.findtext(f"{itunes}episodeType"),
@@ -863,7 +613,7 @@ async def test_mirrored_notes_that_cannot_be_cdata_are_published_escaped(
     mock_download_db: MagicMock,
     test_feed: Feed,
     sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """Show notes holding "]]>" are escaped instead, and read back as written."""
     notes = "<pre>if a[b[0]]>1: pass</pre>"
@@ -872,7 +622,7 @@ async def test_mirrored_notes_that_cannot_be_cdata_are_published_escaped(
     mock_download_db.release.side_effect = _publishing([episode])
 
     await rss_generator.update_feed(TEST_FEED_ID, test_feed)
-    xml_bytes = capture_rss_write["data"]
+    xml_bytes = feed_xml.read_bytes()
 
     item = ET.fromstring(xml_bytes).find("channel/item")
     assert item is not None
@@ -883,24 +633,28 @@ async def test_mirrored_notes_that_cannot_be_cdata_are_published_escaped(
 # --- Tests for podcast:transcript elements ---
 
 
+@pytest.mark.parametrize(
+    ("ext", "mime_type"), [("vtt", "text/vtt"), ("srt", "application/x-subrip")]
+)
 @pytest.mark.asyncio
 async def test_transcript_element_included_when_metadata_present(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
     test_feed: Feed,
     sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
+    ext: str,
+    mime_type: str,
 ):
-    """Test that podcast:transcript element is generated when download has transcript metadata."""
+    """A transcript is linked with its MIME type and its own language, not the feed's."""
     feed_id = TEST_FEED_ID
-    # Add transcript metadata to first download
-    sample_downloads[0].transcript_ext = "vtt"
-    sample_downloads[0].transcript_lang = "en"
+    sample_downloads[0].transcript_ext = ext
+    sample_downloads[0].transcript_lang = "es"
 
     mock_download_db.release.side_effect = _publishing(sample_downloads)
 
     await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
+    xml_bytes = feed_xml.read_bytes()
 
     root = ET.fromstring(xml_bytes)
     channel = root.find("channel")
@@ -916,10 +670,10 @@ async def test_transcript_element_included_when_metadata_present(
     assert transcript_elem is not None
 
     # Verify attributes
-    expected_url = f"{TEST_BASE_URL}/transcripts/{TEST_FEED_ID}/video1.en.vtt"
+    expected_url = f"{TEST_BASE_URL}/transcripts/{TEST_FEED_ID}/video1.es.{ext}"
     assert transcript_elem.get("url") == expected_url
-    assert transcript_elem.get("type") == "text/vtt"
-    assert transcript_elem.get("language") == "en"
+    assert transcript_elem.get("type") == mime_type
+    assert transcript_elem.get("language") == "es"
     assert transcript_elem.get("rel") == "captions"
 
     # Second item should not have transcript element
@@ -934,7 +688,7 @@ async def test_anypods_transcript_replaces_the_captions_in_the_feed(
     mock_download_db: MagicMock,
     test_feed: Feed,
     sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """A transcribed episode links anypod's WebVTT, not the source's captions."""
     sample_downloads[0].transcript_ext = "vtt"
@@ -944,7 +698,7 @@ async def test_anypods_transcript_replaces_the_captions_in_the_feed(
 
     await rss_generator.update_feed(TEST_FEED_ID, test_feed)
 
-    root = ET.fromstring(capture_rss_write["data"])
+    root = ET.fromstring(feed_xml.read_bytes())
     podcast_ns = {"podcast": "https://podcastindex.org/namespace/1.0"}
     transcripts = [
         item.findall("podcast:transcript", podcast_ns)
@@ -969,7 +723,7 @@ async def test_chapters_link_names_their_version_and_changes_with_them(
     mock_download_db: MagicMock,
     test_feed: Feed,
     sample_downloads: list[Download],
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """An episode with chapters links them under a digest that changes when they do; one without has no tag."""
     podcast_ns = {"podcast": "https://podcastindex.org/namespace/1.0"}
@@ -992,7 +746,7 @@ async def test_chapters_link_names_their_version_and_changes_with_them(
         )
         mock_download_db.release.side_effect = _publishing(sample_downloads)
         await rss_generator.update_feed(TEST_FEED_ID, test_feed)
-        root = ET.fromstring(capture_rss_write["data"])
+        root = ET.fromstring(feed_xml.read_bytes())
         return [
             [dict(c.attrib) for c in item.findall("podcast:chapters", podcast_ns)]
             for item in root.findall("channel/item")
@@ -1013,165 +767,11 @@ async def test_chapters_link_names_their_version_and_changes_with_them(
 
 
 @pytest.mark.asyncio
-async def test_transcript_mime_type_for_srt_format(
-    rss_generator: RSSFeedGenerator,
-    mock_download_db: MagicMock,
-    test_feed: Feed,
-    capture_rss_write: dict[str, bytes],
-):
-    """Test that SRT transcript files get correct MIME type."""
-    feed_id = TEST_FEED_ID
-    downloads_with_srt = [
-        Download(
-            feed_id=TEST_FEED_ID,
-            id="video_with_srt",
-            source_url="https://youtube.com/watch?v=video_with_srt",
-            title="Video with SRT Transcript",
-            published=datetime(2023, 1, 1, tzinfo=UTC),
-            ext="mp4",
-            mime_type="video/mp4",
-            filesize=1000000,
-            duration=300,
-            status=DownloadStatus.DOWNLOADED,
-            discovered_at=datetime(2023, 1, 2, tzinfo=UTC),
-            updated_at=datetime(2023, 1, 2, tzinfo=UTC),
-            transcript_ext="srt",
-            transcript_lang="en",
-        ),
-    ]
-
-    mock_download_db.release.side_effect = _publishing(downloads_with_srt)
-
-    await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
-
-    root = ET.fromstring(xml_bytes)
-    channel = root.find("channel")
-    assert channel is not None
-
-    podcast_ns = {"podcast": "https://podcastindex.org/namespace/1.0"}
-    items = channel.findall("item")
-    assert len(items) == 1
-
-    item = items[0]
-    transcript_elem = item.find("podcast:transcript", podcast_ns)
-    assert transcript_elem is not None
-    assert transcript_elem.get("type") == "application/x-subrip"
-    assert (
-        transcript_elem.get("url")
-        == f"{TEST_BASE_URL}/transcripts/{TEST_FEED_ID}/video_with_srt.en.srt"
-    )
-
-
-@pytest.mark.asyncio
-async def test_transcript_with_different_language_codes(
-    rss_generator: RSSFeedGenerator,
-    mock_download_db: MagicMock,
-    test_feed: Feed,
-    capture_rss_write: dict[str, bytes],
-):
-    """Test that transcript language codes are correctly set in RSS."""
-    feed_id = TEST_FEED_ID
-    downloads_multilang = [
-        Download(
-            feed_id=TEST_FEED_ID,
-            id="video_en",
-            source_url="https://youtube.com/watch?v=video_en",
-            title="English Video",
-            published=datetime(2023, 1, 3, tzinfo=UTC),
-            ext="mp4",
-            mime_type="video/mp4",
-            filesize=1000000,
-            duration=300,
-            status=DownloadStatus.DOWNLOADED,
-            discovered_at=datetime(2023, 1, 4, tzinfo=UTC),
-            updated_at=datetime(2023, 1, 4, tzinfo=UTC),
-            transcript_ext="vtt",
-            transcript_lang="en",
-        ),
-        Download(
-            feed_id=TEST_FEED_ID,
-            id="video_es",
-            source_url="https://youtube.com/watch?v=video_es",
-            title="Spanish Video",
-            published=datetime(2023, 1, 2, tzinfo=UTC),
-            ext="mp4",
-            mime_type="video/mp4",
-            filesize=1000000,
-            duration=300,
-            status=DownloadStatus.DOWNLOADED,
-            discovered_at=datetime(2023, 1, 3, tzinfo=UTC),
-            updated_at=datetime(2023, 1, 3, tzinfo=UTC),
-            transcript_ext="vtt",
-            transcript_lang="es",
-        ),
-        Download(
-            feed_id=TEST_FEED_ID,
-            id="video_ja",
-            source_url="https://youtube.com/watch?v=video_ja",
-            title="Japanese Video",
-            published=datetime(2023, 1, 1, tzinfo=UTC),
-            ext="mp4",
-            mime_type="video/mp4",
-            filesize=1000000,
-            duration=300,
-            status=DownloadStatus.DOWNLOADED,
-            discovered_at=datetime(2023, 1, 2, tzinfo=UTC),
-            updated_at=datetime(2023, 1, 2, tzinfo=UTC),
-            transcript_ext="vtt",
-            transcript_lang="ja",
-        ),
-    ]
-
-    mock_download_db.release.side_effect = _publishing(downloads_multilang)
-
-    await rss_generator.update_feed(feed_id, test_feed)
-    xml_bytes = capture_rss_write["data"]
-
-    root = ET.fromstring(xml_bytes)
-    channel = root.find("channel")
-    assert channel is not None
-
-    podcast_ns = {"podcast": "https://podcastindex.org/namespace/1.0"}
-    items = channel.findall("item")
-    assert len(items) == 3
-
-    # Verify each item has correct language code
-    # Items are sorted by published date descending (video_en, video_es, video_ja)
-    en_item = items[0]
-    en_transcript = en_item.find("podcast:transcript", podcast_ns)
-    assert en_transcript is not None
-    assert en_transcript.get("language") == "en"
-    assert (
-        en_transcript.get("url")
-        == f"{TEST_BASE_URL}/transcripts/{TEST_FEED_ID}/video_en.en.vtt"
-    )
-
-    es_item = items[1]
-    es_transcript = es_item.find("podcast:transcript", podcast_ns)
-    assert es_transcript is not None
-    assert es_transcript.get("language") == "es"
-    assert (
-        es_transcript.get("url")
-        == f"{TEST_BASE_URL}/transcripts/{TEST_FEED_ID}/video_es.es.vtt"
-    )
-
-    ja_item = items[2]
-    ja_transcript = ja_item.find("podcast:transcript", podcast_ns)
-    assert ja_transcript is not None
-    assert ja_transcript.get("language") == "ja"
-    assert (
-        ja_transcript.get("url")
-        == f"{TEST_BASE_URL}/transcripts/{TEST_FEED_ID}/video_ja.ja.vtt"
-    )
-
-
-@pytest.mark.asyncio
 async def test_feed_with_none_description_and_empty_author_email(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
     test_feed: Feed,
-    capture_rss_write: dict[str, bytes],
+    feed_xml: Path,
 ):
     """Manual/minimal feeds with description=None and no author_email generate valid RSS."""
     test_feed.description = None
@@ -1179,7 +779,7 @@ async def test_feed_with_none_description_and_empty_author_email(
     mock_download_db.release.side_effect = _publishing([])
 
     await rss_generator.update_feed(TEST_FEED_ID, test_feed)
-    xml_bytes = capture_rss_write["data"]
+    xml_bytes = feed_xml.read_bytes()
 
     root = ET.fromstring(xml_bytes)
     channel = root.find("channel")

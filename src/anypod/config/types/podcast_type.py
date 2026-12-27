@@ -34,9 +34,6 @@ class PodcastType(StrEnum):
         except ValueError as e:
             raise ValueError(f"'{s}' is not one of {[m.value for m in cls]}") from e
 
-    def __str__(self) -> str:
-        return self.value
-
     def rss_str(self) -> str:
         """Get the string value for RSS.
 
@@ -45,11 +42,7 @@ class PodcastType(StrEnum):
         Returns:
             String value formatted for RSS.
         """
-        match self:
-            case PodcastType.EPISODIC:
-                return "episodic"
-            case PodcastType.SERIAL:
-                return "serial"
+        return self.value.lower()
 
     @classmethod
     def __get_pydantic_core_schema__(

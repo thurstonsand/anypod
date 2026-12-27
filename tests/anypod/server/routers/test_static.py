@@ -179,66 +179,24 @@ def test_serve_feed_not_found(client: TestClient, mock_file_manager: Mock):
 # --- Tests for media file endpoint ---
 
 
-@patch("anypod.server.routers.static.FileResponse")
-def test_serve_media_success(
-    mock_file_response: Mock,
-    client: TestClient,
-    mock_file_manager: Mock,
-) -> None:
-    """Test successful media file serving."""
-    mock_file_manager.get_download_file_path.return_value = Path(
-        "/ignored/test_video.mp4"
-    )
-    mock_file_response.side_effect = _file_response_side_effect
-
-    response = client.get("/media/test_feed/test_video.mp4")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "video/mp4"
-    assert "cache-control" in response.headers
-    assert response.headers["cache-control"] == "public, max-age=86400"
-
-    mock_file_manager.get_download_file_path.assert_called_once_with(
-        "test_feed", "test_video", "mp4"
-    )
-    assert mock_file_response.called
-    assert mock_file_response.call_args is not None
-    assert mock_file_response.call_args.kwargs.get("media_type") == "video/mp4"
-    assert mock_file_response.call_args.kwargs.get("path") == Path(
-        "/ignored/test_video.mp4"
-    )
-
-
-def test_serve_media_file_not_found(client: TestClient, mock_file_manager: Mock):
-    """Test media file serving when file doesn't exist."""
-    mock_file_manager.get_download_file_path.side_effect = FileNotFoundError(
-        "File not found"
-    )
-
-    response = client.get("/media/test_feed/nonexistent.mp4")
-
-    assert response.status_code == 404
-    assert response.json()["detail"] == "File not found"
-
-
 @pytest.mark.parametrize(
-    "url",
+    ("url", "detail"),
     [
-        "/media/unknown_feed/episode.mp4",
-        "/images/unknown_feed.jpg",
-        "/images/unknown_feed/episode.jpg",
-        "/transcripts/unknown_feed/episode.en.vtt",
+        ("/media/unknown_feed/episode.mp4", "File not found"),
+        ("/images/unknown_feed.jpg", "Feed image not found"),
+        ("/images/unknown_feed/episode.jpg", "Download image not found"),
+        ("/transcripts/unknown_feed/episode.en.vtt", "Transcript not found"),
     ],
 )
-def test_serve_missing_file_creates_no_directory(
-    app: FastAPI, client: TestClient, tmp_path: Path, url: str
+def test_serve_missing_file_is_not_found_and_creates_no_directory(
+    app: FastAPI, client: TestClient, tmp_path: Path, url: str, detail: str
 ):
     """A request for a file that does not exist leaves the data directory alone."""
     app.state.file_manager = FileManager(PathManager(tmp_path, "http://localhost"))
 
     response = client.get(url)
 
-    assert response.status_code == 404
+    assert (response.status_code, response.json()["detail"]) == (404, detail)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -281,6 +239,7 @@ def test_serve_media_content_type_guessing(
 
     assert response.status_code == 200
     assert response.headers["content-type"] == expected_content_type
+    assert response.headers["cache-control"] == "public, max-age=86400"
 
     # Verify the correct parameters were passed
     mock_file_manager.get_download_file_path.assert_called_once_with(
@@ -300,73 +259,36 @@ def test_serve_media_content_type_guessing(
 # --- Tests for feed browser endpoint ---
 
 
-def test_browse_feeds_success(client: TestClient, mock_feed_database: Mock):
-    """Test successful feed directory browsing."""
-    # Mock feed database to return test feeds
-    mock_feeds = [
+@pytest.mark.parametrize(
+    ("url", "links"),
+    [
+        ("/feeds", [("/feeds/a.xml", "a.xml"), ("/feeds/b.xml", "b.xml")]),
+        ("/media", [("/media/a/", "a/"), ("/media/b/", "b/")]),
+    ],
+)
+def test_browse_lists_every_enabled_feed(
+    client: TestClient, mock_feed_database: Mock, url: str, links: list[tuple[str, str]]
+):
+    """A top-level listing links each enabled feed and no parent."""
+    mock_feed_database.get_feeds.return_value = [
         Feed(
-            id="feed1",
+            id=feed_id,
             is_enabled=True,
             source_type=SourceType.CHANNEL,
-            source_url="https://example.com/feed1",
+            source_url=f"https://example.com/{feed_id}",
             last_successful_sync=datetime(2024, 1, 1, tzinfo=UTC),
-        ),
-        Feed(
-            id="feed2",
-            is_enabled=True,
-            source_type=SourceType.CHANNEL,
-            source_url="https://example.com/feed2",
-            last_successful_sync=datetime(2024, 1, 1, tzinfo=UTC),
-        ),
+        )
+        for feed_id in ("a", "b")
     ]
-    mock_feed_database.get_feeds.return_value = mock_feeds
 
-    response = client.get("/feeds")
+    response = client.get(url)
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "text/html; charset=utf-8"
-
-    # Parse HTML semantically
     parsed = parse_directory_listing(response.text)
-
-    # Check page title
-    assert parsed.title == "Index of /feeds"
-
-    # Extract all links
-    links_by_href = dict(parsed.links)
-
-    # Should NOT have parent directory link for top-level directory
-    assert "../" not in links_by_href
-
-    # Should have feed links
-    assert "/feeds/feed1.xml" in links_by_href
-    assert "/feeds/feed2.xml" in links_by_href
-    assert links_by_href["/feeds/feed1.xml"] == "feed1.xml"
-    assert links_by_href["/feeds/feed2.xml"] == "feed2.xml"
-
-    # Should have exactly 2 links (2 feeds, no parent)
-    assert len(parsed.links) == 2
-
+    assert parsed.title == f"Index of {url}"
+    assert parsed.links == links
     mock_feed_database.get_feeds.assert_called_once_with(enabled=True)
-
-
-def test_browse_feeds_empty(client: TestClient, mock_feed_database: Mock):
-    """Test feed directory browsing with no feeds."""
-    mock_feed_database.get_feeds.return_value = []
-
-    response = client.get("/feeds")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "text/html; charset=utf-8"
-
-    # Parse HTML semantically
-    parsed = parse_directory_listing(response.text)
-
-    # Check page title
-    assert parsed.title == "Index of /feeds"
-
-    # Should have no links (no parent link for top-level, no feeds)
-    assert len(parsed.links) == 0
 
 
 def test_browse_feeds_database_error(client: TestClient, mock_feed_database: Mock):
@@ -377,78 +299,6 @@ def test_browse_feeds_database_error(client: TestClient, mock_feed_database: Moc
 
     assert response.status_code == 500
     assert response.json()["detail"] == "Internal server error"
-
-
-# --- Tests for media browser endpoint ---
-
-
-def test_browse_media_success(client: TestClient, mock_feed_database: Mock):
-    """Test successful media directory browsing."""
-    # Mock feed database to return test feeds
-    mock_feeds = [
-        Feed(
-            id="podcast1",
-            is_enabled=True,
-            source_type=SourceType.CHANNEL,
-            source_url="https://example.com/podcast1",
-            last_successful_sync=datetime(2024, 1, 1, tzinfo=UTC),
-        ),
-        Feed(
-            id="podcast2",
-            is_enabled=True,
-            source_type=SourceType.CHANNEL,
-            source_url="https://example.com/podcast2",
-            last_successful_sync=datetime(2024, 1, 1, tzinfo=UTC),
-        ),
-    ]
-    mock_feed_database.get_feeds.return_value = mock_feeds
-
-    response = client.get("/media")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "text/html; charset=utf-8"
-
-    # Parse HTML semantically
-    parsed = parse_directory_listing(response.text)
-
-    # Check page title
-    assert parsed.title == "Index of /media"
-
-    # Extract all links
-    links_by_href = dict(parsed.links)
-
-    # Should NOT have parent directory link for top-level directory
-    assert "../" not in links_by_href
-
-    # Should have feed directory links
-    assert "/media/podcast1/" in links_by_href
-    assert "/media/podcast2/" in links_by_href
-    assert links_by_href["/media/podcast1/"] == "podcast1/"
-    assert links_by_href["/media/podcast2/"] == "podcast2/"
-
-    # Should have exactly 2 links (2 feeds, no parent)
-    assert len(parsed.links) == 2
-
-    mock_feed_database.get_feeds.assert_called_once_with(enabled=True)
-
-
-def test_browse_media_empty(client: TestClient, mock_feed_database: Mock):
-    """Test media directory browsing with no feeds."""
-    mock_feed_database.get_feeds.return_value = []
-
-    response = client.get("/media")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "text/html; charset=utf-8"
-
-    # Parse HTML semantically
-    parsed = parse_directory_listing(response.text)
-
-    # Check page title
-    assert parsed.title == "Index of /media"
-
-    # Should have no links (no parent link for top-level, no feeds)
-    assert len(parsed.links) == 0
 
 
 # --- Tests for media feed browser endpoint ---
@@ -521,32 +371,6 @@ def test_browse_media_feed_success(client: TestClient, mock_download_database: M
     )
 
 
-def test_browse_media_feed_empty(client: TestClient, mock_download_database: Mock):
-    """Test media feed directory browsing with no downloads."""
-    mock_download_database.get_downloads_by_status.return_value = []
-
-    response = client.get("/media/empty_feed")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "text/html; charset=utf-8"
-
-    # Parse HTML semantically
-    parsed = parse_directory_listing(response.text)
-
-    # Check page title
-    assert parsed.title == "Index of /media/empty_feed"
-
-    # Extract all links
-    links_by_href = dict(parsed.links)
-
-    # Should have parent directory link pointing to /media
-    assert "/media" in links_by_href
-    assert links_by_href["/media"] == "../"
-
-    # Should have exactly 1 link (just parent, no media files)
-    assert len(parsed.links) == 1
-
-
 def test_browse_media_feed_database_error(
     client: TestClient, mock_download_database: Mock
 ):
@@ -610,36 +434,6 @@ def test_browse_media_feed_html_escaping(
 # --- Tests for image serving endpoints ---
 
 
-@patch("anypod.server.routers.static.FileResponse")
-def test_serve_feed_image_success(
-    mock_file_response: Mock,
-    client: TestClient,
-    mock_file_manager: Mock,
-) -> None:
-    """Test successful feed image serving."""
-    mock_file_manager.get_image_path.return_value = Path("/ignored/test_feed.jpg")
-    mock_file_response.side_effect = _file_response_side_effect
-
-    response = client.get("/images/test_feed.jpg")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "image/jpeg"
-    assert "cache-control" in response.headers
-    assert response.headers["cache-control"] == "public, max-age=86400"
-
-    mock_file_manager.get_image_path.assert_called_once_with("test_feed", None, "jpg")
-
-
-def test_serve_feed_image_not_found(client: TestClient, mock_file_manager: Mock):
-    """Test feed image serving when file doesn't exist."""
-    mock_file_manager.get_image_path.side_effect = FileNotFoundError("File not found")
-
-    response = client.get("/images/nonexistent_feed.jpg")
-
-    assert response.status_code == 404
-    assert response.json()["detail"] == "Feed image not found"
-
-
 def test_serve_feed_image_operation_error(client: TestClient, mock_file_manager: Mock):
     """Test feed image serving when file operation fails."""
     mock_file_manager.get_image_path.side_effect = FileOperationError(
@@ -672,16 +466,6 @@ def test_serve_download_image_success(
     mock_file_manager.get_image_path.assert_called_once_with(
         "test_feed", "download123", "jpg"
     )
-
-
-def test_serve_download_image_not_found(client: TestClient, mock_file_manager: Mock):
-    """Test download image serving when file doesn't exist."""
-    mock_file_manager.get_image_path.side_effect = FileNotFoundError("File not found")
-
-    response = client.get("/images/test_feed/nonexistent_download.jpg")
-
-    assert response.status_code == 404
-    assert response.json()["detail"] == "Download image not found"
 
 
 def test_serve_download_image_operation_error(
@@ -723,6 +507,7 @@ def test_serve_image_content_type_guessing(
 
     assert response.status_code == 200
     assert response.headers["content-type"] == expected_content_type
+    assert response.headers["cache-control"] == "public, max-age=86400"
 
     # Verify the correct parameters were passed
     mock_file_manager.get_image_path.assert_called_once_with("test_feed", None, ext)
@@ -736,185 +521,105 @@ def test_serve_image_content_type_guessing(
     )
 
 
-@pytest.mark.parametrize(
-    "feed_id",
-    [
-        "valid_feed",  # Valid but image not found
-        "feed123",
-        "feed_name",
-        "feed-name",
-        "a",  # Minimum length
-        "a" * 255,  # Maximum length
-    ],
-)
-def test_serve_feed_image_valid_ids_reach_handler(
-    client: TestClient, mock_file_manager: Mock, feed_id: str
-):
-    """Test that valid feed IDs pass validation and reach the file manager."""
-    # Valid IDs should reach the file manager
-    mock_file_manager.get_image_path.side_effect = FileNotFoundError("File not found")
-
-    response = client.get(f"/images/{feed_id}.jpg")
-    assert response.status_code == 404  # Image not found
-
-    # Should have called the file manager
-    mock_file_manager.get_image_path.assert_called_once_with(feed_id, None, "jpg")
-
-
-@pytest.mark.parametrize(
-    "feed_id,expected_status",
-    [
-        # Invalid feed IDs (FastAPI returns 422 for validation errors)
-        ("feed$", 422),
-        ("feed<script>", 422),
-        ("feed with spaces", 422),
-        ("feed.with.dots", 422),
-        ("a" * 256, 422),  # Too long
-        # Path traversal attempts (routing returns 404)
-        ("../../../etc/passwd", 404),  # Contains slashes, routing returns 404
-        (
-            "feed/../../../etc",
-            404,
-        ),  # Contains slashes, routing resolves to different path
-        ("feed%2e%2e%2f", 404),  # URL encoded ../, routing sees as different path
-    ],
-)
-def test_serve_feed_image_invalid_ids_rejected(
-    client: TestClient, mock_file_manager: Mock, feed_id: str, expected_status: int
-):
-    """Test that invalid feed IDs are rejected before reaching the file manager."""
-    # Invalid IDs should not reach the file manager
-    mock_file_manager.get_image_path.side_effect = Exception("Should not be called")
-
-    response = client.get(f"/images/{feed_id}.jpg")
-    assert response.status_code == expected_status
-
-    # Should not have called the file manager
-    mock_file_manager.get_image_path.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "filename,expected_status",
-    [
-        # Valid filenames
-        ("valid_download", 404),  # Valid but image not found
-        ("download123", 404),
-        ("download.with.dots", 404),  # Dots allowed in filename
-        # Basic security cases
-        ("../../../etc/passwd", 404),  # Contains slashes, routing returns 404
-        ("download$", 422),  # Invalid characters
-        (".", 400),  # Path traversal attempt
-        ("..", 400),  # Path traversal attempt
-    ],
-)
-def test_serve_download_image_validation(
-    client: TestClient, mock_file_manager: Mock, filename: str, expected_status: int
-):
-    """Test download image endpoint filename validation."""
-    if expected_status == 404:
-        mock_file_manager.get_image_path.side_effect = FileNotFoundError(
-            "File not found"
-        )
-
-    response = client.get(f"/images/valid_feed/{filename}.jpg")
-    assert response.status_code == expected_status
-
-
-@pytest.mark.parametrize(
-    "ext,expected_status",
-    [
-        # Valid extensions
-        ("jpg", 404),  # Valid but file not found
-        ("jpeg", 404),
-        ("png", 404),
-        ("webp", 404),
-        # Basic security cases
-        ("../../../etc", 404),  # Path traversal - routing returns 404
-        ("jpg$", 422),  # Invalid characters
-    ],
-)
-def test_serve_image_extension_validation(
-    client: TestClient,
-    mock_file_manager: Mock,
-    ext: str,
-    expected_status: int,
-):
-    """Test image serve endpoint extension validation."""
-    if expected_status == 404:
-        # For file not found (normal case)
-        mock_file_manager.get_image_path.side_effect = FileNotFoundError(
-            "File not found"
-        )
-
-    response = client.get(f"/images/valid_feed.{ext}")
-    assert response.status_code == expected_status
-
-
-def test_serve_image_security_validation(client: TestClient, mock_file_manager: Mock):
-    """Test that security validation prevents path traversal for images."""
-    # Mock should never be called for malicious input
-    mock_file_manager.get_image_path.side_effect = Exception("Should not be called")
-
-    # Test the dependency validation catches . and ..
-    response = client.get("/images/valid_feed/..jpg")
-    assert response.status_code == 400
-    mock_file_manager.get_image_path.assert_not_called()
-
-
 # --- Security Tests ---
 
 
-@pytest.mark.parametrize(
-    "feed_id",
-    [
-        "valid_feed",  # Valid but feed not found
-        "feed123",
-        "feed_name",
-        "feed-name",
-        "a",  # Minimum length
-        "a" * 255,  # Maximum length
-    ],
-)
-def test_serve_feed_valid_ids_reach_handler(
-    client: TestClient, mock_file_manager: Mock, feed_id: str
-):
-    """Test that valid feed IDs pass validation and reach the FileManager."""
-    mock_file_manager.get_feed_xml_path.side_effect = FileNotFoundError("not found")
-
-    response = client.get(f"/feeds/{feed_id}.xml")
-    assert response.status_code == 404  # Feed not found
-
-    mock_file_manager.get_feed_xml_path.assert_called_once_with(feed_id)
+_NAMES = [
+    ("valid-name_1", 404),
+    ("with.dots", 404),
+    ("name$", 422),
+    (".", 400),
+    ("..", 400),
+]
+_EXTENSIONS = [("mp4", 404), ("mp4$", 422)]
 
 
 @pytest.mark.parametrize(
-    "feed_id,expected_status",
+    ("url", "value", "expected_status"),
     [
-        # Invalid feed IDs (FastAPI returns 422 for validation errors)
-        ("feed$", 422),
-        ("feed<script>", 422),
-        ("feed with spaces", 422),
-        ("feed.with.dots", 422),
-        ("a" * 256, 422),  # Too long
-        # Path traversal attempts (routing returns 404)
-        ("../../../etc/passwd", 404),  # Contains slashes, routing returns 404
-        (
-            "feed/../../../etc",
-            404,
-        ),  # Contains slashes, routing resolves to different path
-        ("feed%2e%2e%2f", 404),  # URL encoded ../, routing sees as different path
+        *(
+            (url, *case)
+            for url in (
+                "/images/valid_feed/{}.jpg",
+                "/media/valid_feed/{}.mp4",
+                "/transcripts/valid_feed/{}.en.vtt",
+            )
+            for case in _NAMES
+        ),
+        *(
+            ("/transcripts/valid_feed/video.{}.vtt", *case)
+            for case in (
+                ("zh-CN", 404),
+                ("en$", 422),
+                (".", 404),  # The route's pattern does not match it
+                ("..", 404),
+            )
+        ),
+        *(
+            (url, *case)
+            for url in (
+                "/images/valid_feed.{}",
+                "/images/valid_feed/image.{}",
+                "/media/valid_feed/video.{}",
+                "/transcripts/valid_feed/video.en.{}",
+            )
+            for case in _EXTENSIONS
+        ),
     ],
 )
-def test_serve_feed_invalid_ids_rejected(
-    client: TestClient, mock_file_manager: Mock, feed_id: str, expected_status: int
+def test_serve_file_validates_names_and_extensions(
+    app: FastAPI,
+    client: TestClient,
+    tmp_path: Path,
+    url: str,
+    value: str,
+    expected_status: int,
 ):
-    """Test that invalid feed IDs are rejected before reaching the FileManager."""
-    mock_file_manager.get_feed_xml_path.side_effect = Exception("Should not be called")
+    """A name or extension outside the safe characters is refused; a safe one is looked up."""
+    app.state.file_manager = FileManager(PathManager(tmp_path, "http://localhost"))
 
-    response = client.get(f"/feeds/{feed_id}.xml")
+    assert client.get(url.format(value)).status_code == expected_status
+
+
+@pytest.mark.parametrize(
+    ("url", "lookup"),
+    [
+        ("/feeds/{}.xml", "get_feed_xml_path"),
+        ("/images/{}.jpg", "get_image_path"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("feed_id", "expected_status", "reaches_lookup"),
+    [
+        ("feed-name_1", 404, True),
+        ("a", 404, True),  # Minimum length
+        ("a" * 255, 404, True),  # Maximum length
+        ("a" * 256, 422, False),
+        ("feed$", 422, False),
+        ("feed<script>", 422, False),
+        ("feed with spaces", 422, False),
+        ("feed.with.dots", 422, False),
+        ("feed%2e%2e%2f", 404, False),  # An encoded slash matches no route
+    ],
+)
+def test_serve_by_feed_id_looks_up_only_valid_ids(
+    client: TestClient,
+    mock_file_manager: Mock,
+    url: str,
+    lookup: str,
+    feed_id: str,
+    expected_status: int,
+    reaches_lookup: bool,
+):
+    """Only a valid feed ID reaches the file manager."""
+    find = getattr(mock_file_manager, lookup)
+    find.side_effect = FileNotFoundError
+
+    response = client.get(url.format(feed_id))
+
     assert response.status_code == expected_status
-
-    mock_file_manager.get_feed_xml_path.assert_not_called()
+    looked_up = [call.args[0] for call in find.call_args_list]
+    assert looked_up == ([feed_id] if reaches_lookup else [])
 
 
 @pytest.mark.parametrize(
@@ -925,7 +630,6 @@ def test_serve_feed_invalid_ids_rejected(
         ("feed123", 200),
         ("feed-name", 200),
         # Basic security cases
-        ("../../../etc/passwd", 404),  # Contains slashes, routing returns 404
         ("feed$", 422),  # Invalid characters
         ("feed with spaces", 422),  # Spaces not allowed
     ],
@@ -939,82 +643,6 @@ def test_browse_media_feed_validation(
     assert response.status_code == expected_status
 
 
-@pytest.mark.parametrize(
-    "filename,expected_status",
-    [
-        # Valid filenames
-        ("valid_file", 404),  # Valid but file not found
-        ("file.with.dots", 404),  # Dots allowed in filename
-        # Basic security cases
-        ("../../../etc/passwd", 404),  # Contains slashes, routing returns 404
-        ("file$", 422),  # Invalid characters
-        (".", 400),  # Path traversal attempt
-        ("..", 400),  # Path traversal attempt
-    ],
-)
-def test_serve_media_filename_validation(
-    client: TestClient, mock_file_manager: Mock, filename: str, expected_status: int
-):
-    """Test media serve endpoint filename validation."""
-    if expected_status == 404:
-        mock_file_manager.get_download_file_path.side_effect = FileNotFoundError(
-            "File not found"
-        )
-
-    response = client.get(f"/media/valid_feed/{filename}.mp4")
-    assert response.status_code == expected_status
-
-
-@pytest.mark.parametrize(
-    "ext,expected_status",
-    [
-        # Valid extensions
-        ("mp4", 404),  # Valid but file not found
-        ("m4a", 404),
-        # Basic security cases
-        ("../../../etc", 200),  # Path traversal - routing redirects to browse route
-        ("mp4$", 422),  # Invalid characters
-    ],
-)
-def test_serve_media_extension_validation(
-    client: TestClient,
-    mock_file_manager: Mock,
-    mock_download_database: Mock,
-    ext: str,
-    expected_status: int,
-):
-    """Test media serve endpoint extension validation."""
-    if expected_status in (404, 200):
-        # For file not found (normal case) and path traversal that gets routed to browse
-        mock_file_manager.get_download_file_path.side_effect = FileNotFoundError(
-            "File not found"
-        )
-        mock_download_database.get_downloads_by_status.return_value = []
-
-    response = client.get(f"/media/valid_feed/valid_filename.{ext}")
-    assert response.status_code == expected_status
-
-
-def test_serve_media_path_traversal_basic(client: TestClient):
-    """Test basic path traversal protection."""
-    # FastAPI routing should reject these before they reach our handlers
-    response = client.get("/media/../../../etc/passwd/file.mp4")
-    assert response.status_code in [422, 404]
-
-
-def test_serve_media_security_validation(client: TestClient, mock_file_manager: Mock):
-    """Test that security validation prevents path traversal."""
-    # Mock should never be called for malicious input
-    mock_file_manager.get_download_file_path.side_effect = Exception(
-        "Should not be called"
-    )
-
-    # Test the dependency validation catches . and ..
-    response = client.get("/media/valid_feed/...mp4")
-    assert response.status_code == 400
-    mock_file_manager.get_download_file_path.assert_not_called()
-
-
 # --- Tests for transcript serving endpoint ---
 
 
@@ -1026,11 +654,11 @@ def test_serve_transcript_success(
 ) -> None:
     """Test successful transcript file serving."""
     mock_file_manager.get_transcript_path.return_value = Path(
-        "/ignored/test_video.en.vtt"
+        "/ignored/test_video.es.vtt"
     )
     mock_file_response.side_effect = _file_response_side_effect
 
-    response = client.get("/transcripts/test_feed/test_video.en.vtt")
+    response = client.get("/transcripts/test_feed/test_video.es.vtt")
 
     assert response.status_code == 200
     # FastAPI adds charset=utf-8 to text/* MIME types
@@ -1039,26 +667,14 @@ def test_serve_transcript_success(
     assert response.headers["cache-control"] == "public, max-age=86400"
 
     mock_file_manager.get_transcript_path.assert_called_once_with(
-        "test_feed", "test_video", "en", "vtt"
+        "test_feed", "test_video", "es", "vtt"
     )
     assert mock_file_response.called
     assert mock_file_response.call_args is not None
     assert mock_file_response.call_args.kwargs.get("media_type") == "text/vtt"
     assert mock_file_response.call_args.kwargs.get("path") == Path(
-        "/ignored/test_video.en.vtt"
+        "/ignored/test_video.es.vtt"
     )
-
-
-def test_serve_transcript_not_found(client: TestClient, mock_file_manager: Mock):
-    """Test transcript serving when file doesn't exist."""
-    mock_file_manager.get_transcript_path.side_effect = FileNotFoundError(
-        "File not found"
-    )
-
-    response = client.get("/transcripts/test_feed/nonexistent.en.vtt")
-
-    assert response.status_code == 404
-    assert response.json()["detail"] == "Transcript not found"
 
 
 def test_serve_transcript_file_operation_error(
@@ -1073,48 +689,6 @@ def test_serve_transcript_file_operation_error(
 
     assert response.status_code == 500
     assert response.json()["detail"] == "Internal server error"
-
-
-@patch("anypod.server.routers.static.FileResponse")
-@pytest.mark.parametrize(
-    "lang,ext,expected_content_type",
-    [
-        ("en", "vtt", "text/vtt; charset=utf-8"),  # WebVTT format
-        ("es", "vtt", "text/vtt; charset=utf-8"),  # Spanish WebVTT
-        ("fr", "vtt", "text/vtt; charset=utf-8"),  # French WebVTT
-    ],
-)
-def test_serve_transcript_content_type_guessing(
-    mock_file_response: Mock,
-    client: TestClient,
-    mock_file_manager: Mock,
-    lang: str,
-    ext: str,
-    expected_content_type: str,
-) -> None:
-    """Test that transcript content type is correctly guessed from extension."""
-    mock_file_manager.get_transcript_path.return_value = Path(
-        f"/ignored/video.{lang}.{ext}"
-    )
-    mock_file_response.side_effect = _file_response_side_effect
-
-    response = client.get(f"/transcripts/test_feed/video.{lang}.{ext}")
-
-    assert response.status_code == 200
-    # FastAPI adds charset=utf-8 to text/* MIME types
-    assert response.headers["content-type"] == expected_content_type
-
-    # Verify the correct parameters were passed
-    mock_file_manager.get_transcript_path.assert_called_once_with(
-        "test_feed", "video", lang, ext
-    )
-    # And that FileResponse was constructed with expected media type (without charset)
-    assert mock_file_response.called
-    assert mock_file_response.call_args is not None
-    assert mock_file_response.call_args.kwargs.get("media_type") == "text/vtt"
-    assert mock_file_response.call_args.kwargs.get("path") == Path(
-        f"/ignored/video.{lang}.{ext}"
-    )
 
 
 @patch("anypod.server.routers.static.FileResponse")
@@ -1139,106 +713,6 @@ def test_serve_transcript_head_request(
     mock_file_manager.get_transcript_path.assert_called_once_with(
         "test_feed", "test_video", "en", "vtt"
     )
-
-
-@pytest.mark.parametrize(
-    "filename,expected_status",
-    [
-        # Valid filenames
-        ("valid_video", 404),  # Valid but transcript not found
-        ("video123", 404),
-        ("video.with.dots", 404),  # Dots allowed in filename
-        # Basic security cases
-        ("../../../etc/passwd", 404),  # Contains slashes, routing returns 404
-        ("video$", 422),  # Invalid characters
-        (".", 400),  # Path traversal attempt
-        ("..", 400),  # Path traversal attempt
-    ],
-)
-def test_serve_transcript_filename_validation(
-    client: TestClient, mock_file_manager: Mock, filename: str, expected_status: int
-):
-    """Test transcript endpoint filename validation."""
-    if expected_status == 404:
-        mock_file_manager.get_transcript_path.side_effect = FileNotFoundError(
-            "File not found"
-        )
-
-    response = client.get(f"/transcripts/valid_feed/{filename}.en.vtt")
-    assert response.status_code == expected_status
-
-
-@pytest.mark.parametrize(
-    "lang,expected_status",
-    [
-        # Valid language codes
-        ("en", 404),  # Valid but file not found
-        ("es", 404),
-        ("fr", 404),
-        (
-            "zh-CN",
-            404,
-        ),  # Language code with hyphen (dots allowed in filename validation)
-        # Basic security cases
-        ("../../../etc", 404),  # Path traversal - routing returns 404
-        ("en$", 422),  # Invalid characters
-        (".", 404),  # Path traversal - routing returns 404
-        ("..", 404),  # Path traversal - routing returns 404
-    ],
-)
-def test_serve_transcript_lang_validation(
-    client: TestClient, mock_file_manager: Mock, lang: str, expected_status: int
-):
-    """Test transcript endpoint language code validation."""
-    if expected_status == 404:
-        mock_file_manager.get_transcript_path.side_effect = FileNotFoundError(
-            "File not found"
-        )
-
-    response = client.get(f"/transcripts/valid_feed/video.{lang}.vtt")
-    assert response.status_code == expected_status
-
-
-@pytest.mark.parametrize(
-    "ext,expected_status",
-    [
-        # Valid extensions
-        ("vtt", 404),  # Valid but file not found
-        ("srt", 404),
-        # Basic security cases
-        ("../../../etc", 404),  # Path traversal - routing returns 404
-        ("vtt$", 422),  # Invalid characters
-    ],
-)
-def test_serve_transcript_extension_validation(
-    client: TestClient,
-    mock_file_manager: Mock,
-    ext: str,
-    expected_status: int,
-):
-    """Test transcript endpoint extension validation."""
-    if expected_status == 404:
-        mock_file_manager.get_transcript_path.side_effect = FileNotFoundError(
-            "File not found"
-        )
-
-    response = client.get(f"/transcripts/valid_feed/video.en.{ext}")
-    assert response.status_code == expected_status
-
-
-def test_serve_transcript_security_validation(
-    client: TestClient, mock_file_manager: Mock
-):
-    """Test that security validation prevents path traversal for transcripts."""
-    # Mock should never be called for malicious input
-    mock_file_manager.get_transcript_path.side_effect = Exception(
-        "Should not be called"
-    )
-
-    # Test the dependency validation catches . and ..
-    response = client.get("/transcripts/valid_feed/...en.vtt")
-    assert response.status_code == 400
-    mock_file_manager.get_transcript_path.assert_not_called()
 
 
 # --- Tests for anypod's own transcript endpoint ---

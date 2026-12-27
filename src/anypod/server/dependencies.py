@@ -89,7 +89,6 @@ def get_transcript_store(request: Request) -> TranscriptStore:
 
 
 FileManagerDep = Annotated[FileManager, Depends(get_file_manager)]
-# RSS feed serving no longer depends on RSSFeedGenerator; feeds are served from disk
 FeedDatabaseDep = Annotated[FeedDatabase, Depends(get_feed_database)]
 DownloadDatabaseDep = Annotated[DownloadDatabase, Depends(get_download_database)]
 OperationsDep = Annotated[Operations, Depends(get_operations)]

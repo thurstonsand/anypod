@@ -1,27 +1,22 @@
 """Database management for Anypod feeds.
 
-This module provides the Feed dataclass and related enums for feed-related
-database operations.
+This module provides the FeedDatabase class for feed-related database
+operations.
 """
 
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 import logging
-from typing import Any
 
 from sqlalchemy import delete, update
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from ..config.types import PodcastCategories, PodcastType
-from ..exceptions import DatabaseOperationError, FeedNotFoundError, NotFoundError
+from ..exceptions import DatabaseOperationError, FeedNotFoundError
 from . import events
 from .decorators import handle_db_errors, handle_feed_db_errors
 from .layer_db import delete_feed_layers
 from .sqlalchemy_core import SqlalchemyCore
-from .types import Clip, CursorCause, Download, Event, Feed, SourceType
+from .types import Clip, CursorCause, Download, Event, Feed
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +24,7 @@ logger = logging.getLogger(__name__)
 class FeedDatabase:
     """Manage all database operations for feeds.
 
-    Handles database initialization, CRUD operations, and queries for feed
-    records using SQLAlchemy as the backend.
+    Handles CRUD operations and queries for feed records using SQLAlchemy as the backend.
 
     Attributes:
         _db: Core SQLAlchemy database manager.
@@ -38,20 +32,6 @@ class FeedDatabase:
 
     def __init__(self, db_core: SqlalchemyCore):
         self._db = db_core
-
-    # --- Transaction Support ---
-    @asynccontextmanager
-    async def session(self) -> AsyncGenerator[AsyncSession]:
-        """Provide a transactional session.
-
-        This is a passthrough to the core SQLAlchemy session manager.
-        Use as an async context manager for database transactions.
-
-        Yields:
-            An active, transactional AsyncSession.
-        """
-        async with self._db.session() as session:
-            yield session
 
     # --- CRUD Operations ---
     @handle_feed_db_errors("upsert feed", feed_id_from="feed.id")
@@ -231,14 +211,11 @@ class FeedDatabase:
         logger.debug("Feed sync success marked.", extra=log_params)
 
     @handle_feed_db_errors("mark sync failure")
-    async def mark_sync_failure(
-        self, feed_id: str, sync_time: datetime | None = None
-    ) -> None:
+    async def mark_sync_failure(self, feed_id: str) -> None:
         """Set last_failed_sync to current timestamp, increment consecutive_failures.
 
         Args:
             feed_id: The feed identifier.
-            sync_time: The time to set the last_failed_sync to. If None, the current time is used.
 
         Raises:
             FeedNotFoundError: If the feed is not found.
@@ -251,17 +228,13 @@ class FeedDatabase:
                 update(Feed)
                 .where(col(Feed.id) == feed_id)
                 .values(
-                    last_failed_sync=sync_time or datetime.now(UTC),
+                    last_failed_sync=datetime.now(UTC),
                     consecutive_failures=col(Feed.consecutive_failures) + 1,
                 )
             )
-
-            try:
-                self._db.assert_exactly_one_row_affected(
-                    await session.execute(stmt), feed_id=feed_id
-                )
-            except NotFoundError as e:
-                raise FeedNotFoundError("Feed not found.", feed_id=feed_id) from e
+            result = await session.execute(stmt)
+            if self._db.as_cursor_result(result).rowcount == 0:
+                raise FeedNotFoundError("Feed not found.", feed_id=feed_id)
             await session.commit()
         logger.warning("Feed sync failure marked.", extra=log_params)
 
@@ -326,12 +299,9 @@ class FeedDatabase:
                     last_rss_generation=datetime.now(UTC),
                 )
             )
-            try:
-                self._db.assert_exactly_one_row_affected(
-                    await session.execute(stmt), feed_id=feed_id
-                )
-            except NotFoundError as e:
-                raise FeedNotFoundError("Feed not found.", feed_id=feed_id) from e
+            result = await session.execute(stmt)
+            if self._db.as_cursor_result(result).rowcount == 0:
+                raise FeedNotFoundError("Feed not found.", feed_id=feed_id)
             await session.commit()
         logger.debug("RSS generation marked for feed.", extra=log_params)
 
@@ -357,103 +327,9 @@ class FeedDatabase:
                 .where(col(Feed.id) == feed_id)
                 .values(is_enabled=False, transcribe=False)
             )
-            try:
-                self._db.assert_exactly_one_row_affected(
-                    await session.execute(stmt), feed_id=feed_id
-                )
-            except NotFoundError as e:
-                raise FeedNotFoundError("Feed not found.", feed_id=feed_id) from e
+            result = await session.execute(stmt)
+            if self._db.as_cursor_result(result).rowcount == 0:
+                raise FeedNotFoundError("Feed not found.", feed_id=feed_id)
             session.add(events.feed_retired(feed_id, run_id))
             await session.commit()
         logger.debug("Feed retired.", extra={"feed_id": feed_id})
-
-    @handle_feed_db_errors("update feed metadata")
-    async def update_feed_metadata(
-        self,
-        feed_id: str,
-        *,
-        source_type: SourceType | None = None,
-        title: str | None = None,
-        subtitle: str | None = None,
-        description: str | None = None,
-        language: str | None = None,
-        author: str | None = None,
-        author_email: str | None = None,
-        remote_image_url: str | None = None,
-        category: PodcastCategories | None = None,
-        podcast_type: PodcastType | None = None,
-        explicit: bool | None = None,
-        since: datetime | None = None,
-        keep_last: int | None = None,
-    ) -> None:
-        """Update feed metadata fields; no-op if all metadata fields are None.
-
-        Args:
-            feed_id: The feed identifier.
-            source_type: Optional new source type.
-            title: Optional new title.
-            subtitle: Optional new subtitle.
-            description: Optional new description.
-            language: Optional new language.
-            author: Optional new author.
-            author_email: Optional new author email.
-            remote_image_url: Optional new image URL.
-            category: Optional new category.
-            podcast_type: Optional new podcast type.
-            explicit: Optional new explicit flag.
-            since: Optional new since date.
-            keep_last: Optional new keep_last value.
-
-        Raises:
-            FeedNotFoundError: If the feed is not found.
-            DatabaseOperationError: If the database operation fails.
-        """
-        # Build update dictionary with only non-None values
-        updates: dict[str, Any] = {}
-        if source_type is not None:
-            updates["source_type"] = source_type
-        if title is not None:
-            updates["title"] = title
-        if subtitle is not None:
-            updates["subtitle"] = subtitle
-        if description is not None:
-            updates["description"] = description
-        if language is not None:
-            updates["language"] = language
-        if author is not None:
-            updates["author"] = author
-        if author_email is not None:
-            updates["author_email"] = author_email
-        if remote_image_url is not None:
-            updates["remote_image_url"] = remote_image_url
-        if category is not None:
-            updates["category"] = category
-        if podcast_type is not None:
-            updates["podcast_type"] = podcast_type
-        if explicit is not None:
-            updates["explicit"] = explicit
-        if since is not None:
-            updates["since"] = since
-        if keep_last is not None:
-            updates["keep_last"] = keep_last
-
-        # No-op if all fields are None
-        if not updates:
-            logger.debug(
-                "No metadata fields provided for update, skipping.",
-                extra={"feed_id": feed_id},
-            )
-            return
-
-        log_params = {"feed_id": feed_id, "updated_fields": list(updates.keys())}
-        logger.debug("Attempting to update feed metadata.", extra=log_params)
-        async with self._db.session() as session:
-            stmt = update(Feed).where(col(Feed.id) == feed_id).values(**updates)
-            try:
-                self._db.assert_exactly_one_row_affected(
-                    await session.execute(stmt), feed_id=feed_id
-                )
-            except NotFoundError as e:
-                raise FeedNotFoundError("Feed not found.", feed_id=feed_id) from e
-            await session.commit()
-        logger.debug("Feed metadata updated.", extra=log_params)

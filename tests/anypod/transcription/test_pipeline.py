@@ -32,7 +32,6 @@ def _turn(start: float, end: float, label: str) -> RawTurn:
 # --- chunk_starts ---
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("duration", "starts"),
     [
@@ -51,7 +50,6 @@ def test_chunk_starts_steps_by_the_chunk_less_its_overlap(
 # --- words_from_tokens ---
 
 
-@pytest.mark.unit
 def test_words_from_tokens_joins_tokens_and_times_words_from_the_episode() -> None:
     """A spaced token starts a word, which ends one frame after its last token."""
     words = words_from_tokens(
@@ -64,7 +62,6 @@ def test_words_from_tokens_joins_tokens_and_times_words_from_the_episode() -> No
     ]
 
 
-@pytest.mark.unit
 def test_words_from_tokens_starts_a_word_at_an_unspaced_first_token() -> None:
     """The first token starts a word even without a leading space."""
     words = words_from_tokens(["he", "llo"], [2.0, 2.08], offset=0.0)
@@ -75,7 +72,6 @@ def test_words_from_tokens_starts_a_word_at_an_unspaced_first_token() -> None:
 # --- chunk_words ---
 
 
-@pytest.mark.unit
 def test_chunk_words_splits_each_overlap_at_its_midpoint() -> None:
     """A middle chunk keeps words from 5 s after its start to 5 s before its end."""
     words = [_word(t, t + 0.1) for t in (50.0, 54.99, 55.0, 104.99, 105.0)]
@@ -85,7 +81,6 @@ def test_chunk_words_splits_each_overlap_at_its_midpoint() -> None:
     assert [w.start for w in kept] == [55.0, 104.99]
 
 
-@pytest.mark.unit
 def test_chunk_words_first_and_last_chunks_keep_their_outer_edges() -> None:
     """The first chunk keeps from 0 s and the last to the end of the audio."""
     first = chunk_words([_word(0.0, 0.1), _word(55.0, 55.1)], 0, 2, 0.0)
@@ -98,7 +93,6 @@ def test_chunk_words_first_and_last_chunks_keep_their_outer_edges() -> None:
 # --- speech_gaps and fill_gaps ---
 
 
-@pytest.mark.unit
 def test_speech_gaps_needs_a_long_blank_that_the_diarizer_hears_as_speech() -> None:
     """Only blanks of 2.5 s or more holding 1 s of diarized speech are taken."""
     words = [
@@ -118,7 +112,6 @@ def test_speech_gaps_needs_a_long_blank_that_the_diarizer_hears_as_speech() -> N
     assert speech_gaps(words, turns) == [(12.5, 15.0)]
 
 
-@pytest.mark.unit
 def test_fill_gaps_adds_only_words_that_start_inside_the_blank() -> None:
     """Words of the second decode outside the blank are already there and dropped."""
     words = [_word(9.0, 10.0, "before"), _word(13.0, 13.5, "after")]
@@ -134,7 +127,6 @@ def test_fill_gaps_adds_only_words_that_start_inside_the_blank() -> None:
     assert [w.text for w in filled] == ["before", "first", "last", "after"]
 
 
-@pytest.mark.unit
 def test_fill_gaps_drops_a_word_already_there_a_frame_apart() -> None:
     """The word after a blank, timed a frame early by the second decode, is not added twice."""
     words = [_word(9.0, 10.0, "before"), _word(13.0, 13.5, "After,")]
@@ -152,7 +144,6 @@ def _at(degrees: float) -> np.ndarray[tuple[int], np.dtype[np.float64]]:
     return np.array([math.cos(math.radians(degrees)), math.sin(math.radians(degrees))])
 
 
-@pytest.mark.unit
 def test_merge_voices_links_alike_voices_by_average_not_nearest_member() -> None:
     """A voice like one member of a group but unlike the group on average stays apart.
 
@@ -171,7 +162,6 @@ def _alike(similarity: float) -> np.ndarray[tuple[int], np.dtype[np.float64]]:
     return _at(math.degrees(math.acos(similarity)))
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(("similarity", "joined"), [(0.54, False), (0.56, True)])
 def test_merge_voices_joins_two_main_voices_only_when_alike_by_055(
     similarity: float, joined: bool
@@ -184,7 +174,6 @@ def test_merge_voices_joins_two_main_voices_only_when_alike_by_055(
     assert (merged["b"] == "a") is joined
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(("similarity", "joined"), [(0.39, False), (0.41, True)])
 def test_merge_voices_joins_a_minor_voice_to_a_main_one_from_04(
     similarity: float, joined: bool
@@ -197,7 +186,6 @@ def test_merge_voices_joins_a_minor_voice_to_a_main_one_from_04(
     assert (merged["b"] == "a") is joined
 
 
-@pytest.mark.unit
 def test_merge_voices_stops_a_grown_minor_group_from_joining_a_main_one() -> None:
     """Minor voices that together reach 5 % are a main voice and keep apart from another at 0.44.
 
@@ -218,7 +206,6 @@ def test_merge_voices_stops_a_grown_minor_group_from_joining_a_main_one() -> Non
 # --- renumber ---
 
 
-@pytest.mark.unit
 def test_renumber_names_voices_in_the_order_they_first_speak() -> None:
     """Labels become v1, v2 by first stretch, whatever they were called."""
     turns = [_turn(0, 1, "w01_spk3"), _turn(1, 2, "w00_spk0"), _turn(2, 3, "w01_spk3")]
@@ -229,7 +216,6 @@ def test_renumber_names_voices_in_the_order_they_first_speak() -> None:
 # --- voices_to_print ---
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("total", "printed"), [(20, {"a": 19, "b": 1}), (21, {"a": 20})]
 )
@@ -246,7 +232,6 @@ def test_voices_to_print_takes_voices_with_five_percent_of_the_words(
 # --- print_spans and mean_print ---
 
 
-@pytest.mark.unit
 def test_print_spans_takes_the_middle_of_each_long_enough_stretch() -> None:
     """Stretches under 1.5 s are skipped and long ones give their middle 10 s."""
     turns = [_turn(0, 1.4, "a"), _turn(10, 11.5, "a"), _turn(100, 130, "a")]
@@ -254,7 +239,6 @@ def test_print_spans_takes_the_middle_of_each_long_enough_stretch() -> None:
     assert print_spans(turns) == [Span(110, 120), Span(10, 11.5)]
 
 
-@pytest.mark.unit
 def test_print_spans_takes_the_forty_longest_stretches() -> None:
     """A voice with more than 40 stretches is printed from its 40 longest."""
     turns = [_turn(i * 100, i * 100 + 2 + i * 0.01, "a") for i in range(45)]
@@ -265,7 +249,6 @@ def test_print_spans_takes_the_forty_longest_stretches() -> None:
     assert min(s.start for s in spans) == 500
 
 
-@pytest.mark.unit
 def test_mean_print_averages_unit_embeddings_to_a_unit_print() -> None:
     """Each embedding counts the same whatever its length."""
     vector = mean_print([[3.0, 0.0], [0.0, 0.5]])

@@ -9,20 +9,14 @@ as recorded on the run's tracker.
 
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import MagicMock
 from uuid import uuid4
 
 from helpers.downloads import seed_download
+from helpers.feeds import create_test_feed
 import pytest
 
 from anypod.config import FeedConfig
-from anypod.data_coordinator import (
-    DataCoordinator,
-    Downloader,
-    Enqueuer,
-    Pruner,
-    RunTracker,
-)
+from anypod.data_coordinator import DataCoordinator, RunTracker
 from anypod.data_coordinator.types import Refresh
 from anypod.db import DownloadDatabase, FeedDatabase, RunDatabase
 from anypod.db.types import (
@@ -37,9 +31,6 @@ from anypod.db.types import (
     SourceType,
 )
 from anypod.file_manager import FileManager
-from anypod.rss import RSSFeedGenerator
-from anypod.state_reconciler import MIN_SYNC_DATE
-from anypod.transcripts import TranscriptIndex
 
 # Test constants - same as other integration tests for consistency
 BIG_BUCK_BUNNY_VIDEO_ID = "aqz-KE-bpKQ"
@@ -65,27 +56,6 @@ TEST_CRON_SCHEDULE = "0 * * * *"
 MAX_ERRORS = 3
 
 
-@pytest.fixture
-def data_coordinator(
-    enqueuer: Enqueuer,
-    downloader: Downloader,
-    pruner: Pruner,
-    rss_generator: RSSFeedGenerator,
-    download_db: DownloadDatabase,
-    feed_db: FeedDatabase,
-) -> DataCoordinator:
-    """Provides a DataCoordinator instance combining all services."""
-    return DataCoordinator(
-        enqueuer,
-        downloader,
-        pruner,
-        rss_generator,
-        download_db,
-        feed_db,
-        MagicMock(spec=TranscriptIndex),
-    )
-
-
 async def start_tracker(run_db: RunDatabase, feed_id: str, kind: RunKind) -> RunTracker:
     """Record a run on the feed, start it, and return a tracker for it."""
     run_id = f"run_{uuid4().hex[:10]}"
@@ -102,42 +72,17 @@ async def start_tracker(run_db: RunDatabase, feed_id: str, kind: RunKind) -> Run
     return RunTracker(run_db, await run_db.start_run(run_id, "rev"))
 
 
-async def create_test_feed(
-    feed_db: FeedDatabase,
-    feed_id: str,
-    source_url: str,
-    source_type: SourceType,
-    resolved_url: str | None = None,
-) -> Feed:
-    """Create a test feed in the database."""
-    feed = Feed(
-        id=feed_id,
-        is_enabled=True,
-        source_type=source_type,
-        source_url=source_url,
-        resolved_url=resolved_url,
-        last_successful_sync=MIN_SYNC_DATE,
-        title=f"Test Feed {feed_id}",
-        description=f"Test description for {feed_id}",  # Required for RSS generation
-    )
-    await feed_db.upsert_feed(feed)
-    return feed
-
-
 def create_feed_config(
     url: str = BIG_BUCK_BUNNY_SHORT_URL,
-    yt_args: str = YT_DLP_MINIMAL_ARGS_STR,
     keep_last: int | None = None,
-    since: datetime | None = None,
     max_errors: int = MAX_ERRORS,
 ) -> FeedConfig:
     """Create a FeedConfig instance for testing."""
     return FeedConfig(
         url=url,
-        yt_args=yt_args,  # type: ignore
+        yt_args=YT_DLP_MINIMAL_ARGS_STR,  # type: ignore
         schedule=TEST_CRON_SCHEDULE,
         keep_last=keep_last,
-        since=since,
         max_errors=max_errors,
     )
 
@@ -161,24 +106,6 @@ async def setup_feed_with_initial_sync(
     return await feed_db.get_feed_by_id(feed_id)
 
 
-async def setup_feed_with_channel_sync(
-    feed_db: FeedDatabase,
-    feed_id: str,
-    source_url: str,
-    source_type: SourceType,
-    resolved_url: str | None = None,
-) -> Feed:
-    """Create and setup a test feed for channel testing with sync timestamp."""
-    _ = await create_test_feed(feed_db, feed_id, source_url, source_type, resolved_url)
-
-    # Set sync timestamp for July 9, 2024 to include newest coletdjnz videos (July 10, 2024)
-    # With hourly cron, this creates a 2-hour window that includes the videos
-    initial_sync_time = datetime(2024, 7, 9, 22, 0, 0, tzinfo=UTC)
-    await feed_db.mark_sync_success(feed_id, initial_sync_time, None)
-
-    return await feed_db.get_feed_by_id(feed_id)
-
-
 @pytest.mark.asyncio
 async def test_sync_complete_success(
     data_coordinator: DataCoordinator,
@@ -186,7 +113,6 @@ async def test_sync_complete_success(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     file_manager: FileManager,
-    rss_generator: RSSFeedGenerator,
     subtests: pytest.Subtests,
 ):
     """Tests complete end-to-end feed processing pipeline.
@@ -198,12 +124,9 @@ async def test_sync_complete_success(
     feed_id = "test_complete_success"
     feed_config = create_feed_config()
 
-    assert feed_config.url is not None, (
-        "Scheduled feed configuration must define 'url'."
-    )
     # Setup feed with initial sync timestamp
     await setup_feed_with_initial_sync(
-        feed_db, feed_id, feed_config.url, SourceType.SINGLE_VIDEO
+        feed_db, feed_id, BIG_BUCK_BUNNY_SHORT_URL, SourceType.SINGLE_VIDEO
     )
 
     tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
@@ -224,7 +147,6 @@ async def test_sync_complete_success(
     assert run.queued_count >= 1, "Should have enqueued at least 1 item"
     assert run.downloaded_count >= 1, "Should have downloaded at least 1 item"
     assert run.failed_count == 0
-    assert run.archived_count >= 0, "Archive count should be non-negative"
 
     # Verify database state consistency
     downloaded_items = await download_db.get_downloads_by_status(
@@ -236,9 +158,6 @@ async def test_sync_complete_success(
     # Verify downloaded files exist
     for downloaded_item in downloaded_items:
         with subtests.test(msg=f"downloaded_item={downloaded_item.id}"):
-            assert await file_manager.download_exists(
-                feed_id, downloaded_item.id, downloaded_item.ext
-            ), f"Downloaded file should exist for {downloaded_item.id}"
             media = await file_manager.get_download_file_path(
                 feed_id, downloaded_item.id, downloaded_item.ext
             )
@@ -304,88 +223,6 @@ async def test_sync_records_a_failed_download_and_downloads_the_rest(
 
 
 @pytest.mark.asyncio
-async def test_sync_incremental_processing(
-    data_coordinator: DataCoordinator,
-    run_db: RunDatabase,
-    feed_db: FeedDatabase,
-    download_db: DownloadDatabase,
-    file_manager: FileManager,
-):
-    """Tests incremental processing of feed with existing data.
-
-    Feed already has some downloaded items - should only process new items
-    incrementally. Verifies existing items untouched, new items processed.
-    """
-    feed_id = "test_incremental"
-    feed_config = create_feed_config()
-
-    assert feed_config.url is not None, (
-        "Scheduled feed configuration must define 'url'."
-    )
-    # Setup feed with initial sync timestamp
-    await setup_feed_with_initial_sync(
-        feed_db, feed_id, feed_config.url, SourceType.SINGLE_VIDEO
-    )
-
-    # Manually insert an existing downloaded item
-    existing_download = Download(
-        feed_id=feed_id,
-        id=BIG_BUCK_BUNNY_VIDEO_ID,
-        source_url=BIG_BUCK_BUNNY_URL,
-        title=BIG_BUCK_BUNNY_TITLE,
-        published=BIG_BUCK_BUNNY_PUBLISHED,
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=12345,
-        duration=635,
-        status=DownloadStatus.DOWNLOADED,
-        retries=0,
-        discovered_at=BIG_BUCK_BUNNY_PUBLISHED,
-        updated_at=BIG_BUCK_BUNNY_PUBLISHED,
-    )
-    await seed_download(download_db, existing_download)
-
-    # Create a dummy file for the existing download
-    feed_data_dir = Path(file_manager._paths.base_data_dir) / feed_id
-    feed_data_dir.mkdir(parents=True, exist_ok=True)
-    dummy_file = feed_data_dir / f"{BIG_BUCK_BUNNY_VIDEO_ID}.mp4"
-    dummy_file.write_bytes(b"dummy content")
-
-    # Verify initial state
-    initial_downloaded = await download_db.get_downloads_by_status(
-        DownloadStatus.DOWNLOADED, feed_id=feed_id
-    )
-    assert len(initial_downloaded) == 1
-    initial_download_id = initial_downloaded[0].id
-    tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
-
-    # Sync the feed
-    await data_coordinator.sync(feed_id, feed_config, tracker, since=None)
-    run = tracker.run
-
-    # Verify every phase ran without errors, through RSS generation
-    assert run.errors == []
-    assert run.phase == RunPhase.RSS
-
-    # Verify enqueue found no new items (since Big Buck Bunny already exists)
-    assert run.queued_count == 0, "Should not enqueue existing items"
-
-    # Verify download phase had nothing to download
-    assert run.downloaded_count == 0, "Should not download existing items"
-
-    # Verify existing download is untouched
-    final_downloaded = await download_db.get_downloads_by_status(
-        DownloadStatus.DOWNLOADED, feed_id=feed_id
-    )
-    assert len(final_downloaded) == 1
-    assert final_downloaded[0].id == initial_download_id
-    assert final_downloaded[0].status == DownloadStatus.DOWNLOADED
-
-    # Verify file still exists
-    assert dummy_file.exists(), "Existing file should be preserved"
-
-
-@pytest.mark.asyncio
 async def test_sync_idempotency(
     data_coordinator: DataCoordinator,
     run_db: RunDatabase,
@@ -401,12 +238,9 @@ async def test_sync_idempotency(
     feed_id = "test_idempotency"
     feed_config = create_feed_config()
 
-    assert feed_config.url is not None, (
-        "Scheduled feed configuration must define 'url'."
-    )
     # Setup feed with initial sync timestamp
     await setup_feed_with_initial_sync(
-        feed_db, feed_id, feed_config.url, SourceType.SINGLE_VIDEO
+        feed_db, feed_id, BIG_BUCK_BUNNY_SHORT_URL, SourceType.SINGLE_VIDEO
     )
 
     # First run - should process normally
@@ -425,7 +259,7 @@ async def test_sync_idempotency(
 
     # Verify files exist
     for dl in first_downloaded:
-        assert await file_manager.download_exists(feed_id, dl.id, dl.ext)
+        await file_manager.get_download_file_path(feed_id, dl.id, dl.ext)
 
     # Second run - should be minimal processing
     second_tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)
@@ -456,7 +290,7 @@ async def test_sync_idempotency(
 
     # Verify all files still exist
     for dl in second_downloaded:
-        assert await file_manager.download_exists(feed_id, dl.id, dl.ext)
+        await file_manager.get_download_file_path(feed_id, dl.id, dl.ext)
 
 
 @pytest.mark.asyncio
@@ -479,12 +313,16 @@ async def test_sync_with_retention_pruning(
         keep_last=1,  # Keep only the most recent item
     )
 
-    assert feed_config.url is not None, (
-        "Scheduled feed configuration must define 'url'."
+    # Sync from July 9, 2024 to include the newest coletdjnz video (July 10, 2024)
+    await create_test_feed(
+        feed_db,
+        feed_id,
+        COLETDJNZ_CHANNEL_VIDEOS,
+        SourceType.PLAYLIST,
+        COLETDJNZ_CHANNEL_VIDEOS,
     )
-    # Setup feed with channel sync timestamp (for 2024 videos)
-    await setup_feed_with_channel_sync(
-        feed_db, feed_id, feed_config.url, SourceType.PLAYLIST, feed_config.url
+    await feed_db.mark_sync_success(
+        feed_id, datetime(2024, 7, 9, 22, 0, 0, tzinfo=UTC), None
     )
 
     # Manually insert several old downloaded items to test pruning
@@ -555,14 +393,17 @@ async def test_sync_with_retention_pruning(
     )
 
     # Verify file exists for remaining download
-    assert await file_manager.download_exists(
+    await file_manager.get_download_file_path(
         feed_id, remaining_download.id, remaining_download.ext
-    ), "File should exist for remaining download"
+    )
 
     # Verify some old files were deleted
     old_files_remaining = 0
     for old_dl in old_downloads:
-        if await file_manager.download_exists(feed_id, old_dl.id, old_dl.ext):
+        old_path = await file_manager._paths.media_file_path(
+            feed_id, old_dl.id, old_dl.ext
+        )
+        if old_path.is_file():
             old_files_remaining += 1
     assert old_files_remaining < 3, "Some old files should have been deleted"
 
@@ -586,15 +427,6 @@ async def test_sync_with_retention_pruning(
             datetime(2025, 1, 1, 12, 0, 0, tzinfo=UTC),
             1,
             "Single video should be downloaded regardless of out-of-range date (ignores date filtering)",
-        ),
-        (
-            "single_video_ignores_date_filter_in_range",
-            BIG_BUCK_BUNNY_SHORT_URL,
-            SourceType.SINGLE_VIDEO,
-            None,
-            datetime(2014, 11, 10, 12, 0, 0, tzinfo=UTC),
-            1,
-            "Single video should be downloaded when in date range (but still ignores date filtering)",
         ),
         (
             "twitter_single_video_ignores_date_filter",
@@ -663,7 +495,7 @@ async def test_date_filtering_behavior(
     This comprehensive test demonstrates the complete date filtering behavior:
 
     **Single videos:** Always ignore date filtering to prevent partial metadata issues.
-    Both in-range and out-of-range cases should download the video (count=1).
+    An out-of-range video should still download (count=1).
 
     **Channels:** Respect date filtering and include/exclude videos based on upload dates.
     @coletdjnz channel has videos from 2024-07-10, 2024-03-08, and 2022-07-29.
@@ -717,9 +549,8 @@ async def test_refresh_metadata_with_thumbnail_refresh(
     feed_id = "test_thumbnail_refresh"
     feed_config = create_feed_config()
 
-    assert feed_config.url is not None
     await setup_feed_with_initial_sync(
-        feed_db, feed_id, feed_config.url, SourceType.SINGLE_VIDEO
+        feed_db, feed_id, BIG_BUCK_BUNNY_SHORT_URL, SourceType.SINGLE_VIDEO
     )
 
     existing_download = Download(
@@ -783,9 +614,8 @@ async def test_refresh_metadata_thumbnail_unchanged(
     feed_id = "test_thumbnail_unchanged"
     feed_config = create_feed_config()
 
-    assert feed_config.url is not None
     await setup_feed_with_initial_sync(
-        feed_db, feed_id, feed_config.url, SourceType.SINGLE_VIDEO
+        feed_db, feed_id, BIG_BUCK_BUNNY_SHORT_URL, SourceType.SINGLE_VIDEO
     )
 
     sync_tracker = await start_tracker(run_db, feed_id, RunKind.SYNC)

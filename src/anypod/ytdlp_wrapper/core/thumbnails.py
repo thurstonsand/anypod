@@ -17,11 +17,6 @@ class YtdlpThumbnail:
     def __init__(self, thumbnail_dict: dict[str, Any]):
         self._thumbnail_dict = thumbnail_dict
 
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, YtdlpThumbnail):
-            return NotImplemented
-        return self._thumbnail_dict == other._thumbnail_dict
-
     @property
     def url(self) -> str | None:
         """Get the thumbnail URL."""
@@ -32,23 +27,6 @@ class YtdlpThumbnail:
         """Get the thumbnail preference (higher = better quality)."""
         pref = self._thumbnail_dict.get("preference")
         return pref if isinstance(pref, int) else None
-
-    @property
-    def width(self) -> int | None:
-        """Get the thumbnail width in pixels."""
-        width = self._thumbnail_dict.get("width")
-        return width if isinstance(width, int) else None
-
-    @property
-    def height(self) -> int | None:
-        """Get the thumbnail height in pixels."""
-        height = self._thumbnail_dict.get("height")
-        return height if isinstance(height, int) else None
-
-    @property
-    def format_id(self) -> str | None:
-        """Get the thumbnail format identifier."""
-        return self._thumbnail_dict.get("id")
 
     @property
     def is_jpg(self) -> bool:
@@ -98,23 +76,9 @@ class YtdlpThumbnails:
     def __init__(self, thumbnails_list: list[dict[str, Any]]):
         self._thumbnails = [YtdlpThumbnail(thumb) for thumb in thumbnails_list]
 
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, YtdlpThumbnails):
-            return NotImplemented
-        return self._thumbnails == other._thumbnails
-
     def __len__(self) -> int:
         """Get the number of thumbnails."""
         return len(self._thumbnails)
-
-    def __iter__(self):
-        """Iterate over thumbnails."""
-        return iter(self._thumbnails)
-
-    @property
-    def all(self) -> list[YtdlpThumbnail]:
-        """Get all thumbnails."""
-        return self._thumbnails.copy()
 
     @property
     def supported_formats(self) -> list[YtdlpThumbnail]:
@@ -122,7 +86,10 @@ class YtdlpThumbnails:
         return [thumb for thumb in self._thumbnails if thumb.is_supported_format]
 
     def best_supported(self) -> YtdlpThumbnail | None:
-        """Get the highest preference thumbnail in a supported format."""
+        """Get the highest preference thumbnail in a supported format.
+
+        A preference of 0 or none ranks as -999.
+        """
         supported = self.supported_formats
         if not supported:
             return None

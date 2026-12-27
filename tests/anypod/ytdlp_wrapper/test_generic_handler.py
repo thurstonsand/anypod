@@ -2,11 +2,13 @@
 
 """Unit tests for HandlerSelector routing and GenericHandler best-effort extraction."""
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from anypod.db.types import DownloadStatus, SourceType
+from anypod.exceptions import YtdlpDownloadFilteredOutError
 from anypod.ffprobe import FFProbe
 from anypod.ytdlp_wrapper.core import YtdlpArgs, YtdlpCore, YtdlpInfo, YtdlpRunResult
 from anypod.ytdlp_wrapper.handlers import (
@@ -15,7 +17,6 @@ from anypod.ytdlp_wrapper.handlers import (
     PatreonHandler,
     TwitterHandler,
     YoutubeHandler,
-    YtdlpGenericFilteredOutError,
 )
 
 
@@ -48,7 +49,7 @@ def test_handler_selector_routes_known_and_generic_hosts(
 async def test_generic_handler_determine_fetch_strategy(
     mock_extract: AsyncMock,
 ) -> None:
-    """GenericHandler classifies playlists vs single videos."""
+    """GenericHandler classifies a playlist as one, under its resolved URL."""
     handler = GenericHandler()
     mock_extract.return_value = YtdlpRunResult(
         YtdlpInfo(
@@ -89,13 +90,14 @@ async def test_generic_handler_extract_download_metadata_with_fallbacks() -> Non
     assert dl.mime_type == "audio/mpeg"
     assert dl.duration == 1
     assert dl.filesize == 1
+    assert dl.published == datetime.fromtimestamp(1700000000, UTC)
     assert dl.uploader == "artist"
     assert dl.status == DownloadStatus.QUEUED
 
 
 @pytest.mark.asyncio
 async def test_generic_handler_filters_entry_without_extension() -> None:
-    """Entries without downloadable media extension raise YtdlpGenericFilteredOutError."""
+    """Entries without downloadable media extension raise YtdlpDownloadFilteredOutError."""
     handler = GenericHandler()
     info = YtdlpInfo(
         {
@@ -105,5 +107,5 @@ async def test_generic_handler_filters_entry_without_extension() -> None:
             "epoch": 1700000000,
         }
     )
-    with pytest.raises(YtdlpGenericFilteredOutError):
+    with pytest.raises(YtdlpDownloadFilteredOutError):
         await handler.extract_download_metadata("generic_feed", info)

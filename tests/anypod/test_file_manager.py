@@ -3,7 +3,6 @@
 """Tests for the FileManager class and its file handling operations."""
 
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -141,172 +140,35 @@ async def test_delete_download_file_not_found(file_manager: FileManager):
         await file_manager.delete_download_file(feed_id, download_id, ext)
 
 
-# --- Tests for download_exists ---
+# --- Tests for get_download_file_path ---
 
 
 @pytest.mark.asyncio
-async def test_download_exists_true(file_manager: FileManager):
-    """Tests download_exists returns True when a file exists."""
-    feed_id = "exists_feed"
-    download_id = "existing_file"
-    ext = "mp3"
-    file_name = f"{download_id}.{ext}"
+async def test_get_download_file_path_success(file_manager: FileManager):
+    """Tests get_download_file_path returns the path of an existing file."""
+    expected = save_file(file_manager, "show", "ep1.mp4", b"content")
 
-    save_file(file_manager, feed_id, file_name, b"dummy data")
-
-    assert await file_manager.download_exists(feed_id, download_id, ext) is True
+    assert await file_manager.get_download_file_path("show", "ep1", "mp4") == expected
 
 
 @pytest.mark.asyncio
-async def test_download_exists_false_not_found(file_manager: FileManager):
-    """Tests download_exists returns False when a file does not exist."""
-    feed_id = "exists_feed_false"
-    download_id = "ghost_file"
-    ext = "mp3"
-
-    assert await file_manager.download_exists(feed_id, download_id, ext) is False
-
-
-@pytest.mark.asyncio
-async def test_download_exists_false_is_directory(
-    file_manager: FileManager, temp_base_download_path: Path
-):
-    """Tests download_exists returns False if the path is a directory, not a file."""
-    feed_id = "exists_feed_dir"
-    download_id = "a_directory"
-    ext = "mp3"
-    dir_as_file_name = f"{download_id}.{ext}"
-
-    # Setup: Create a directory where a file might be expected
-    (temp_base_download_path / feed_id / dir_as_file_name).mkdir(
-        parents=True, exist_ok=True
-    )
-
-    assert await file_manager.download_exists(feed_id, download_id, ext) is False
-
-
-# --- Tests for get_download_stream ---
-
-
-@pytest.mark.asyncio
-async def test_get_download_stream_success(file_manager: FileManager):
-    """Tests successfully getting a stream for an existing file and checks its content."""
-    feed_id = "stream_feed"
-    download_id = "stream_me"
-    ext = "mp3"
-    file_name = f"{download_id}.{ext}"
-    file_content = b"Test stream content."
-
-    save_file(file_manager, feed_id, file_name, file_content)
-
-    download_stream = await file_manager.get_download_stream(feed_id, download_id, ext)
-    read_content = b"".join([chunk async for chunk in download_stream])
-
-    assert read_content == file_content, (
-        "Streamed content does not match original content."
-    )
-
-
-@pytest.mark.asyncio
-async def test_get_download_stream_file_not_found(file_manager: FileManager):
-    """Tests get_download_stream raises FileNotFoundError for a non-existent file."""
-    feed_id = "stream_feed_404"
-    download_id = "no_such_file"
-    ext = "mp3"
-
+async def test_get_download_file_path_not_found(file_manager: FileManager):
+    """Tests get_download_file_path raises FileNotFoundError for a missing file."""
     with pytest.raises(FileNotFoundError):
-        download_stream = await file_manager.get_download_stream(
-            feed_id, download_id, ext
-        )
-        async for _ in download_stream:
-            pass
-
-
-@pytest.mark.asyncio
-async def test_get_download_stream_path_is_directory(
-    file_manager: FileManager, temp_base_download_path: Path
-):
-    """Tests get_download_stream raises FileNotFoundError if the path is a directory."""
-    feed_id = "stream_feed_dir"
-    download_id = "i_am_a_dir"
-    ext = "mp3"
-    dir_as_file_name = f"{download_id}.{ext}"
-
-    (temp_base_download_path / feed_id / dir_as_file_name).mkdir(
-        parents=True, exist_ok=True
-    )
-
-    with pytest.raises(FileNotFoundError):
-        download_stream = await file_manager.get_download_stream(
-            feed_id, download_id, ext
-        )
-        async for _ in download_stream:
-            pass
-
-
-@pytest.mark.asyncio
-async def test_get_download_stream_file_operation_error(file_manager: FileManager):
-    """Tests get_download_stream raises FileOperationError for a file operation error."""
-    feed_id = "stream_feed_error"
-    download_id = "error_file"
-    ext = "mp3"
-    file_name = f"{download_id}.{ext}"
-
-    # Setup a dummy downloaded file in the correct location (media subdirectory)
-    file_path = await file_manager._paths.media_file_path(feed_id, download_id, ext)
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    with Path.open(file_path, "wb") as f:
-        f.write(b"dummy content")
-
-    # Patch aiofiles.open to simulate a file operation error on read
-    simulated_error = OSError("Simulated disk full error")
-    with (
-        patch("aiofiles.open", side_effect=simulated_error),
-        pytest.raises(FileOperationError) as exc_info,
-    ):
-        download_stream = await file_manager.get_download_stream(
-            feed_id, download_id, ext
-        )
-        async for _ in download_stream:
-            pass
-
-    # Verify the FileOperationError includes correct attributes and cause
-    error = exc_info.value
-    assert error.feed_id == feed_id
-    assert error.download_id == download_id
-    assert error.file_name == file_name
-    assert error.__cause__ is simulated_error
+        await file_manager.get_download_file_path("show", "ep1", "mp4")
 
 
 # --- Tests for get_image_path ---
 
 
 @pytest.mark.asyncio
-async def test_get_image_path_feed_level(file_manager: FileManager):
-    """Tests get_image_path returns correct path for feed-level images."""
+@pytest.mark.parametrize("download_id", [None, "video_123"])
+async def test_get_image_path_success(
+    file_manager: FileManager, download_id: str | None
+):
+    """Tests get_image_path returns the path of feed-level and download-level images."""
     feed_id = "image_feed"
     ext = "jpg"
-
-    # Create the image file
-    image_path = await file_manager._paths.image_path(feed_id, None, ext)
-    image_path.parent.mkdir(parents=True, exist_ok=True)
-    image_path.write_bytes(b"dummy image content")
-
-    result_path = await file_manager.get_image_path(feed_id, None, ext)
-
-    assert result_path == image_path
-    assert result_path.exists()
-
-
-@pytest.mark.asyncio
-async def test_get_image_path_download_level(file_manager: FileManager):
-    """Tests get_image_path returns correct path for download-level images."""
-    feed_id = "image_feed"
-    download_id = "video_123"
-    ext = "jpg"
-
-    # Create the image file
     image_path = await file_manager._paths.image_path(feed_id, download_id, ext)
     image_path.parent.mkdir(parents=True, exist_ok=True)
     image_path.write_bytes(b"dummy image content")
@@ -314,57 +176,22 @@ async def test_get_image_path_download_level(file_manager: FileManager):
     result_path = await file_manager.get_image_path(feed_id, download_id, ext)
 
     assert result_path == image_path
-    assert result_path.exists()
 
 
 @pytest.mark.asyncio
-async def test_get_image_path_not_found(file_manager: FileManager):
-    """Tests get_image_path raises FileNotFoundError for non-existent files."""
-    feed_id = "image_feed_404"
-    download_id = "missing_image"
-    ext = "jpg"
-
+@pytest.mark.parametrize(
+    ("feed_id", "download_id"),
+    [("image_feed_404", "missing_image"), ("", "video_123"), ("valid_feed", "")],
+)
+async def test_get_image_path_not_found(
+    file_manager: FileManager, feed_id: str, download_id: str
+):
+    """Tests get_image_path raises FileNotFoundError for missing images and blank IDs."""
     with pytest.raises(FileNotFoundError):
-        await file_manager.get_image_path(feed_id, download_id, ext)
-
-
-@pytest.mark.asyncio
-async def test_get_image_path_invalid_feed_id(file_manager: FileManager):
-    """Tests get_image_path raises FileOperationError for invalid feed_id."""
-    feed_id = ""
-    download_id = "video_123"
-    ext = "jpg"
-
-    with pytest.raises(FileNotFoundError):
-        await file_manager.get_image_path(feed_id, download_id, ext)
-
-
-@pytest.mark.asyncio
-async def test_get_image_path_invalid_download_id(file_manager: FileManager):
-    """Tests get_image_path raises FileOperationError for invalid download_id."""
-    feed_id = "valid_feed"
-    download_id = ""
-    ext = "jpg"
-
-    with pytest.raises(FileNotFoundError):
-        await file_manager.get_image_path(feed_id, download_id, ext)
+        await file_manager.get_image_path(feed_id, download_id, "jpg")
 
 
 # --- Tests for image_exists ---
-
-
-@pytest.mark.asyncio
-async def test_image_exists_feed_level_true(file_manager: FileManager):
-    """Tests image_exists returns True for existing feed-level images."""
-    feed_id = "exists_image_feed"
-    ext = "jpg"
-
-    # Create the image file
-    image_path = await file_manager._paths.image_path(feed_id, None, ext)
-    image_path.parent.mkdir(parents=True, exist_ok=True)
-    image_path.write_bytes(b"dummy image content")
-
-    assert await file_manager.image_exists(feed_id, None, ext)
 
 
 @pytest.mark.asyncio
@@ -392,59 +219,21 @@ async def test_image_exists_false_not_found(file_manager: FileManager):
     assert not await file_manager.image_exists(feed_id, download_id, ext)
 
 
-@pytest.mark.asyncio
-async def test_image_exists_false_invalid_feed_id(file_manager: FileManager):
-    """Tests image_exists returns False for invalid feed_id."""
-    feed_id = ""
-    download_id = "video_123"
-    ext = "jpg"
-
-    assert not await file_manager.image_exists(feed_id, download_id, ext)
-
-
-@pytest.mark.asyncio
-async def test_image_exists_false_invalid_download_id(file_manager: FileManager):
-    """Tests image_exists returns False for invalid download_id."""
-    feed_id = "valid_feed"
-    download_id = ""
-    ext = "jpg"
-
-    assert not await file_manager.image_exists(feed_id, download_id, ext)
-
-
 # --- Tests for delete_image ---
 
 
 @pytest.mark.asyncio
-async def test_delete_image_feed_level_success(file_manager: FileManager):
-    """Tests successful deletion of feed-level images."""
+@pytest.mark.parametrize("download_id", [None, "to_delete"])
+async def test_delete_image_success(file_manager: FileManager, download_id: str | None):
+    """Tests successful deletion of feed-level and download-level images."""
     feed_id = "delete_image_feed"
     ext = "jpg"
-
-    # Create the image file
-    image_path = await file_manager._paths.image_path(feed_id, None, ext)
-    image_path.parent.mkdir(parents=True, exist_ok=True)
-    image_path.write_bytes(b"dummy image content")
-
-    assert image_path.exists()
-    await file_manager.delete_image(feed_id, None, ext)
-    assert not image_path.exists()
-
-
-@pytest.mark.asyncio
-async def test_delete_image_download_level_success(file_manager: FileManager):
-    """Tests successful deletion of download-level images."""
-    feed_id = "delete_image_feed"
-    download_id = "to_delete"
-    ext = "jpg"
-
-    # Create the image file
     image_path = await file_manager._paths.image_path(feed_id, download_id, ext)
     image_path.parent.mkdir(parents=True, exist_ok=True)
     image_path.write_bytes(b"dummy image content")
 
-    assert image_path.exists()
     await file_manager.delete_image(feed_id, download_id, ext)
+
     assert not image_path.exists()
 
 
@@ -460,51 +249,18 @@ async def test_delete_image_not_found(file_manager: FileManager):
 
 
 @pytest.mark.asyncio
-async def test_delete_image_invalid_feed_id(file_manager: FileManager):
-    """Tests delete_image raises FileOperationError for invalid feed_id."""
-    feed_id = ""
-    download_id = "video_123"
-    ext = "jpg"
-
+@pytest.mark.parametrize(
+    ("feed_id", "download_id"), [("", "video_123"), ("valid_feed", "")]
+)
+async def test_delete_image_blank_id(
+    file_manager: FileManager, feed_id: str, download_id: str
+):
+    """Tests delete_image raises FileOperationError for a blank identifier."""
     with pytest.raises(FileOperationError) as exc_info:
-        await file_manager.delete_image(feed_id, download_id, ext)
+        await file_manager.delete_image(feed_id, download_id, "jpg")
 
     assert exc_info.value.feed_id == feed_id
     assert exc_info.value.download_id == download_id
-
-
-@pytest.mark.asyncio
-async def test_delete_image_invalid_download_id(file_manager: FileManager):
-    """Tests delete_image raises FileOperationError for invalid download_id."""
-    feed_id = "valid_feed"
-    download_id = ""
-    ext = "jpg"
-
-    with pytest.raises(FileOperationError) as exc_info:
-        await file_manager.delete_image(feed_id, download_id, ext)
-
-    assert exc_info.value.feed_id == feed_id
-    assert exc_info.value.download_id == download_id
-
-
-@pytest.mark.asyncio
-async def test_delete_image_os_error(file_manager: FileManager):
-    """Tests delete_image raises FileOperationError for OS-level errors."""
-    feed_id = "error_feed"
-    download_id = "error_image"
-    ext = "jpg"
-
-    # Create the image file
-    image_path = await file_manager._paths.image_path(feed_id, download_id, ext)
-    image_path.parent.mkdir(parents=True, exist_ok=True)
-    image_path.write_bytes(b"dummy image content")
-
-    # Remove the file after creating it to simulate a race condition
-    image_path.unlink()
-
-    # Now try to delete it again - this should raise FileNotFoundError which gets converted to FileOperationError
-    with pytest.raises(FileNotFoundError):
-        await file_manager.delete_image(feed_id, download_id, ext)
 
 
 # --- Tests for get_transcript_path ---
@@ -534,93 +290,20 @@ async def test_get_transcript_path_success(file_manager: FileManager):
 
 
 @pytest.mark.asyncio
-async def test_get_transcript_path_not_found(file_manager: FileManager):
-    """Tests get_transcript_path raises FileNotFoundError for non-existent files."""
-    feed_id = "transcript_feed_404"
-    download_id = "missing_transcript"
-    lang = "en"
-    ext = "vtt"
-
+@pytest.mark.parametrize(
+    ("feed_id", "download_id"),
+    [
+        ("transcript_feed_404", "missing_transcript"),
+        ("", "video_123"),
+        ("valid_feed", ""),
+    ],
+)
+async def test_get_transcript_path_not_found(
+    file_manager: FileManager, feed_id: str, download_id: str
+):
+    """Tests get_transcript_path raises FileNotFoundError for missing files and blank IDs."""
     with pytest.raises(FileNotFoundError):
-        await file_manager.get_transcript_path(feed_id, download_id, lang, ext)
-
-
-@pytest.mark.asyncio
-async def test_get_transcript_path_invalid_feed_id(file_manager: FileManager):
-    """Tests get_transcript_path raises FileNotFoundError for invalid feed_id."""
-    feed_id = ""
-    download_id = "video_123"
-    lang = "en"
-    ext = "vtt"
-
-    with pytest.raises(FileNotFoundError):
-        await file_manager.get_transcript_path(feed_id, download_id, lang, ext)
-
-
-@pytest.mark.asyncio
-async def test_get_transcript_path_invalid_download_id(file_manager: FileManager):
-    """Tests get_transcript_path raises FileNotFoundError for invalid download_id."""
-    feed_id = "valid_feed"
-    download_id = ""
-    lang = "en"
-    ext = "vtt"
-
-    with pytest.raises(FileNotFoundError):
-        await file_manager.get_transcript_path(feed_id, download_id, lang, ext)
-
-
-# --- Tests for transcript_exists ---
-
-
-@pytest.mark.asyncio
-async def test_transcript_exists_true(file_manager: FileManager):
-    """Tests transcript_exists returns True for existing transcripts."""
-    feed_id = "exists_transcript_feed"
-    download_id = "existing_transcript"
-    lang = "en"
-    ext = "vtt"
-
-    # Create the transcript file
-    transcript_path = await file_manager._paths.transcript_path(
-        feed_id, download_id, lang, ext
-    )
-    transcript_path.parent.mkdir(parents=True, exist_ok=True)
-    transcript_path.write_bytes(b"dummy transcript content")
-
-    assert await file_manager.transcript_exists(feed_id, download_id, lang, ext)
-
-
-@pytest.mark.asyncio
-async def test_transcript_exists_false_not_found(file_manager: FileManager):
-    """Tests transcript_exists returns False for non-existent transcripts."""
-    feed_id = "exists_transcript_feed_false"
-    download_id = "ghost_transcript"
-    lang = "en"
-    ext = "vtt"
-
-    assert not await file_manager.transcript_exists(feed_id, download_id, lang, ext)
-
-
-@pytest.mark.asyncio
-async def test_transcript_exists_false_invalid_feed_id(file_manager: FileManager):
-    """Tests transcript_exists returns False for invalid feed_id."""
-    feed_id = ""
-    download_id = "video_123"
-    lang = "en"
-    ext = "vtt"
-
-    assert not await file_manager.transcript_exists(feed_id, download_id, lang, ext)
-
-
-@pytest.mark.asyncio
-async def test_transcript_exists_false_invalid_download_id(file_manager: FileManager):
-    """Tests transcript_exists returns False for invalid download_id."""
-    feed_id = "valid_feed"
-    download_id = ""
-    lang = "en"
-    ext = "vtt"
-
-    assert not await file_manager.transcript_exists(feed_id, download_id, lang, ext)
+        await file_manager.get_transcript_path(feed_id, download_id, "en", "vtt")
 
 
 # --- Tests for delete_transcript ---
@@ -659,30 +342,15 @@ async def test_delete_transcript_not_found(file_manager: FileManager):
 
 
 @pytest.mark.asyncio
-async def test_delete_transcript_invalid_feed_id(file_manager: FileManager):
-    """Tests delete_transcript raises FileOperationError for invalid feed_id."""
-    feed_id = ""
-    download_id = "video_123"
-    lang = "en"
-    ext = "vtt"
-
+@pytest.mark.parametrize(
+    ("feed_id", "download_id"), [("", "video_123"), ("valid_feed", "")]
+)
+async def test_delete_transcript_blank_id(
+    file_manager: FileManager, feed_id: str, download_id: str
+):
+    """Tests delete_transcript raises FileOperationError for a blank identifier."""
     with pytest.raises(FileOperationError) as exc_info:
-        await file_manager.delete_transcript(feed_id, download_id, lang, ext)
-
-    assert exc_info.value.feed_id == feed_id
-    assert exc_info.value.download_id == download_id
-
-
-@pytest.mark.asyncio
-async def test_delete_transcript_invalid_download_id(file_manager: FileManager):
-    """Tests delete_transcript raises FileOperationError for invalid download_id."""
-    feed_id = "valid_feed"
-    download_id = ""
-    lang = "en"
-    ext = "vtt"
-
-    with pytest.raises(FileOperationError) as exc_info:
-        await file_manager.delete_transcript(feed_id, download_id, lang, ext)
+        await file_manager.delete_transcript(feed_id, download_id, "en", "vtt")
 
     assert exc_info.value.feed_id == feed_id
     assert exc_info.value.download_id == download_id

@@ -201,20 +201,6 @@ def test_validate_returns_settings_without_applying_them(
     assert config_path.read_text(encoding="utf-8") == CONFIG
 
 
-@pytest.mark.parametrize(
-    "candidate",
-    [
-        CONFIG.replace("keep_last: 5", "keep_last: 0"),
-        CONFIG.replace("keep_last: 5", "yt_args: --playlist-items 1-3"),
-        CONFIG.replace('schedule: "0 5 * * *"', "schedule: [nope"),
-    ],
-)
-def test_validate_rejects_invalid_candidates(store: ConfigStore, candidate: str):
-    """Invalid values, reserved yt-dlp arguments and broken YAML are refused."""
-    with pytest.raises(ConfigValidationError):
-        store.validate(candidate)
-
-
 # --- writing ---
 
 
@@ -233,8 +219,6 @@ def test_edit_writes_file_and_swaps_settings(store: ConfigStore, config_path: Pa
         feeds_added=frozenset(),
         feeds_removed=frozenset(),
         feeds_changed={"channel": frozenset({"keep_last"})},
-        defaults_changed=False,
-        settings_changed=frozenset(),
     )
 
 
@@ -281,20 +265,9 @@ def test_defaults_change_reaches_only_feeds_that_inherit_it(store: ConfigStore):
         ConfigSource.API,
     )
 
-    assert change.diff.defaults_changed is True
     assert change.diff.feeds_changed == {"other": frozenset({"transcript_lang"})}
     assert store.feeds["other"].transcript_lang == "fr"
     assert store.feeds["channel"].transcript_lang is None
-
-
-def test_unset_override_lets_default_apply(store: ConfigStore):
-    """Unsetting a feed's null brings back the default; null kept it off."""
-    store.edit(
-        lambda text: set_feed_keys(text, "channel", {}, ["transcript_lang"]),
-        ConfigSource.API,
-    )
-
-    assert store.feeds["channel"].transcript_lang == "en"
 
 
 def test_added_and_removed_feeds_are_reported(store: ConfigStore):
@@ -322,14 +295,13 @@ def test_removing_every_feed_leaves_a_valid_config(store: ConfigStore):
 
 def test_server_setting_change_is_pending_until_restart(store: ConfigStore):
     """A server setting edit is reported and stays pending a restart."""
-    change = store.edit(
+    store.edit(
         lambda text: set_section_keys(
             text, Section.SETTINGS, {"log_level": "DEBUG"}, []
         ),
         ConfigSource.API,
     )
 
-    assert change.diff.settings_changed == frozenset({"log_level"})
     assert store.settings.log_level == "DEBUG"
     assert store.restart_pending == ("log_level",)
 

@@ -417,7 +417,7 @@ async def test_download_removed_while_it_is_fetched_stays_skipped(
         DownloadStatus.SKIPPED
     )
     assert (tracker.run.downloaded_count, tracker.run.failed_count) == (0, 0)
-    assert list((await paths.feed_data_dir(FEED_ID)).iterdir()) == []
+    assert list((paths.base_data_dir / FEED_ID).iterdir()) == []
     assert await _staging_leftovers(paths) == []
 
 
@@ -458,7 +458,7 @@ async def test_add_download_of_an_episode_older_than_since_is_archived_by_the_sa
     await DataCoordinator(
         MagicMock(spec=Enqueuer),
         _real_downloader(core, paths, ytdlp_wrapper, media_processor),
-        Pruner(FeedDatabase(core), download_db, file_manager),
+        Pruner(download_db, file_manager),
         RSSFeedGenerator(download_db, config_store_with_feeds({}), paths),
         download_db,
         FeedDatabase(core),
@@ -472,7 +472,7 @@ async def test_add_download_of_an_episode_older_than_since_is_archived_by_the_sa
     assert await _feed_enclosures(paths) == [
         "http://localhost/media/the-vergecast/kept.mp4"
     ]
-    assert sorted(f.name for f in (await paths.feed_data_dir(FEED_ID)).iterdir()) == [
+    assert sorted(f.name for f in (paths.base_data_dir / FEED_ID).iterdir()) == [
         "kept.mp4"
     ]
 
@@ -533,7 +533,7 @@ async def test_a_metadata_refresh_stores_the_uploader_of_an_episode_that_had_non
     ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
     ytdlp_wrapper.fetch_new_downloads_metadata = AsyncMock(return_value=[fetched])
     downloader = MagicMock(spec=Downloader)
-    downloader.refresh_artifacts = AsyncMock(return_value=(fetched, None, None))
+    downloader.refresh_artifacts = AsyncMock(return_value=(None, None))
     coordinator = DataCoordinator(
         Enqueuer(
             FeedDatabase(core),
@@ -597,6 +597,26 @@ async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_sour
     ]
 
 
+def _refreshing(
+    core: SqlalchemyCore, refreshed: Download | None
+) -> tuple[DataCoordinator, MagicMock, MagicMock]:
+    """A coordinator whose source answers a metadata refresh with ``refreshed``, with its enqueuer and downloader."""
+    enqueuer = MagicMock(spec=Enqueuer)
+    enqueuer.refresh_metadata = AsyncMock(return_value=(refreshed, [], False, False))
+    downloader = MagicMock(spec=Downloader)
+    downloader.refresh_artifacts = AsyncMock(return_value=(None, None))
+    coordinator = DataCoordinator(
+        enqueuer,
+        downloader,
+        MagicMock(spec=Pruner),
+        MagicMock(spec=RSSFeedGenerator),
+        DownloadDatabase(core),
+        FeedDatabase(core),
+        MagicMock(spec=TranscriptIndex),
+    )
+    return coordinator, enqueuer, downloader
+
+
 @pytest.mark.asyncio
 async def test_refreshing_the_transcript_of_an_episode_without_media_says_it_was_not_redone(
     core: SqlalchemyCore,
@@ -604,23 +624,7 @@ async def test_refreshing_the_transcript_of_an_episode_without_media_says_it_was
     """An episode with no stored media is not transcribed again, and the run says so though its metadata refreshed."""
     download_db = DownloadDatabase(core)
     await seed_download(download_db, _download("ep", DownloadStatus.ERROR))
-    enqueuer = MagicMock(spec=Enqueuer)
-    enqueuer.refresh_metadata = AsyncMock(
-        return_value=(_download("ep", DownloadStatus.ERROR), [], False, False)
-    )
-    downloader = MagicMock(spec=Downloader)
-    downloader.refresh_artifacts = AsyncMock(
-        return_value=(_download("ep", DownloadStatus.ERROR), None, None)
-    )
-    coordinator = DataCoordinator(
-        enqueuer,
-        downloader,
-        MagicMock(spec=Pruner),
-        MagicMock(spec=RSSFeedGenerator),
-        download_db,
-        FeedDatabase(core),
-        MagicMock(spec=TranscriptIndex),
-    )
+    coordinator, _, _ = _refreshing(core, _download("ep", DownloadStatus.ERROR))
     tracker = await _started_run(core, RunKind.REFRESH_METADATA)
 
     await coordinator.refresh_metadata(
@@ -637,26 +641,6 @@ async def test_refreshing_the_transcript_of_an_episode_without_media_says_it_was
         "The transcript was not redone: this episode's media is not stored. "
         "Its status is ERROR."
     ]
-
-
-def _refreshing(
-    core: SqlalchemyCore, refreshed: Download | None
-) -> tuple[DataCoordinator, MagicMock, MagicMock]:
-    """A coordinator whose source answers a metadata refresh with ``refreshed``, with its enqueuer and downloader."""
-    enqueuer = MagicMock(spec=Enqueuer)
-    enqueuer.refresh_metadata = AsyncMock(return_value=(refreshed, [], False, False))
-    downloader = MagicMock(spec=Downloader)
-    downloader.refresh_artifacts = AsyncMock(return_value=(refreshed, None, None))
-    coordinator = DataCoordinator(
-        enqueuer,
-        downloader,
-        MagicMock(spec=Pruner),
-        MagicMock(spec=RSSFeedGenerator),
-        DownloadDatabase(core),
-        FeedDatabase(core),
-        MagicMock(spec=TranscriptIndex),
-    )
-    return coordinator, enqueuer, downloader
 
 
 def _chaptered(status: DownloadStatus, description: str | None) -> Download:

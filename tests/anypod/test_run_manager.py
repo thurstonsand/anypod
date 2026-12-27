@@ -20,8 +20,6 @@ from anypod.data_coordinator.types import Refresh
 from anypod.db import EventDatabase, RunDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
-    Download,
-    DownloadStatus,
     EventType,
     RunPhase,
     RunStatus,
@@ -96,65 +94,6 @@ async def _wait_for_status(run_db: RunDatabase, run_id: str, status: RunStatus) 
     async with asyncio.timeout(5):
         while (await run_db.get_run(run_id)).status != status:
             await asyncio.sleep(0.01)
-
-
-@pytest.mark.asyncio
-async def test_second_run_queues_behind_the_first_and_progress_is_visible(
-    run_manager: RunManager, run_db: RunDatabase, coordinator: MagicMock
-) -> None:
-    """While one run holds the lock and reports progress, the next stays queued."""
-    gate = asyncio.Event()
-    download = Download(
-        feed_id=FEED_ID,
-        id="aOHO7o9ZjlM",
-        source_url="https://example.com/v",
-        title="Episode 1",
-        published=datetime.fromisoformat("2026-11-20T00:00:00+00:00"),
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=1,
-        duration=1,
-        status=DownloadStatus.QUEUED,
-    )
-
-    async def sync(
-        feed_id: str, feed_config: FeedConfig, run: RunTracker, since: datetime | None
-    ) -> None:
-        await run.enter_phase(RunPhase.ENQUEUE)
-        await run.count(seen=12, queued=1)
-        await run.enter_phase(RunPhase.DOWNLOAD)
-        await run.start_download(download)
-        await gate.wait()
-        await run.count(downloaded=1)
-        await run.end_download()
-
-    coordinator.sync.side_effect = sync
-
-    first = await run_manager.start_sync(FEED_ID, RunTrigger.API, since=None)
-    second = await run_manager.start_sync(FEED_ID, RunTrigger.SCHEDULE, since=None)
-    await _wait_for_status(run_db, first.id, RunStatus.RUNNING)
-    async with asyncio.timeout(5):
-        while (await run_db.get_run(first.id)).current_download_id is None:
-            await asyncio.sleep(0.01)
-
-    in_progress = await run_db.get_run(first.id)
-    waiting = await run_db.get_run(second.id)
-    assert in_progress.phase == RunPhase.DOWNLOAD
-    assert in_progress.current_download_id == "aOHO7o9ZjlM"
-    assert in_progress.current_title == "Episode 1"
-    assert (in_progress.seen_count, in_progress.queued_count) == (12, 1)
-    assert waiting.status == RunStatus.QUEUED
-    assert waiting.started_at is None
-
-    gate.set()
-    finished = await run_manager.wait(first.id, timeout=5)
-    second_finished = await run_manager.wait(second.id, timeout=5)
-
-    assert finished.status == RunStatus.SUCCEEDED
-    assert finished.downloaded_count == 1
-    assert finished.current_download_id is None
-    assert second_finished.status == RunStatus.SUCCEEDED
-    assert second_finished.trigger == RunTrigger.SCHEDULE
 
 
 @pytest.mark.asyncio

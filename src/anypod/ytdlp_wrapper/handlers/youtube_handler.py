@@ -24,43 +24,9 @@ from ...exceptions import (
 from ...mimetypes import mimetypes
 from .. import youtube_transcript
 from ..core import YtdlpArgs, YtdlpCore, YtdlpInfo
+from .base_handler import SourceHandlerBase
 
 logger = logging.getLogger(__name__)
-
-
-class YtdlpYoutubeDataError(YtdlpDataError):
-    """Raised when yt-dlp data extraction fails for YouTube.
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-        download_id: The download identifier associated with the error.
-    """
-
-    def __init__(
-        self,
-        message: str,
-        feed_id: str | None = None,
-        download_id: str | None = None,
-    ):
-        super().__init__(f"YouTube Parser: {message}")
-        self.feed_id = feed_id
-        self.download_id = download_id
-
-
-class YtdlpYoutubeVideoFilteredOutError(YtdlpDownloadFilteredOutError):
-    """Raised when a video is filtered out by yt-dlp.
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-        download_id: The download identifier associated with the error.
-    """
-
-    def __init__(self, feed_id: str | None = None, download_id: str | None = None):
-        super().__init__(
-            "YouTube: Video filtered out by yt-dlp.",
-            feed_id=feed_id,
-            download_id=download_id,
-        )
 
 
 class YoutubeEntry:
@@ -88,11 +54,6 @@ class YoutubeEntry:
                 download_id="<missing_id>",
             )
 
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, YoutubeEntry):
-            return NotImplemented
-        return self.feed_id == other.feed_id and self._ytdlp_info == other._ytdlp_info
-
     def _log_extra(self, **overrides: Any) -> dict[str, Any]:
         """Build structured logging context for this entry."""
         base_extra: dict[str, Any] = {
@@ -104,16 +65,16 @@ class YoutubeEntry:
 
     def _build_data_error(
         self, message: str, *, download_id: str | None = None
-    ) -> YtdlpYoutubeDataError:
+    ) -> YtdlpDataError:
         """Create a data error instance populated with context information."""
-        return YtdlpYoutubeDataError(
+        return YtdlpDataError(
             message=message,
             feed_id=self.feed_id,
             download_id=download_id or getattr(self, "download_id", "<missing_id>"),
         )
 
     def _raise_data_error(self, message: str) -> NoReturn:
-        """Log and raise a YtdlpYoutubeDataError with consistent context."""
+        """Log and raise a YtdlpDataError with consistent context."""
         logger.error(message, extra=self._log_extra())
         raise self._build_data_error(message)
 
@@ -187,12 +148,6 @@ class YoutubeEntry:
     # --- individual video fields ---
 
     @property
-    def format_id(self) -> str | None:
-        """Get the format ID for the video."""
-        with self._annotate_exceptions():
-            return self._ytdlp_info.get("format_id", str)
-
-    @property
     def original_url(self) -> str | None:
         """Get the original URL for the video."""
         with self._annotate_exceptions():
@@ -218,24 +173,11 @@ class YoutubeEntry:
 
     @property
     def mime_type(self) -> str:
-        """Get the MIME type for the video.
-
-        Defaults to application/octet-stream if video is live or not present.
-        """
-        ext = self.ext
-        if ext is None:
-            return "application/octet-stream"
-        if not ext.startswith("."):
-            ext = f".{ext}"
-
-        # Special case for live streams
-        if ext == ".live":
-            return "application/octet-stream"
-
-        mime_type = mimetypes.guess_type(f"file{ext}")[0]
+        """Get the MIME type for the video's extension."""
+        mime_type = mimetypes.guess_type(f"file.{self.ext}")[0]
         if mime_type is None:
             self._raise_data_error(
-                message=f"Could not determine MIME type for extension '{ext}'."
+                message=f"Could not determine MIME type for extension '{self.ext}'."
             )
 
         return mime_type
@@ -244,12 +186,12 @@ class YoutubeEntry:
     def filesize(self) -> int:
         """Get the file size for the video.
 
-        Uses filesize_approx as fallback when filesize is None. Returns a placeholder
-        value of 1 if filesize metadata is unavailable, since actual filesize will be
+        Uses filesize_approx when filesize is missing or not positive. Returns a
+        placeholder value of 1 if neither is positive, since actual filesize will be
         determined during download.
 
         Raises:
-            YtdlpYoutubeDataError: When filesize is invalid (≤0).
+            YtdlpDataError: When a filesize field is not a number.
         """
         with self._annotate_exceptions():
             raw_filesize = self._ytdlp_info.get("filesize", (int, float))
@@ -324,19 +266,6 @@ class YoutubeEntry:
                 error=e,
                 release_timestamp=release_ts,
             )
-
-    @property
-    def published_source_field(self) -> str:
-        """Get the source field name used for determining the published datetime."""
-        if self.timestamp:
-            return "timestamp"
-        elif self.upload_date:
-            return "upload_date"
-        elif self.release_timestamp:
-            return "release_timestamp"
-        else:
-            # should not happen
-            return "unknown"
 
     @property
     def is_live(self) -> bool | None:
@@ -487,7 +416,7 @@ class YoutubeEntry:
             return self._ytdlp_info.get("uploader", str)
 
 
-class YoutubeHandler:
+class YoutubeHandler(SourceHandlerBase):
     """YouTube-specific implementation for fetching strategy and parsing.
 
     Implements the SourceHandlerBase protocol to provide YouTube-specific
@@ -515,7 +444,7 @@ class YoutubeHandler:
             Tuple of (final_url_to_fetch, source_type).
 
         Raises:
-            YtdlpYoutubeDataError: If the URL is a playlists tab or other unsupported format.
+            YtdlpDataError: If the URL is a playlists tab or other unsupported format.
         """
         log_params = {"feed_id": feed_id, "initial_url": initial_url}
         logger.debug("Determining fetch strategy for URL.", extra=log_params)
@@ -622,7 +551,7 @@ class YoutubeHandler:
             and youtube_info.webpage_url
             and youtube_info.webpage_url.rstrip("/").endswith("/playlists")
         ):
-            raise YtdlpYoutubeDataError(
+            raise YtdlpDataError(
                 f"Link is a playlists tab, not a specific playlist. Pick a specific list. URL: {initial_url}",
                 download_id=initial_url,
             )
@@ -647,13 +576,6 @@ class YoutubeHandler:
             },
         )
         return fetch_url, SourceType.UNKNOWN
-
-    def prepare_playlist_info_args(
-        self,
-        args: YtdlpArgs,
-    ) -> YtdlpArgs:
-        """Return args unchanged for YouTube playlist metadata calls."""
-        return args
 
     def extract_feed_metadata(
         self,
@@ -721,20 +643,6 @@ class YoutubeHandler:
 
         return feed
 
-    def prepare_thumbnail_args(
-        self,
-        args: YtdlpArgs,
-    ) -> YtdlpArgs:
-        """Return args unchanged for YouTube thumbnail downloads."""
-        return args
-
-    def prepare_downloads_info_args(
-        self,
-        args: YtdlpArgs,
-    ) -> YtdlpArgs:
-        """Return args unchanged for YouTube downloads metadata calls."""
-        return args
-
     async def extract_download_metadata(
         self,
         feed_id: str,
@@ -750,14 +658,14 @@ class YoutubeHandler:
             transcript_lang: Language code for transcripts (e.g., "en"). If provided,
                 determines transcript_source from yt-dlp subtitle metadata.
             transcript_source_priority: Ordered list of transcript sources to try.
-                Defaults to [CREATOR, AUTO] if not provided.
+                Without one, no transcript is looked up.
 
         Returns:
             A Download object parsed from the metadata.
 
         Raises:
-            YtdlpYoutubeDataError: If required metadata is missing.
-            YtdlpYoutubeVideoFilteredOutError: If video was filtered out.
+            YtdlpDataError: If required metadata is missing.
+            YtdlpDownloadFilteredOutError: If video was filtered out.
         """
         log_config: dict[str, Any] = {
             "feed_id": feed_id,
@@ -768,8 +676,13 @@ class YoutubeHandler:
         )
 
         entry = YoutubeEntry(ytdlp_info, feed_id)
-        if not entry.ext:
-            raise YtdlpYoutubeVideoFilteredOutError(feed_id, entry.download_id)
+        ext = entry.ext
+        if not ext:
+            raise YtdlpDownloadFilteredOutError(
+                "Video filtered out by yt-dlp.",
+                feed_id=feed_id,
+                download_id=entry.download_id,
+            )
 
         source_url = (
             entry.webpage_url
@@ -781,15 +694,6 @@ class YoutubeHandler:
         if published_dt is None:
             entry.raise_data_error("Missing published datetime.")
 
-        logger.debug(
-            "Determined published datetime.",
-            extra={
-                **log_config,
-                "video_id": entry.download_id,
-                "published_dt": published_dt.isoformat(),
-                "source_field": entry.published_source_field,
-            },
-        )
         # Upcoming if on air, else queued. Without --ignore-no-formats-error or
         # --wait-for-video, yt-dlp raises its "will begin" error for an
         # announced stream, which a sync records as rejected with rule
@@ -816,19 +720,11 @@ class YoutubeHandler:
                 },
             )
         else:
-            if not entry.ext:
-                entry.raise_data_error("Missing extension.")
-            ext = entry.ext
             duration = entry.duration
             mime_type = entry.mime_type
 
-        transcript = (
-            ytdlp_info.transcript(transcript_lang, transcript_source_priority)
-            if transcript_lang and transcript_source_priority
-            else None
-        )
-        transcript_source = (
-            transcript.source if transcript else TranscriptSource.NOT_AVAILABLE
+        transcript_source = ytdlp_info.transcript_source(
+            transcript_lang, transcript_source_priority
         )
 
         parsed_download = Download(
@@ -857,22 +753,6 @@ class YoutubeHandler:
             },
         )
         return parsed_download
-
-    def prepare_media_download_args(
-        self,
-        args: YtdlpArgs,
-        download: Download,
-    ) -> YtdlpArgs:
-        """Return args unchanged for YouTube media downloads.
-
-        Args:
-            args: Base YtdlpArgs to modify.
-            download: The Download object being processed.
-
-        Returns:
-            Unmodified YtdlpArgs.
-        """
-        return args
 
     async def download_transcript(
         self,

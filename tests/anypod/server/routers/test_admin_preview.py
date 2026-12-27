@@ -429,6 +429,7 @@ async def test_a_capture_killed_midway_is_not_kept_and_the_next_preview_captures
 
     assert not kill.exists()
     assert killed.status_code == 409
+    assert killed.json()["error"].endswith("Call preview_feed again to retry it.")
     assert [run["status"] for run in failed] == ["failed"]
     assert failed[0]["errors"] != []
     assert retried["capture"]["entries"] == 2
@@ -439,22 +440,16 @@ async def test_a_capture_killed_midway_is_not_kept_and_the_next_preview_captures
 
 
 @pytest.mark.asyncio
-async def test_a_capture_only_a_retry_can_fix_says_so(
-    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_a_capture_whose_options_yt_dlp_refuses_offers_no_retry(
+    server: Server,
 ) -> None:
-    """A capture killed partway can succeed again; one whose options yt-dlp refuses cannot."""
-    kill = tmp_path / "kill"
-    kill.write_text("i5mxp19n7m8")
-    monkeypatch.setenv("ANYPOD_SNAPSHOT_KILL", str(kill))
+    """A capture whose options yt-dlp refuses cannot succeed again, so its error offers no retry."""
     refused = {"yt_args": "--cookies-from-browser nosuchbrowser"}
 
-    killed = await server.admin.post("/feeds/yt/preview", params={"wait": 30}, json={})
     unusable = await server.admin.post(
         "/feeds/yt/preview", params={"wait": 30}, json={"set": refused}
     )
 
-    assert killed.status_code == 409
-    assert killed.json()["error"].endswith("Call preview_feed again to retry it.")
     assert unusable.status_code == 409
     assert "nosuchbrowser" in unusable.json()["error"]
     assert "retry" not in unusable.json()["error"]

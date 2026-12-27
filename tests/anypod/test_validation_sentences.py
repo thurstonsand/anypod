@@ -10,7 +10,6 @@ def _mark(line: int, column: int) -> Mark:
     return Mark("<unicode string>", 0, line, column, "", 0)
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("error", "expected"),
     [

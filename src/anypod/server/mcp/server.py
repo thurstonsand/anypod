@@ -39,9 +39,6 @@ from ...exceptions import (
     DatabaseOperationError,
     InvalidArgumentsError,
     OperationRefusedError,
-    UnknownDownloadError,
-    UnknownFeedError,
-    UnknownRunError,
     describe_error,
 )
 from ...metrics import MetricEvent, error_field
@@ -81,12 +78,7 @@ def _failure(error: Exception) -> tuple[CallOutcome, str]:
     match error:
         case InvalidArgumentsError():
             return CallOutcome.INVALID_ARGUMENTS, str(error)
-        case (
-            UnknownFeedError()
-            | UnknownDownloadError()
-            | UnknownRunError()
-            | OperationRefusedError()
-        ):
+        case OperationRefusedError():
             return CallOutcome.REFUSED, str(error)
         case AnypodError():
             logger.error("Tool call failed.", exc_info=error)

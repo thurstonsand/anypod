@@ -62,8 +62,9 @@ from ..state_reconciler import (
     plan_retention_change,
     plan_transcript_change,
 )
+from ..ytdlp_grammar import parse_yt_args
 from ..ytdlp_wrapper import YtdlpWrapper
-from ..ytdlp_wrapper.core.source_options import source_arguments
+from ..ytdlp_wrapper.core.source_options import select_source_options
 from .config import unified_diff
 from .feed_checks import unknown_feed_error
 from .feeds import FeedEdit
@@ -361,14 +362,13 @@ class PreviewFeed:
             UnknownFeedError: If there is no edit and the config does not
                 define the feed.
             InvalidArgumentsError: If the edit is malformed or makes an
-                invalid configuration.
+                invalid configuration, or yt-dlp refuses to run the
+                candidate's arguments over the capture.
             YamlEditError: If the edit cannot be spliced.
             OperationRefusedError: If the candidate is a manual feed, which
                 no sync lists, or a podcast feed, which yt-dlp does not read,
                 or its url could not be fetched, or its capture failed.
             DatabaseOperationError: If a database query fails.
-            InvalidArgumentsError: Also if yt-dlp refuses to run the
-                candidate's arguments over the capture.
             YtdlpApiError: If yt-dlp is missing or killed during the replay.
         """
         store_text, revision = self._config_store.text, self._config_store.revision
@@ -642,7 +642,7 @@ class PreviewFeed:
             and db_feed.source_type != SourceType.MANUAL
             else None
         )
-        source_args = source_arguments(candidate.yt_args)
+        source_args = select_source_options(parse_yt_args(candidate.yt_args).options)
 
         async def work(tracker: RunTracker) -> None:
             async def seen() -> None:

@@ -177,7 +177,7 @@ async def _fetch(client: httpx.AsyncClient, file: ModelFile, target: Path) -> No
     await aiofiles.os.replace(partial, target)
 
 
-async def ensure_models(models_dir: Path) -> ModelPaths:
+async def ensure_models(models_dir: Path) -> None:
     """Download every model file that is not there yet.
 
     A file already there at its size is taken as downloaded; a file is only
@@ -185,9 +185,6 @@ async def ensure_models(models_dir: Path) -> ModelPaths:
 
     Args:
         models_dir: The directory the models are kept in.
-
-    Returns:
-        Where each model is.
 
     Raises:
         ModelDownloadError: If a file could not be fetched or did not match
@@ -239,4 +236,3 @@ async def ensure_models(models_dir: Path) -> ModelPaths:
                 "seconds": round(time.monotonic() - started, 3),
             },
         )
-    return ModelPaths.under(models_dir)

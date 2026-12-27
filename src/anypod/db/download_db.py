@@ -1,18 +1,16 @@
 """Database management for Anypod downloads.
 
-This module provides database operations for managing download records,
-including the Download dataclass, DownloadStatus enum, and DownloadDatabase
-class for all database interactions.
+This module provides the DownloadDatabase class for download-related
+database operations.
 """
 
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import logging
 from typing import Any
 
-from sqlalchemy import String, and_, case, cast, delete, func, or_, update
+from sqlalchemy import String, and_, case, cast, func, or_, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -23,7 +21,6 @@ from ..exceptions import (
     DatabaseOperationError,
     DownloadNotFoundError,
     DownloadStatusChangedError,
-    NotFoundError,
 )
 from ..metrics import MetricEvent
 from . import events
@@ -80,8 +77,8 @@ class EditorFailures:
 class DownloadDatabase:
     """Manage all database operations for downloads.
 
-    Handles database initialization, CRUD operations, status transitions,
-    and queries for download records using SQLAlchemy as the backend.
+    Handles CRUD operations, status transitions, and queries for download
+    records using SQLAlchemy as the backend.
 
     Attributes:
         _db: Core SQLAlchemy database manager.
@@ -94,20 +91,6 @@ class DownloadDatabase:
             db_core: The core SQLAlchemy database manager.
         """
         self._db = db_core
-
-    # --- Transaction Support ---
-    @asynccontextmanager
-    async def session(self) -> AsyncGenerator[AsyncSession]:
-        """Provide a transactional session.
-
-        This is a passthrough to the core SQLAlchemy session manager.
-        Use as an async context manager for database transactions.
-
-        Yields:
-            An active, transactional AsyncSession.
-        """
-        async with self._db.session() as session:
-            yield session
 
     # --- Writes ---
     #
@@ -426,14 +409,14 @@ class DownloadDatabase:
     async def requeue_downloads(
         self,
         feed_id: str,
-        download_ids: list[str] | str | None,
+        download_ids: list[str] | None,
         from_status: DownloadStatus | None,
         cause: QueueCause,
         run_id: str | None,
     ) -> int:
         """Re-queue downloads by resetting status and error counters.
 
-        - Targeted: provide one or more `download_ids` to re-queue those items.
+        - Targeted: provide `download_ids` to re-queue those items.
         - Bulk: pass `download_ids=None` to re-queue all downloads for the feed.
           `from_status` is required for bulk operations to avoid unintended re-queuing.
 
@@ -441,7 +424,7 @@ class DownloadDatabase:
 
         Args:
             feed_id: The feed identifier.
-            download_ids: download identifier(s) to requeue, or None to apply to all downloads of the feed.
+            download_ids: Download identifiers to requeue, or None to apply to all downloads of the feed.
             from_status: Optional status precondition. If provided, only downloads currently
                         in this status are updated.
             cause: Why the downloads are queued.
@@ -471,10 +454,6 @@ class DownloadDatabase:
                 where_clauses.append(col(Download.id).in_(id_list))
                 expected_count = len(id_list)
                 download_count_repr = expected_count
-            case str() as single_id:
-                where_clauses.append(col(Download.id) == single_id)
-                expected_count = 1
-                download_count_repr = 1
 
         if from_status is not None:
             where_clauses.append(col(Download.status) == from_status)
@@ -671,14 +650,10 @@ class DownloadDatabase:
                 .values(thumbnail_ext=thumbnail_ext)
             )
             result = await session.execute(stmt)
-            try:
-                self._db.assert_exactly_one_row_affected(
-                    result, feed_id=feed_id, download_id=download_id
-                )
-            except NotFoundError as e:
+            if self._db.as_cursor_result(result).rowcount == 0:
                 raise DownloadNotFoundError(
                     "Download not found.", feed_id=feed_id, download_id=download_id
-                ) from e
+                )
             await session.commit()
         logger.debug("Thumbnail extension updated.", extra=log_params)
 
@@ -735,14 +710,10 @@ class DownloadDatabase:
                 .values(**values)
             )
             result = await session.execute(stmt)
-            try:
-                self._db.assert_exactly_one_row_affected(
-                    result, feed_id=feed_id, download_id=download_id
-                )
-            except NotFoundError as e:
+            if self._db.as_cursor_result(result).rowcount == 0:
                 raise DownloadNotFoundError(
                     "Download not found.", feed_id=feed_id, download_id=download_id
-                ) from e
+                )
             await session.commit()
         logger.debug("Transcript metadata updated.", extra=log_params)
 
@@ -963,9 +934,6 @@ class DownloadDatabase:
         Raises:
             DatabaseOperationError: If the database query fails.
         """
-        if keep_last <= 0:
-            return []
-
         async with self._db.session() as session:
             stmt = (
                 select(Download)
@@ -1066,47 +1034,6 @@ class DownloadDatabase:
                 )
             )
             return {download.id: download for download in results.scalars().all()}
-
-    @handle_download_db_errors(
-        "delete download", feed_id_from="feed_id", download_id_from="download_id"
-    )
-    async def delete_download(self, feed_id: str, download_id: str) -> Download:
-        """Delete a download and return the removed record.
-
-        Args:
-            feed_id: The feed identifier.
-            download_id: The download identifier.
-
-        Returns:
-            The deleted `Download` record.
-
-        Raises:
-            DownloadNotFoundError: If the download does not exist.
-            DatabaseOperationError: If the delete operation fails.
-        """
-        log_params = {"feed_id": feed_id, "download_id": download_id}
-        logger.debug("Attempting to delete download.", extra=log_params)
-
-        async with self._db.session() as session:
-            stmt = (
-                delete(Download)
-                .where(
-                    col(Download.feed_id) == feed_id,
-                    col(Download.id) == download_id,
-                )
-                .returning(Download)
-            )
-            result = await session.execute(stmt)
-            deleted = result.scalars().first()
-            await session.commit()
-
-        if not deleted:
-            raise DownloadNotFoundError(
-                "Download not found.", feed_id=feed_id, download_id=download_id
-            )
-
-        logger.debug("Download deleted successfully.", extra=log_params)
-        return deleted
 
     # --- Transcription queue ---
     #
@@ -1324,7 +1251,8 @@ class DownloadDatabase:
     async def fail_transcription(self, download: Download, error: str) -> bool:
         """Record that an episode's transcription failed, and queue its chapters; it is not retried.
 
-        Its chapters are then the creator's alone.
+        Without an earlier transcript of anypod's, its chapters are then the
+        creator's alone.
 
         Args:
             download: The episode, as read when its transcription started.
@@ -1844,21 +1772,17 @@ class DownloadDatabase:
         status_to_filter: DownloadStatus,
         feed_id: str | None = None,
         limit: int = -1,
-        offset: int = 0,
         published_after: datetime | None = None,
-        published_before: datetime | None = None,
     ) -> list[Download]:
         """Retrieve downloads with a specific status, newest first.
 
-        Can be filtered by a specific feed and date ranges.
+        Can be filtered by a specific feed and an earliest publication date.
 
         Args:
             status_to_filter: The DownloadStatus to filter by.
             feed_id: Optional feed name to filter by.
             limit: Maximum number of records to return (-1 for no limit).
-            offset: Number of records to skip (for pagination).
             published_after: Optional datetime to filter downloads published after this date (inclusive).
-            published_before: Optional datetime to filter downloads published before this date (exclusive).
 
         Returns:
             List of Download objects matching the status and other criteria, sorted newest first.
@@ -1870,11 +1794,7 @@ class DownloadDatabase:
             "status": str(status_to_filter),
             "feed_id": feed_id if feed_id else "<all>",
             "limit": limit,
-            "offset": offset,
             "published_after": published_after.isoformat() if published_after else None,
-            "published_before": published_before.isoformat()
-            if published_before
-            else None,
         }
         logger.debug("Attempting to get downloads by status.", extra=log_params)
         async with self._db.session() as session:
@@ -1883,63 +1803,10 @@ class DownloadDatabase:
                 stmt = stmt.where(col(Download.feed_id) == feed_id)
             if published_after:
                 stmt = stmt.where(col(Download.published) >= published_after)
-            if published_before:
-                stmt = stmt.where(col(Download.published) < published_before)
-
-            stmt = (
-                stmt.order_by(col(Download.published).desc())
-                .limit(limit)
-                .offset(offset)
-            )
+            stmt = stmt.order_by(col(Download.published).desc()).limit(limit)
 
             results = await session.execute(stmt)
             return list(results.scalars().all())
-
-    @handle_feed_db_errors("count downloads by status")
-    async def count_downloads_by_status(
-        self,
-        status_to_filter: DownloadStatus | list[DownloadStatus],
-        feed_id: str | None = None,
-    ) -> int:
-        """Count downloads with one or more specific statuses.
-
-        Can be filtered by a specific feed.
-
-        Args:
-            status_to_filter: Single status or list of statuses to count.
-            feed_id: Optional feed identifier to filter by.
-
-        Returns:
-            Number of downloads matching the criteria.
-
-        Raises:
-            DatabaseOperationError: If the database query fails.
-        """
-        log_params: dict[str, Any] = {
-            "statuses": status_to_filter,
-            "feed_id": feed_id,
-        }
-        logger.debug("Attempting to count downloads by status.", extra=log_params)
-
-        match status_to_filter:
-            case DownloadStatus() as s:
-                status_where_clause = col(Download.status) == s
-            case list() as ss:
-                status_where_clause = col(Download.status).in_(ss)
-
-        async with self._db.session() as session:
-            stmt = select(func.count(col(Download.id))).where(status_where_clause)
-            if feed_id:
-                stmt = stmt.where(col(Download.feed_id) == feed_id)
-
-            result = await session.execute(stmt)
-            count = result.scalar_one_or_none()
-        if count is None:
-            raise DatabaseOperationError(
-                "Failed to count downloads by status.",
-                feed_id=feed_id,
-            )
-        return count
 
     @handle_feed_db_errors("list downloads for feed")
     async def list_downloads(

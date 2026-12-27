@@ -24,6 +24,7 @@ from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
 from helpers.transcription import idle_transcription_queue
+import httpx
 import pytest
 import pytest_asyncio
 
@@ -236,9 +237,7 @@ def admin_app(
     file_manager = FileManager(path_manager)
     transcript_store = TranscriptStore(path_manager, LayerDatabase(core))
     return create_admin_app(
-        file_manager=file_manager,
         feed_database=feed_db,
-        download_database=download_db,
         operations=Operations.create(
             config_store=config_store,
             feed_db=feed_db,
@@ -270,3 +269,13 @@ def admin_app(
             cookies_path=None,
         ),
     )
+
+
+@pytest_asyncio.fixture
+async def client(admin_app: FastAPI) -> AsyncGenerator[httpx.AsyncClient]:
+    """An HTTP client for the admin API, running in the test's event loop."""
+    transport = httpx.ASGITransport(app=admin_app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://anypod.test/admin"
+    ) as http:
+        yield http

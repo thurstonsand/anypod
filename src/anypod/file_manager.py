@@ -1,16 +1,14 @@
 """File system management for Anypod downloads.
 
 This module provides the FileManager class for managing download files
-on the filesystem, including file deletion, existence checks, and stream access
-operations. Notably does not handle file creation, as that is done by yt-dlp.
+on the filesystem: staging directories, publishing finished downloads, path
+lookups, existence checks and deletion.
 """
 
-from collections.abc import AsyncIterator
 import logging
 from pathlib import Path
 import shutil
 
-import aiofiles
 import aiofiles.os
 
 from .exceptions import FileOperationError
@@ -252,69 +250,6 @@ class FileManager:
             )
         return file_path
 
-    async def download_exists(self, feed: str, download_id: str, ext: str) -> bool:
-        """Checks if a specific download file exists.
-
-        Args:
-            feed: The name of the feed (subdirectory).
-            download_id: The unique identifier for the download.
-            ext: File extension without the leading dot.
-
-        Returns:
-            True if the file exists and is a file, False otherwise.
-
-        Raises:
-            FileOperationError: If an OS-level error occurs during the file existence check, or if feed/download identifiers are invalid.
-        """
-        try:
-            await self.get_download_file_path(feed, download_id, ext)
-            return True
-        except FileNotFoundError:
-            return False
-
-    async def get_download_stream(
-        self, feed: str, download_id: str, ext: str
-    ) -> AsyncIterator[bytes]:
-        """Opens and returns a binary read stream for a download file.
-
-        Args:
-            feed: The name of the feed (subdirectory).
-            download_id: The unique identifier for the download.
-            ext: File extension without the leading dot.
-
-        Returns:
-            An async iterator yielding bytes from the download file.
-
-        Raises:
-            FileNotFoundError: If the file does not exist or is not a regular file.
-            FileOperationError: If an OS-level error occurs while trying to open the file, or if feed/download identifiers are invalid.
-        """
-        file_path = await self.get_download_file_path(feed, download_id, ext)
-        logger.debug(
-            "Attempting to get download stream.",
-            extra={"feed_id": feed, "file_path": str(file_path)},
-        )
-        return self._stream_file_chunks(file_path, feed, download_id, ext)
-
-    async def _stream_file_chunks(
-        self, file_path: Path, feed: str, download_id: str, ext: str
-    ) -> AsyncIterator[bytes]:
-        """Internal method to stream file chunks.
-
-        This is separated so that validation happens before the iterator is returned.
-        """
-        try:
-            async with aiofiles.open(file_path, mode="rb") as file:
-                async for chunk in file:
-                    yield chunk
-        except OSError as e:
-            raise FileOperationError(
-                "Failed to open download file for reading.",
-                feed_id=feed,
-                download_id=download_id,
-                file_name=f"{download_id}.{ext}",
-            ) from e
-
     async def get_image_path(
         self, feed_id: str, download_id: str | None, ext: str
     ) -> Path:
@@ -475,29 +410,6 @@ class FileManager:
             )
         return file_path
 
-    async def transcript_exists(
-        self, feed_id: str, download_id: str, lang: str, ext: str
-    ) -> bool:
-        """Check if a transcript file exists.
-
-        Args:
-            feed_id: The name of the feed.
-            download_id: The unique identifier for the download.
-            lang: Language code (e.g., "en").
-            ext: File extension without the leading dot (e.g., "vtt").
-
-        Returns:
-            True if the file exists and is a file, False otherwise.
-
-        Raises:
-            FileOperationError: If an OS-level error occurs during the file existence check.
-        """
-        try:
-            await self.get_transcript_path(feed_id, download_id, lang, ext)
-            return True
-        except FileNotFoundError:
-            return False
-
     async def delete_transcript(
         self, feed_id: str, download_id: str, lang: str, ext: str
     ) -> None:
@@ -618,50 +530,3 @@ class FileManager:
         if not exists:
             raise FileNotFoundError(f"Feed XML not found or is not a file: {file_path}")
         return file_path
-
-    async def feed_xml_exists(self, feed_id: str) -> bool:
-        """Check if a feed's RSS XML file exists.
-
-        Args:
-            feed_id: The unique identifier for the feed.
-
-        Returns:
-            True if the XML file exists and is a file, False otherwise.
-
-        Raises:
-            FileOperationError: If an OS-level error occurs during the file existence check.
-        """
-        try:
-            await self.get_feed_xml_path(feed_id)
-            return True
-        except FileNotFoundError:
-            return False
-
-    async def delete_feed_xml(self, feed_id: str) -> None:
-        """Delete a feed's RSS XML file from the filesystem.
-
-        Args:
-            feed_id: The unique identifier for the feed.
-
-        Raises:
-            FileNotFoundError: If the file does not exist or is not a regular file.
-            FileOperationError: If an OS-level error occurs during file deletion or if the feed identifier is invalid.
-        """
-        try:
-            file_path = await self._paths.feed_xml_path(feed_id)
-        except ValueError as e:
-            raise FileOperationError("Invalid feed identifier.", feed_id=feed_id) from e
-
-        log_params = {"feed_id": feed_id, "file_path": str(file_path)}
-        logger.debug("Attempting to delete feed XML.", extra=log_params)
-
-        if not await aiofiles.os.path.isfile(file_path):
-            raise FileNotFoundError(f"Feed XML not found: {file_path}")
-        try:
-            await aiofiles.os.remove(file_path)
-        except OSError as e:
-            raise FileOperationError(
-                "Failed to delete feed XML file.", feed_id=feed_id
-            ) from e
-        else:
-            logger.debug("Feed XML deleted successfully.", extra=log_params)

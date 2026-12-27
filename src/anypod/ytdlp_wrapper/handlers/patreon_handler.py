@@ -26,6 +26,7 @@ from ...exceptions import (
 from ...ffprobe import FFProbe
 from ...mimetypes import mimetypes
 from ..core import YtdlpArgs, YtdlpCore, YtdlpInfo
+from .base_handler import SourceHandlerBase
 
 logger = logging.getLogger(__name__)
 
@@ -66,38 +67,6 @@ def _classify_patreon_attachment(info: YtdlpInfo) -> _PatreonAttachmentKind:
     return _PatreonAttachmentKind.OTHER
 
 
-class YtdlpPatreonDataError(YtdlpDataError):
-    """Raised when yt-dlp data extraction fails for Patreon.
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-        download_id: The download identifier associated with the error.
-    """
-
-    def __init__(
-        self, message: str, feed_id: str | None = None, download_id: str | None = None
-    ):
-        super().__init__(f"Patreon Parser: {message}")
-        self.feed_id = feed_id
-        self.download_id = download_id
-
-
-class YtdlpPatreonPostFilteredOutError(YtdlpDownloadFilteredOutError):
-    """Raised when a post is filtered out (e.g., audio-only or text-only).
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-        download_id: The download identifier associated with the error.
-    """
-
-    def __init__(self, feed_id: str | None = None, download_id: str | None = None):
-        super().__init__(
-            "Patreon: Post filtered out by yt-dlp.",
-            feed_id=feed_id,
-            download_id=download_id,
-        )
-
-
 class PatreonEntry:
     """Represent a single Patreon entry with field extraction.
 
@@ -117,23 +86,18 @@ class PatreonEntry:
         try:
             self.download_id = self._ytdlp_info.required("id", str)
         except (YtdlpFieldMissingError, YtdlpFieldInvalidError) as e:
-            raise YtdlpPatreonDataError(
+            raise YtdlpDataError(
                 message="Failed to parse Patreon entry.",
                 feed_id=self.feed_id,
                 download_id="<missing_id>",
             ) from e
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, PatreonEntry):
-            return NotImplemented
-        return self.feed_id == other.feed_id and self._ytdlp_info == other._ytdlp_info
 
     @contextmanager
     def _annotate_exceptions(self) -> Generator[None]:
         try:
             yield
         except (YtdlpFieldMissingError, YtdlpFieldInvalidError) as e:
-            raise YtdlpPatreonDataError(
+            raise YtdlpDataError(
                 message="Failed to parse Patreon entry.",
                 feed_id=self.feed_id,
                 download_id=self.download_id,
@@ -248,30 +212,6 @@ class PatreonEntry:
             return self._ytdlp_info.get("url", str)
 
     @property
-    def requested_download_urls(self) -> list[str]:
-        """Return ordered candidate URLs extracted from requested_downloads.
-
-        For each entry, prefer `url` then `manifest_url`.
-        """
-        urls: list[str] = []
-        with self._annotate_exceptions():
-            rd_list = self._ytdlp_info.get("requested_downloads", list[Any])
-        if not rd_list:
-            return urls
-        for rd in rd_list:
-            if not isinstance(rd, dict):
-                continue
-            rd_dict: dict[str, Any] = cast(dict[str, Any], rd)
-            url = rd_dict.get("url")
-            if isinstance(url, str):
-                urls.append(url)
-                continue
-            manifest_url = rd_dict.get("manifest_url")
-            if isinstance(manifest_url, str):
-                urls.append(manifest_url)
-        return urls
-
-    @property
     def first_format_url(self) -> str | None:
         """Return first format's URL (or manifest URL) if available.
 
@@ -310,7 +250,7 @@ class PatreonEntry:
 
         mime_type = mimetypes.guess_type(f"file{ext}")[0]
         if mime_type is None:
-            raise YtdlpPatreonDataError(
+            raise YtdlpDataError(
                 f"Could not determine MIME type for extension '{ext}'.",
                 feed_id=self.feed_id,
                 download_id=self.download_id,
@@ -319,13 +259,13 @@ class PatreonEntry:
 
     @property
     def filesize(self) -> int:
-        """Get the file size using filesize_approx as fallback.
+        """Get the file size, using filesize_approx when filesize is missing or 0.
 
         Returns a placeholder value of 1 if filesize metadata is unavailable, since
         actual filesize will be determined during download.
 
         Raises:
-            YtdlpPatreonDataError: If filesize is invalid (≤0).
+            YtdlpDataError: If the size is negative, or filesize_approx is 0.
         """
         with self._annotate_exceptions():
             raw_filesize = self._ytdlp_info.get(
@@ -343,7 +283,7 @@ class PatreonEntry:
 
             normalized_size = int(raw_filesize)
             if normalized_size <= 0:
-                raise YtdlpPatreonDataError(
+                raise YtdlpDataError(
                     f"Invalid filesize: {raw_filesize}.",
                     feed_id=self.feed_id,
                     download_id=self.download_id,
@@ -360,19 +300,11 @@ class PatreonEntry:
         try:
             return datetime.fromtimestamp(float(ts), UTC)
         except (TypeError, ValueError, OSError) as e:
-            raise YtdlpPatreonDataError(
+            raise YtdlpDataError(
                 message=f"Invalid timestamp: '{ts}'.",
                 feed_id=self.feed_id,
                 download_id=self.download_id,
             ) from e
-
-    @property
-    def published_source_field(self) -> str:
-        """Source field used for determining the published datetime."""
-        if self.timestamp:
-            return "timestamp"
-        else:
-            return "unknown"
 
     @property
     def duration_or_default(self) -> int:
@@ -420,7 +352,7 @@ class PatreonEntry:
             return " | ".join(parts) if parts else None
 
 
-class PatreonHandler:
+class PatreonHandler(SourceHandlerBase):
     """Patreon-specific implementation for fetching strategy and parsing.
 
     Implements the SourceHandlerBase protocol to provide Patreon-specific
@@ -450,19 +382,9 @@ class PatreonHandler:
         log_params = {"feed_id": feed_id, "initial_url": initial_url}
         logger.debug("Determining Patreon fetch strategy.", extra=log_params)
 
-        discovery_args = (
-            base_args.skip_download().flat_playlist().referer("https://www.patreon.com")
-        )
-
         discovery_result = await YtdlpCore.extract_playlist_info(
-            discovery_args, initial_url
+            base_args.referer(_PATREON_REFERER), initial_url
         )
-        discovery_logs = discovery_result.logs
-        if discovery_logs:
-            logger.debug(
-                "yt-dlp Patreon discovery logs.",
-                extra={**log_params, "ytdlp_logs": discovery_logs},
-            )
 
         discovery_info = discovery_result.payload
         entry = PatreonEntry(discovery_info, feed_id)
@@ -473,7 +395,7 @@ class PatreonHandler:
             "fetch_url": fetch_url,
             "extractor": entry.extractor,
             "resolved_type": entry.type or "<unknown>",
-            "ytdlp_logs": discovery_logs,
+            "ytdlp_logs": discovery_result.logs,
         }
         logger.debug("Patreon discovery call successful.", extra=log_params)
 
@@ -488,13 +410,6 @@ class PatreonHandler:
             extra={**log_params, "type": entry.type},
         )
         return fetch_url, SourceType.UNKNOWN
-
-    def prepare_playlist_info_args(
-        self,
-        args: YtdlpArgs,
-    ) -> YtdlpArgs:
-        """Apply Patreon referer for playlist metadata calls."""
-        return args.referer(_PATREON_REFERER)
 
     def extract_feed_metadata(
         self,
@@ -555,18 +470,11 @@ class PatreonHandler:
         )
         return feed
 
-    def prepare_thumbnail_args(
+    def prepare_args(
         self,
         args: YtdlpArgs,
     ) -> YtdlpArgs:
-        """Apply Patreon referer for thumbnail downloads."""
-        return args.referer(_PATREON_REFERER)
-
-    def prepare_downloads_info_args(
-        self,
-        args: YtdlpArgs,
-    ) -> YtdlpArgs:
-        """Apply the Patreon referer for downloads metadata.
+        """Apply the Patreon referer.
 
         Image attachments are discarded by ``select_post_entries`` rather than a
         match filter, so a feed's own ``--match-filters`` reach yt-dlp unchanged.
@@ -641,27 +549,15 @@ class PatreonHandler:
         return selected
 
     async def _probe_duration(self, feed_id: str, entry: PatreonEntry) -> int:
-        """Probe duration using entry URLs; raise wrapped error on failure.
+        """Probe duration from the entry's URL, or its first format's.
 
-        Order of candidates:
-        1) requested_download_urls[0]
-        2) media_url
-        3) first_format_url
+        Raises:
+            YtdlpDataError: When there is no URL or the probe fails.
         """
-        candidate_url: str | None = None
-        candidate_source: str | None = None
-        if entry.requested_download_urls:
-            candidate_url = entry.requested_download_urls[0]
-            candidate_source = "requested_downloads"
-        elif entry.media_url:
-            candidate_url = entry.media_url
-            candidate_source = "media_url"
-        elif entry.first_format_url:
-            candidate_url = entry.first_format_url
-            candidate_source = "first_format_url"
+        candidate_url = entry.media_url or entry.first_format_url
 
         if not candidate_url:
-            raise YtdlpPatreonDataError(
+            raise YtdlpDataError(
                 "No media URL candidates found for duration probing.",
                 feed_id=feed_id,
                 download_id=entry.download_id,
@@ -673,7 +569,6 @@ class PatreonHandler:
                 extra={
                     "feed_id": feed_id,
                     "download_id": entry.download_id,
-                    "candidate_source": candidate_source or "<unknown>",
                     "candidate_url": candidate_url,
                 },
             )
@@ -681,14 +576,14 @@ class PatreonHandler:
                 candidate_url, headers={"Referer": "https://www.patreon.com"}
             )
         except FFProbeError as e:
-            raise YtdlpPatreonDataError(
+            raise YtdlpDataError(
                 "Failed to probe duration from media URL.",
                 feed_id=feed_id,
                 download_id=entry.download_id,
             ) from e
 
         if duration <= 0:
-            raise YtdlpPatreonDataError(
+            raise YtdlpDataError(
                 "Invalid duration after probing.",
                 feed_id=feed_id,
                 download_id=entry.download_id,
@@ -711,14 +606,14 @@ class PatreonHandler:
             transcript_lang: Language code for transcripts (e.g., "en"). If provided,
                 determines transcript_source from yt-dlp subtitle metadata.
             transcript_source_priority: Ordered list of transcript sources to try.
-                Defaults to [CREATOR, AUTO] if not provided.
+                Without one, no transcript is looked up.
 
         Returns:
             A Download object parsed from the metadata.
 
         Raises:
-            YtdlpPatreonDataError: If required metadata is missing.
-            YtdlpPatreonPostFilteredOutError: If the post was filtered out.
+            YtdlpDataError: If required metadata is missing.
+            YtdlpDownloadFilteredOutError: If the post was filtered out.
         """
         log_config = {"feed_id": feed_id}
         logger.debug("Extracting Patreon post metadata.", extra=log_config)
@@ -733,7 +628,7 @@ class PatreonHandler:
 
         published_dt = entry.timestamp
         if published_dt is None:
-            raise YtdlpPatreonDataError(
+            raise YtdlpDataError(
                 "Missing published datetime.",
                 feed_id=feed_id,
                 download_id=entry.download_id,
@@ -742,20 +637,19 @@ class PatreonHandler:
         # Determine media properties. Posts without ext are filtered out by yt-dlp.
         ext = entry.ext
         if not ext:
-            raise YtdlpPatreonPostFilteredOutError(feed_id, entry.download_id)
+            raise YtdlpDownloadFilteredOutError(
+                "Post filtered out by yt-dlp.",
+                feed_id=feed_id,
+                download_id=entry.download_id,
+            )
 
         mime_type = entry.mime_type_from_ext
         duration = entry.duration_or_default
         if duration <= 0:
             duration = await self._probe_duration(feed_id, entry)
 
-        transcript = (
-            ytdlp_info.transcript(transcript_lang, transcript_source_priority)
-            if transcript_lang and transcript_source_priority
-            else None
-        )
-        transcript_source = (
-            transcript.source if transcript else TranscriptSource.NOT_AVAILABLE
+        transcript_source = ytdlp_info.transcript_source(
+            transcript_lang, transcript_source_priority
         )
 
         parsed_download = Download(

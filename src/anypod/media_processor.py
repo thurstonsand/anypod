@@ -10,7 +10,6 @@ from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
-import shutil
 import time
 import uuid
 
@@ -362,18 +361,12 @@ class MediaProcessor:
             stderr_text = await self._ffmpeg.run_conversion(args)
             await aiofiles.os.replace(tmp_output, media_path)
         except FFmpegError as e:
-            if tmp_output.exists():
-                tmp_output.unlink(missing_ok=True)
             raise MediaProcessingError(
                 "Failed to embed thumbnail into media file.",
                 feed_id=feed_id,
                 download_id=download_id,
                 logs=e.stderr,
             ) from e
-        except BaseException:
-            if tmp_output.exists():
-                tmp_output.unlink(missing_ok=True)
-            raise
 
         return ProcessedMediaResult(
             file_path=media_path,
@@ -459,18 +452,12 @@ class MediaProcessor:
         try:
             stderr_text = await self._ffmpeg.run_conversion(ffmpeg_args)
         except FFmpegError as e:
-            if tmp_output.exists():
-                tmp_output.unlink(missing_ok=True)
             raise MediaProcessingError(
                 f"FFmpeg media conversion failed for preset '{preset.value}'.",
                 feed_id=feed_id,
                 download_id=download_id,
                 logs=e.stderr,
             ) from e
-        except BaseException:
-            if tmp_output.exists():
-                tmp_output.unlink(missing_ok=True)
-            raise
 
         final_path = media_path.with_name(f"{download_id}.{target_ext}")
         try:
@@ -478,18 +465,12 @@ class MediaProcessor:
             if final_path != media_path and media_path.exists():
                 await aiofiles.os.remove(media_path)
         except OSError as e:
-            if tmp_output.exists():
-                tmp_output.unlink(missing_ok=True)
             raise MediaProcessingError(
                 "Failed to move converted media into final storage.",
                 feed_id=feed_id,
                 download_id=download_id,
             ) from e
 
-        logger.info(
-            "Media conversion completed.",
-            extra={**log_params, "output_path": str(final_path)},
-        )
         return ProcessedMediaResult(
             file_path=final_path,
             converted=True,
@@ -524,99 +505,88 @@ class MediaProcessor:
         await aiofiles.os.makedirs(stage_dir, exist_ok=True)
         staged_input = stage_dir / media_path.name
 
+        await aiofiles.os.replace(media_path, staged_input)
+
+        env = {
+            **os.environ,
+            "ANYPOD_FEED_ID": feed_id,
+            "ANYPOD_DOWNLOAD_ID": download_id,
+            "ANYPOD_SOURCE_URL": source_url,
+            "ANYPOD_TMP_DIR": str(stage_dir),
+        }
+
+        logger.info(
+            "Running custom post-processing hook.",
+            extra={
+                "feed_id": feed_id,
+                "download_id": download_id,
+                "script": str(script),
+            },
+        )
+
         try:
-            await aiofiles.os.replace(media_path, staged_input)
-
-            env = {
-                **os.environ,
-                "ANYPOD_FEED_ID": feed_id,
-                "ANYPOD_DOWNLOAD_ID": download_id,
-                "ANYPOD_SOURCE_URL": source_url,
-                "ANYPOD_TMP_DIR": str(stage_dir),
-            }
-
-            logger.info(
-                "Running custom post-processing hook.",
-                extra={
-                    "feed_id": feed_id,
-                    "download_id": download_id,
-                    "script": str(script),
-                },
+            proc = await asyncio.create_subprocess_exec(
+                str(script),
+                str(staged_input),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(stage_dir),
+                env=env,
             )
+        except OSError as e:
+            raise MediaProcessingError(
+                f"Failed to execute custom conversion script '{script}'.",
+                feed_id=feed_id,
+                download_id=download_id,
+            ) from e
 
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    str(script),
-                    str(staged_input),
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    cwd=str(stage_dir),
-                    env=env,
-                )
-            except OSError as e:
-                raise MediaProcessingError(
-                    f"Failed to execute custom conversion script '{script}'.",
-                    feed_id=feed_id,
-                    download_id=download_id,
-                ) from e
+        try:
+            stdout_b, stderr_b = await proc.communicate()
+        except asyncio.CancelledError:
+            proc.kill()
+            await proc.wait()
+            raise
 
-            try:
-                stdout_b, stderr_b = await proc.communicate()
-            except asyncio.CancelledError:
-                proc.kill()
-                await proc.wait()
-                raise
+        stdout_text = stdout_b.decode("utf-8", errors="replace") if stdout_b else ""
+        stderr_text = stderr_b.decode("utf-8", errors="replace") if stderr_b else ""
+        hook_logs = _format_hook_logs(stdout_text, stderr_text)
 
-            stdout_text = stdout_b.decode("utf-8", errors="replace") if stdout_b else ""
-            stderr_text = stderr_b.decode("utf-8", errors="replace") if stderr_b else ""
-            hook_logs = _format_hook_logs(stdout_text, stderr_text)
-
-            if proc.returncode != 0:
-                raise MediaProcessingError(
-                    f"Custom conversion script exited with code {proc.returncode}.",
-                    feed_id=feed_id,
-                    download_id=download_id,
-                    logs=hook_logs,
-                )
-
-            outputs = [p for p in stage_dir.iterdir() if p.is_file()]
-            if len(outputs) != 1:
-                raise MediaProcessingError(
-                    "Custom conversion script must leave exactly one output file in the "
-                    f"working directory, found {len(outputs)}: {[p.name for p in outputs]}",
-                    feed_id=feed_id,
-                    download_id=download_id,
-                    logs=hook_logs,
-                )
-
-            produced = outputs[0]
-            new_ext = produced.suffix.lstrip(".").lower()
-            if not new_ext:
-                raise MediaProcessingError(
-                    f"Custom conversion script output '{produced.name}' has no file extension.",
-                    feed_id=feed_id,
-                    download_id=download_id,
-                    logs=hook_logs,
-                )
-
-            final_path = media_path.parent / f"{download_id}.{new_ext}"
-            await aiofiles.os.replace(produced, final_path)
-
-            logger.info(
-                "Custom post-processing hook completed.",
-                extra={
-                    "feed_id": feed_id,
-                    "download_id": download_id,
-                    "output_path": str(final_path),
-                },
-            )
-            return ProcessedMediaResult(
-                file_path=final_path,
-                converted=True,
+        if proc.returncode != 0:
+            raise MediaProcessingError(
+                f"Custom conversion script exited with code {proc.returncode}.",
+                feed_id=feed_id,
+                download_id=download_id,
                 logs=hook_logs,
             )
-        finally:
-            shutil.rmtree(stage_dir, ignore_errors=True)
+
+        outputs = [p for p in stage_dir.iterdir() if p.is_file()]
+        if len(outputs) != 1:
+            raise MediaProcessingError(
+                "Custom conversion script must leave exactly one output file in the "
+                f"working directory, found {len(outputs)}: {[p.name for p in outputs]}",
+                feed_id=feed_id,
+                download_id=download_id,
+                logs=hook_logs,
+            )
+
+        produced = outputs[0]
+        new_ext = produced.suffix.lstrip(".").lower()
+        if not new_ext:
+            raise MediaProcessingError(
+                f"Custom conversion script output '{produced.name}' has no file extension.",
+                feed_id=feed_id,
+                download_id=download_id,
+                logs=hook_logs,
+            )
+
+        final_path = media_path.parent / f"{download_id}.{new_ext}"
+        await aiofiles.os.replace(produced, final_path)
+
+        return ProcessedMediaResult(
+            file_path=final_path,
+            converted=True,
+            logs=hook_logs,
+        )
 
     async def process(
         self,
@@ -709,27 +679,7 @@ class MediaProcessor:
         keep_delivered_audio: bool,
         thumbnail_path: Path | None,
     ) -> ProcessedMediaResult:
-        """Process a downloaded media file according to the configured preset.
-
-        Args:
-            feed_id: Feed identifier.
-            download_id: Download identifier.
-            source_url: Original source URL of the episode.
-            media_path: Path to the downloaded media file, in a staging
-                directory of its own that also receives every intermediate.
-            preset: Conversion preset (off, light, optimized, custom).
-            embed_thumbnail: Whether to embed episode thumbnail into MP4/M4A output.
-            keep_delivered_audio: Whether ``light`` and ``optimized`` leave
-                audio that is already MP3 or AAC exactly as delivered, as
-                they do for a podcast feed.
-            thumbnail_path: Path to the local JPG thumbnail if available.
-
-        Returns:
-            ProcessedMediaResult containing the final file path and any conversion logs.
-
-        Raises:
-            MediaProcessingError: If conversion or custom hook execution fails.
-        """
+        """Process a downloaded media file according to the configured preset."""
         valid_thumb = (
             thumbnail_path
             if embed_thumbnail and thumbnail_path and thumbnail_path.is_file()

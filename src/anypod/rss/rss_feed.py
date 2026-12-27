@@ -129,7 +129,6 @@ class RSSFeedGenerator:
                 .with_downloads(downloads)
                 .xml()
             )
-            # Persist RSS XML to disk atomically
             try:
                 tmp_path = await self._paths.tmp_file(feed_id)
                 final_path = await self._paths.feed_xml_path(feed_id)

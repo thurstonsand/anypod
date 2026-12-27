@@ -5,7 +5,7 @@ cron schedules with validation.
 """
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, tzinfo
 from typing import Any
 
 from apscheduler.triggers.cron import CronTrigger  # type: ignore
@@ -172,43 +172,16 @@ class CronExpression:
             timezone=timezone,
         )
 
-    def next(self, start_time: datetime) -> datetime:
-        """Get the next datetime that matches the cron expression.
-
-        Args:
-            start_time: The datetime to start from
-
-        Returns:
-            The next datetime that matches the cron expression
-        """
-        return self._itr.get_next(datetime, start_time=start_time)  # type: ignore[return-value]
-
-    def prev(self, start_time: datetime) -> datetime:
-        """Get the previous datetime that matches the cron expression.
-
-        Args:
-            start_time: The datetime to start from
-
-        Returns:
-            The previous datetime that matches the cron expression
-        """
-        return self._itr.get_prev(datetime, start_time=start_time)  # type: ignore[return-value]
-
     @property
-    def apscheduler_day_of_week(self) -> str | None:
+    def apscheduler_day_of_week(self) -> str:
         """Convert POSIX day-of-week field to APScheduler 3.x numbering.
 
         POSIX cron (and croniter) treats Sunday as 0 or 7 and Monday as 1,
         whereas APScheduler 3.x treats Monday as 0 and Sunday as 6.
 
         Returns:
-            APScheduler-compatible day-of-week string, or None if unset.
+            APScheduler-compatible day-of-week string.
         """
-        if self.day_of_week is None:
-            return None
-        if str(self.day_of_week) == "*":
-            return "*"
-
         expanded_dow = self._itr.expanded[4]
         if expanded_dow == ["*"]:
             return "*"

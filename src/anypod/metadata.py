@@ -1,8 +1,8 @@
 """Metadata utility functions for feed and download metadata processing.
 
 This module provides standalone utility functions for merging and updating
-metadata from yt-dlp extraction, serving as the central location for metadata
-resolution logic.
+metadata fetched from a feed's source, serving as the central location for
+metadata resolution logic.
 """
 
 from typing import Any
@@ -20,7 +20,7 @@ def merge_feed_metadata(
     Missing fields in config are filled from the fetched feed metadata.
 
     Args:
-        fetched_feed: Feed metadata extracted from yt-dlp.
+        fetched_feed: Feed metadata fetched from the feed's source.
         feed_config: Feed configuration with potential overrides and retention policies.
 
     Returns:

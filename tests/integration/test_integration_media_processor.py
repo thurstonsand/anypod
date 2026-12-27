@@ -31,6 +31,25 @@ async def _run_ffmpeg(*args: str) -> None:
     assert proc.returncode == 0, f"ffmpeg fixture generation failed: {stderr.decode()}"
 
 
+async def _create_clip(path: Path, audio_codec: str) -> None:
+    """Generate a half-second H.264 clip whose sound is in ``audio_codec``."""
+    await _run_ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=red:s=64x64:d=0.5",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=0.5",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        audio_codec,
+        str(path),
+    )
+
+
 async def _create_jpg(path: Path) -> Path:
     """Generate a tiny valid JPEG thumbnail file."""
     await _run_ffmpeg(
@@ -46,12 +65,6 @@ async def _create_jpg(path: Path) -> Path:
 
 
 @pytest.fixture
-def path_manager(tmp_path: Path) -> PathManager:
-    """Provide a PathManager backed by a temporary directory."""
-    return PathManager(tmp_path / "data", "https://podcasts.example.com")
-
-
-@pytest.fixture
 def processor(path_manager: PathManager, tmp_path: Path) -> MediaProcessor:
     """Provide a MediaProcessor wired to real FFmpeg and FFProbe."""
     return MediaProcessor(
@@ -61,30 +74,16 @@ def processor(path_manager: PathManager, tmp_path: Path) -> MediaProcessor:
     )
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_light_preset_remuxes_h264_opus_mkv_to_mp4_and_embeds_thumbnail(
     processor: MediaProcessor, path_manager: PathManager, tmp_path: Path
 ) -> None:
     """LIGHT copies H.264 video, transcodes Opus -> AAC, remuxes to MP4, and embeds artwork."""
-    feed_dir = await path_manager.feed_data_dir("show")
+    feed_dir = path_manager.base_data_dir / "show"
+    feed_dir.mkdir(parents=True)
     src = feed_dir / "ep_light.mkv"
     thumb = await _create_jpg(tmp_path / "thumb.jpg")
-    await _run_ffmpeg(
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=red:s=64x64:d=0.5",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=frequency=440:duration=0.5",
-        "-c:v",
-        "libx264",
-        "-c:a",
-        "libopus",
-        str(src),
-    )
+    await _create_clip(src, "libopus")
 
     result = await processor.process(
         feed_id="show",
@@ -108,30 +107,16 @@ async def test_light_preset_remuxes_h264_opus_mkv_to_mp4_and_embeds_thumbnail(
     assert streams.has_attached_pic is True
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_optimized_preset_transcodes_h264_to_hevc_hvc1_and_embeds_thumbnail(
     processor: MediaProcessor, path_manager: PathManager, tmp_path: Path
 ) -> None:
     """OPTIMIZED transcodes H.264 to H.265 (hvc1), Opus to AAC, and preserves artwork."""
-    feed_dir = await path_manager.feed_data_dir("show")
+    feed_dir = path_manager.base_data_dir / "show"
+    feed_dir.mkdir(parents=True)
     src = feed_dir / "ep_opt.mp4"
     thumb = await _create_jpg(tmp_path / "thumb_opt.jpg")
-    await _run_ffmpeg(
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=green:s=64x64:d=0.5",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=frequency=440:duration=0.5",
-        "-c:v",
-        "libx264",
-        "-c:a",
-        "libopus",
-        str(src),
-    )
+    await _create_clip(src, "libopus")
 
     result = await processor.process(
         feed_id="show",
@@ -166,13 +151,13 @@ async def test_optimized_preset_transcodes_h264_to_hevc_hvc1_and_embeds_thumbnai
     assert second.converted is False
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_audio_only_file_converts_to_m4a_with_artwork(
     processor: MediaProcessor, path_manager: PathManager, tmp_path: Path
 ) -> None:
     """Audio-only inputs convert to AAC .m4a and attach cover art cleanly."""
-    feed_dir = await path_manager.feed_data_dir("audio_show")
+    feed_dir = path_manager.base_data_dir / "audio_show"
+    feed_dir.mkdir(parents=True)
     src = feed_dir / "ep_audio.webm"
     thumb = await _create_jpg(tmp_path / "thumb_audio.jpg")
     await _run_ffmpeg(
@@ -207,13 +192,13 @@ async def test_audio_only_file_converts_to_m4a_with_artwork(
     assert streams.has_attached_pic is True
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_audio_only_preserves_existing_attached_pic_during_conversion(
     processor: MediaProcessor, path_manager: PathManager, tmp_path: Path
 ) -> None:
     """Audio-only files that already contain cover art keep it when converted to .m4a."""
-    feed_dir = await path_manager.feed_data_dir("audio_cover")
+    feed_dir = path_manager.base_data_dir / "audio_cover"
+    feed_dir.mkdir(parents=True)
     src = feed_dir / "ep_mp3_art.mp3"
     thumb = await _create_jpg(tmp_path / "cover.jpg")
     await _run_ffmpeg(
@@ -254,7 +239,6 @@ async def test_audio_only_preserves_existing_attached_pic_during_conversion(
     assert streams.has_attached_pic is True
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_custom_hook_embeds_thumbnail_when_enabled(
     path_manager: PathManager, tmp_path: Path
@@ -269,24 +253,11 @@ async def test_custom_hook_embeds_thumbnail_when_enabled(
         ffprobe=FFProbe(),
         custom_script_path=hook,
     )
-    feed_dir = await path_manager.feed_data_dir("custom_thumb")
+    feed_dir = path_manager.base_data_dir / "custom_thumb"
+    feed_dir.mkdir(parents=True)
     src = feed_dir / "ep_custom_thumb.mp4"
     thumb = await _create_jpg(tmp_path / "custom_thumb.jpg")
-    await _run_ffmpeg(
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=red:s=64x64:d=0.5",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=frequency=440:duration=0.5",
-        "-c:v",
-        "libx264",
-        "-c:a",
-        "aac",
-        str(src),
-    )
+    await _create_clip(src, "aac")
 
     result = await custom_proc.process(
         feed_id="custom_thumb",

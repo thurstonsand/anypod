@@ -15,46 +15,14 @@ from ...db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSo
 from ...exceptions import (
     YtdlpApiError,
     YtdlpDataError,
-    YtdlpDownloadFilteredOutError,
     YtdlpFieldInvalidError,
     YtdlpFieldMissingError,
 )
 from ...mimetypes import mimetypes
 from ..core import YtdlpArgs, YtdlpCore, YtdlpInfo
+from .base_handler import SourceHandlerBase
 
 logger = logging.getLogger(__name__)
-
-
-class YtdlpTwitterDataError(YtdlpDataError):
-    """Raised when yt-dlp data extraction fails for X/Twitter.
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-        download_id: The download identifier associated with the error.
-    """
-
-    def __init__(
-        self, message: str, feed_id: str | None = None, download_id: str | None = None
-    ) -> None:
-        super().__init__(f"Twitter Parser: {message}")
-        self.feed_id = feed_id
-        self.download_id = download_id
-
-
-class YtdlpTwitterPostFilteredOutError(YtdlpDownloadFilteredOutError):
-    """Raised when a Twitter post is filtered out by yt-dlp.
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-        download_id: The download identifier associated with the error.
-    """
-
-    def __init__(self, feed_id: str | None = None, download_id: str | None = None):
-        super().__init__(
-            "Twitter: Post filtered out by yt-dlp.",
-            feed_id=feed_id,
-            download_id=download_id,
-        )
 
 
 class TwitterEntry:
@@ -76,23 +44,18 @@ class TwitterEntry:
         try:
             self.download_id = self._ytdlp_info.required("id", str)
         except (YtdlpFieldMissingError, YtdlpFieldInvalidError) as e:
-            raise YtdlpTwitterDataError(
+            raise YtdlpDataError(
                 message="Failed to parse Twitter entry.",
                 feed_id=self.feed_id,
                 download_id="<missing_id>",
             ) from e
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, TwitterEntry):
-            return NotImplemented
-        return self.feed_id == other.feed_id and self._ytdlp_info == other._ytdlp_info
 
     @contextmanager
     def _annotate_exceptions(self) -> Generator[None]:
         try:
             yield
         except (YtdlpFieldMissingError, YtdlpFieldInvalidError) as e:
-            raise YtdlpTwitterDataError(
+            raise YtdlpDataError(
                 message="Failed to parse Twitter entry.",
                 feed_id=self.feed_id,
                 download_id=self.download_id,
@@ -189,7 +152,7 @@ class TwitterEntry:
         guessed = mimetypes.guess_type(f"file.{self.ext}")[0]
         if guessed:
             return guessed
-        raise YtdlpTwitterDataError(
+        raise YtdlpDataError(
             message="Missing MIME type.",
             feed_id=self.feed_id,
             download_id=self.download_id,
@@ -200,7 +163,7 @@ class TwitterEntry:
         """Get the file size using filesize_approx as fallback.
 
         Raises:
-            YtdlpTwitterDataError: If filesize is missing or invalid (≤0).
+            YtdlpDataError: If filesize is missing or invalid (≤0).
         """
         with self._annotate_exceptions():
             raw_filesize = self._ytdlp_info.get(
@@ -218,7 +181,7 @@ class TwitterEntry:
 
             normalized_size = int(raw_filesize)
             if normalized_size <= 0:
-                raise YtdlpTwitterDataError(
+                raise YtdlpDataError(
                     f"Invalid filesize: {raw_filesize}.",
                     feed_id=self.feed_id,
                     download_id=self.download_id,
@@ -235,7 +198,7 @@ class TwitterEntry:
         try:
             return datetime.fromtimestamp(float(timestamp), UTC)
         except (TypeError, ValueError, OSError) as e:
-            raise YtdlpTwitterDataError(
+            raise YtdlpDataError(
                 message=f"Invalid timestamp: '{timestamp}'.",
                 feed_id=self.feed_id,
                 download_id=self.download_id,
@@ -251,21 +214,11 @@ class TwitterEntry:
         try:
             return datetime.strptime(upload_date_str, "%Y%m%d").replace(tzinfo=UTC)
         except (TypeError, ValueError) as e:
-            raise YtdlpTwitterDataError(
+            raise YtdlpDataError(
                 message=f"Invalid upload date: '{upload_date_str}'.",
                 feed_id=self.feed_id,
                 download_id=self.download_id,
             ) from e
-
-    @property
-    def published_source_field(self) -> str:
-        """Get the source field name used for determining the published datetime."""
-        if self.timestamp:
-            return "timestamp"
-        elif self.upload_date:
-            return "upload_date"
-        else:
-            return "unknown"
 
     @property
     def duration(self) -> int:
@@ -275,7 +228,7 @@ class TwitterEntry:
 
             match raw_duration:
                 case bool():  # special case for int vs bool type confusion
-                    raise YtdlpTwitterDataError(
+                    raise YtdlpDataError(
                         f"Duration had unexpected type: '({type(raw_duration)}){raw_duration}'.",
                         feed_id=self.feed_id,
                         download_id=self.download_id,
@@ -288,23 +241,14 @@ class TwitterEntry:
                     try:
                         normalized_duration = int(float(duration_str))
                     except ValueError as e:
-                        raise YtdlpTwitterDataError(
+                        raise YtdlpDataError(
                             f"Unparsable duration '{duration_str}'.",
                             feed_id=self.feed_id,
                             download_id=self.download_id,
                         ) from e
-                case None:
-                    logger.warning(
-                        "Twitter metadata missing duration; using placeholder.",
-                        extra={
-                            "feed_id": self.feed_id,
-                            "download_id": self.download_id,
-                        },
-                    )
-                    return 1
                 case _:
                     logger.warning(
-                        "Twitter metadata returned unsupported duration type; using placeholder.",
+                        "Twitter metadata has missing or unsupported duration; using placeholder.",
                         extra={
                             "feed_id": self.feed_id,
                             "download_id": self.download_id,
@@ -352,7 +296,7 @@ class TwitterEntry:
             return None
 
 
-class TwitterHandler:
+class TwitterHandler(SourceHandlerBase):
     """X/Twitter-specific implementation for fetching strategy and parsing.
 
     Implements the SourceHandlerBase protocol to provide Twitter-specific
@@ -422,13 +366,6 @@ class TwitterHandler:
         )
         return fetch_url, SourceType.UNKNOWN
 
-    def prepare_playlist_info_args(
-        self,
-        args: YtdlpArgs,
-    ) -> YtdlpArgs:
-        """Return args unchanged for Twitter playlist metadata calls."""
-        return args
-
     def extract_feed_metadata(
         self,
         feed_id: str,
@@ -488,20 +425,6 @@ class TwitterHandler:
         )
         return feed
 
-    def prepare_thumbnail_args(
-        self,
-        args: YtdlpArgs,
-    ) -> YtdlpArgs:
-        """Return args unchanged for Twitter thumbnail downloads."""
-        return args
-
-    def prepare_downloads_info_args(
-        self,
-        args: YtdlpArgs,
-    ) -> YtdlpArgs:
-        """Return args unchanged for Twitter downloads metadata calls."""
-        return args
-
     async def extract_download_metadata(
         self,
         feed_id: str,
@@ -517,14 +440,13 @@ class TwitterHandler:
             transcript_lang: Language code for transcripts (e.g., "en"). If provided,
                 determines transcript_source from yt-dlp subtitle metadata.
             transcript_source_priority: Ordered list of transcript sources to try.
-                Defaults to [CREATOR, AUTO] if not provided.
+                Without one, no transcript is looked up.
 
         Returns:
             A Download object parsed from the metadata.
 
         Raises:
-            YtdlpTwitterDataError: If required metadata is missing.
-            YtdlpTwitterPostFilteredOutError: If the post was filtered out.
+            YtdlpDataError: If required metadata is missing.
         """
         log_config = {"feed_id": feed_id}
         logger.debug("Extracting Twitter post metadata.", extra=log_config)
@@ -534,7 +456,7 @@ class TwitterHandler:
         source_url = entry.webpage_url or entry.original_url
         match source_url, entry.uploader_id:
             case None, None:
-                raise YtdlpTwitterDataError(
+                raise YtdlpDataError(
                     "Missing source URL.",
                     feed_id=feed_id,
                     download_id=entry.download_id,
@@ -546,21 +468,11 @@ class TwitterHandler:
 
         published_dt = entry.timestamp or entry.upload_date
         if published_dt is None:
-            raise YtdlpTwitterDataError(
+            raise YtdlpDataError(
                 "Missing published datetime.",
                 feed_id=feed_id,
                 download_id=entry.download_id,
             )
-
-        logger.debug(
-            "Determined published datetime.",
-            extra={
-                **log_config,
-                "post_id": entry.download_id,
-                "published_dt": published_dt.isoformat(),
-                "source_field": entry.published_source_field,
-            },
-        )
 
         # Twitter posts are always queued (no live/upcoming concept)
         status = DownloadStatus.QUEUED
@@ -569,13 +481,8 @@ class TwitterHandler:
         duration = entry.duration
         mime_type = entry.mime_type
 
-        transcript = (
-            ytdlp_info.transcript(transcript_lang, transcript_source_priority)
-            if transcript_lang and transcript_source_priority
-            else None
-        )
-        transcript_source = (
-            transcript.source if transcript else TranscriptSource.NOT_AVAILABLE
+        transcript_source = ytdlp_info.transcript_source(
+            transcript_lang, transcript_source_priority
         )
 
         parsed_download = Download(
@@ -605,22 +512,6 @@ class TwitterHandler:
             },
         )
         return parsed_download
-
-    def prepare_media_download_args(
-        self,
-        args: YtdlpArgs,
-        download: Download,
-    ) -> YtdlpArgs:
-        """Return args unchanged for Twitter media downloads.
-
-        Args:
-            args: Base YtdlpArgs to modify.
-            download: The Download object being processed.
-
-        Returns:
-            Unmodified YtdlpArgs.
-        """
-        return args
 
     async def download_transcript(
         self,

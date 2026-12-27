@@ -59,15 +59,6 @@ MOCK_FEED = Feed(
 def mock_download_db() -> MagicMock:
     """Provides a mock DownloadDatabase."""
     mock = MagicMock(spec=DownloadDatabase)
-    # Mock async methods
-    mock.get_downloads_by_status = AsyncMock()
-    mock.get_download_by_id = AsyncMock()
-    mock.update_download = AsyncMock()
-    mock.mark_as_downloaded = AsyncMock()
-    mock.bump_retries = AsyncMock()
-    mock.set_download_logs = AsyncMock()
-    mock.set_thumbnail_extension = AsyncMock()
-    mock.set_transcript_metadata = AsyncMock()
     return mock
 
 
@@ -76,16 +67,11 @@ def mock_file_manager() -> MagicMock:
     """Provides a mock FileManager with specific async method mocks."""
     mock = MagicMock(spec=FileManager)
 
-    # Only mock the specific async methods that FileManager actually has
-    mock.delete_download_file = AsyncMock()
-    mock.download_exists = AsyncMock()
     mock.get_download_file_path = AsyncMock(return_value=Path("/final/video.mp4"))
-    mock.get_download_stream = AsyncMock()
     mock.get_transcript_path = AsyncMock(return_value=Path("/transcripts/video.en.vtt"))
     mock.image_exists = AsyncMock(return_value=False)
     mock.get_image_path = AsyncMock(side_effect=FileNotFoundError())
     mock.new_staging_dir = AsyncMock(return_value=Path("/data/tmp/test_feed/staging"))
-    mock.delete_staging_dir = AsyncMock()
 
     async def publish(feed: str, download_id: str, staged: Path) -> Path:
         return Path(f"/data/media/{feed}/{download_id}{staged.suffix}")
@@ -99,11 +85,6 @@ def mock_file_manager() -> MagicMock:
 def mock_ytdlp_wrapper() -> MagicMock:
     """Provides a mock YtdlpWrapper."""
     mock = MagicMock(spec=YtdlpWrapper)
-    # Set async methods to AsyncMock
-    mock.fetch_metadata = AsyncMock()
-    mock.download_media_to_file = AsyncMock()
-    mock.download_media_thumbnail = AsyncMock()
-    mock.download_transcript_only = AsyncMock()
     return mock
 
 
@@ -132,7 +113,6 @@ def mock_media_processor() -> MagicMock:
 def mock_ffmpeg() -> MagicMock:
     """Provides a mock FFmpeg."""
     mock = MagicMock(spec=FFmpeg)
-    mock.embed_subtitles = AsyncMock()
     return mock
 
 
@@ -491,7 +471,6 @@ async def test_download_artifacts_all_downloads_transcript_through_shared_path(
     assert result.media_downloaded is True
     assert result.thumbnail_downloaded is True
     assert result.transcript_downloaded is True
-    assert result.all_succeeded is True
     mock_ytdlp_wrapper.download_media_thumbnail.assert_not_awaited()
     mock_ytdlp_wrapper.download_transcript_only.assert_awaited_once_with(
         download=sample_download,
@@ -695,7 +674,6 @@ async def test_download_artifacts_all_transcript_not_applicable_is_none(
     assert result.media_downloaded is True
     assert result.thumbnail_downloaded is True
     assert result.transcript_downloaded is None
-    assert result.all_succeeded is True
 
 
 @pytest.mark.asyncio
@@ -723,7 +701,6 @@ async def test_download_artifacts_all_ytdlp_failure_returns_failure(
         run_tracker,
     )
 
-    assert result.all_succeeded is False
     assert result.media_downloaded is False
     assert len(result.errors) == 1
     downloader.download_db.set_download_logs.assert_awaited_once_with(  # type: ignore[attr-defined] this is an AsyncMock
@@ -849,7 +826,7 @@ async def test_get_ready_downloads_without_delay_returns_all(
     assert ready == [recent_download]
 
 
-# --- Tests for download_thumbnail_for_existing_download ---
+# --- Tests for download_artifacts with THUMBNAIL ---
 
 
 @pytest.mark.asyncio

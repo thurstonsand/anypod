@@ -417,7 +417,6 @@ class Downloader:
             )
             return False
 
-        # Verify thumbnail file was created
         try:
             has_thumb = await self.file_manager.image_exists(
                 download.feed_id, download.id, "jpg"
@@ -611,7 +610,7 @@ class Downloader:
         thumbnail_url_changed: bool,
         transcript_metadata_changed: bool,
         force_transcript: bool = False,
-    ) -> tuple[Download, bool | None, bool | None]:
+    ) -> tuple[bool | None, bool | None]:
         """Refresh artifacts based on metadata changes.
 
         Determines which artifacts need refresh based on metadata change flags
@@ -635,18 +634,14 @@ class Downloader:
             force_transcript: Force transcript re-download even if metadata unchanged.
 
         Returns:
-            Tuple of (updated_download, thumbnail_result, transcript_result) where
+            Tuple of (thumbnail_result, transcript_result) where
             each result is True (success), False (failed), or None (not attempted).
-
-        Raises:
-            DownloadError: If database re-fetch fails after artifact download.
         """
         log_params: dict[str, Any] = {
             "feed_id": download.feed_id,
             "download_id": download.id,
         }
 
-        # Determine which artifacts to refresh
         artifacts = DownloadArtifact.NONE
 
         should_refresh_thumbnail = thumbnail_url_changed or (
@@ -680,34 +675,14 @@ class Downloader:
                 },
             )
 
-        # Nothing to refresh
         if artifacts == DownloadArtifact.NONE:
-            return download, None, None
+            return None, None
 
-        # Download the artifacts
         result = await self.download_artifacts(
             download, feed, feed_config, artifacts, None
         )
 
-        # Re-fetch download from DB if any artifact was downloaded
-        updated_download = download
-        if result.thumbnail_downloaded or result.transcript_downloaded:
-            try:
-                updated_download = await self.download_db.get_download_by_id(
-                    download.feed_id, download.id
-                )
-            except (DownloadNotFoundError, DatabaseOperationError) as e:
-                raise DownloadError(
-                    message="Failed to re-fetch download after artifact refresh.",
-                    feed_id=download.feed_id,
-                    download_id=download.id,
-                ) from e
-
-        return (
-            updated_download,
-            result.thumbnail_downloaded,
-            result.transcript_downloaded,
-        )
+        return result.thumbnail_downloaded, result.transcript_downloaded
 
     async def download_artifacts(
         self,
@@ -889,7 +864,6 @@ class Downloader:
 
         # Handle TRANSCRIPT download (runs for both ALL and standalone TRANSCRIPT)
         if DownloadArtifact.TRANSCRIPT in artifacts:
-            # Transcript download requires transcript_lang and transcript_source
             if feed_config.transcript_lang and download.transcript_source in [
                 TranscriptSource.CREATOR,
                 TranscriptSource.AUTO,
@@ -909,7 +883,6 @@ class Downloader:
                     result.transcript_downloaded = False
                     result.errors.append(e)
             else:
-                # Transcript download not applicable (no lang configured or no source)
                 result.transcript_downloaded = None
                 logger.debug(
                     "Transcript artifact skipped (not configured or no source).",

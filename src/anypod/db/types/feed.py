@@ -4,7 +4,7 @@
 """Feed table mapped with SQLModel."""
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from pydantic import computed_field
 from sqlalchemy import (
@@ -17,15 +17,12 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.sql.schema import FetchedValue
-from sqlmodel import Field, Relationship, SQLModel
+from sqlmodel import Field, SQLModel
 
 from ...config.types import PodcastCategories, PodcastType
 from .source_type import SourceType
 from .timezone_aware_datetime import SQLITE_DATETIME_NOW, TimezoneAwareDatetime
 from .transcript_source import TranscriptSource
-
-if TYPE_CHECKING:
-    from .download import Download
 
 
 class PodcastCategoriesType(TypeDecorator[PodcastCategories]):
@@ -44,10 +41,7 @@ class PodcastCategoriesType(TypeDecorator[PodcastCategories]):
         self, value: str | None, dialect: Any
     ) -> PodcastCategories | None:
         """Convert string back to PodcastCategories."""
-        if value is None:
-            # Return default if somehow None is returned from database
-            return PodcastCategories("TV & Film")
-        return PodcastCategories(value)
+        return PodcastCategories(value) if value is not None else None
 
 
 class TranscriptSourcePriorityType(TypeDecorator[list[TranscriptSource]]):
@@ -120,12 +114,9 @@ class Feed(SQLModel, table=True):
             author: Feed author.
             author_email: Feed author email.
             remote_image_url: URL to feed image.
-            category: List of podcast categories.
+            category: Podcast categories, up to two.
             podcast_type: Podcast type.
             explicit: Explicit content flag.
-
-    Relationships:
-        downloads: List of downloads associated with this feed.
     """
 
     id: str = Field(primary_key=True)
@@ -248,9 +239,6 @@ class Feed(SQLModel, table=True):
         ),
     )
 
-    # ---------------------------------------------------- relationships
-    downloads: list[Download] = Relationship(back_populates="feed")
-
     # --- Class Helpers -----------------------------------------------------
 
     def model_dump_for_insert(self) -> dict[str, Any]:
@@ -259,13 +247,8 @@ class Feed(SQLModel, table=True):
         This is necessary because certain fields are handled by the db directly,
         so should be treated differently. It also excludes computed fields.
         """
-        dump = self.model_dump()
-        if "created_at" in dump and dump["created_at"] is None:
-            dump.pop("created_at")
-        if "updated_at" in dump and dump["updated_at"] is None:
-            dump.pop("updated_at")
-
-        # Don't include computed fields in database operations
-        dump.pop("total_downloads", None)
-        dump.pop("total_downloads_internal", None)
+        dump = self.model_dump(exclude={"total_downloads"})
+        for name in ("created_at", "updated_at"):
+            if dump.get(name) is None:
+                dump.pop(name, None)
         return dump

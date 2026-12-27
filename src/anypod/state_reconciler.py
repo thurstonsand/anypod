@@ -92,7 +92,6 @@ def plan_retention_change(
     Returns:
         What the change does, or None when neither policy changes.
     """
-    # Check if either retention policy has changed
     since_changed = config_since != db_feed.since
     keep_last_changed = config_keep_last != db_feed.keep_last
 
@@ -107,7 +106,6 @@ def plan_retention_change(
         if keep_last_changed
         else CursorCause.SINCE_CHANGED
     )
-    # Default to since if it exists
     restoration_cutoff_date = config_since
     match (db_feed.since, config_since):
         case (None, None):
@@ -165,7 +163,6 @@ def plan_retention_change(
     # Handle 'keep_last' changes and determine restoration limit
     match db_feed.keep_last, config_keep_last, db_feed.total_downloads:
         case (None, None, _):
-            # No keep_last constraint, no contribution to restoration limit
             logger.debug(
                 "No 'keep_last' constraint, no contribution to restoration limit.",
                 extra=log_params,
@@ -562,7 +559,6 @@ class StateReconciler:
         since_changed = config_since != db_feed.since
         keep_last_changed = config_keep_last != db_feed.keep_last
 
-        # Find archived downloads that should be restored
         try:
             downloads_to_restore = await self._download_db.get_downloads_by_status(
                 DownloadStatus.ARCHIVED,
@@ -583,7 +579,6 @@ class StateReconciler:
             )
             return new_sync
 
-        # Log the restoration details
         restore_reason: list[str] = []
         if since_changed:
             restore_reason.append("'since' expansion")
@@ -601,7 +596,6 @@ class StateReconciler:
             },
         )
 
-        # Restore downloads to QUEUED status in batch
         download_ids = [dl.id for dl in downloads_to_restore]
         try:
             count_restored = await self._download_db.requeue_downloads(
@@ -646,7 +640,6 @@ class StateReconciler:
         """
         log_params = {"feed_id": feed_id}
 
-        # Prepare inputs for decision: DB value, config override, and current natural URL
         config_image_url = (
             feed_config.metadata.image_url if feed_config.metadata else None
         )
@@ -755,7 +748,6 @@ class StateReconciler:
 
             download_log_params = {**log_params, "download_id": download.id}
 
-            # Refresh metadata to get transcript_source
             try:
                 refreshed_download = await self._sources.for_feed(feed).refresh_episode(
                     feed_config, download
@@ -1102,14 +1094,6 @@ class StateReconciler:
             cursor_cause = (
                 CursorCause.URL_CHANGED if url_changed else CursorCause.ENABLED
             )
-
-        if db_feed.since is not None and feed_config.since is None:
-            logger.info(
-                "'since' constraint removed, resetting last_successful_sync to allow re-fetching all videos.",
-                extra={**log_params, "old_since": db_feed.since, "new_since": None},
-            )
-            updated_feed.last_successful_sync = MIN_SYNC_DATE
-            cursor_cause = CursorCause.SINCE_CHANGED
 
         new_sync = await self._handle_constraint_changes(
             feed_id,

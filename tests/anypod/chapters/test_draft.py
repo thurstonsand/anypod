@@ -2,8 +2,6 @@
 
 import math
 
-import pytest
-
 from anypod.chapters.description import CreatorChapter
 from anypod.chapters.draft import (
     ChapterDraft,
@@ -51,7 +49,6 @@ def _listed(draft: ChapterDraft) -> list[tuple[float, str, Whose]]:
     return [(s.start, s.title, s.whose) for s in draft.shown() if s.published]
 
 
-@pytest.mark.unit
 def test_the_creators_chapters_start_in_place_and_one_replaced_is_the_creators_changed() -> (
     None
 ):
@@ -83,7 +80,6 @@ def test_the_creators_chapters_start_in_place_and_one_replaced_is_the_creators_c
     )
 
 
-@pytest.mark.unit
 def test_a_chapter_within_10_seconds_of_another_is_refused_and_one_further_is_yours() -> (
     None
 ):
@@ -100,7 +96,6 @@ def test_a_chapter_within_10_seconds_of_another_is_refused_and_one_further_is_yo
     assert draft.counts().added == 1
 
 
-@pytest.mark.unit
 def test_an_ad_pushes_the_chapters_whose_starts_it_covers_to_its_end() -> None:
     """Two creator's chapters inside an ad both move to its end, where the later one is published."""
     draft = _draft([(0, "Intro"), (60, "Squarespace Ad"), (70, "Tariffs")])
@@ -116,7 +111,6 @@ def test_an_ad_pushes_the_chapters_whose_starts_it_covers_to_its_end() -> None:
     ]
 
 
-@pytest.mark.unit
 def test_an_ad_covers_a_start_with_nothing_said_between_it_and_the_ad() -> None:
     """A creator's chapter written in the silence before an ad starts at the ad's end."""
     times = [float(t) for t in [*range(50), *range(60, 200)]]
@@ -131,7 +125,6 @@ def test_an_ad_covers_a_start_with_nothing_said_between_it_and_the_ad() -> None:
     ]
 
 
-@pytest.mark.unit
 def test_the_chapter_an_ad_interrupts_resumes_after_it_unless_nothing_is_said() -> None:
     """The resumed chapter keeps the title and whose of the one interrupted; one with no words is not published."""
     draft = _draft([(0, "Intro"), (200, "Tariffs")])
@@ -159,7 +152,6 @@ def test_the_chapter_an_ad_interrupts_resumes_after_it_unless_nothing_is_said() 
     ]
 
 
-@pytest.mark.unit
 def test_a_chapter_the_editor_starts_just_after_an_ad_takes_the_resumed_ones_place() -> (
     None
 ):
@@ -177,7 +169,6 @@ def test_a_chapter_the_editor_starts_just_after_an_ad_takes_the_resumed_ones_pla
     ]
 
 
-@pytest.mark.unit
 def test_an_ad_replaces_a_creators_chapter_named_for_its_sponsor() -> None:
     """The ad takes the creator's sponsor chapter's place and records it; other ads may not overlap it."""
     draft = _draft([(0, "Intro"), (100, "Firefox Ad"), (140, "Tariffs")])
@@ -201,7 +192,6 @@ def test_an_ad_replaces_a_creators_chapter_named_for_its_sponsor() -> None:
     )
 
 
-@pytest.mark.unit
 def test_a_chapter_replacing_an_ad_is_kept_10_seconds_from_the_chapters_the_ad_pushed() -> (
     None
 ):
@@ -223,7 +213,6 @@ def test_a_chapter_replacing_an_ad_is_kept_10_seconds_from_the_chapters_the_ad_p
     ]
 
 
-@pytest.mark.unit
 def test_a_replaces_that_names_no_chapter_gives_the_nearest() -> None:
     """The time is compared as the editor saw it, to the second."""
     draft = _draft([(0, "Intro"), (136, "Why Democrats won the midterms")])
@@ -234,7 +223,6 @@ def test_a_replaces_that_names_no_chapter_gives_the_nearest() -> None:
     assert result.near is not None and result.near.start == 136
 
 
-@pytest.mark.unit
 def test_first_words_are_found_only_in_the_parts_read_and_a_repeat_by_the_part_being_read() -> (
     None
 ):
@@ -253,7 +241,6 @@ def test_first_words_are_found_only_in_the_parts_read_and_a_repeat_by_the_part_b
     assert (in_part.outcome, in_part.start) == (Outcome.ADDED, 250)
 
 
-@pytest.mark.unit
 def test_an_ads_last_words_must_follow_its_first_within_1200_words() -> None:
     """Last words further on, or not there, mark nothing."""
     draft = _draft([], [float(t) for t in range(1500)])
@@ -264,7 +251,6 @@ def test_an_ads_last_words_must_follow_its_first_within_1200_words() -> None:
     assert draft.chapters() == []
 
 
-@pytest.mark.unit
 def test_the_first_published_chapter_starts_at_0() -> None:
     """Where the creator gave none, the editor's first chapter covers the episode's start."""
     draft = _draft([])
@@ -274,7 +260,6 @@ def test_the_first_published_chapter_starts_at_0() -> None:
     assert _listed(draft) == [(0, "Cold open", Whose.YOURS)]
 
 
-@pytest.mark.unit
 def test_a_creators_chapter_moves_at_most_60_seconds_from_where_the_creator_started_it() -> (
     None
 ):
@@ -294,6 +279,10 @@ def test_a_creators_chapter_moves_at_most_60_seconds_from_where_the_creator_star
         70,
         CreatorChapter(100, "Tariffs"),
     )
+    assert chapter_reply([again]) == (
+        'Not added: that is 70 seconds from 0:01:40, where the creator started "Tariffs". '
+        "A creator's chapter moves at most 60 seconds."
+    )
     assert (back.outcome, back.seconds) == (Outcome.MOVED_TOO_FAR, 61)
     assert retitled.outcome == Outcome.ADDED
     assert (ours.outcome, moved_ours.outcome) == (Outcome.ADDED, Outcome.ADDED)
@@ -304,26 +293,6 @@ def test_a_creators_chapter_moves_at_most_60_seconds_from_where_the_creator_star
     ]
 
 
-@pytest.mark.unit
-def test_a_move_past_60_seconds_is_answered_with_the_creators_start() -> None:
-    """The reply names how far, the creator's start and title, and the limit."""
-    draft = _draft(
-        [(0, "Intro"), (1424, "Trump Accepting the Results")],
-        [float(t) for t in range(1600)],
-    )
-
-    result = draft.add_chapter(
-        "w1022", "Trump Accepting the Results", "0:23:44", EVERYTHING
-    )
-
-    assert chapter_reply([result]) == (
-        'Not added: that is 402 seconds from 0:23:44, where the creator started "Trump '
-        "Accepting the Results\". A creator's chapter moves at most 60 seconds."
-    )
-    assert [s.start for s in draft.shown()] == [0, 1424]
-
-
-@pytest.mark.unit
 def test_the_first_chapter_is_moved_or_retitled_against_where_the_others_start() -> (
     None
 ):
@@ -343,7 +312,6 @@ def test_the_first_chapter_is_moved_or_retitled_against_where_the_others_start()
     ]
 
 
-@pytest.mark.unit
 def test_talk_no_chapter_covers_is_published_under_the_episodes_title_around_an_ad() -> (
     None
 ):
@@ -362,7 +330,6 @@ def test_talk_no_chapter_covers_is_published_under_the_episodes_title_around_an_
     )
 
 
-@pytest.mark.unit
 def test_a_chapter_under_10_seconds_is_not_published_unless_it_is_the_first() -> None:
     """Its time joins the chapter before it; the editor still sees it."""
     draft = _draft([(0, "Intro"), (5, "Cold open"), (100, "Tariffs"), (200, "Mailbag")])
@@ -389,7 +356,6 @@ def test_a_chapter_under_10_seconds_is_not_published_unless_it_is_the_first() ->
     ] == [(0, "Intro"), (3, "Hi")]
 
 
-@pytest.mark.unit
 def test_a_creators_chapter_an_ad_pushed_is_retitled_where_it_shows() -> None:
     """The retitle moves nothing, so the 60-second limit does not refuse it, and the ad still pushes it."""
     draft = _draft([(0, "Intro"), (100, "Tariffs")])
@@ -401,7 +367,6 @@ def test_a_creators_chapter_an_ad_pushed_is_retitled_where_it_shows() -> None:
     assert (180, "Tariffs and trade", Whose.CHANGED) in _listed(draft)
 
 
-@pytest.mark.unit
 def test_a_published_chapter_resumes_only_a_topic_published_before_its_ad() -> None:
     """After an opening ad, or after the topic before the ad was too short to publish, the chapter is not a resumed one."""
     opening = _draft([])
@@ -422,7 +387,6 @@ def test_a_published_chapter_resumes_only_a_topic_published_before_its_ad() -> N
     ]
 
 
-@pytest.mark.unit
 def test_a_chapter_of_exactly_10_seconds_between_float_times_is_kept() -> None:
     """22.3 to 32.3 is 9.999999999999996 in floats, and still 10 seconds."""
     assert long_enough([0.0, 22.3, 32.3], 100.0) == [True, True, True]

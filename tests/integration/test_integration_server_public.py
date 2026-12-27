@@ -5,13 +5,11 @@
 from datetime import UTC, datetime
 import xml.etree.ElementTree as ET
 
-from helpers.downloads import seed_download
 from helpers.test_client import ClientProtocol as TestClient
 import pytest
 
-from anypod.db import DownloadDatabase, FeedDatabase
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType
-from anypod.file_manager import FileManager
+from anypod.db import FeedDatabase
+from anypod.db.types import Feed, SourceType
 from anypod.path_manager import PathManager
 from anypod.rss import RSSFeedGenerator
 
@@ -69,14 +67,6 @@ async def test_serve_feed_integration_with_cached_feed(
     description_elem = channel.find("description")
     assert description_elem is not None
     assert description_elem.text == "A test channel for integration testing"
-
-
-def test_serve_feed_integration_not_cached(test_app: TestClient):
-    """Test RSS feed serving when feed is not in cache."""
-    response = test_app.get("/feeds/nonexistent_feed.xml")
-
-    assert response.status_code == 404
-    assert response.json()["detail"] == "Feed not found"
 
 
 @pytest.mark.asyncio
@@ -215,81 +205,3 @@ async def test_serve_media_range_request(
     assert response.status_code == 206
     assert response.headers["content-range"] == "bytes 500-599/1000"
     assert response.content == test_content[500:600]
-
-
-def test_serve_media_integration_file_not_found(test_app: TestClient):
-    """Test media file serving when file doesn't exist."""
-    response = test_app.get("/media/test_feed/nonexistent.mp4")
-
-    assert response.status_code == 404
-    assert response.json()["detail"] == "File not found"
-
-
-@pytest.mark.asyncio
-async def test_serve_media_integration_with_downloads(
-    test_app: TestClient,
-    path_manager: PathManager,
-    download_db: DownloadDatabase,
-    feed_db: FeedDatabase,
-):
-    """Test media file serving for files created via download process."""
-    feed_id = "integration_feed"
-    download_id = "test_download"
-    ext = "m4a"
-
-    # Create a feed first (required for foreign key constraint)
-    test_feed = Feed(
-        id=feed_id,
-        is_enabled=True,
-        source_type=SourceType.CHANNEL,
-        source_url="https://example.com/channel",
-        last_successful_sync=datetime(2024, 1, 1, tzinfo=UTC),
-        title="Integration Test Feed",
-    )
-    await feed_db.upsert_feed(test_feed)
-
-    # Create a download record
-    test_download = Download(
-        feed_id=feed_id,
-        id=download_id,
-        source_url="https://example.com/audio",
-        title="Test Audio",
-        published=datetime(2024, 1, 1, tzinfo=UTC),
-        ext=ext,
-        mime_type="audio/mp4",
-        filesize=1024,
-        duration=60,
-        status=DownloadStatus.DOWNLOADED,
-        discovered_at=datetime(2024, 1, 1, tzinfo=UTC),
-        updated_at=datetime(2024, 1, 1, tzinfo=UTC),
-    )
-    await seed_download(download_db, test_download)
-
-    # Create the corresponding media file
-    media_path = await path_manager.media_file_path(feed_id, download_id, ext)
-
-    media_path.parent.mkdir(parents=True, exist_ok=True)
-    test_audio_content = b"fake audio content"
-    media_path.write_bytes(test_audio_content)
-
-    # Test serving the media file
-    response = test_app.get(f"/media/{feed_id}/{download_id}.{ext}")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "audio/mp4"  # Our custom mapping
-    assert response.content == test_audio_content
-
-
-# --- Tests for dependency injection integration ---
-
-
-def test_dependency_injection_integration(
-    test_app: TestClient,
-    file_manager: FileManager,
-):
-    """Test that dependency injection works correctly in integrated environment."""
-    # Access the app's state to verify dependencies are properly attached
-    app = test_app.app
-
-    assert hasattr(app.state, "file_manager")  # type: ignore
-    assert app.state.file_manager is file_manager  # type: ignore

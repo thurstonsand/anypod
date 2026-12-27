@@ -22,7 +22,6 @@ def _clip(
     )
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("first", "second", "target"),
     [

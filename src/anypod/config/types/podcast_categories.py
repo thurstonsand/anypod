@@ -12,7 +12,7 @@ class PodcastCategories:
 
     On init, validates and canonicalizes the input.
     There can be no more than 2 categories, and each category can have at most 1 subcategory.
-    repr(instance): the exact Apple-approved name(s).
+    str(instance): the exact Apple-approved name(s).
 
     See https://podcasters.apple.com/support/1691-apple-podcasts-categories
     """
@@ -146,11 +146,6 @@ class PodcastCategories:
         unescaped = html.unescape(name)
         collapsed = " ".join(unescaped.strip().split())
         return collapsed.lower()
-
-    @classmethod
-    def default(cls) -> PodcastCategories:
-        """Return the default category."""
-        return cls("TV & Film")
 
     @staticmethod
     def _validate_single_category(
@@ -286,20 +281,6 @@ class PodcastCategories:
                         case _:
                             raise ValueError(f"Invalid category item: {cat!r}")
 
-        # Ensure we never create empty categories
-        if not self._categories:
-            raise ValueError(
-                "Empty categories are not allowed. Use None instead of empty PodcastCategories."
-            )
-
-    def __len__(self) -> int:
-        """Return the number of categories."""
-        return len(self._categories)
-
-    def __bool__(self) -> bool:
-        """Return True if there are any categories."""
-        return bool(self._categories)
-
     def __iter__(self):
         """Iterate over the categories as (main, sub) tuples."""
         return iter(self._categories)
@@ -312,13 +293,7 @@ class PodcastCategories:
 
     def __str__(self) -> str:
         """String representation for database storage."""
-        category_strings: list[str] = []
-        for main, sub in self._categories:
-            if sub:
-                category_strings.append(f"{main} > {sub}")
-            else:
-                category_strings.append(main)
-        return ", ".join(category_strings)
+        return ", ".join(self._config_strings())
 
     def _sorted(self) -> list[tuple[str, str | None]]:
         """Return the categories in order, a main category before its subcategories."""
@@ -353,30 +328,17 @@ class PodcastCategories:
         cls, source_type: Any, handler: GetCoreSchemaHandler
     ) -> CoreSchema:
         """Generate core schema for PodcastCategory validation."""
-
-        def validate_from_str(value: str) -> PodcastCategories:
-            """Validate and create PodcastCategories from string."""
-            return cls(value)
-
-        def validate_from_list(
-            value: list[Any],
-        ) -> PodcastCategories:
-            """Validate and create PodcastCategories from list."""
-            if any(not isinstance(item, str | dict | tuple) for item in value):
-                raise ValueError(f"Invalid category item: {value!r}")
-            return cls(value)
-
         return core_schema.union_schema(
             [
                 # Accept existing PodcastCategories instances
                 core_schema.is_instance_schema(cls),
                 # Accept strings (with ">" for main > sub format)
                 core_schema.no_info_after_validator_function(
-                    validate_from_str, core_schema.str_schema()
+                    cls, core_schema.str_schema()
                 ),
                 # Accept lists of tuples, dicts, or strings
                 core_schema.no_info_after_validator_function(
-                    validate_from_list, core_schema.list_schema()
+                    cls, core_schema.list_schema()
                 ),
             ],
             serialization=core_schema.plain_serializer_function_ser_schema(

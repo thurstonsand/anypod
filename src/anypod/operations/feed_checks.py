@@ -15,7 +15,6 @@ from ..config import ConfigStore, FeedConfig
 from ..db import DownloadDatabase, EventDatabase, FeedDatabase, events
 from ..db.types import Download, Feed
 from ..exceptions import (
-    DownloadNotFoundError,
     FeedNotFoundError,
     OperationRefusedError,
     UnknownDownloadError,
@@ -131,13 +130,8 @@ async def require_downloads(
         UnknownDownloadError: If any of the downloads does not exist.
         DatabaseOperationError: If reading a download fails.
     """
-    downloads: list[Download] = []
-    missing: list[str] = []
-    for download_id in download_ids:
-        try:
-            downloads.append(await download_db.get_download_by_id(feed_id, download_id))
-        except DownloadNotFoundError:
-            missing.append(download_id)
+    found = await download_db.get_downloads_by_ids(feed_id, download_ids)
+    missing = [i for i in download_ids if i not in found]
     if missing:
         noun = "download" if len(missing) == 1 else "downloads"
         raise UnknownDownloadError(
@@ -145,7 +139,7 @@ async def require_downloads(
             feed_id=feed_id,
             download_ids=missing,
         )
-    return downloads
+    return [found[i] for i in download_ids]
 
 
 @asynccontextmanager

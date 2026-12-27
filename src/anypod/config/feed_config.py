@@ -230,8 +230,6 @@ class FeedConfig(BaseModel):
         match v:
             case None:
                 return MediaConversionPreset.LIGHT
-            case MediaConversionPreset():
-                return v
             case str() as s:
                 normalized = s.strip().lower()
                 if not normalized:
@@ -420,21 +418,10 @@ class FeedConfig(BaseModel):
                 return naive_dt.replace(
                     tzinfo=FeedConfig._get_local_timezone()
                 ).astimezone(UTC)
-            case int() as n:
-                date_string = str(n)
-                try:
-                    naive_dt = datetime.strptime(date_string, "%Y%m%d")  # noqa: DTZ007
-                except ValueError as e:
-                    raise ValueError(
-                        f"Invalid date '{n}' must be in YYYYMMDD or YYYY-MM-DD format"
-                    ) from e
-                return naive_dt.replace(
-                    tzinfo=FeedConfig._get_local_timezone()
-                ).astimezone(UTC)
             case str() as s if not s.strip():  # Handle empty string
                 return None
-            case str() as s:
-                date_string = s.strip()
+            case str() | int():
+                date_string = str(v).strip()
                 naive_dt = None
                 for fmt in ("%Y%m%d", "%Y-%m-%d"):
                     try:

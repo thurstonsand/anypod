@@ -1,9 +1,8 @@
 """Static file serving endpoints for RSS feeds and media files."""
 
 import html
-import logging
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from ...chapters.publish import MEDIA_TYPE as CHAPTERS_TYPE, chapters_file
@@ -14,7 +13,6 @@ from ...exceptions import (
     FileOperationError,
 )
 from ...mimetypes import mimetypes
-from ...operations.feed_listing import list_feeds
 from ...transcripts import TranscriptKind, transcript_kind
 from ...transcripts.webvtt import to_webvtt
 from ..dependencies import (
@@ -24,8 +22,6 @@ from ..dependencies import (
     TranscriptStoreDep,
 )
 from ..validation import ValidatedExtension, ValidatedFeedId, ValidatedFilename
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -46,12 +42,10 @@ def _generate_directory_listing(
     escaped_title = html.escape(title)
     link_items: list[str] = []
 
-    # Add parent directory link only if parent_path is provided
     if parent_path is not None:
         escaped_parent_path = html.escape(parent_path)
         link_items.append(f'<a href="{escaped_parent_path}">../</a>')
 
-    # Add directory/file links
     for href, display_text in links:
         escaped_href = html.escape(href)
         escaped_text = html.escape(display_text)
@@ -97,14 +91,12 @@ async def redirect_root() -> RedirectResponse:
 @router.api_route("/feeds/{feed_id}.xml", methods=["GET", "HEAD"])
 async def serve_feed(
     feed_id: ValidatedFeedId,
-    _request: Request,
     file_manager: FileManagerDep,
 ) -> Response:
     """Serve RSS feed XML for a specific feed.
 
     Args:
         feed_id: The unique identifier for the feed.
-        request: The FastAPI request object.
         file_manager: FileManager used to resolve and validate the feed XML path.
 
     Returns:
@@ -113,8 +105,6 @@ async def serve_feed(
     Raises:
         HTTPException: If feed not found or cannot be generated.
     """
-    logger.debug("Serving RSS feed", extra={"feed_id": feed_id})
-
     try:
         file_path = await file_manager.get_feed_xml_path(feed_id)
     except FileNotFoundError as e:
@@ -146,22 +136,17 @@ async def browse_feeds(
     Raises:
         HTTPException: If feeds cannot be retrieved.
     """
-    logger.debug("Browsing feeds directory")
-
     try:
-        feeds = await list_feeds(feed_db, enabled_only=True)
+        feeds = await feed_db.get_feeds(enabled=True)
     except DatabaseOperationError as e:
-        logger.error("Database error while retrieving feeds", exc_info=e)
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
-    # Generate links for each feed
     links: list[tuple[str, str]] = []
     for feed in feeds:
         href = f"/feeds/{feed.id}.xml"
         display_text = f"{feed.id}.xml"
         links.append((href, display_text))
 
-    # No parent path for top-level /feeds directory
     html_content = _generate_directory_listing("/feeds", links, parent_path=None)
     return Response(content=html_content, media_type="text/html")
 
@@ -181,24 +166,17 @@ async def browse_media(
     Raises:
         HTTPException: If feeds cannot be retrieved.
     """
-    logger.debug("Browsing media directory")
-
     try:
-        feeds = await list_feeds(feed_db, enabled_only=True)
+        feeds = await feed_db.get_feeds(enabled=True)
     except DatabaseOperationError as e:
-        logger.error(
-            "Database error while retrieving feeds for media browsing", exc_info=e
-        )
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
-    # Generate links for each feed directory
     links: list[tuple[str, str]] = []
     for feed in feeds:
         href = f"/media/{feed.id}/"
         display_text = f"{feed.id}/"
         links.append((href, display_text))
 
-    # No parent path for top-level /media directory
     html_content = _generate_directory_listing("/media", links, parent_path=None)
     return Response(content=html_content, media_type="text/html")
 
@@ -220,28 +198,19 @@ async def browse_media_feed(
     Raises:
         HTTPException: If downloads cannot be retrieved.
     """
-    logger.debug("Browsing media files for feed", extra={"feed_id": feed_id})
-
     try:
         downloads = await download_db.get_downloads_by_status(
             DownloadStatus.DOWNLOADED, feed_id=feed_id
         )
     except DatabaseOperationError as e:
-        logger.error(
-            "Database error while retrieving downloads for feed",
-            extra={"feed_id": feed_id},
-            exc_info=e,
-        )
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
-    # Generate links for each media file
     links: list[tuple[str, str]] = []
     for download in downloads:
         filename = f"{download.id}.{download.ext}"
         href = f"/media/{feed_id}/{filename}"
         links.append((href, filename))
 
-    # Parent path should go back to /media directory
     html_content = _generate_directory_listing(
         f"/media/{feed_id}", links, parent_path="/media"
     )
@@ -269,10 +238,6 @@ async def serve_media(
     Raises:
         HTTPException: If file not found or cannot be served.
     """
-    logger.debug(
-        "Serving media file",
-        extra={"feed_id": feed_id, "download_id": download_id, "ext": ext},
-    )
     try:
         file_path = await file_manager.get_download_file_path(feed_id, download_id, ext)
     except FileNotFoundError as e:
@@ -308,8 +273,6 @@ async def serve_feed_image(
     Raises:
         HTTPException: If image not found or cannot be served.
     """
-    logger.debug("Serving feed image", extra={"feed_id": feed_id})
-
     try:
         file_path = await file_manager.get_image_path(feed_id, None, ext)
     except FileNotFoundError as e:
@@ -345,10 +308,6 @@ async def serve_download_image(
     Raises:
         HTTPException: If image not found or cannot be served.
     """
-    logger.debug(
-        "Serving download image", extra={"feed_id": feed_id, "download_id": download_id}
-    )
-
     try:
         file_path = await file_manager.get_image_path(feed_id, download_id, ext)
     except FileNotFoundError as e:
@@ -388,16 +347,6 @@ async def serve_download_transcript(
     Raises:
         HTTPException: If transcript not found or cannot be served.
     """
-    logger.debug(
-        "Serving transcript",
-        extra={
-            "feed_id": feed_id,
-            "download_id": download_id,
-            "lang": lang,
-            "ext": ext,
-        },
-    )
-
     try:
         file_path = await file_manager.get_transcript_path(
             feed_id, download_id, lang, ext

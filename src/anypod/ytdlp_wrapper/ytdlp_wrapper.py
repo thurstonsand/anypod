@@ -42,7 +42,6 @@ from ..transcripts.webvtt import flatten_cues
 from ..ytdlp_grammar import parse_yt_args
 from .core import SourceListing, YtdlpArgs, YtdlpCore, YtdlpInfo
 from .core.source_options import cookie_jar
-from .feed_rules import keep_last_items, since_filter
 from .handlers import GenericHandler, HandlerSelector, PatreonHandler, YoutubeHandler
 from .handlers.base_handler import SourceHandlerBase
 from .types import EntrySelection, SourceReplay
@@ -494,7 +493,7 @@ class YtdlpWrapper:
         info_args = self._apply_youtube_cookie_args(
             info_args, handler, user_yt_cli_args, cookies_path
         )
-        info_args = handler.prepare_playlist_info_args(info_args)
+        info_args = handler.prepare_args(info_args)
 
         logger.debug(
             "Acquiring playlist metadata.",
@@ -633,7 +632,7 @@ class YtdlpWrapper:
         thumb_args = self._apply_youtube_cookie_args(
             thumb_args, handler, user_yt_cli_args, cookies_path
         )
-        thumb_args = handler.prepare_thumbnail_args(thumb_args)
+        thumb_args = handler.prepare_args(thumb_args)
 
         # For single video feeds, use the video's thumbnail as the feed image.
         if source_type == SourceType.SINGLE_VIDEO:
@@ -704,7 +703,7 @@ class YtdlpWrapper:
         thumb_args = self._apply_youtube_cookie_args(
             thumb_args, handler, user_yt_cli_args, cookies_path
         )
-        thumb_args = handler.prepare_thumbnail_args(thumb_args)
+        thumb_args = handler.prepare_args(thumb_args)
 
         if cookies_path:
             thumb_args = thumb_args.cookies(cookies_path)
@@ -748,11 +747,13 @@ class YtdlpWrapper:
 
         if source_type != SourceType.SINGLE_VIDEO:
             if keep_last:
-                info_args.playlist_items(keep_last_items(keep_last))
+                info_args.playlist_items(f":{keep_last}")
             if fetch_since_date:
                 # Use lazy_playlist with break_match_filters for early termination
                 info_args.lazy_playlist()
-                info_args.break_match_filters(since_filter(fetch_since_date))
+                info_args.break_match_filters(
+                    f"upload_date >= {fetch_since_date:%Y%m%d}"
+                )
 
         jar = cookie_jar(cookies_path, parse_yt_args(user_yt_cli_args).options)
         if jar is not None:
@@ -761,7 +762,7 @@ class YtdlpWrapper:
         info_args = self._apply_youtube_cookie_args(
             info_args, handler, user_yt_cli_args, cookies_path
         )
-        return handler.prepare_downloads_info_args(info_args)
+        return handler.prepare_args(info_args)
 
     async def extract_download_entries(
         self,
@@ -1128,7 +1129,7 @@ class YtdlpWrapper:
             transcript_lang: Language code for transcripts (e.g., "en"). If provided,
                 determines transcript_source for each download.
             transcript_source_priority: Ordered list of transcript sources to try.
-                Defaults to [CREATOR, AUTO] if not provided.
+                Without one, no transcript is looked up.
 
         Returns:
             The parsed downloads, in source order.
@@ -1189,7 +1190,7 @@ class YtdlpWrapper:
             transcript_lang: Language code for transcripts (e.g., "en"). If provided,
                 determines transcript_source for each download.
             transcript_source_priority: Ordered list of transcript sources to try.
-                Defaults to [CREATOR, AUTO] if not provided.
+                Without one, no transcript is looked up.
             cookies_path: Path to cookies.txt file for authentication.
 
         Returns:
@@ -1285,7 +1286,7 @@ class YtdlpWrapper:
             transcript_lang: Language code for transcripts (e.g., "en"). If provided,
                 determines transcript_source for each download.
             transcript_source_priority: Ordered list of transcript sources to try.
-                Defaults to [CREATOR, AUTO] if not provided.
+                Without one, no transcript is looked up.
             cookies_path: Path to cookies.txt file for authentication.
 
         Returns:
@@ -1622,7 +1623,6 @@ class YtdlpWrapper:
 
         downloaded_file = downloaded_files[0]
 
-        # Use aiofiles.os.stat for file size check
         if not await aiofiles.os.path.isfile(downloaded_file):
             raise YtdlpApiError(
                 message="Downloaded file is invalid (not a file).",

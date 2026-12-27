@@ -5,7 +5,6 @@ handling job scheduling, event listening, and lifecycle management
 while isolating the rest of the codebase from direct APScheduler dependencies.
 """
 
-import asyncio
 from collections.abc import Callable
 import contextvars
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -22,7 +21,6 @@ from apscheduler.events import (  # type: ignore
 from apscheduler.executors.asyncio import AsyncIOExecutor  # type: ignore
 from apscheduler.jobstores.memory import MemoryJobStore  # type: ignore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler  # type: ignore
-from apscheduler.triggers.date import DateTrigger  # type: ignore
 from apscheduler.triggers.interval import IntervalTrigger  # type: ignore
 
 from ..config.types import CronExpression
@@ -49,12 +47,11 @@ class APSchedulerCore:
     """Wrapper around APScheduler to provide a typesafe interface.
 
     This class provides a typesafe interface for scheduling and managing jobs.
-    It wraps the APScheduler library and provides a typesafe interface for
-    scheduling and managing jobs. It makes a couple assumptions:
+    It makes a couple assumptions:
 
     - It stores jobs in memory -- no persistent storage.
     - It uses the AsyncIOScheduler scheduler.
-    - It schedules jobs for based on cron expressions.
+    - It schedules jobs on cron expressions or fixed intervals.
 
     It also provides a typesafe interface for adding listeners to the scheduler.
     """
@@ -68,7 +65,6 @@ class APSchedulerCore:
                 "coalesce": True,  # Merge multiple missed executions into one
                 "max_instances": 1,  # Prevent overlapping feed processing
                 "misfire_grace_time": 300,  # 5 minutes grace for missed jobs
-                "replace_existing": True,  # Replace jobs with same ID on restart
             },
             timezone=timezone,
         )
@@ -81,18 +77,6 @@ class APSchedulerCore:
             self._dispatch_job_completed_event,  # type: ignore
             EVENT_JOB_EXECUTED,
         )
-
-    def _trigger_from_cron_expression(self, expr: CronExpression, jitter: int) -> Any:
-        """Convert a CronExpression to a CronTrigger.
-
-        Args:
-            expr: The CronExpression to convert.
-            jitter: The jitter to apply to the cron trigger.
-
-        Returns:
-            CronTrigger instance with appropriate fields set.
-        """
-        return expr.trigger(self._timezone, jitter)
 
     def _dispatch_job_completed_event(self, event: JobExecutionEvent) -> None:  # type: ignore
         """Dispatch job completion events to registered type-specific listeners.
@@ -187,7 +171,6 @@ class APSchedulerCore:
         self,
         job_id: str,
         cron_expression: CronExpression,
-        jitter: int,
         callback: Callable[P, R],
         run_immediately: bool = False,
         *args: P.args,
@@ -198,16 +181,12 @@ class APSchedulerCore:
         Args:
             job_id: The job identifier.
             cron_expression: The CronExpression to schedule the job.
-            jitter: The jitter to apply to the cron trigger.
             callback: The callback function to call when the job is executed.
             run_immediately: If True, the job's first run will be triggered immediately.
             args: The arguments to pass to the callback function.
             kwargs: The keyword arguments to pass to the callback function.
-
-        Raises:
-            SchedulerError: If the cron expression is invalid.
         """
-        trigger = self._trigger_from_cron_expression(cron_expression, jitter=jitter)  # type: ignore
+        trigger = cron_expression.trigger(self._timezone, jitter=0)
         # Before the scheduler starts, add_job queues another pending job even
         # with replace_existing, and remove_job takes only the first, so a
         # job that exists is rescheduled in place.
@@ -221,33 +200,24 @@ class APSchedulerCore:
                 kwargs=kwargs,
                 trigger=trigger,
                 id=job_id,
-                coalesce=True,
-                max_instances=1,
-                misfire_grace_time=300,
             )
 
         if run_immediately:
             job.modify(next_run_time=datetime.now(UTC))  # type: ignore
 
     @_outside_context
-    def schedule_interval_job[**P, R](
+    def schedule_interval_job(
         self,
         job_id: str,
         interval: timedelta,
-        callback: Callable[P, R],
-        run_immediately: bool = False,
-        *args: P.args,
-        **kwargs: P.kwargs,
+        callback: Callable[[], object],
     ) -> None:
-        """Schedule a recurring job on a fixed time interval.
+        """Schedule a recurring job on a fixed time interval, first run at once.
 
         Args:
             job_id: Unique job identifier.
             interval: Positive interval between executions.
             callback: Callable to invoke on each tick.
-            run_immediately: If True, fire the first run right away.
-            args: Positional arguments forwarded to callback.
-            kwargs: Keyword arguments forwarded to callback.
         """
         trigger = IntervalTrigger(  # type: ignore
             seconds=int(interval.total_seconds()),
@@ -255,101 +225,20 @@ class APSchedulerCore:
         )
         job = self._scheduler.add_job(  # type: ignore
             callback,
-            args=args,
-            kwargs=kwargs,
             trigger=trigger,
             id=job_id,
-            coalesce=True,
-            max_instances=1,
-            misfire_grace_time=300,
             replace_existing=True,
         )
-
-        if run_immediately:
-            job.modify(next_run_time=datetime.now(UTC))  # type: ignore
-
-    async def run_job_now[**P, R](
-        self,
-        callback: Callable[P, R],
-        *args: P.args,
-        **kwargs: P.kwargs,
-    ) -> tuple[str, asyncio.Future[R]]:
-        """Run a job immediately and return a future for its completion.
-
-        Args:
-            callback: The callback function to call.
-            args: The arguments to pass to the callback function.
-            kwargs: The keyword arguments to pass to the callback function.
-
-        Returns:
-            A tuple of (job_id, future) where the future will resolve with the job's return value.
-        """
-        future: asyncio.Future[R] = asyncio.get_running_loop().create_future()
-        job_id: str | None = None  # This will be set once the job is created
-
-        # Define the listeners first - they need to be defined so they can refer to each other for cleanup.
-        def success_listener(event: JobExecutionEvent) -> None:  # type: ignore
-            # We only care about the event for the specific job we just launched
-            if event.job_id == job_id:  # type: ignore
-                if not future.done():
-                    future.set_result(event.retval)  # type: ignore
-
-                # CLEANUP: The job is done, so we no longer need these listeners.
-                self._scheduler.remove_listener(success_listener, EVENT_JOB_EXECUTED)  # type: ignore
-                self._scheduler.remove_listener(error_listener, EVENT_JOB_ERROR)  # type: ignore
-
-        def error_listener(event: JobExecutionEvent) -> None:  # type: ignore
-            # We only care about the event for the specific job we just launched
-            if event.job_id == job_id and not future.done():  # type: ignore
-                if not future.done():
-                    future.set_exception(event.exception)  # type: ignore
-
-                # CLEANUP: The job is done (it failed), so we still clean up.
-                self._scheduler.remove_listener(success_listener, EVENT_JOB_EXECUTED)  # type: ignore
-                self._scheduler.remove_listener(error_listener, EVENT_JOB_ERROR)  # type: ignore
-
-        # Add the listeners to the scheduler
-        self._scheduler.add_listener(success_listener, EVENT_JOB_EXECUTED)  # type: ignore
-        self._scheduler.add_listener(error_listener, EVENT_JOB_ERROR)  # type: ignore
-
-        try:
-            # Schedule the job and get its ID
-            job = self._scheduler.add_job(  # type: ignore
-                callback,
-                trigger=DateTrigger(run_date=datetime.now(UTC)),  # type: ignore
-                args=args,
-                kwargs=kwargs,
-            )
-            job_id = job.id  # type: ignore # Now the listeners know which job ID to look for
-            return job_id, future  # type: ignore
-        except Exception:
-            # If scheduling itself fails, we must clean up immediately.
-            self._scheduler.remove_listener(success_listener, EVENT_JOB_EXECUTED)  # type: ignore
-            self._scheduler.remove_listener(error_listener, EVENT_JOB_ERROR)  # type: ignore
-            raise
+        job.modify(next_run_time=datetime.now(UTC))  # type: ignore
 
     @_outside_context
     def start(self) -> None:
         """Start the scheduler."""
         self._scheduler.start()  # type: ignore
 
-    @_outside_context
-    def pause_job(self, job_id: str) -> None:
-        """Pause a scheduled job.
-
-        Args:
-            job_id: The job identifier to pause.
-        """
-        self._scheduler.pause_job(job_id)  # type: ignore
-
-    @_outside_context
-    def resume_job(self, job_id: str) -> None:
-        """Resume a paused job.
-
-        Args:
-            job_id: The job identifier to resume.
-        """
-        self._scheduler.resume_job(job_id)  # type: ignore
+    def shutdown(self) -> None:
+        """Shut down the scheduler, cancelling its jobs in progress."""
+        self._scheduler.shutdown()  # type: ignore
 
     @_outside_context
     def advance_job(self, job_id: str) -> None:
@@ -368,14 +257,6 @@ class APSchedulerCore:
             job_id: The job identifier to remove.
         """
         self._scheduler.remove_job(job_id)  # type: ignore
-
-    def get_job_ids(self) -> list[str]:
-        """Get all scheduled job IDs.
-
-        Returns:
-            List of scheduled job IDs.
-        """
-        return [job.id for job in self._scheduler.get_jobs()]  # type: ignore
 
     def get_next_run_time(self, job_id: str) -> datetime | None:
         """Return when a job runs next.
@@ -401,11 +282,3 @@ class APSchedulerCore:
             True if the scheduler is running, False otherwise.
         """
         return self._scheduler.running  # type: ignore
-
-    def shutdown(self, wait: bool = True) -> None:
-        """Shutdown the scheduler.
-
-        Args:
-            wait: Whether to wait for running jobs to complete before shutting down.
-        """
-        self._scheduler.shutdown(wait=wait)  # type: ignore

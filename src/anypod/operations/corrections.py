@@ -367,8 +367,6 @@ def _remembered_places(
             for s in change.after[download.feed_id, download.id].remembered
             if s.by_owner
         ]
-        if spelling not in owners:
-            continue
         index = owners.index(spelling)
         out, replacements = apply_spellings(words, owners)
         # The episode's own fixes apply after its remembered spellings, so

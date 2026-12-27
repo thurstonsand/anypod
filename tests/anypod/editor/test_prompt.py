@@ -2,9 +2,8 @@
 
 import math
 
-import pytest
-
-from anypod.editor.prompt import part_starts
+from anypod.editor.prompt import name_reply, part_starts
+from anypod.transcripts.edit import NameOutcome, NameResult
 from anypod.transcripts.transcript import Sentence, Transcript, TranscriptKind, Word
 
 
@@ -22,7 +21,6 @@ def _sentence(start: float, words: int, last_start: float | None = None) -> Sent
     )
 
 
-@pytest.mark.unit
 def test_a_part_ends_only_between_sentences_whose_words_start_apart() -> None:
     """A sentence whose last word starts with the next sentence's first moves the cut to the next end."""
     transcript = Transcript(
@@ -37,3 +35,12 @@ def test_a_part_ends_only_between_sentences_whose_words_start_apart() -> None:
     )
 
     assert part_starts(transcript) == [-math.inf, 600.0, math.inf]
+
+
+def test_name_reply_says_what_a_label_was_called_and_whom_the_owner_named() -> None:
+    """A renaming gives the name it replaced; a refusal gives the owner's."""
+    renamed = NameResult(NameOutcome.RENAMED, "Speaker 2", "Pisco", False, (), "Hassan")
+    owners = NameResult(NameOutcome.OWNER_NAMED, "Speaker 3", "Mia", False, ())
+
+    assert name_reply(renamed, []) == "Speaker 2 is now Pisco, not Hassan."
+    assert name_reply(owners, []) == "Not named: the owner named Speaker 3 as Mia."

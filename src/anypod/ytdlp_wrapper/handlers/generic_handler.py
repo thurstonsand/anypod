@@ -22,42 +22,9 @@ from ...exceptions import (
 )
 from ...mimetypes import mimetypes
 from ..core import YtdlpArgs, YtdlpCore, YtdlpInfo
+from .base_handler import SourceHandlerBase
 
 logger = logging.getLogger(__name__)
-
-
-class YtdlpGenericDataError(YtdlpDataError):
-    """Raised when yt-dlp data extraction fails for a generic source.
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-        download_id: The download identifier associated with the error.
-    """
-
-    def __init__(
-        self, message: str, feed_id: str | None = None, download_id: str | None = None
-    ) -> None:
-        super().__init__(f"Generic Parser: {message}")
-        self.feed_id = feed_id
-        self.download_id = download_id
-
-
-class YtdlpGenericFilteredOutError(YtdlpDownloadFilteredOutError):
-    """Raised when an item from a generic source is filtered out by yt-dlp.
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-        download_id: The download identifier associated with the error.
-    """
-
-    def __init__(
-        self, feed_id: str | None = None, download_id: str | None = None
-    ) -> None:
-        super().__init__(
-            "Generic: Item filtered out by yt-dlp.",
-            feed_id=feed_id,
-            download_id=download_id,
-        )
 
 
 class GenericEntry:
@@ -80,7 +47,7 @@ class GenericEntry:
         try:
             self.download_id = self._ytdlp_info.required("id", str)
         except (YtdlpFieldMissingError, YtdlpFieldInvalidError) as e:
-            raise YtdlpGenericDataError(
+            raise YtdlpDataError(
                 message="Failed to parse entry ID.",
                 feed_id=self.feed_id,
                 download_id="<missing_id>",
@@ -91,7 +58,7 @@ class GenericEntry:
         try:
             yield
         except (YtdlpFieldMissingError, YtdlpFieldInvalidError) as e:
-            raise YtdlpGenericDataError(
+            raise YtdlpDataError(
                 message="Failed to parse generic entry.",
                 feed_id=self.feed_id,
                 download_id=self.download_id,
@@ -209,7 +176,7 @@ class GenericEntry:
         try:
             return datetime.fromtimestamp(float(ts), UTC)
         except (TypeError, ValueError, OSError) as e:
-            raise YtdlpGenericDataError(
+            raise YtdlpDataError(
                 message=f"Invalid timestamp: '{ts}'.",
                 feed_id=self.feed_id,
                 download_id=self.download_id,
@@ -225,7 +192,7 @@ class GenericEntry:
         try:
             return datetime.strptime(upload_date_str, "%Y%m%d").replace(tzinfo=UTC)
         except (TypeError, ValueError) as e:
-            raise YtdlpGenericDataError(
+            raise YtdlpDataError(
                 message=f"Invalid upload date: '{upload_date_str}'.",
                 feed_id=self.feed_id,
                 download_id=self.download_id,
@@ -267,7 +234,7 @@ class GenericEntry:
             return " | ".join(parts) if parts else None
 
 
-class GenericHandler:
+class GenericHandler(SourceHandlerBase):
     """Best-effort generic handler for arbitrary yt-dlp-supported sources.
 
     Implements ``SourceHandlerBase`` without assuming YouTube-specific URL
@@ -302,13 +269,7 @@ class GenericHandler:
 
         if entry.type == "playlist":
             return fetch_url, SourceType.PLAYLIST
-        if entry.type in ("video", "url") or entry.ext is not None:
-            return fetch_url, SourceType.SINGLE_VIDEO
         return fetch_url, SourceType.SINGLE_VIDEO
-
-    def prepare_playlist_info_args(self, args: YtdlpArgs) -> YtdlpArgs:
-        """Return args unchanged for generic playlist metadata calls."""
-        return args
 
     def extract_feed_metadata(
         self,
@@ -344,14 +305,6 @@ class GenericHandler:
             remote_image_url=entry.thumbnail,
         )
 
-    def prepare_thumbnail_args(self, args: YtdlpArgs) -> YtdlpArgs:
-        """Return args unchanged for generic thumbnail downloads."""
-        return args
-
-    def prepare_downloads_info_args(self, args: YtdlpArgs) -> YtdlpArgs:
-        """Return args unchanged for generic downloads metadata calls."""
-        return args
-
     async def extract_download_metadata(
         self,
         feed_id: str,
@@ -371,13 +324,13 @@ class GenericHandler:
             Parsed Download object.
 
         Raises:
-            YtdlpGenericDataError: If required fields like source URL are missing.
-            YtdlpGenericFilteredOutError: If the entry has no downloadable media.
+            YtdlpDataError: If required fields like source URL are missing.
+            YtdlpDownloadFilteredOutError: If the entry has no downloadable media.
         """
         entry = GenericEntry(ytdlp_info, feed_id)
         source_url = entry.webpage_url or entry.original_url
         if not source_url:
-            raise YtdlpGenericDataError(
+            raise YtdlpDataError(
                 "Missing source URL.",
                 feed_id=feed_id,
                 download_id=entry.download_id,
@@ -385,7 +338,11 @@ class GenericHandler:
 
         ext = entry.ext
         if not ext:
-            raise YtdlpGenericFilteredOutError(feed_id, entry.download_id)
+            raise YtdlpDownloadFilteredOutError(
+                "Item filtered out by yt-dlp.",
+                feed_id=feed_id,
+                download_id=entry.download_id,
+            )
 
         published_dt = entry.timestamp or entry.upload_date
         if published_dt is None:
@@ -401,13 +358,8 @@ class GenericHandler:
             else DownloadStatus.QUEUED
         )
 
-        transcript = (
-            ytdlp_info.transcript(transcript_lang, transcript_source_priority)
-            if transcript_lang and transcript_source_priority
-            else None
-        )
-        transcript_source = (
-            transcript.source if transcript else TranscriptSource.NOT_AVAILABLE
+        transcript_source = ytdlp_info.transcript_source(
+            transcript_lang, transcript_source_priority
         )
 
         return Download(

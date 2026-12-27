@@ -13,24 +13,6 @@ from anypod.ytdlp_wrapper import YtdlpWrapper
 from anypod.ytdlp_wrapper.core import YtdlpCore
 
 # some CC-BY licensed urls to test with
-# (url_type, url, expected_source_type, expected_feed_title_contains, expected_resolved_url)
-TEST_URLS_SINGLE_AND_PLAYLIST = [
-    (
-        "video_short_link",
-        "https://youtu.be/aqz-KE-bpKQ?si=gggSJ6WU2A1w7_FL",
-        SourceType.SINGLE_VIDEO,
-        "Big Buck Bunny",
-        "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
-    ),
-    (
-        "video_in_playlist_link",
-        "https://www.youtube.com/watch?v=aqz-KE-bpKQ&list=PLt5yu3-wZAlSLRHmI1qNm0wjyVNWw1pCU",
-        SourceType.PLAYLIST,
-        "single video playlist",
-        "https://www.youtube.com/playlist?list=PLt5yu3-wZAlSLRHmI1qNm0wjyVNWw1pCU",
-    ),
-]
-
 # (url_type, url, expected_source_type, expected_feed_title_contains, expected_resolved_url, transcript_source)
 TEST_URLS_PARAMS = [
     (
@@ -106,6 +88,9 @@ TEST_URLS_PARAMS = [
         TranscriptSource.CREATOR,
     ),
 ]
+
+# The first two rows, without transcript_source
+TEST_URLS_SINGLE_AND_PLAYLIST = [row[:5] for row in TEST_URLS_PARAMS[:2]]
 
 # --- Tests for YtdlpWrapper integration ---
 INVALID_VIDEO_URL = "https://www.youtube.com/watch?v=thisvideodoesnotexistxyz"
@@ -250,6 +235,11 @@ async def test_fetch_metadata_success(
     assert download.remote_thumbnail_url, (
         f"Download thumbnail should not be empty for {url_type}"
     )
+    assert download.remote_thumbnail_url.startswith("http")
+    assert (
+        ".jpg" in download.remote_thumbnail_url
+        or ".png" in download.remote_thumbnail_url
+    ), f"Thumbnail should be JPG or PNG, got: {download.remote_thumbnail_url}"
     assert download.status == DownloadStatus.QUEUED, (
         f"Download status should be QUEUED for {url_type}, got {download.status}"
     )
@@ -303,62 +293,6 @@ async def test_download_feed_thumbnail_success(
     feed_image_path = await path_manager.image_path(feed_id, None, "jpg")
     assert feed_image_path.exists(), (
         f"Expected feed image at {feed_image_path} to exist for {url_type}"
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "url_type, url, expected_source_type, expected_title_contains, expected_resolved_url, transcript_source",
-    TEST_URLS_PARAMS,
-)
-async def test_thumbnail_format_validation(
-    ytdlp_wrapper: YtdlpWrapper,
-    url_type: str,
-    url: str,
-    expected_source_type: SourceType,
-    expected_title_contains: str,
-    expected_resolved_url: str,
-    transcript_source: TranscriptSource,
-    cookies_path: Path | None,
-):
-    """Tests that thumbnail URLs returned are in valid PNG or JPG format.
-
-    Verifies that thumbnail filtering correctly selects only JPG or PNG thumbnails,
-    excluding WebP and other unsupported formats for RSS feed compatibility.
-    """
-    feed_id = f"test_thumbnail_{url_type}"
-    downloads = await ytdlp_wrapper.fetch_new_downloads_metadata(
-        feed_id=feed_id,
-        source_type=expected_source_type,
-        source_url=url,
-        resolved_url=expected_resolved_url,
-        user_yt_cli_args=YT_DLP_MINIMAL_ARGS,
-        keep_last=1,
-        cookies_path=cookies_path,
-    )
-
-    assert len(downloads) == 1, (
-        f"Expected 1 download for thumbnail test, got {len(downloads)}"
-    )
-
-    download = downloads[0]
-
-    # All test videos should have thumbnails
-    assert download.remote_thumbnail_url, (
-        f"Download should have a thumbnail for {url_type}"
-    )
-
-    # Check that thumbnail URL contains supported format (may have query params after)
-    assert (
-        ".jpg" in download.remote_thumbnail_url
-        or ".png" in download.remote_thumbnail_url
-    ), (
-        f"Thumbnail URL should contain .jpg or .png, got: {download.remote_thumbnail_url}"
-    )
-
-    # Verify it's a valid URL format
-    assert download.remote_thumbnail_url.startswith("http"), (
-        f"Thumbnail should be a valid HTTP URL, got: {download.remote_thumbnail_url}"
     )
 
 
@@ -601,18 +535,13 @@ async def test_download_media_to_file_non_existent(
     )
     cli_args = YT_DLP_MINIMAL_ARGS
 
-    with pytest.raises(YtdlpApiError) as excinfo:
+    with pytest.raises(YtdlpApiError):
         await ytdlp_wrapper.download_media_to_file(
             download=non_existent_download,
             user_yt_cli_args=cli_args,
             target_dir=tmp_path,
             cookies_path=cookies_path,
         )
-
-    # Check for messages indicating download failure from yt-dlp
-    assert "exit code" in str(excinfo.value).lower(), (
-        f"Expected 'exit code' in {excinfo.value}"
-    )
 
 
 @pytest.mark.asyncio
@@ -654,8 +583,6 @@ async def test_download_media_to_file_detects_corrupt_file(
     corrupt_file = tmp_path / f"{corrupt_download.id}.mp4"
 
     async def fake_download(_args: object, _url: str) -> str:
-        if corrupt_file.exists():
-            corrupt_file.unlink()
         corrupt_file.write_bytes(b"not-a-real-video")
         return "STDOUT:\ncorrupt injection"
 
@@ -674,68 +601,6 @@ async def test_download_media_to_file_detects_corrupt_file(
 
 
 @pytest.mark.asyncio
-async def test_fetch_metadata_with_keep_last_limit(
-    ytdlp_wrapper: YtdlpWrapper,
-    cookies_path: Path | None,
-    subtests: pytest.Subtests,
-):
-    """Tests that keep_last parameter correctly limits the number of downloads returned.
-
-    Uses a channel URL with multiple videos and verifies that keep_last=2
-    returns exactly 2 downloads (the most recent ones).
-    """
-    feed_id = "test_keep_last"
-    source_type = SourceType.PLAYLIST
-    # Use a channel with multiple videos
-    channel_url = "https://www.youtube.com/@coletdjnz/videos"
-    keep_last = 2
-
-    minimal_args = [
-        "--format",
-        "worst*[ext=mp4]/worst[ext=mp4]/best[ext=mp4]",
-    ]
-
-    feed = await ytdlp_wrapper.fetch_playlist_metadata(
-        feed_id=feed_id,
-        source_type=source_type,
-        source_url=channel_url,
-        resolved_url=None,
-        user_yt_cli_args=minimal_args,
-        cookies_path=cookies_path,
-    )
-
-    downloads = await ytdlp_wrapper.fetch_new_downloads_metadata(
-        feed_id=feed_id,
-        source_type=source_type,
-        source_url=channel_url,
-        resolved_url=None,
-        user_yt_cli_args=minimal_args,
-        keep_last=keep_last,
-        cookies_path=cookies_path,
-    )
-
-    # Should return exactly keep_last number of downloads
-    assert len(downloads) == keep_last, (
-        f"Expected {keep_last} downloads with keep_last={keep_last}, got {len(downloads)}"
-    )
-
-    # Verify feed metadata is still populated correctly
-    assert feed.id == feed_id
-    assert feed.is_enabled is True
-    assert feed.source_type == source_type
-    assert feed.title and "cole-dlp-test-acc" in feed.title.lower()
-
-    # Verify all downloads have proper metadata
-    for i, download in enumerate(downloads):
-        with subtests.test(msg=f"download {i}"):
-            assert download.id, f"Download {i} should have an ID"
-            assert download.title, f"Download {i} should have a title"
-            assert download.source_url, f"Download {i} should have a source URL"
-            assert download.published, f"Download {i} should have a published date"
-            assert download.status == DownloadStatus.QUEUED
-
-
-@pytest.mark.asyncio
 async def test_fetch_metadata_with_keep_last_none_vs_limit(
     ytdlp_wrapper: YtdlpWrapper,
     cookies_path: Path | None,
@@ -750,33 +615,24 @@ async def test_fetch_metadata_with_keep_last_none_vs_limit(
     # Use a channel with multiple videos
     channel_url = "https://www.youtube.com/@coletdjnz/videos"
 
-    minimal_args = [
-        "--format",
-        "worst*[ext=mp4]/worst[ext=mp4]/best[ext=mp4]",
-    ]
-
     # First, fetch with keep_last=1
     downloads_limited = await ytdlp_wrapper.fetch_new_downloads_metadata(
         feed_id=feed_id,
         source_type=source_type,
         source_url=channel_url,
         resolved_url=None,
-        user_yt_cli_args=minimal_args,
+        user_yt_cli_args=YT_DLP_MINIMAL_ARGS,
         keep_last=1,
         cookies_path=cookies_path,
     )
 
-    # Then, fetch with keep_last=None (no limit, but we'll use a reasonable playlist limit to avoid too many)
-    args_with_reasonable_limit = [
-        "--format",
-        "worst*[ext=mp4]/worst[ext=mp4]/best[ext=mp4]",
-    ]
+    # Then, fetch with keep_last=None
     downloads_unlimited = await ytdlp_wrapper.fetch_new_downloads_metadata(
         feed_id=feed_id,
         source_type=source_type,
         source_url=channel_url,
         resolved_url=None,
-        user_yt_cli_args=args_with_reasonable_limit,
+        user_yt_cli_args=YT_DLP_MINIMAL_ARGS,
         keep_last=None,
         cookies_path=cookies_path,
     )

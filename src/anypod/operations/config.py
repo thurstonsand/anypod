@@ -13,7 +13,6 @@ import difflib
 from typing import Any, cast
 
 from pydantic import BaseModel
-import yaml
 
 from ..config import (
     AppSettings,
@@ -23,14 +22,17 @@ from ..config import (
     ConfigStore,
     FeedConfig,
     Section,
+    SettingInfo,
     SettingSource,
+    server_setting_names,
     yaml_edit,
 )
 from ..config.feed_config import BLOCKS
+from ..config.store import raw_config
 from ..config.types import EditorModel, FeedMetadataOverrides
 from ..config_applier import ConfigApplier
 from ..db import ConfigRevisionDatabase, EventDatabase
-from ..db.types import Run, RunTrigger
+from ..db.types import Run
 from ..editor.models import check_model
 from ..exceptions import (
     ConfigRevisionNotFoundError,
@@ -42,11 +44,6 @@ from .run_result import RunResult, run_result
 
 CONFIG_FILE_NAME = "feeds.yaml"
 RECENT_REVISIONS = 10
-
-
-def trigger_for(source: ConfigSource) -> RunTrigger:
-    """Return the trigger of the runs a config change from ``source`` starts."""
-    return RunTrigger(source.value)
 
 
 def unified_diff(previous: str, current: str) -> str:
@@ -64,11 +61,6 @@ def new_warnings(change: ConfigChange) -> list[str]:
     """Return the warnings the new configuration raises that the old one did not."""
     before = set(change.previous.config_warnings)
     return [w for w in change.current.config_warnings if w not in before]
-
-
-def _quoted(values: Sequence[str]) -> str:
-    """Join names as a comma-separated list."""
-    return ", ".join(values)
 
 
 def require_feed_keys(keys: Sequence[str], allow_url: bool) -> None:
@@ -99,10 +91,10 @@ def require_feed_keys(keys: Sequence[str], allow_url: bool) -> None:
         if head == "metadata" and rest:
             raise InvalidArgumentsError(
                 f"{key} is not a metadata setting. Metadata settings: "
-                f"{_quoted([f'metadata.{name}' for name in metadata])}."
+                f"{', '.join(f'metadata.{name}' for name in metadata)}."
             )
         raise InvalidArgumentsError(
-            f"{key} is not a feed setting. Settings: {_quoted(fields)}."
+            f"{key} is not a feed setting. Settings: {', '.join(fields)}."
         )
 
 
@@ -135,30 +127,12 @@ async def check_editor_models(config_store: ConfigStore, text: str) -> None:
         await check_model(model, candidate.openai_compatible_base_url)
 
 
-def _setting_names_by_key() -> dict[str, str]:
-    """Map each spelling of a server setting's key, lowercased, to its name."""
-    names: dict[str, str] = {}
-    for name, field in AppSettings.model_fields.items():
-        if name == "feeds":
-            continue
-        names[name.lower()] = name
-        if isinstance(field.validation_alias, str):
-            names[field.validation_alias.lower()] = name
-    return names
-
-
-def _raw(text: str) -> dict[str, Any]:
-    """Return the top-level mapping of config text."""
-    data = yaml.safe_load(text)
-    return {} if data is None else cast(dict[str, Any], data)
-
-
 def _settings_in(text: str) -> dict[str, Any]:
     """Return the server settings a config text sets, by setting name."""
-    names = _setting_names_by_key()
+    names = server_setting_names()
     return {
-        names[str(key).lower()]: value
-        for key, value in _raw(text).items()
+        str(key).lower(): value
+        for key, value in raw_config(text).items()
         if str(key).lower() in names
     }
 
@@ -217,29 +191,6 @@ class ConfigWriteResult(BaseModel):
     shadowed_by_env: list[str]
 
 
-class SettingView(BaseModel):
-    """One server setting.
-
-    Attributes:
-        name: The setting's name.
-        value: Its value in the running configuration.
-        source: Where the value comes from.
-        default: Its value when nothing sets it.
-        description: What it does.
-        restart_required: Whether a change takes effect only after a restart.
-        shadowed_by_env: Whether an environment variable or command-line flag
-            overrides the value ``feeds.yaml`` sets.
-    """
-
-    name: str
-    value: Any
-    source: SettingSource
-    default: Any
-    description: str
-    restart_required: bool
-    shadowed_by_env: bool
-
-
 class RevisionSummary(BaseModel):
     """One version of ``feeds.yaml`` that took effect.
 
@@ -286,7 +237,7 @@ class ConfigView(BaseModel):
     error: str | None
     writable: bool
     defaults: dict[str, Any]
-    settings: list[SettingView]
+    settings: list[SettingInfo]
     revisions: list[RevisionSummary]
 
 
@@ -343,7 +294,7 @@ class GetConfig:
                     "The config's revisions list the most recent ones.",
                     revision=revision,
                 ) from e
-        defaults = _raw(text).get("defaults")
+        defaults = raw_config(text).get("defaults")
         return ConfigView(
             revision=revision,
             yaml=text,
@@ -353,18 +304,7 @@ class GetConfig:
             defaults=cast(dict[str, Any], defaults)
             if isinstance(defaults, dict)
             else {},
-            settings=[
-                SettingView(
-                    name=info.name,
-                    value=info.value,
-                    source=info.source,
-                    default=info.default,
-                    description=info.description,
-                    restart_required=info.restart_required,
-                    shadowed_by_env=info.shadowed_by_env,
-                )
-                for info in store.settings_info()
-            ],
+            settings=store.settings_info(),
             revisions=await _recent_revisions(self._revision_db, RECENT_REVISIONS),
         )
 
@@ -494,12 +434,11 @@ class SetConfig(_ConfigWriter):
         if section is Section.DEFAULTS:
             require_feed_keys(list(values), allow_url=False)
         else:
-            names = _setting_names_by_key()
-            known = sorted(set(names.values()))
+            names = server_setting_names()
             for key in [*values, *unset]:
                 if key.lower() not in names:
                     raise InvalidArgumentsError(
-                        f"{key} is not a server setting. Settings: {_quoted(known)}."
+                        f"{key} is not a server setting. Settings: {', '.join(sorted(names))}."
                     )
 
         def splice(text: str) -> str:

@@ -133,12 +133,8 @@ class DatabaseOperationError(DataCoordinatorError):
 class NotFoundError(DataCoordinatorError):
     """Raised when a database record is not found.
 
-    Generic base exception for record not found errors that can be
-    caught and re-raised as more specific exceptions by database classes.
+    Base of the more specific exceptions the database classes raise.
     """
-
-    def __init__(self, message: str):
-        super().__init__(message)
 
 
 class DownloadNotFoundError(NotFoundError):
@@ -310,25 +306,6 @@ class PruneError(DataCoordinatorError):
         self.download_id = download_id
 
 
-class CoordinatorExecutionError(DataCoordinatorError):
-    """Raised when an error occurs during the coordinator process.
-
-    This exception is used for errors that occur during feed processing
-    setup and coordination, before or during phase execution.
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-    """
-
-    def __init__(
-        self,
-        message: str,
-        feed_id: str | None = None,
-    ):
-        super().__init__(message)
-        self.feed_id = feed_id
-
-
 class SourceError(AnypodError):
     """Base class for failures of a feed's source."""
 
@@ -363,11 +340,7 @@ class YtdlpError(SourceError):
 
 
 class YtdlpDataError(YtdlpError):
-    """Raised when yt-dlp data extraction fails."""
-
-
-class YtdlpDownloadFilteredOutError(YtdlpDataError):
-    """Raised when yt-dlp filters out an item during processing.
+    """Raised when yt-dlp data extraction fails.
 
     Attributes:
         feed_id: The associated feed identifier, when available.
@@ -384,6 +357,10 @@ class YtdlpDownloadFilteredOutError(YtdlpDataError):
         super().__init__(message)
         self.feed_id = feed_id
         self.download_id = download_id
+
+
+class YtdlpDownloadFilteredOutError(YtdlpDataError):
+    """Raised when yt-dlp filters out an item during processing."""
 
 
 class YtdlpFieldMissingError(YtdlpDataError):
@@ -504,22 +481,6 @@ class ImageDownloadError(AnypodError):
         self.url = url
 
 
-class SchedulerError(AnypodError):
-    """Base class for scheduler-related errors.
-
-    Attributes:
-        feed_id: The feed identifier associated with the error.
-    """
-
-    def __init__(
-        self,
-        message: str,
-        feed_id: str | None = None,
-    ):
-        super().__init__(message)
-        self.feed_id = feed_id
-
-
 class ManualSubmissionError(AnypodError):
     """Raised when a manual submission fails validation."""
 
@@ -547,7 +508,6 @@ class FFProbeError(AnypodError):
 
     Attributes:
         stderr: Raw stderr output from the ffprobe subprocess.
-        args: Arguments used to invoke ffprobe (excluding the executable name).
     """
 
     def __init__(self, message: str, stderr: str | None = None):

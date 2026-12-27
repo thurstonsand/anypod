@@ -38,20 +38,6 @@ class SourceHandlerBase(Protocol):
         """
         ...
 
-    def prepare_playlist_info_args(
-        self,
-        args: YtdlpArgs,
-    ) -> YtdlpArgs:
-        """Prepare args for playlist/feed metadata extraction.
-
-        Args:
-            args: Builder instance that will be sent to yt-dlp.
-
-        Returns:
-            The same builder instance for chaining.
-        """
-        ...
-
     def extract_feed_metadata(
         self,
         feed_id: str,
@@ -72,11 +58,11 @@ class SourceHandlerBase(Protocol):
         """
         ...
 
-    def prepare_thumbnail_args(
+    def prepare_args(
         self,
         args: YtdlpArgs,
     ) -> YtdlpArgs:
-        """Prepare args for thumbnail download operations.
+        """Prepare args for every call that reads metadata or thumbnails.
 
         Args:
             args: Builder instance that will be sent to yt-dlp.
@@ -84,21 +70,7 @@ class SourceHandlerBase(Protocol):
         Returns:
             The same builder instance for chaining.
         """
-        ...
-
-    def prepare_downloads_info_args(
-        self,
-        args: YtdlpArgs,
-    ) -> YtdlpArgs:
-        """Prepare args for downloads metadata enumeration.
-
-        Args:
-            args: Builder instance that will be sent to yt-dlp.
-
-        Returns:
-            The same builder instance for chaining.
-        """
-        ...
+        return args
 
     async def extract_download_metadata(
         self,
@@ -115,7 +87,7 @@ class SourceHandlerBase(Protocol):
             transcript_lang: Language code for transcripts (e.g., "en"). If provided,
                 determines transcript_source from yt-dlp subtitle metadata.
             transcript_source_priority: Ordered list of transcript sources to try.
-                Defaults to [CREATOR, AUTO] if not provided.
+                Without one, no transcript is looked up.
 
         Returns:
             A Download object parsed from the metadata.
@@ -136,7 +108,7 @@ class SourceHandlerBase(Protocol):
         Returns:
             The same builder instance for chaining.
         """
-        ...
+        return args
 
     async def download_transcript(
         self,

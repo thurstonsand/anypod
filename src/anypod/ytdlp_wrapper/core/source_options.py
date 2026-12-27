@@ -7,7 +7,7 @@ choice offline, while what the source returns is what a sync would see.
 
 from pathlib import Path
 
-from ...ytdlp_grammar import OPTION_GROUPS, parse_yt_args
+from ...ytdlp_grammar import OPTION_GROUPS
 
 # yt-dlp's own option groups whose every option changes how the source is
 # reached or what it answers: the network, authentication, request headers
@@ -56,19 +56,6 @@ def select_source_options(options: list[tuple[str, ...]]) -> list[tuple[str, ...
         Those of ``options`` that change what the source returns, in order.
     """
     return [option for option in options if option[0] in _SOURCE_NAMES]
-
-
-def source_arguments(args: list[str]) -> list[tuple[str, ...]]:
-    """Return the options in ``args`` that change what the source returns.
-
-    Args:
-        args: A feed's ``yt_args``, already validated.
-
-    Returns:
-        Each source-affecting option with its values, such as
-        ``("--extractor-args", "youtube:player_client=web")``.
-    """
-    return select_source_options(parse_yt_args(args).options)
 
 
 COOKIE_OPTIONS = frozenset({"--cookies", "--no-cookies"})

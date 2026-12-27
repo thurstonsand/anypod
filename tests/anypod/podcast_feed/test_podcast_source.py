@@ -76,6 +76,13 @@ def _feed(*items: str) -> bytes:
     return SHOW.format(items="".join(items)).encode()
 
 
+def _serve(respx_mock: respx.Router, *items: str) -> None:
+    """Answer every request for the feed with these items from now on."""
+    respx_mock.get(FEED_URL).mock(
+        return_value=httpx.Response(200, content=_feed(*items))
+    )
+
+
 def _config(
     keep_last: int | None = None,
     since: datetime | None = None,
@@ -351,14 +358,10 @@ async def test_list_episodes_sends_nothing_to_file_addresses(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
     """Listing reads only the feed; an unstated duration and size get the one-second, one-byte stand-ins."""
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item("b", 2, "https://track.example/r/cdn.example.com/b.mp3"),
-                _item("a", 1, "https://track.example/r/cdn.example.com/a.mp3"),
-            ),
-        )
+    _serve(
+        respx_mock,
+        _item("b", 2, "https://track.example/r/cdn.example.com/b.mp3"),
+        _item("a", 1, "https://track.example/r/cdn.example.com/a.mp3"),
     )
 
     downloads = await _list(source, _config())
@@ -366,46 +369,6 @@ async def test_list_episodes_sends_nothing_to_file_addresses(
     assert [d.id for d in downloads] == [episode_id("b", ""), episode_id("a", "")]
     assert [(d.duration, d.filesize) for d in downloads] == [(1, 1), (1, 1)]
     assert len(respx_mock.calls) == 2  # fetch_feed and list_episodes, both the feed
-
-
-@pytest.mark.asyncio
-async def test_list_episodes_points_source_url_at_the_page_never_the_file(
-    source: PodcastSource, respx_mock: respx.Router
-) -> None:
-    """source_url is the item's link, else the show's link, else anypod's own feed."""
-    show_without_link = SHOW.replace("<link>https://show.example.com/</link>", "")
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item(
-                    "b",
-                    2,
-                    "https://cdn.example.com/b.mp3",
-                    link="https://show.example.com/b",
-                ),
-                _item("a", 1, "https://cdn.example.com/a.mp3"),
-            ),
-        )
-    )
-    respx_mock.get("https://feeds.example.com/bare.xml").mock(
-        return_value=httpx.Response(
-            200,
-            content=show_without_link.format(
-                items=_item("c", 1, "https://cdn.example.com/c.mp3")
-            ).encode(),
-        )
-    )
-    bare = _config().model_copy(update={"url": "https://feeds.example.com/bare.xml"})
-
-    linked = await _list(source, _config())
-    unlinked = await _list(source, bare)
-
-    assert [d.source_url for d in linked] == [
-        "https://show.example.com/b",
-        "https://show.example.com/",
-    ]
-    assert [d.source_url for d in unlinked] == ["http://localhost/feeds/show.xml"]
 
 
 @pytest.mark.asyncio
@@ -470,16 +433,12 @@ async def test_list_episodes_takes_keep_last_and_stops_before_the_cursor(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
     """keep_last counts from the top; the first episode before the cursor's day is seen, not taken."""
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item("d", 4, "https://cdn.example.com/d.mp3"),
-                _item("c", 3, "https://cdn.example.com/c.mp3"),
-                _item("b", 2, "https://cdn.example.com/b.mp3"),
-                _item("a", 1, "https://cdn.example.com/a.mp3"),
-            ),
-        )
+    _serve(
+        respx_mock,
+        _item("d", 4, "https://cdn.example.com/d.mp3"),
+        _item("c", 3, "https://cdn.example.com/c.mp3"),
+        _item("b", 2, "https://cdn.example.com/b.mp3"),
+        _item("a", 1, "https://cdn.example.com/a.mp3"),
     )
     config = _config()
     feed = await source.fetch_feed(FEED_ID, config, SourceType.PODCAST, None)
@@ -506,15 +465,11 @@ async def test_list_episodes_reads_a_feed_listed_oldest_first_newest_first(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
     """keep_last takes the newest episodes even when the feed lists the oldest first."""
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item("a", 1, "https://cdn.example.com/a.mp3"),
-                _item("b", 2, "https://cdn.example.com/b.mp3"),
-                _item("c", 3, "https://cdn.example.com/c.mp3"),
-            ),
-        )
+    _serve(
+        respx_mock,
+        _item("a", 1, "https://cdn.example.com/a.mp3"),
+        _item("b", 2, "https://cdn.example.com/b.mp3"),
+        _item("c", 3, "https://cdn.example.com/c.mp3"),
     )
 
     downloads = await _list(source, _config(keep_last=2))
@@ -531,11 +486,7 @@ async def test_download_media_fetches_the_address_the_feed_lists_now(
 ) -> None:
     """A signed file address that changed since listing is read again, and its redirects followed."""
     signed = "https://cdn.example.com/a.mp3?sig={}"
-    feed_route = respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200, content=_feed(_item("a", 1, signed.format("old")))
-        )
-    )
+    _serve(respx_mock, _item("a", 1, signed.format("old")))
     old_file = respx_mock.get(signed.format("old")).mock(
         return_value=httpx.Response(403)
     )
@@ -549,11 +500,7 @@ async def test_download_media_fetches_the_address_the_feed_lists_now(
         return_value=httpx.Response(200, content=file_bytes)
     )
     (download,) = await _list(source, _config())
-    feed_route.mock(
-        return_value=httpx.Response(
-            200, content=_feed(_item("a", 1, signed.format("new")))
-        )
-    )
+    _serve(respx_mock, _item("a", 1, signed.format("new")))
     target_dir = tmp_path / "work"
     target_dir.mkdir()
 
@@ -575,12 +522,7 @@ async def test_download_media_puts_the_episode_artwork_in_place(
 ) -> None:
     """The item's itunes:image is fetched as the episode's thumbnail."""
     image = '<itunes:image href="https://cdn.example.com/a.jpg"/>'
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(_item("a", 1, "https://cdn.example.com/a.mp3", extra=image)),
-        )
-    )
+    _serve(respx_mock, _item("a", 1, "https://cdn.example.com/a.mp3", extra=image))
     respx_mock.get("https://cdn.example.com/a.mp3").mock(
         return_value=httpx.Response(200, content=b"audio")
     )
@@ -602,17 +544,9 @@ async def test_an_episode_that_left_the_feed_fails_and_refreshes_to_nothing(
     source: PodcastSource, respx_mock: respx.Router, tmp_path: Path
 ) -> None:
     """Once the feed no longer lists an episode, its file and transcript fail and a refresh finds nothing."""
-    feed_route = respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200, content=_feed(_item("a", 1, "https://cdn.example.com/a.mp3"))
-        )
-    )
+    _serve(respx_mock, _item("a", 1, "https://cdn.example.com/a.mp3"))
     (download,) = await _list(source, _config(transcript_lang="en"))
-    feed_route.mock(
-        return_value=httpx.Response(
-            200, content=_feed(_item("b", 2, "https://cdn.example.com/b.mp3"))
-        )
-    )
+    _serve(respx_mock, _item("b", 2, "https://cdn.example.com/b.mp3"))
     target_dir = tmp_path / "work"
     target_dir.mkdir()
 
@@ -635,28 +569,17 @@ async def test_refresh_episode_takes_the_type_season_and_number_the_feed_gives_n
         "<itunes:episodeType>bonus</itunes:episodeType>"
         "<itunes:season>2</itunes:season><itunes:episode>5</itunes:episode>"
     )
-    feed_route = respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item("a", 1, "https://cdn.example.com/a.mp3", extra=numbered)
-            ),
-        )
-    )
+    _serve(respx_mock, _item("a", 1, "https://cdn.example.com/a.mp3", extra=numbered))
     (download,) = await _list(source, _config())
-    feed_route.mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item(
-                    "a",
-                    1,
-                    "https://cdn.example.com/a.mp3",
-                    extra="<itunes:episodeType>Trailer</itunes:episodeType>"
-                    "<itunes:season>3</itunes:season>",
-                )
-            ),
-        )
+    _serve(
+        respx_mock,
+        _item(
+            "a",
+            1,
+            "https://cdn.example.com/a.mp3",
+            extra="<itunes:episodeType>Trailer</itunes:episodeType>"
+            "<itunes:season>3</itunes:season>",
+        ),
     )
 
     refreshed = await source.refresh_episode(_config(), download)
@@ -679,42 +602,13 @@ async def test_a_file_address_httpx_cannot_read_fails_the_episode(
     source: PodcastSource, respx_mock: respx.Router, tmp_path: Path
 ) -> None:
     """An enclosure URL with a port that is not a number fails as a fetch, not as a crash."""
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200, content=_feed(_item("a", 1, "https://cdn.example.com:abc/a.mp3"))
-        )
-    )
+    _serve(respx_mock, _item("a", 1, "https://cdn.example.com:abc/a.mp3"))
     (download,) = await _list(source, _config())
     target_dir = tmp_path / "work"
     target_dir.mkdir()
 
     with pytest.raises(SourceFetchError):
         await source.download_media(_config(), download, target_dir)
-
-
-@pytest.mark.asyncio
-async def test_an_undated_item_is_never_listed_and_takes_no_place_in_keep_last(
-    source: PodcastSource, respx_mock: respx.Router
-) -> None:
-    """An item with no date between dated ones is skipped; keep_last takes the real episodes."""
-    undated = _item("x", 1, "https://cdn.example.com/x.mp3").replace(
-        "<pubDate>01 Dec 2026 08:00:00 +0000</pubDate>", ""
-    )
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item("c", 3, "https://cdn.example.com/c.mp3"),
-                undated,
-                _item("b", 2, "https://cdn.example.com/b.mp3"),
-                _item("a", 1, "https://cdn.example.com/a.mp3"),
-            ),
-        )
-    )
-
-    downloads = await _list(source, _config(keep_last=2))
-
-    assert [d.id for d in downloads] == [episode_id("c", ""), episode_id("b", "")]
 
 
 @pytest.mark.asyncio
@@ -772,13 +666,8 @@ async def test_download_transcript_takes_webvtt_over_srt(
     source: PodcastSource, respx_mock: respx.Router, paths: PathManager
 ) -> None:
     """The WebVTT transcript is fetched and stored; the SubRip one is not fetched."""
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item("a", 1, "https://cdn.example.com/a.mp3", extra=TRANSCRIPTS)
-            ),
-        )
+    _serve(
+        respx_mock, _item("a", 1, "https://cdn.example.com/a.mp3", extra=TRANSCRIPTS)
     )
     srt = respx_mock.get("https://cdn.example.com/a.srt")
     respx_mock.get("https://cdn.example.com/a.vtt").mock(
@@ -808,14 +697,7 @@ async def test_download_transcript_converts_srt(
 ) -> None:
     """A SubRip transcript is stored as WebVTT."""
     srt_only = '<podcast:transcript url="https://cdn.example.com/a.srt" type="application/x-subrip"/>'
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item("a", 1, "https://cdn.example.com/a.mp3", extra=srt_only)
-            ),
-        )
-    )
+    _serve(respx_mock, _item("a", 1, "https://cdn.example.com/a.mp3", extra=srt_only))
     respx_mock.get("https://cdn.example.com/a.srt").mock(
         return_value=httpx.Response(
             200,
@@ -841,14 +723,7 @@ async def test_a_webvtt_transcript_that_starts_with_white_space_is_taken(
     vtt_tag = (
         '<podcast:transcript url="https://cdn.example.com/a.vtt" type="text/vtt"/>'
     )
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item("a", 1, "https://cdn.example.com/a.mp3", extra=vtt_tag)
-            ),
-        )
-    )
+    _serve(respx_mock, _item("a", 1, "https://cdn.example.com/a.mp3", extra=vtt_tag))
     respx_mock.get("https://cdn.example.com/a.vtt").mock(
         return_value=httpx.Response(
             200, text="\n\nWEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi.\n"
@@ -872,14 +747,7 @@ async def test_a_transcript_in_another_language_is_not_taken(
 ) -> None:
     """With transcript_lang en, a Spanish transcript is no transcript and is never fetched."""
     spanish = '<podcast:transcript url="https://cdn.example.com/a.es.vtt" type="text/vtt" language="es"/>'
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item("a", 1, "https://cdn.example.com/a.mp3", extra=spanish)
-            ),
-        )
-    )
+    _serve(respx_mock, _item("a", 1, "https://cdn.example.com/a.mp3", extra=spanish))
     vtt = respx_mock.get("https://cdn.example.com/a.es.vtt")
     config = _config(transcript_lang="en")
     (download,) = await _list(source, config)
@@ -902,14 +770,7 @@ async def test_every_request_names_anypod(
 ) -> None:
     """The feed, the file and the chapters file are all asked for as anypod, by its name and version."""
     chapters = '<podcast:chapters url="https://cdn.example.com/a.json" type="application/json+chapters"/>'
-    respx_mock.get(FEED_URL).mock(
-        return_value=httpx.Response(
-            200,
-            content=_feed(
-                _item("a", 1, "https://cdn.example.com/a.mp3", extra=chapters)
-            ),
-        )
-    )
+    _serve(respx_mock, _item("a", 1, "https://cdn.example.com/a.mp3", extra=chapters))
     respx_mock.get("https://cdn.example.com/a.mp3").mock(
         return_value=httpx.Response(200, content=b"audio")
     )

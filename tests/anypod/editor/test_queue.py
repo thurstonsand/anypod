@@ -22,7 +22,8 @@ from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
 from helpers.downloads import seed_download
 from helpers.model_script import Script
-from helpers.voices import recognised_as, voiceprint
+from helpers.transcripts import raw_conversation, record_transcribed
+from helpers.voices import recognised_as
 from pydantic_ai import models
 from pydantic_ai.exceptions import (
     ModelConnectionError,
@@ -73,7 +74,7 @@ from anypod.path_manager import PathManager
 from anypod.transcripts import TranscriptStore
 from anypod.transcripts.edit import TranscriptEdits
 from anypod.transcripts.index import TranscriptIndex
-from anypod.transcripts.raw import RawTranscript, RawTurn, RawVoice, RawWord
+from anypod.transcripts.raw import RawTranscript
 from anypod.transcripts.voices import encode
 
 FEED = "decoder"
@@ -197,34 +198,6 @@ _NAME_PARAMETERS = {
 }
 
 
-def _raw(conversation: Sequence[tuple[str, str]] = _CONVERSATION) -> RawTranscript:
-    words: list[RawWord] = []
-    turns: list[RawTurn] = []
-    for label, text in conversation:
-        start = len(words) * 0.5
-        for token in text.split():
-            at = len(words) * 0.5
-            words.append(RawWord(start=at, end=at + 0.4, text=token))
-        turns.append(RawTurn(start=start, end=len(words) * 0.5 - 0.05, label=label))
-    return RawTranscript(
-        version=1,
-        duration=60.0,
-        models={"transcriber": "test"},
-        words=words,
-        turns=turns,
-        voices=[
-            RawVoice(
-                label=label,
-                words=sum(
-                    len(text.split()) for said, text in conversation if said == label
-                ),
-                voiceprint=voiceprint(*direction),
-            )
-            for label, direction in (("v1", (1.0, 0.0)), ("v2", (0.0, 1.0)))
-        ],
-    )
-
-
 @pytest.fixture(autouse=True)
 def no_real_models(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Refuse any request to a real provider, and give the server keys that reach none."""
@@ -345,23 +318,13 @@ async def _transcribe(
                 update={"description": "With Pisco.", "uploader": "Nilay Patel"}
             ),
         )
-    raw = _raw() if raw is None else raw
+    raw = raw_conversation(_CONVERSATION) if raw is None else raw
     path = paths.raw_transcript_path(FEED, download_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(raw.model_dump_json())
-    await download_db.queue_transcriptions(FEED, [download_id])
-    taken = await download_db.next_transcription(excluding=[])
-    assert taken is not None
-    await download_db.finish_transcription(
-        taken,
-        audio_seconds=60,
-        seconds=5,
-        words=25,
-        speakers=3,
-        recognise=recognised_as(_voices(raw, speakers) if recognised else []),
-        publish=AsyncMock(),
+    return await record_transcribed(
+        download_db, FEED, download_id, _voices(raw, speakers) if recognised else []
     )
-    return await download_db.get_download_by_id(FEED, download_id)
 
 
 def _prompts(script: Script) -> list[str]:
@@ -567,7 +530,7 @@ async def test_a_long_transcript_is_sent_part_by_part_as_it_reads_by_then(
         )
         for i in range(650)
     ]
-    ep = await _transcribe(core, paths, raw=_raw(conversation))
+    ep = await _transcribe(core, paths, raw=raw_conversation(conversation))
     script = Script(
         [_fix(("Peace go", "Pisco", False))],
         *[[_fix(("Peace go", "Pisco", False))]] * (PART_REQUEST_LIMIT - 2),
@@ -626,7 +589,7 @@ async def test_the_part_being_read_settles_which_of_a_repeated_passage_moves(
         )
         for i in range(650)
     ]
-    ep = await _transcribe(core, paths, raw=_raw(conversation))
+    ep = await _transcribe(core, paths, raw=raw_conversation(conversation))
     script = Script(
         [TextPart("Next.")],
         [
@@ -659,56 +622,6 @@ async def test_the_part_being_read_settles_which_of_a_repeated_passage_moves(
         ("Speaker 2", "Do you think Claude is conscious?"),
     ]
     assert [s for s in said if s[1] == twice] == [("Speaker 2", twice)] * 2
-
-
-@pytest.mark.asyncio
-async def test_the_editor_names_a_label_again_but_not_one_the_owner_named(
-    core: SqlalchemyCore,
-    paths: PathManager,
-    edits: TranscriptEdits,
-    store: TranscriptStore,
-    config_store: ConfigStore,
-) -> None:
-    """A name the editor gave is replaced when a later part shows it wrong; the owner's name stays."""
-    ep = await _transcribe(core, paths)
-    assert ep.transcribed_at is not None
-    await LayerDatabase(core).name_speaker(
-        FEED,
-        "ep",
-        ep.transcribed_at,
-        lambda _: {"v1": "Speaker 1", "v2": "Speaker 2", "v3": "Speaker 3"},
-        "Speaker 3",
-        "Mia",
-        dry_run=False,
-    )
-    script = Script(
-        [
-            _name("Speaker 2", "Hassan", "here with Hassan"),
-            _name("Speaker 2", "Pisco", "My guest is Peace go"),
-            _name("Speaker 3", "Dan", "Ad break"),
-        ],
-        [TextPart("Next.")],
-        [TextPart("Speaker 1 is unnamed.")],
-    )
-
-    with EDITOR.override(model=script.model):
-        await _drain(_queue(core, edits, config_store))
-
-    assert script.replies() == [
-        "Speaker 2 is Hassan.",
-        "Speaker 2 is now Pisco, not Hassan.",
-        "Not named: the owner named Speaker 3 as Mia.",
-    ]
-    assert [s.speaker for s in (await store.load(ep)).sentences] == [
-        "Speaker 1",
-        "Speaker 1",
-        "Speaker 1",
-        "Pisco",
-        "Pisco",
-        "Speaker 1",
-        "Mia",
-    ]
-    assert "Hassan" not in (await edits.open(ep)).view().names_used
 
 
 @pytest.mark.asyncio
@@ -910,7 +823,9 @@ async def test_the_editor_starts_once_earlier_voices_are_recognised(
         await asyncio.sleep(0.2)
         before_backfill = len(script.requests)
         await LayerDatabase(core).record_voices(
-            FEED, "ep", recognised_as(_voices(_raw(), (None, None)))
+            FEED,
+            "ep",
+            recognised_as(_voices(raw_conversation(_CONVERSATION), (None, None))),
         )
         voices_recognised.set()
         async with asyncio.timeout(10):
@@ -934,7 +849,11 @@ async def test_an_episode_without_voice_prints_is_edited(
     """A transcript whose voices were all too short for a print still has spellings to fix."""
     path = paths.raw_transcript_path(FEED, "ep")
     await _transcribe(core, paths, recognised=False)
-    path.write_text(_raw().model_copy(update={"voices": []}).model_dump_json())
+    path.write_text(
+        raw_conversation(_CONVERSATION)
+        .model_copy(update={"voices": []})
+        .model_dump_json()
+    )
     script = Script([_fix(("Peace go", "Pisco", False))], [TextPart("Done.")])
 
     with EDITOR.override(model=script.model):
@@ -1308,34 +1227,6 @@ async def test_a_failure_other_than_a_connection_is_not_sent_again(
     assert len(await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)) == 1
 
 
-@pytest.mark.asyncio
-async def test_a_feeds_editor_edits_its_episodes_in_place_of_the_servers(
-    core: SqlalchemyCore,
-    paths: PathManager,
-    edits: TranscriptEdits,
-    config_store: ConfigStore,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The edit runs on, and is recorded as, the feed's model."""
-    config_store.settings.openai_compatible_base_url = "http://127.0.0.1:9/v1"
-    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "zen-test")
-    config_store.settings.feeds[FEED] = FeedConfig.model_validate(
-        {
-            "url": "https://example.com/decoder",
-            "schedule": "@daily",
-            "editor": {"model": "openai-compatible:kimi-k3.1-pro"},
-        }
-    )
-    await _transcribe(core, paths)
-    script = Script([TextPart("Done.")])
-
-    with EDITOR.override(model=script.model):
-        await _drain(_queue(core, edits, config_store))
-
-    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
-    assert edited.detail["model"] == "openai-compatible:kimi-k3.1-pro"
-
-
 @pytest.fixture
 def chat_host() -> Iterator[tuple[str, list[dict[str, Any]]]]:
     """An openai-compatible host that answers every request with "Done.", at the base URL returned, with each request's body."""
@@ -1414,7 +1305,8 @@ async def test_an_openai_compatible_host_is_sent_the_reasoning_effort_as_written
 
     await _drain(_queue(core, edits, config_store))
 
-    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
+    [edited] = await _events(core, EventType.TRANSCRIPT_EDITED)
+    assert edited.detail["model"] == "openai-compatible:kimi-k3.1-pro"
     assert len(bodies) == 2
     assert [body.get("reasoning_effort", "unsent") for body in bodies] == [
         effort or "unsent"

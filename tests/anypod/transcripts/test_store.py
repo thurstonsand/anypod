@@ -3,12 +3,11 @@
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
-from helpers.transcripts import captions, store_captions
-from helpers.voices import recognised_as
+from helpers.transcripts import captions, record_transcribed, store_captions
 import pytest
 import pytest_asyncio
 
@@ -70,7 +69,7 @@ def paths(tmp_path: Path) -> PathManager:
 
 def _edited(download: Download) -> Event:
     """The event a committed edit records."""
-    return transcript_edited(download, "openai:test", 1, None, 1, 0, 0, 0, 0, None)
+    return transcript_edited(download, "openai:test", 1, False, 1, 0, 0, 0, 0, None)
 
 
 async def _captioned(download_db: DownloadDatabase, paths: PathManager) -> Download:
@@ -109,19 +108,7 @@ async def _transcribe(
     path = paths.raw_transcript_path(download.feed_id, download.id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(raw.model_dump_json())
-    await download_db.queue_transcriptions(download.feed_id, [download.id])
-    taken = await download_db.next_transcription(excluding=[])
-    assert taken is not None
-    await download_db.finish_transcription(
-        taken,
-        audio_seconds=60,
-        seconds=5,
-        words=4,
-        speakers=2,
-        recognise=recognised_as([]),
-        publish=AsyncMock(),
-    )
-    return await download_db.get_download_by_id(download.feed_id, download.id)
+    return await record_transcribed(download_db, download.feed_id, download.id, [])
 
 
 @pytest.mark.asyncio

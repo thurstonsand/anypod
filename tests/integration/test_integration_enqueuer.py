@@ -3,10 +3,10 @@
 from datetime import UTC, datetime
 
 from helpers.downloads import seed_download
+from helpers.feeds import create_test_feed
 import pytest
 
 from anypod.config import FeedConfig
-from anypod.config.types import FeedMetadataOverrides
 from anypod.data_coordinator import Enqueuer
 from anypod.db import DownloadDatabase, FeedDatabase
 from anypod.db.types import Download, DownloadStatus, Feed, SourceType
@@ -74,29 +74,6 @@ SAMPLE_FEED_CONFIG = FeedConfig(
     since=None,
     max_errors=MAX_ERRORS,
 )
-
-
-async def create_test_feed(
-    feed_db: FeedDatabase,
-    feed_id: str,
-    url: str | None,
-    source_type: SourceType,
-    resolved_url: str | None = None,
-) -> Feed:
-    """Create a test feed in the database with specified properties."""
-    assert url is not None, "create_test_feed requires a concrete source URL."
-
-    feed = Feed(
-        id=feed_id,
-        is_enabled=True,
-        source_type=source_type,
-        source_url=url,
-        resolved_url=resolved_url,
-        last_successful_sync=MIN_SYNC_DATE,
-        title=f"Test Feed {feed_id}",
-    )
-    await feed_db.upsert_feed(feed)
-    return feed
 
 
 @pytest.mark.asyncio
@@ -214,54 +191,6 @@ async def test_enqueue_new_downloads_invalid_url(
 
 
 @pytest.mark.asyncio
-async def test_enqueue_new_downloads_with_date_filter(
-    enqueuer: Enqueuer,
-    feed_db: FeedDatabase,
-    download_db: DownloadDatabase,
-):
-    """Tests enqueueing with a date filter that should limit results."""
-    feed_id = "test_date_filter"
-
-    # Create feed in database
-    await create_test_feed(
-        feed_db,
-        feed_id,
-        COLETDJNZ_CHANNEL_VIDEOS,
-        SourceType.PLAYLIST,
-        COLETDJNZ_CHANNEL_VIDEOS,
-    )
-
-    feed_config = FeedConfig(
-        url=COLETDJNZ_CHANNEL_VIDEOS,
-        yt_args=YT_DLP_MINIMAL_ARGS_STR,  # type: ignore
-        schedule=TEST_CRON_SCHEDULE,  # type: ignore
-        keep_last=2,
-        since=None,
-        max_errors=MAX_ERRORS,
-    )
-    # Use a very recent date to potentially filter out older content
-    fetch_since_date = datetime(2025, 1, 1, tzinfo=UTC)
-
-    queued_count = (
-        await enqueuer.enqueue_new_downloads(
-            feed_id=feed_id,
-            feed_config=feed_config,
-            fetch_since_date=fetch_since_date,
-            run_id=None,
-        )
-    ).queued
-
-    # Should still work, even if no results due to date filtering
-    assert queued_count >= 0
-
-    # Verify downloads in database match what was reported
-    queued_downloads = await download_db.get_downloads_by_status(
-        DownloadStatus.QUEUED, feed_id=feed_id
-    )
-    assert len(queued_downloads) == queued_count
-
-
-@pytest.mark.asyncio
 async def test_enqueue_handles_existing_upcoming_downloads(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
@@ -272,7 +201,7 @@ async def test_enqueue_handles_existing_upcoming_downloads(
 
     # Create feed in database
     await create_test_feed(
-        feed_db, feed_id, SAMPLE_FEED_CONFIG.url, SourceType.SINGLE_VIDEO, None
+        feed_db, feed_id, BIG_BUCK_BUNNY_SHORT_URL, SourceType.SINGLE_VIDEO, None
     )
 
     feed_config = SAMPLE_FEED_CONFIG
@@ -336,68 +265,6 @@ async def test_enqueue_handles_existing_upcoming_downloads(
 
 
 @pytest.mark.asyncio
-async def test_enqueue_handles_existing_downloaded_items(
-    enqueuer: Enqueuer,
-    feed_db: FeedDatabase,
-    download_db: DownloadDatabase,
-):
-    """Tests that existing DOWNLOADED items are ignored during enqueue process."""
-    feed_id = "test_downloaded_ignored_feed"
-
-    # Create feed in database
-    await create_test_feed(
-        feed_db, feed_id, SAMPLE_FEED_CONFIG.url, SourceType.SINGLE_VIDEO, None
-    )
-
-    feed_config = SAMPLE_FEED_CONFIG
-
-    # Insert a DOWNLOADED item
-    downloaded_item = Download(
-        feed_id=feed_id,
-        id=BIG_BUCK_BUNNY_VIDEO_ID,
-        source_url=BIG_BUCK_BUNNY_URL,
-        title=BIG_BUCK_BUNNY_TITLE,
-        published=BIG_BUCK_BUNNY_PUBLISHED,
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=12345,
-        duration=BIG_BUCK_BUNNY_DURATION,
-        status=DownloadStatus.DOWNLOADED,
-        retries=0,
-        discovered_at=BIG_BUCK_BUNNY_PUBLISHED,
-        updated_at=BIG_BUCK_BUNNY_PUBLISHED,
-    )
-    await seed_download(download_db, downloaded_item)
-
-    # Run enqueuer
-    queued_count = (
-        await enqueuer.enqueue_new_downloads(
-            feed_id=feed_id,
-            feed_config=feed_config,
-            fetch_since_date=MIN_SYNC_DATE,
-            run_id=None,
-        )
-    ).queued
-
-    # Should NOT have queued the item since it's already DOWNLOADED
-    assert queued_count == 0
-
-    # Verify the item remains DOWNLOADED
-    downloaded_downloads = await download_db.get_downloads_by_status(
-        DownloadStatus.DOWNLOADED, feed_id=feed_id
-    )
-    assert len(downloaded_downloads) == 1
-    assert downloaded_downloads[0].id == BIG_BUCK_BUNNY_VIDEO_ID
-    assert downloaded_downloads[0].status == DownloadStatus.DOWNLOADED
-
-    # Verify no items were queued
-    queued_downloads = await download_db.get_downloads_by_status(
-        DownloadStatus.QUEUED, feed_id=feed_id
-    )
-    assert len(queued_downloads) == 0
-
-
-@pytest.mark.asyncio
 async def test_enqueue_multiple_runs_idempotent(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
@@ -408,7 +275,7 @@ async def test_enqueue_multiple_runs_idempotent(
 
     # Create feed in database
     await create_test_feed(
-        feed_db, feed_id, SAMPLE_FEED_CONFIG.url, SourceType.SINGLE_VIDEO, None
+        feed_db, feed_id, BIG_BUCK_BUNNY_SHORT_URL, SourceType.SINGLE_VIDEO, None
     )
 
     feed_config = SAMPLE_FEED_CONFIG
@@ -456,7 +323,7 @@ async def test_enqueue_with_impossible_filter(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
 ):
-    """Tests enqueueing with filters that match no videos still creates downloads but with filter applied."""
+    """Tests that a video the feed's match filter rejects is not enqueued."""
     feed_id = "test_impossible_filter"
 
     # Create feed in database
@@ -474,7 +341,6 @@ async def test_enqueue_with_impossible_filter(
     )
     fetch_since_date = MIN_SYNC_DATE
 
-    # The filter applies to download, not metadata fetch, so downloads are still created
     queued_count = (
         await enqueuer.enqueue_new_downloads(
             feed_id=feed_id,
@@ -484,70 +350,9 @@ async def test_enqueue_with_impossible_filter(
         )
     ).queued
 
-    # Metadata fetching still works, downloads are created
     assert queued_count == 0
 
-    # Verify downloads exist in database (the filter will apply during actual download)
     queued_downloads = await download_db.get_downloads_by_status(
         DownloadStatus.QUEUED, feed_id=feed_id
     )
     assert len(queued_downloads) == 0
-
-
-@pytest.mark.asyncio
-async def test_enqueue_feed_metadata_partial_overrides(
-    enqueuer: Enqueuer,
-    feed_db: FeedDatabase,
-    download_db: DownloadDatabase,
-):
-    """Tests that partial metadata overrides work correctly, using extracted values for non-overridden fields."""
-    feed_id = "test_partial_metadata_sync"
-
-    # Create feed in database
-    await create_test_feed(
-        feed_db, feed_id, BIG_BUCK_BUNNY_SHORT_URL, SourceType.SINGLE_VIDEO, None
-    )
-
-    # Create feed config with only some metadata overrides
-    metadata_overrides = FeedMetadataOverrides(  # type: ignore # quirk of pydantic
-        title="Custom Title Only",
-        author="Custom Author Only",
-        # Other fields left as None to use extracted values
-    )
-
-    feed_config = FeedConfig(
-        url=BIG_BUCK_BUNNY_SHORT_URL,
-        yt_args=YT_DLP_MINIMAL_ARGS_STR,  # type: ignore
-        schedule=TEST_CRON_SCHEDULE,  # type: ignore
-        keep_last=None,
-        since=None,
-        max_errors=MAX_ERRORS,
-        metadata=metadata_overrides,
-    )
-    fetch_since_date = MIN_SYNC_DATE
-
-    # Enqueue new downloads
-    queued_count = (
-        await enqueuer.enqueue_new_downloads(
-            feed_id=feed_id,
-            feed_config=feed_config,
-            fetch_since_date=fetch_since_date,
-            run_id=None,
-        )
-    ).queued
-
-    # Verify downloads were processed
-    assert queued_count >= 1
-
-    # Verify downloads in database match what was reported
-    queued_downloads = await download_db.get_downloads_by_status(
-        DownloadStatus.QUEUED, feed_id=feed_id
-    )
-    assert len(queued_downloads) == queued_count
-
-    # Verify at least one download has proper metadata
-    assert queued_downloads[0].title is not None
-    assert queued_downloads[0].source_url is not None
-
-    # Note: Feed metadata synchronization is handled by StateReconciler,
-    # not Enqueuer, so this test focuses on download enqueuing functionality

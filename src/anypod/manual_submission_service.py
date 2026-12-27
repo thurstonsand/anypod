@@ -26,7 +26,6 @@ def normalize_url(url: str) -> str:
     """
     parsed = urlparse(url)
 
-    # If URL already has a scheme, return as-is
     if parsed.scheme:
         return url
 
@@ -74,7 +73,6 @@ class ManualSubmissionService:
             ManualSubmissionUnavailableError: When the URL is not yet downloadable.
         """
         feed_id = feed.id
-        # Normalize URL to handle cases where scheme is omitted
         normalized_url = normalize_url(url)
 
         logger.debug(
@@ -107,16 +105,6 @@ class ManualSubmissionService:
                 "URL is not yet available as on-demand media.",
                 feed_id=feed_id,
                 url=normalized_url,
-            )
-
-        if download.status != DownloadStatus.QUEUED:
-            logger.warning(
-                "Manual submission returned unexpected status; proceeding.",
-                extra={
-                    "feed_id": feed_id,
-                    "download_id": download.id,
-                    "status": download.status.value,
-                },
             )
 
         return download

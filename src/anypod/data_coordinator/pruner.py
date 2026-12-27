@@ -9,7 +9,7 @@ from datetime import datetime
 import logging
 from typing import Any
 
-from ..db import DownloadDatabase, FeedDatabase
+from ..db import DownloadDatabase
 from ..db.types import ArchiveRule, Download, DownloadStatus
 from ..exceptions import (
     DatabaseOperationError,
@@ -32,17 +32,14 @@ class Pruner:
 
     Attributes:
         _download_db: Database manager for download record operations.
-        _feed_db: Database manager for feed record operations.
         _file_manager: File manager for file system operations.
     """
 
     def __init__(
         self,
-        feed_db: FeedDatabase,
         download_db: DownloadDatabase,
         file_manager: FileManager,
     ):
-        self._feed_db = feed_db
         self._download_db = download_db
         self._file_manager = file_manager
         logger.debug("Pruner initialized.")
@@ -79,7 +76,6 @@ class Pruner:
         }
         candidate_downloads: dict[str, tuple[Download, ArchiveRule]] = {}
 
-        # Identify candidates by keep_last rule
         if keep_last is not None and keep_last > 0:
             logger.debug(
                 "Identifying prune candidates by keep_last rule.", extra=log_params
@@ -99,7 +95,6 @@ class Pruner:
                 for download in downloads_for_keep_last:
                     candidate_downloads[download.id] = (download, ArchiveRule.KEEP_LAST)
 
-        # Identify candidates by prune_before_date rule
         if prune_before_date is not None:
             logger.debug("Identifying prune candidates by date rule.", extra=log_params)
             try:
@@ -241,44 +236,6 @@ class Pruner:
                 "Transcript deleted successfully during pruning.", extra=log_params
             )
 
-    async def _archive_download(
-        self,
-        download: Download,
-        feed_id: str,
-        rule: ArchiveRule,
-        run_id: str | None,
-    ) -> None:
-        """Archive a download in the database.
-
-        Args:
-            download: The Download object to archive.
-            feed_id: The feed identifier.
-            rule: The retention rule that archives it.
-            run_id: The run archiving it, if any.
-
-        Raises:
-            DownloadStatusChangedError: If the download changed status since it
-                was read, such as by being removed; it is left as it is.
-            PruneError: If the database archival operation fails.
-        """
-        log_params: dict[str, Any] = {
-            "feed_id": feed_id,
-            "download_id": download.id,
-        }
-        logger.debug("Attempting to archive download.", extra=log_params)
-
-        try:
-            await self._download_db.archive_download(
-                feed_id, download.id, download.status, rule, run_id
-            )
-        except (DownloadNotFoundError, DatabaseOperationError) as e:
-            raise PruneError(
-                message="Failed to archive download.",
-                feed_id=feed_id,
-                download_id=download.id,
-            ) from e
-        logger.debug("Download archived successfully.", extra=log_params)
-
     async def _process_single_download_for_pruning(
         self,
         download: Download,
@@ -303,7 +260,9 @@ class Pruner:
         Raises:
             DownloadStatusChangedError: If the download changed status since it
                 was read; it is left as it is.
-            PruneError: If any step in the pruning process fails.
+            DownloadNotFoundError: If the download is not in the database.
+            DatabaseOperationError: If the archive fails.
+            PruneError: If the media file cannot be deleted.
         """
         log_params: dict[str, Any] = {
             "feed_id": feed_id,
@@ -312,7 +271,9 @@ class Pruner:
         }
         logger.debug("Processing single download for pruning.", extra=log_params)
 
-        await self._archive_download(download, feed_id, rule, run_id)
+        await self._download_db.archive_download(
+            feed_id, download.id, download.status, rule, run_id
+        )
 
         if download.status != DownloadStatus.DOWNLOADED:
             return False
@@ -404,11 +365,6 @@ class Pruner:
             logger.debug("No downloads found to prune for feed.", extra=log_params)
             return 0, 0
 
-        logger.debug(
-            "Found candidates for pruning.",
-            extra={**log_params, "candidate_count": len(candidate_downloads)},
-        )
-
         archived_count = 0
         files_deleted_count = 0
 
@@ -427,7 +383,7 @@ class Pruner:
                     },
                 )
                 continue
-            except PruneError as e:
+            except (DownloadNotFoundError, DatabaseOperationError, PruneError) as e:
                 logger.error(
                     "Failed to process download for pruning.",
                     exc_info=e,

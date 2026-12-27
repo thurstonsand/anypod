@@ -1,3 +1,5 @@
+# pyright: reportPrivateUsage=false
+
 """Seeding of download rows for tests."""
 
 from sqlalchemy.dialects.sqlite import insert
@@ -18,7 +20,7 @@ async def seed_download(download_db: DownloadDatabase, download: Download) -> No
     """
     data = download.model_dump_for_insert()
     update = {k: v for k, v in data.items() if k not in ("feed_id", "id")}
-    async with download_db.session() as session:
+    async with download_db._db.session() as session:
         await session.execute(
             insert(Download)
             .values(**data)

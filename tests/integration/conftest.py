@@ -69,16 +69,6 @@ def cookies_path() -> Path | None:
 
 
 @pytest.fixture
-def temp_db_path(tmp_path: Path) -> Path:
-    """Provide a temporary database file path.
-
-    Returns:
-        Temporary database file path that auto-cleans up after test.
-    """
-    return tmp_path / "test.db"
-
-
-@pytest.fixture
 def path_manager(tmp_path: Path) -> PathManager:
     """Provide a PathManager instance with temporary data directory.
 
@@ -103,10 +93,10 @@ def file_manager(path_manager: PathManager) -> FileManager:
 
 @pytest_asyncio.fixture
 async def db_core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
-    """Provide a temporary database directory.
+    """Provide a migrated temporary database, closed after the test.
 
-    Returns:
-        Temporary database directory that auto-cleans up after test.
+    Yields:
+        SqlalchemyCore over the test's database.
     """
     db_path = tmp_path / "anypod.db"
 
@@ -124,7 +114,7 @@ def feed_db(db_core: SqlalchemyCore) -> FeedDatabase:
     """Provide a FeedDatabase instance with temporary database.
 
     Returns:
-        FeedDatabase instance that gets properly closed after test.
+        FeedDatabase instance backed by the test database.
     """
     return FeedDatabase(db_core)
 
@@ -134,7 +124,7 @@ def download_db(db_core: SqlalchemyCore) -> DownloadDatabase:
     """Provide a DownloadDatabase instance with temporary database.
 
     Returns:
-        DownloadDatabase instance that gets properly closed after test.
+        DownloadDatabase instance backed by the test database.
     """
     return DownloadDatabase(db_core)
 
@@ -270,7 +260,6 @@ def downloader(
     sources: SourceSelector,
     ffmpeg: FFmpeg,
     ffprobe: FFProbe,
-    path_manager: PathManager,
     tmp_path: Path,
 ) -> Downloader:
     """Provide a Downloader instance for the tests.
@@ -295,7 +284,6 @@ def downloader(
 
 @pytest.fixture
 def pruner(
-    feed_db: FeedDatabase,
     download_db: DownloadDatabase,
     file_manager: FileManager,
 ) -> Pruner:
@@ -304,7 +292,7 @@ def pruner(
     Returns:
         Pruner instance configured with test databases and file manager.
     """
-    return Pruner(feed_db, download_db, file_manager)
+    return Pruner(download_db, file_manager)
 
 
 @pytest.fixture
@@ -520,7 +508,7 @@ def test_app(
     """Create a FastAPI test client with real dependencies.
 
     Returns:
-        TestClient configured with real FileManager and RSSFeedGenerator.
+        TestClient for the public app, over the real file manager and databases.
     """
     app = create_app(
         file_manager=file_manager,
@@ -546,9 +534,7 @@ def test_app(
 
 @pytest.fixture
 def admin_test_app(
-    file_manager: FileManager,
     feed_db: FeedDatabase,
-    download_db: DownloadDatabase,
     operations: Operations,
 ) -> Iterator[ClientProtocol]:
     """Create a FastAPI admin test client with real dependencies.
@@ -558,12 +544,10 @@ def admin_test_app(
     the client interrupts any run still unfinished.
 
     Returns:
-        TestClient configured with real FileManager and RSSFeedGenerator for admin APIs.
+        TestClient for the admin app, over the real operations.
     """
     app = create_admin_app(
-        file_manager=file_manager,
         feed_database=feed_db,
-        download_database=download_db,
         operations=operations,
     )
     with TestClient(app) as client:

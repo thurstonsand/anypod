@@ -25,7 +25,6 @@ def _texts(words: list[SpokenWord]) -> list[str]:
     return [w.text for w in words]
 
 
-@pytest.mark.unit
 def test_apply_spellings_replaces_whole_words_ignoring_case_and_keeps_punctuation() -> (
     None
 ):
@@ -48,7 +47,6 @@ def test_apply_spellings_replaces_whole_words_ignoring_case_and_keeps_punctuatio
     ]
 
 
-@pytest.mark.unit
 def test_apply_spellings_joins_two_words_into_one_spanning_both() -> None:
     """``Peace go`` read as ``Pisco`` starts where Peace did and ends where go did."""
     words = _words((9.0, 9.6, "Call"), (10.0, 10.3, "Peace"), (10.4, 10.7, "go,"))
@@ -61,7 +59,6 @@ def test_apply_spellings_joins_two_words_into_one_spanning_both() -> None:
     ]
 
 
-@pytest.mark.unit
 def test_apply_spellings_splits_one_word_by_the_length_of_each_part() -> None:
     """One word read as two shares its time out by how long each new word is."""
     words = _words((2.0, 3.0, "Aiweiwei"), (3.1, 3.4, "said"))
@@ -75,7 +72,6 @@ def test_apply_spellings_splits_one_word_by_the_length_of_each_part() -> None:
     ]
 
 
-@pytest.mark.unit
 def test_apply_spellings_keeps_each_words_time_when_the_count_is_the_same() -> None:
     """Two words corrected to two keep their own times one for one."""
     words = _words((1.0, 1.2, "Dan"), (1.5, 2.5, "Saltmen"))
@@ -90,7 +86,6 @@ def test_apply_spellings_keeps_each_words_time_when_the_count_is_the_same() -> N
     ]
 
 
-@pytest.mark.unit
 def test_apply_spellings_matches_every_fix_against_the_text_before_the_batch() -> None:
     """A fix never matches words another fix of the same batch wrote."""
     words = _words((0.0, 0.5, "Vosh"), (1.0, 1.5, "Vaush"))
@@ -107,7 +102,6 @@ def test_apply_spellings_matches_every_fix_against_the_text_before_the_batch() -
     assert [r.spelling for r in replacements] == [0, 1]
 
 
-@pytest.mark.unit
 def test_apply_spellings_prefers_the_earliest_then_longest_of_overlapping_matches() -> (
     None
 ):
@@ -126,7 +120,6 @@ def test_apply_spellings_prefers_the_earliest_then_longest_of_overlapping_matche
     assert [r.spelling for r in replacements] == [1, 0]
 
 
-@pytest.mark.unit
 def test_apply_spellings_scans_on_after_each_match_and_takes_the_first_of_same_words() -> (
     None
 ):
@@ -153,7 +146,6 @@ def test_apply_spellings_scans_on_after_each_match_and_takes_the_first_of_same_w
     assert _texts(vaush) == ["Vaush"]
 
 
-@pytest.mark.unit
 def test_apply_spellings_takes_the_longer_of_wrong_sides_that_differ_only_in_case_folding() -> (
     None
 ):
@@ -177,7 +169,6 @@ def test_apply_spellings_takes_the_longer_of_wrong_sides_that_differ_only_in_cas
     assert [r.spelling for r in replacements] == [1]
 
 
-@pytest.mark.unit
 def test_apply_spellings_matches_a_wrong_side_of_any_length() -> None:
     """A wrong side of 150 words is matched whole, like a short one."""
     texts = ["example"] * 150 + ["end"]
@@ -221,42 +212,14 @@ def _expected(text: str, spellings: list[Spelling]) -> str:
     return " ".join("".join([*pieces, text[done:]]).split())
 
 
-@pytest.mark.unit
-def test_apply_spellings_matches_its_contract_on_random_passes() -> None:
-    """Random words with clashing, overlapping, repeated and punctuated wrong sides read as the contract says."""
-    rng = random.Random(4)
-    vocabulary = ["a", "A", "ab", "b", "B.", "a-b", "b,", "Ba", "c", "a'b"]
-    for _ in range(3000):
-        texts = rng.choices(vocabulary, k=rng.randint(1, 12))
-        words = _words(*((float(i), i + 0.5, t) for i, t in enumerate(texts)))
-        spellings = [
-            Spelling(
-                " ".join(
-                    rng.choice(["a", "A", "b", "ab", "ba", "c"])
-                    for _ in range(rng.randint(1, 3))
-                ),
-                f"R{i}",
-                by_owner=False,
-            )
-            for i in range(rng.randint(1, 6))
-        ]
-
-        out, _ = apply_spellings(words, spellings)
-
-        assert " ".join(_texts(out)) == _expected(" ".join(texts), spellings), (
-            texts,
-            spellings,
-        )
-
-
-@pytest.mark.unit
 def test_apply_spellings_of_the_editor_match_only_between_the_owners_words() -> None:
     """With random words the owner wrote, the editor's pass reads as its contract on each stretch between them."""
     rng = random.Random(7)
     vocabulary = ["a", "A", "ab", "b", "B.", "a-b", "b,", "Ba", "c", "a'b"]
     for _ in range(3000):
         texts = rng.choices(vocabulary, k=rng.randint(1, 12))
-        owned = [rng.random() < 0.25 for _ in texts]
+        share = rng.choice([0, 0.25])
+        owned = [rng.random() < share for _ in texts]
         words = [
             SpokenWord(
                 start=i, end=i + 0.5, text=t, label="v1", by_owner=o, heard=(i, i)
@@ -299,7 +262,6 @@ def test_apply_spellings_of_the_editor_match_only_between_the_owners_words() -> 
         )
 
 
-@pytest.mark.unit
 def test_correct_applies_the_owners_remembered_spellings_before_the_editors() -> None:
     """A word the owner rewrote is the owner's whole; what the editor's spelling wrote elsewhere stays the editor's to fix again."""
     words = _words((0.0, 1.0, "foo-bar"), (1.0, 2.0, "bar"))
@@ -322,7 +284,6 @@ def test_correct_applies_the_owners_remembered_spellings_before_the_editors() ->
     ]
 
 
-@pytest.mark.unit
 def test_a_spelling_matches_what_its_key_says_is_the_same() -> None:
     """Dotless i is another letter, and a final sigma a sigma, both in the key and in the words a spelling matches."""
     words = _words(
@@ -346,7 +307,6 @@ def test_a_spelling_matches_what_its_key_says_is_the_same() -> None:
     )
 
 
-@pytest.mark.unit
 def test_apply_spellings_rewrites_two_matches_in_one_word_together() -> None:
     """``foo-bar`` with both halves fixed becomes one rewrite of that word, timed by length."""
     words = _words((0.0, 6.0, "foo-bar"), (6.5, 7.0, "baz"))
@@ -370,7 +330,6 @@ def test_apply_spellings_rewrites_two_matches_in_one_word_together() -> None:
     ]
 
 
-@pytest.mark.unit
 def test_apply_spellings_refuses_a_fix_with_no_words() -> None:
     """A blank wrong side would match everywhere, so it is an error."""
     with pytest.raises(ValueError):

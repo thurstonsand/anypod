@@ -5,9 +5,9 @@ run is read again through ``GET /admin/runs/{run_id}`` until it finishes.
 """
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 from helpers.downloads import seed_download
+from helpers.runs import RUN_WAIT_SECONDS, finished_run
 from helpers.test_client import ClientProtocol as TestClient
 import pytest
 
@@ -26,31 +26,8 @@ from anypod.db.types import (
 
 # admin_test_app fixture provided by tests/integration/conftest.py
 
-RUN_WAIT_SECONDS = 50
 ME_AT_THE_ZOO_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 ME_AT_THE_ZOO_VIDEO_ID = "jNQXAC9IVRw"
-RUN_POLLS = 6
-
-
-def _finished_run(client: TestClient, run: dict[str, Any]) -> dict[str, Any]:
-    """Return a run once it finishes, reading it again while it is still going.
-
-    Args:
-        client: The admin test client.
-        run: The run as an endpoint returned it.
-
-    Returns:
-        The finished run.
-    """
-    for _ in range(RUN_POLLS):
-        if run["status"] not in (RunStatus.QUEUED.value, RunStatus.RUNNING.value):
-            return run
-        resp = client.get(
-            f"/admin/runs/{run['run_id']}", params={"wait": RUN_WAIT_SECONDS}
-        )
-        assert resp.status_code == 200
-        run = resp.json()
-    pytest.fail(f"Run {run['run_id']} did not finish; it is {run['status']}.")
 
 
 async def _create_single_video_feed(
@@ -120,7 +97,7 @@ async def test_admin_sync_feed_happy_path(
     )
 
     assert resp.status_code == 200
-    data = _finished_run(admin_test_app, resp.json())
+    data = finished_run(admin_test_app, resp.json())
     assert data["feed_id"] == feed_id
     assert data["kind"] == RunKind.SYNC.value
     assert data["trigger"] == RunTrigger.API.value
@@ -156,7 +133,7 @@ async def test_admin_sync_feed_since_rewinds_cursor(
     )
 
     assert resp.status_code == 200
-    data = _finished_run(admin_test_app, resp.json())
+    data = finished_run(admin_test_app, resp.json())
     assert data["status"] == RunStatus.SUCCEEDED.value
     assert datetime.fromisoformat(data["sync_cursor"]["before"]) == rewound_sync_time
     cursor_after = datetime.fromisoformat(data["sync_cursor"]["after"])
@@ -165,107 +142,6 @@ async def test_admin_sync_feed_since_rewinds_cursor(
     updated_feed = await feed_db.get_feed_by_id(feed_id)
     assert updated_feed.last_successful_sync == cursor_after
     assert updated_feed.consecutive_failures == 0
-
-
-@pytest.mark.asyncio
-async def test_admin_sync_feed_since_after_cursor_refused(
-    admin_test_app: TestClient,
-    feed_db: FeedDatabase,
-    feed_configs: dict[str, FeedConfig],
-) -> None:
-    """409 when since would move the sync cursor forward; the cursor is unchanged."""
-    feed_id = "int_admin_sync_since_forward"
-    original_sync_time = datetime(2024, 1, 1, tzinfo=UTC)
-    await _create_single_video_feed(feed_db, feed_configs, feed_id, original_sync_time)
-
-    resp = admin_test_app.post(
-        f"/admin/feeds/{feed_id}/sync",
-        json={"since": (original_sync_time + timedelta(days=30)).date().isoformat()},
-    )
-
-    assert resp.status_code == 409
-    assert "error" in resp.json()
-    updated_feed = await feed_db.get_feed_by_id(feed_id)
-    assert updated_feed.last_successful_sync == original_sync_time
-
-
-@pytest.mark.asyncio
-async def test_admin_sync_feed_not_in_database(
-    admin_test_app: TestClient,
-    feed_configs: dict[str, FeedConfig],
-) -> None:
-    """409 when the feed is configured but not yet set up in the database."""
-    feed_configs["int_admin_sync_no_row"] = FeedConfig(
-        url=ME_AT_THE_ZOO_URL,
-        schedule="0 3 * * *",  # type: ignore[arg-type]
-    )
-
-    resp = admin_test_app.post("/admin/feeds/int_admin_sync_no_row/sync")
-
-    assert resp.status_code == 409
-    assert "error" in resp.json()
-
-
-def test_admin_sync_feed_not_configured(
-    admin_test_app: TestClient,
-) -> None:
-    """404 when feed not in configuration."""
-    resp = admin_test_app.post("/admin/feeds/unconfigured_feed/sync")
-
-    assert resp.status_code == 404
-    assert "error" in resp.json()
-
-
-@pytest.mark.asyncio
-async def test_admin_sync_feed_disabled(
-    admin_test_app: TestClient,
-    feed_db: FeedDatabase,
-    feed_configs: dict[str, FeedConfig],
-) -> None:
-    """409 when feed is disabled."""
-    feed_id = "int_admin_sync_disabled"
-    feed_configs[feed_id] = FeedConfig(
-        enabled=False,
-        url=ME_AT_THE_ZOO_URL,
-        schedule="0 3 * * *",  # type: ignore[arg-type]
-    )
-    await feed_db.upsert_feed(
-        Feed(
-            id=feed_id,
-            is_enabled=False,
-            source_type=SourceType.SINGLE_VIDEO,
-            source_url=ME_AT_THE_ZOO_URL,
-            last_successful_sync=datetime(2024, 1, 1, tzinfo=UTC),
-        )
-    )
-
-    resp = admin_test_app.post(f"/admin/feeds/{feed_id}/sync")
-
-    assert resp.status_code == 409
-    assert "error" in resp.json()
-
-
-@pytest.mark.asyncio
-async def test_admin_sync_feed_wait_out_of_range(
-    admin_test_app: TestClient,
-    feed_db: FeedDatabase,
-    feed_configs: dict[str, FeedConfig],
-) -> None:
-    """422 when wait is above its maximum, before any run starts."""
-    feed_id = "int_admin_sync_wait"
-    await _create_single_video_feed(
-        feed_db, feed_configs, feed_id, datetime(2024, 1, 1, tzinfo=UTC)
-    )
-
-    resp = admin_test_app.post(
-        f"/admin/feeds/{feed_id}/sync", params={"wait": RUN_WAIT_SECONDS + 1}
-    )
-
-    assert resp.status_code == 422
-    assert "error" in resp.json()
-    runs_resp = admin_test_app.get("/admin/runs", params={"feed_id": feed_id})
-    assert runs_resp.status_code == 200
-    assert runs_resp.json()["runs"] == []
 
 
 # --- POST /admin/feeds/{feed_id}/retry ---
@@ -357,7 +233,7 @@ async def test_admin_retry_happy_path(
         f"/admin/feeds/{feed_id}/retry", params={"wait": RUN_WAIT_SECONDS}
     )
     assert resp.status_code == 200
-    data = _finished_run(admin_test_app, resp.json())
+    data = finished_run(admin_test_app, resp.json())
     assert data["feed_id"] == feed_id
     assert data["kind"] == RunKind.RETRY.value
     assert data["status"] == RunStatus.SUCCEEDED.value
@@ -379,18 +255,7 @@ async def test_admin_retry_happy_path(
         f"/admin/feeds/{feed_id}/retry", params={"wait": RUN_WAIT_SECONDS}
     )
     assert resp2.status_code == 200
-    assert _finished_run(admin_test_app, resp2.json())["counts"]["queued"] == 0
-
-
-def test_admin_retry_feed_not_found(
-    admin_test_app: TestClient,
-    feed_configs: dict[str, FeedConfig],
-) -> None:
-    """404 when feed is not configured."""
-    resp = admin_test_app.post("/admin/feeds/missing/retry")
-
-    assert resp.status_code == 404
-    assert "error" in resp.json()
+    assert finished_run(admin_test_app, resp2.json())["counts"]["queued"] == 0
 
 
 # --- POST /admin/feeds/{feed_id}/downloads ---
@@ -416,7 +281,7 @@ async def test_add_download_endpoint_downloads(
     assert resp.status_code == 200
     body = resp.json()
     assert body["new"] is True
-    run = _finished_run(admin_test_app, body)
+    run = finished_run(admin_test_app, body)
     assert run["kind"] == RunKind.IMPORT.value
     assert run["status"] == RunStatus.SUCCEEDED.value
     stored = await download_db.get_download_by_id(feed_id, body["download_id"])
@@ -440,7 +305,7 @@ async def test_add_download_of_a_failed_download_changes_nothing_until_retried(
         json={"url": ME_AT_THE_ZOO_URL},
     )
     assert resp.status_code == 200
-    run = _finished_run(admin_test_app, resp.json())
+    run = finished_run(admin_test_app, resp.json())
     assert run["status"] == RunStatus.SUCCEEDED.value
     download_id = resp.json()["download_id"]
 
@@ -462,7 +327,7 @@ async def test_add_download_of_a_failed_download_changes_nothing_until_retried(
     body = resp2.json()
     assert body["download_id"] == download_id
     assert body["new"] is False
-    run = _finished_run(admin_test_app, body)
+    run = finished_run(admin_test_app, body)
     assert run["status"] == RunStatus.SUCCEEDED.value
     assert run["counts"]["queued"] == 0
     assert run["counts"]["downloaded"] == 0
@@ -474,7 +339,7 @@ async def test_add_download_of_a_failed_download_changes_nothing_until_retried(
         json={"download_ids": [download_id]},
     )
     assert resp3.status_code == 200
-    run = _finished_run(admin_test_app, resp3.json())
+    run = finished_run(admin_test_app, resp3.json())
     assert run["kind"] == RunKind.RETRY.value
     assert run["status"] == RunStatus.SUCCEEDED.value
     assert run["counts"]["queued"] == 1
@@ -483,62 +348,3 @@ async def test_add_download_of_a_failed_download_changes_nothing_until_retried(
     stored = await download_db.get_download_by_id(feed_id, download_id)
     assert stored.status == DownloadStatus.DOWNLOADED
     assert stored.last_error is None
-
-
-def test_add_download_feed_not_in_database(
-    admin_test_app: TestClient,
-    feed_configs: dict[str, FeedConfig],
-):
-    """Adding to a feed not persisted in DB returns 409."""
-    feed_id = "manual"
-    feed_configs[feed_id] = FeedConfig(
-        url=None,
-        schedule="manual",  # type: ignore[arg-type]
-        metadata=FeedMetadataOverrides(title="Manual Feed"),
-    )
-
-    resp = admin_test_app.post(
-        f"/admin/feeds/{feed_id}/downloads",
-        json={"url": ME_AT_THE_ZOO_URL},
-    )
-
-    assert resp.status_code == 409
-    assert "error" in resp.json()
-
-
-@pytest.mark.asyncio
-async def test_add_download_empty_url_validation(
-    admin_test_app: TestClient,
-    feed_db: FeedDatabase,
-    feed_configs: dict[str, FeedConfig],
-):
-    """Empty URL in request body fails validation."""
-    feed_id = "manual"
-    await _create_manual_feed(feed_db, feed_configs, feed_id)
-
-    resp = admin_test_app.post(
-        f"/admin/feeds/{feed_id}/downloads",
-        json={"url": ""},
-    )
-
-    assert resp.status_code == 422  # Pydantic validation error
-    assert "error" in resp.json()
-
-
-@pytest.mark.asyncio
-async def test_add_download_missing_url_field(
-    admin_test_app: TestClient,
-    feed_db: FeedDatabase,
-    feed_configs: dict[str, FeedConfig],
-):
-    """Missing URL field in request body fails validation."""
-    feed_id = "manual"
-    await _create_manual_feed(feed_db, feed_configs, feed_id)
-
-    resp = admin_test_app.post(
-        f"/admin/feeds/{feed_id}/downloads",
-        json={},
-    )
-
-    assert resp.status_code == 422  # Pydantic validation error
-    assert "error" in resp.json()

@@ -34,7 +34,7 @@ from ..db import (
 )
 from ..db.sqlalchemy_core import SqlalchemyCore
 from ..editor.queue import EditorQueue
-from ..exceptions import ConfigLoadError, DatabaseOperationError
+from ..exceptions import ConfigLoadError
 from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
 from ..file_manager import FileManager
@@ -197,10 +197,10 @@ async def graceful_shutdown(
     await _cancel(editor_task, "Editor queue")
     await _cancel(chapters_task, "Chapters queue")
 
-    # Step 1: Stop scheduler (finish current jobs, no new ones)
+    # Step 1: Stop scheduler (no new jobs; jobs in progress are cancelled)
     if scheduler:
         try:
-            await scheduler.stop(wait_for_jobs=True)
+            await scheduler.stop()
             logger.info("Scheduler shutdown completed.")
         except Exception as e:
             logger.error("Error shutting down scheduler.", exc_info=e)
@@ -284,32 +284,18 @@ async def _init(
     settings = config_store.settings
     _validate_runtime_paths(settings)
 
-    # Initialize path manager
     path_manager = PathManager(
         base_data_dir=settings.data_dir,
         base_url=settings.base_url,
     )
 
-    # Ensure data directory exists before database initialization
-    try:
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        logger.error(
-            "Failed to create data directory.",
-            extra={"data_dir": str(settings.data_dir)},
-            exc_info=e,
-        )
-        raise DatabaseOperationError("Failed to create data directory.") from e
-
     logger.debug("Initializing database components.")
 
-    # Initialize low-level components
     db_dir = await path_manager.db_dir()
     await asyncio.to_thread(_run_migrations_sync, db_dir)
     db_core = SqlalchemyCore(db_dir)
     file_manager = FileManager(path_manager)
 
-    # Initialize database layers
     app_state_db = AppStateDatabase(db_core)
     feed_db = FeedDatabase(db_core)
     download_db = DownloadDatabase(db_core)
@@ -326,7 +312,6 @@ async def _init(
             extra={"interrupted_runs": interrupted},
         )
 
-    # Initialize application components
     ffmpeg = FFmpeg()
     ffprobe = FFProbe()
     handler_selector = HandlerSelector(ffprobe)
@@ -355,7 +340,6 @@ async def _init(
         ffmpeg=ffmpeg,
     )
 
-    # Initialize data coordinator components
     enqueuer = Enqueuer(
         sources=sources,
         download_db=download_db,
@@ -375,7 +359,7 @@ async def _init(
         ffmpeg=ffmpeg,
         media_processor=media_processor,
     )
-    pruner = Pruner(feed_db=feed_db, download_db=download_db, file_manager=file_manager)
+    pruner = Pruner(download_db=download_db, file_manager=file_manager)
 
     transcript_store = TranscriptStore(path_manager, layer_db)
     transcript_index = TranscriptIndex(
@@ -507,7 +491,6 @@ async def _init(
         job_id="yt_dlp_update",
         interval=settings.yt_dlp_update_freq,
         callback=ytdlp_wrapper.update_yt_dlp,
-        run_immediately=True,
     )
     call_retention = settings.call_retention
     history_retention = settings.history_retention
@@ -564,7 +547,6 @@ async def _init(
             job_id="retention",
             interval=timedelta(days=1),
             callback=prune_records,
-            run_immediately=True,
         )
 
     return (
@@ -631,7 +613,6 @@ async def default(config_store: ConfigStore) -> None:
             chapters_queue,
         ) = await _init(config_store)
 
-        # Create HTTP server with shutdown callback
         server = create_server(
             settings=settings,
             file_manager=file_manager,
@@ -677,9 +658,7 @@ async def default(config_store: ConfigStore) -> None:
         else:
             admin_server = create_admin_server(
                 settings=settings,
-                file_manager=file_manager,
                 feed_database=feed_db,
-                download_database=download_db,
                 operations=operations,
             )
             servers.append(admin_server)

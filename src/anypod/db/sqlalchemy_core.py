@@ -1,7 +1,5 @@
 """Core async database components using SQLAlchemy and SQLModel."""
 
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
 import sqlite3
@@ -17,7 +15,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import ConnectionPoolEntry
 
-from ..exceptions import DatabaseOperationError, NotFoundError
+from ..exceptions import DatabaseOperationError
 
 logger = logging.getLogger(__name__)
 
@@ -42,18 +40,13 @@ class SqlalchemyCore:
             self.engine, class_=AsyncSession, expire_on_commit=False
         )
 
-    @asynccontextmanager
-    async def session(self) -> AsyncGenerator[AsyncSession]:
-        """Provide a transactional session.
+    def session(self) -> AsyncSession:
+        """Open a session, to use as an async context manager.
 
-        This is the primary entry point for database operations.
-        It ensures the session is properly closed after use.
-
-        Yields:
-            An active, transactional AsyncSession.
+        Returns:
+            A new AsyncSession, closed when its context exits.
         """
-        async with self.async_session_maker() as session:
-            yield session
+        return self.async_session_maker()
 
     async def close(self) -> None:
         """Close the database engine and all its connections."""
@@ -77,31 +70,6 @@ class SqlalchemyCore:
         raise DatabaseOperationError(
             f"Expected cursor-backed SQLAlchemy result, got {type(result).__name__}.",
         )
-
-    @staticmethod
-    def assert_exactly_one_row_affected(
-        result: Result[Any], **identifiers: str | None
-    ) -> None:
-        """Validate that exactly one row was affected by an update operation.
-
-        Args:
-            result: The result from the update operation.
-            **identifiers: Key-value pairs identifying the entity (e.g., feed_id="test").
-
-        Raises:
-            NotFoundError: If no rows were affected.
-            DatabaseOperationError: If more than one row was affected.
-        """
-        cursor_result = SqlalchemyCore.as_cursor_result(result)
-        match cursor_result.rowcount:
-            case 0:
-                raise NotFoundError("Record not found.")
-            case 1:
-                pass  # Expected case
-            case rowcount:  # >1
-                raise DatabaseOperationError(
-                    f"Update affected {rowcount} rows, expected 1.", **identifiers
-                )
 
 
 @event.listens_for(Engine, "connect")

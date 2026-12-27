@@ -40,7 +40,6 @@ def _voices(db: sqlite3.Connection) -> list[tuple[str, str, str, str | None]]:
     ).fetchall()
 
 
-@pytest.mark.unit
 def test_upgrade_splits_a_speaker_heard_on_two_feeds_and_downgrade_joins_names_again(
     tmp_path: Path,
 ) -> None:
@@ -126,7 +125,6 @@ def test_upgrade_splits_a_speaker_heard_on_two_feeds_and_downgrade_joins_names_a
     ]
 
 
-@pytest.mark.unit
 def test_downgrade_joins_only_names_sqlite_holds_equal(tmp_path: Path) -> None:
     """The old index folds ASCII case alone, so Éva and éva stay two speakers."""
     db_path = tmp_path / "anypod.db"
