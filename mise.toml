@@ -3,24 +3,8 @@ min_version = "2026.12.16"
 [settings]
 # Every tool, and every package mise locks under it, waits 3 days after release.
 minimum_release_age = "3d"
-# `mise upgrade --pr` is experimental.
+# `mise deps upgrade` is experimental.
 experimental = true
-
-# `mise upgrade --pr` opens one pull request per group. The weekly maintenance runs it; see the
-# update-dependencies skill.
-[upgrade_prs.groups.tools]
-tools = ["*"]
-bump = true
-
-# No minimum_release_age here: uv applies exclude-newer from pyproject.toml, with its yt-dlp
-# exemption. An age set here would write a fixed date into uv.lock, which fails `uv sync --locked`.
-[upgrade_prs.groups.uv]
-uv = ["*"]
-
-[upgrade_prs.groups.github-actions]
-github-actions = ["*"]
-bump = true
-minimum_release_age = "3d"
 
 [tools]
 hk = "2.18.0"
