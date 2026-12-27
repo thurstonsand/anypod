@@ -681,6 +681,10 @@ def test_unknown_yaml_keys_and_unbounded_feed_produce_warnings(tmp_path: Path):
         yaml.safe_dump(
             {
                 "bogus_top": 1,
+                "editor": {"model": "openai:gpt-6.2-sol", "reasoning_efort": "high"},
+                "defaults": {
+                    "editor": {"model": "openai:gpt-6.2-sol", "efort": "high"},
+                },
                 "feeds": {
                     "unbounded_feed": {
                         "url": "https://example.com/channel",
@@ -690,6 +694,7 @@ def test_unknown_yaml_keys_and_unbounded_feed_produce_warnings(tmp_path: Path):
                             "title": "Show",
                             "artwork": "http://example.com/a.jpg",
                         },
+                        "editor": {"model": "anthropic:claude", "modle": "x"},
                     }
                 },
             },
@@ -703,6 +708,11 @@ def test_unknown_yaml_keys_and_unbounded_feed_produce_warnings(tmp_path: Path):
     assert "keep_latest" in warnings_joined
     assert "artwork" in warnings_joined
     assert "neither 'since' nor 'keep_last'" in warnings_joined
+    assert {
+        "Unrecognized key 'reasoning_efort' in top-level 'editor' (ignored).",
+        "Unrecognized editor key 'efort' in top-level 'defaults' (ignored).",
+        "Unrecognized editor key 'modle' in feed 'unbounded_feed' (ignored).",
+    } <= set(settings.config_warnings)
 
 
 def test_example_feeds_yaml_loads_cleanly():

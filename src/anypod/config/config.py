@@ -38,8 +38,8 @@ import pytimeparse2  # pyright: ignore[reportMissingTypeStubs]
 import yaml
 
 from ..exceptions import ConfigLoadError
-from .feed_config import FeedConfig
-from .types import Editor, FeedMetadataOverrides
+from .feed_config import BLOCKS, FeedConfig
+from .types import Editor
 from .yaml_edit import has_cycle
 
 logger = logging.getLogger(__name__)
@@ -68,6 +68,29 @@ class DebugMode(StrEnum):
     DOWNLOADER = "downloader"
 
 
+def _block_warnings(owner: dict[str, Any], where: str) -> list[str]:
+    """Return a warning for each unknown key in the blocks, such as ``metadata``, of ``owner``.
+
+    Args:
+        owner: A feed, or ``defaults``, as written in the YAML.
+        where: Where ``owner`` sits, such as ``feed 'news'``.
+
+    Returns:
+        The warnings, in block order and then key order.
+    """
+    warnings: list[str] = []
+    for name, block in BLOCKS.items():
+        raw_block = owner.get(name)
+        if not isinstance(raw_block, dict):
+            continue
+        for key in sorted(cast(dict[str, Any], raw_block).keys(), key=str):
+            if key not in block.model_fields:
+                warnings.append(
+                    f"Unrecognized {name} key '{key}' in {where} (ignored)."
+                )
+    return warnings
+
+
 def _collect_yaml_unknown_key_warnings(
     settings_cls: type[BaseSettings], yaml_data: dict[str, Any]
 ) -> None:
@@ -85,8 +108,15 @@ def _collect_yaml_unknown_key_warnings(
         if key not in valid_top_keys:
             warnings.append(f"Unrecognized top-level config key '{key}' (ignored).")
 
+    raw_editor = yaml_data.get("editor")
+    if isinstance(raw_editor, dict):
+        for ekey in sorted(cast(dict[str, Any], raw_editor).keys(), key=str):
+            if ekey not in Editor.model_fields:
+                warnings.append(
+                    f"Unrecognized key '{ekey}' in top-level 'editor' (ignored)."
+                )
+
     valid_feed_keys = set(FeedConfig.model_fields.keys())
-    valid_meta_keys = set(FeedMetadataOverrides.model_fields.keys())
 
     raw_defaults = yaml_data.get("defaults")
     if isinstance(raw_defaults, dict):
@@ -96,13 +126,7 @@ def _collect_yaml_unknown_key_warnings(
                 warnings.append(
                     f"Unrecognized key '{dkey}' in top-level 'defaults' (ignored)."
                 )
-        raw_default_meta = defaults_dict.get("metadata")
-        if isinstance(raw_default_meta, dict):
-            for mkey in sorted(cast(dict[str, Any], raw_default_meta).keys(), key=str):
-                if mkey not in valid_meta_keys:
-                    warnings.append(
-                        f"Unrecognized metadata key '{mkey}' in top-level 'defaults' (ignored)."
-                    )
+        warnings.extend(_block_warnings(defaults_dict, "top-level 'defaults'"))
 
     raw_feeds = yaml_data.get("feeds")
     if isinstance(raw_feeds, dict):
@@ -115,13 +139,7 @@ def _collect_yaml_unknown_key_warnings(
                     warnings.append(
                         f"Unrecognized config key '{fkey}' in feed '{feed_id}' (ignored)."
                     )
-            raw_meta = feed_dict.get("metadata")
-            if isinstance(raw_meta, dict):
-                for mkey in sorted(cast(dict[str, Any], raw_meta).keys(), key=str):
-                    if mkey not in valid_meta_keys:
-                        warnings.append(
-                            f"Unrecognized metadata key '{mkey}' in feed '{feed_id}' (ignored)."
-                        )
+            warnings.extend(_block_warnings(feed_dict, f"feed '{feed_id}'"))
 
     _PENDING_CONFIG_WARNINGS.set(warnings or None)
 
