@@ -93,7 +93,6 @@ def sample_queued_item() -> Download:
 # --- Tests for Pruner.identify_prune_candidates ---
 
 
-@pytest.mark.asyncio
 async def testidentify_prune_candidates_keep_last_only(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -120,7 +119,6 @@ async def testidentify_prune_candidates_keep_last_only(
     mock_download_db.get_downloads_to_prune_by_since.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def testidentify_prune_candidates_date_only(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -146,7 +144,6 @@ async def testidentify_prune_candidates_date_only(
     mock_download_db.get_downloads_to_prune_by_keep_last.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def testidentify_prune_candidates_both_rules_union(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -183,7 +180,6 @@ async def testidentify_prune_candidates_both_rules_union(
     )
 
 
-@pytest.mark.asyncio
 async def testidentify_prune_candidates_no_rules_returns_empty(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -198,7 +194,6 @@ async def testidentify_prune_candidates_no_rules_returns_empty(
     mock_download_db.get_downloads_to_prune_by_since.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def testidentify_prune_candidates_keep_last_db_error_raises_prune_error(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -219,7 +214,6 @@ async def testidentify_prune_candidates_keep_last_db_error_raises_prune_error(
 # --- Tests for Pruner._handle_image_deletion ---
 
 
-@pytest.mark.asyncio
 async def test_handle_image_deletion_success(
     pruner: Pruner,
     mock_file_manager: AsyncMock,
@@ -238,7 +232,6 @@ async def test_handle_image_deletion_success(
     )
 
 
-@pytest.mark.asyncio
 async def test_handle_image_deletion_no_thumbnail_ext(
     pruner: Pruner,
     mock_file_manager: AsyncMock,
@@ -254,7 +247,6 @@ async def test_handle_image_deletion_no_thumbnail_ext(
 # --- Tests for Pruner._handle_transcript_deletion ---
 
 
-@pytest.mark.asyncio
 async def test_handle_transcript_deletion_success(
     pruner: Pruner,
     mock_file_manager: AsyncMock,
@@ -272,7 +264,6 @@ async def test_handle_transcript_deletion_success(
     )
 
 
-@pytest.mark.asyncio
 async def test_handle_transcript_deletion_no_transcript_metadata(
     pruner: Pruner,
     mock_file_manager: AsyncMock,
@@ -285,7 +276,6 @@ async def test_handle_transcript_deletion_no_transcript_metadata(
     mock_file_manager.delete_transcript.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_handle_transcript_deletion_missing_lang_skips(
     pruner: Pruner,
     mock_file_manager: AsyncMock,
@@ -301,7 +291,6 @@ async def test_handle_transcript_deletion_missing_lang_skips(
     mock_file_manager.delete_transcript.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_handle_transcript_deletion_missing_ext_skips(
     pruner: Pruner,
     mock_file_manager: AsyncMock,
@@ -317,7 +306,6 @@ async def test_handle_transcript_deletion_missing_ext_skips(
     mock_file_manager.delete_transcript.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_handle_transcript_deletion_file_not_found_continues(
     pruner: Pruner,
     mock_file_manager: AsyncMock,
@@ -339,7 +327,6 @@ async def test_handle_transcript_deletion_file_not_found_continues(
     )
 
 
-@pytest.mark.asyncio
 async def test_handle_transcript_deletion_file_operation_error_raises_prune_error(
     pruner: Pruner,
     mock_file_manager: AsyncMock,
@@ -363,7 +350,6 @@ async def test_handle_transcript_deletion_file_operation_error_raises_prune_erro
 # --- Tests for Pruner._handle_file_deletion ---
 
 
-@pytest.mark.asyncio
 async def test_handle_file_deletion_success(
     pruner: Pruner,
     mock_file_manager: AsyncMock,
@@ -377,7 +363,6 @@ async def test_handle_file_deletion_success(
     )
 
 
-@pytest.mark.asyncio
 async def test_handle_file_deletion_file_operation_error_raises_prune_error(
     pruner: Pruner,
     mock_file_manager: AsyncMock,
@@ -398,7 +383,6 @@ async def test_handle_file_deletion_file_operation_error_raises_prune_error(
 # --- Tests for Pruner._process_single_download_for_pruning ---
 
 
-@pytest.mark.asyncio
 async def test_process_single_download_downloaded_file_deleted_successfully(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -426,7 +410,6 @@ async def test_process_single_download_downloaded_file_deleted_successfully(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "archive_error",
     [
@@ -460,7 +443,6 @@ async def test_process_single_download_keeps_files_when_archive_does_not_apply(
     mock_file_manager.delete_transcript.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_process_single_download_downloaded_file_not_found_returns_false(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -489,7 +471,6 @@ async def test_process_single_download_downloaded_file_not_found_returns_false(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [DownloadStatus.QUEUED, DownloadStatus.UPCOMING])
 async def test_process_single_download_non_downloaded_no_file_deletion(
     pruner: Pruner,
@@ -516,7 +497,6 @@ async def test_process_single_download_non_downloaded_no_file_deletion(
     )
 
 
-@pytest.mark.asyncio
 async def test_process_single_download_downloaded_with_transcript_deletes_all(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -555,7 +535,6 @@ async def test_process_single_download_downloaded_with_transcript_deletes_all(
     )
 
 
-@pytest.mark.asyncio
 async def test_process_single_download_transcript_deletion_error_continues(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -596,7 +575,6 @@ async def test_process_single_download_transcript_deletion_error_continues(
 # --- Tests for Pruner.prune_feed_downloads ---
 
 
-@pytest.mark.asyncio
 async def test_prune_feed_downloads_no_candidates_returns_zero_counts(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -613,7 +591,6 @@ async def test_prune_feed_downloads_no_candidates_returns_zero_counts(
     assert files_deleted_count == 0
 
 
-@pytest.mark.asyncio
 async def test_prune_feed_downloads_processes_candidates_and_counts(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -654,7 +631,6 @@ async def test_prune_feed_downloads_processes_candidates_and_counts(
     )
 
 
-@pytest.mark.asyncio
 async def test_prune_feed_downloads_candidate_identification_error_raises_prune_error(
     pruner: Pruner,
     mock_download_db: MagicMock,
@@ -672,7 +648,6 @@ async def test_prune_feed_downloads_candidate_identification_error_raises_prune_
     assert exc_info.value.__cause__ is db_error
 
 
-@pytest.mark.asyncio
 async def test_prune_feed_downloads_individual_failure_continues_processing(
     pruner: Pruner,
     mock_download_db: MagicMock,

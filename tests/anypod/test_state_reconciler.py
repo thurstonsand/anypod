@@ -313,7 +313,6 @@ def feed_config_with_metadata() -> FeedConfig:
 # --- Tests for StateReconciler._handle_new_feed ---
 
 
-@pytest.mark.asyncio
 async def test_handle_new_feed_basic(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -331,7 +330,6 @@ async def test_handle_new_feed_basic(
     assert inserted_feed.last_successful_sync is not None
 
 
-@pytest.mark.asyncio
 async def test_handle_new_feed_with_metadata(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -357,7 +355,6 @@ async def test_handle_new_feed_with_metadata(
     assert inserted_feed.explicit == metadata.explicit
 
 
-@pytest.mark.asyncio
 async def test_handle_new_feed_with_since(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -376,7 +373,6 @@ async def test_handle_new_feed_with_since(
     assert inserted_feed.since == since_date
 
 
-@pytest.mark.asyncio
 async def test_handle_new_feed_database_error(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -392,7 +388,6 @@ async def test_handle_new_feed_database_error(
 # --- Tests for StateReconciler._retire_feed ---
 
 
-@pytest.mark.asyncio
 async def test_retire_feed_disables_it_and_deletes_nothing(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -407,7 +402,6 @@ async def test_retire_feed_disables_it_and_deletes_nothing(
     assert not mock_download_db.mock_calls
 
 
-@pytest.mark.asyncio
 async def test_retire_feed_database_error(
     state_reconciler: StateReconciler, mock_feed_db: MagicMock
 ) -> None:
@@ -423,7 +417,6 @@ async def test_retire_feed_database_error(
 # --- Tests for StateReconciler._handle_existing_feed ---
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_feed_no_changes(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -440,7 +433,6 @@ async def test_handle_existing_feed_no_changes(
     mock_feed_db.upsert_feed.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("since", [None, datetime(2023, 6, 1, tzinfo=UTC)])
 async def test_handle_existing_feed_enable(
     state_reconciler: StateReconciler,
@@ -469,7 +461,6 @@ async def test_handle_existing_feed_enable(
     assert updated_feed.last_failed_sync is None
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_feed_disable(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -492,7 +483,6 @@ async def test_handle_existing_feed_disable(
     assert updated_feed.is_enabled is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("turned_on", [True, False])
 async def test_handle_existing_feed_transcribe_change_empties_the_queue_only_when_off(
     state_reconciler: StateReconciler,
@@ -518,7 +508,6 @@ async def test_handle_existing_feed_transcribe_change_empties_the_queue_only_whe
     )
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_feed_url_change(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -559,7 +548,6 @@ def _fetched_as_discovered(**kwargs: Any) -> Feed:
     )
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_feed_manual_to_scheduled_rediscovers_the_source(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -590,7 +578,6 @@ async def test_handle_existing_feed_manual_to_scheduled_rediscovers_the_source(
     assert updated_feed.source_type == SourceType.SINGLE_VIDEO
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_feed_without_resolved_url_discovers_it_once(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -682,7 +669,6 @@ def podcast_reconciler(
     )
 
 
-@pytest.mark.asyncio
 async def test_handle_new_feed_stores_a_podcast_feed_as_podcast(
     podcast_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -698,7 +684,6 @@ async def test_handle_new_feed_stores_a_podcast_feed_as_podcast(
     mock_ytdlp_wrapper.fetch_playlist_metadata.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_podcast_feed_with_yt_args_fails_its_apply(
     podcast_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -723,7 +708,6 @@ async def test_a_podcast_feed_with_yt_args_fails_its_apply(
     mock_feed_db.upsert_feed.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_podcast_feed_is_not_rediscovered(
     podcast_reconciler: StateReconciler,
     podcast_source: MagicMock,
@@ -748,7 +732,6 @@ async def test_handle_existing_podcast_feed_is_not_rediscovered(
     podcast_source.fetch_feed.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_feed_metadata_changes(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -779,7 +762,6 @@ async def test_handle_existing_feed_metadata_changes(
     assert updated_feed.remote_image_url == metadata.image_url
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_feed_since_removal_resets_sync_timestamp(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -815,7 +797,6 @@ async def test_handle_existing_feed_since_removal_resets_sync_timestamp(
 # --- Tests for StateReconciler._handle_constraint_changes ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("stored", "config", "total", "new_sync", "restored"),
     [
@@ -932,7 +913,6 @@ async def test_handle_constraint_changes(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("config", "new_sync"),
     [((MAY, 3), (MAY, SINCE)), ((JUNE, 5), (JUNE, KEEP_LAST))],
@@ -958,7 +938,6 @@ async def test_handle_constraint_changes_no_archived_downloads(
     mock_download_db.requeue_downloads.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_handle_constraint_changes_database_error(
     state_reconciler: StateReconciler,
     mock_download_db: MagicMock,
@@ -989,7 +968,6 @@ async def test_handle_constraint_changes_database_error(
 # --- Tests for StateReconciler._handle_image_url_changes ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("db_url", "override", "current_url", "method", "outcome", "expected"),
     [
@@ -1049,7 +1027,6 @@ async def test_handle_image_url_changes(
 # --- Tests for StateReconciler.reconcile_feed ---
 
 
-@pytest.mark.asyncio
 async def test_reconcile_feed_retires_feed_removed_from_config_once(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -1071,7 +1048,6 @@ async def test_reconcile_feed_retires_feed_removed_from_config_once(
     mock_feed_db.retire_feed.assert_awaited_once_with(REMOVED_FEED_ID, None)
 
 
-@pytest.mark.asyncio
 async def test_new_manual_feed_is_inserted_without_discovery(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -1099,7 +1075,6 @@ async def test_new_manual_feed_is_inserted_without_discovery(
     assert inserted_feed.title == "Manual Feed"
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_manual_feed_updates_metadata_and_image(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -1155,7 +1130,6 @@ async def test_handle_existing_manual_feed_updates_metadata_and_image(
 # --- Tests for StateReconciler._handle_transcript_config_changes ---
 
 
-@pytest.mark.asyncio
 async def test_handle_transcript_config_changes_enable_transcripts(
     state_reconciler: StateReconciler,
     mock_download_db: MagicMock,
@@ -1209,7 +1183,6 @@ async def test_handle_transcript_config_changes_enable_transcripts(
     assert second_call_args[0].transcript_source == TranscriptSource.AUTO
 
 
-@pytest.mark.asyncio
 async def test_handle_transcript_config_changes_disable_transcripts(
     state_reconciler: StateReconciler,
     mock_download_db: MagicMock,
@@ -1248,7 +1221,6 @@ async def test_handle_transcript_config_changes_disable_transcripts(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("lang", "source"),
     [("es", TranscriptSource.CREATOR), ("en", TranscriptSource.AUTO)],
@@ -1308,7 +1280,6 @@ async def test_handle_transcript_config_changes_language_or_priority_change(
     assert run_id_arg is None
 
 
-@pytest.mark.asyncio
 async def test_handle_transcript_config_changes_no_changes(
     state_reconciler: StateReconciler,
     mock_download_db: MagicMock,
@@ -1337,7 +1308,6 @@ async def test_handle_transcript_config_changes_no_changes(
 # --- Tests for StateReconciler._download_transcripts_for_downloads ---
 
 
-@pytest.mark.asyncio
 async def test_download_transcripts_for_downloads_skips_existing(
     state_reconciler: StateReconciler,
     mock_ytdlp_wrapper: MagicMock,
@@ -1365,7 +1335,6 @@ async def test_download_transcripts_for_downloads_skips_existing(
     mock_downloader.download_artifacts.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_download_transcripts_for_downloads_transcript_unavailable(
     state_reconciler: StateReconciler,
     mock_ytdlp_wrapper: MagicMock,
@@ -1399,7 +1368,6 @@ async def test_download_transcripts_for_downloads_transcript_unavailable(
     mock_downloader.download_artifacts.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_download_transcripts_for_downloads_download_returns_failure(
     state_reconciler: StateReconciler,
     mock_ytdlp_wrapper: MagicMock,
@@ -1438,7 +1406,6 @@ async def test_download_transcripts_for_downloads_download_returns_failure(
 # --- Tests for StateReconciler._delete_transcripts_for_downloads ---
 
 
-@pytest.mark.asyncio
 async def test_delete_transcripts_for_downloads_skips_without_transcript(
     state_reconciler: StateReconciler,
     mock_file_manager: MagicMock,
@@ -1458,7 +1425,6 @@ async def test_delete_transcripts_for_downloads_skips_without_transcript(
     mock_download_db.set_transcript_metadata.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error", [FileNotFoundError("Not found"), FileOperationError("IO error")]
 )
@@ -1487,7 +1453,6 @@ async def test_delete_transcripts_for_downloads_file_error(
     )
 
 
-@pytest.mark.asyncio
 async def test_delete_transcripts_for_downloads_db_error(
     state_reconciler: StateReconciler,
     mock_file_manager: MagicMock,
@@ -1513,7 +1478,6 @@ async def test_delete_transcripts_for_downloads_db_error(
 # --- Tests for StateReconciler._handle_existing_feed with transcripts ---
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_feed_transcript_lang_added(
     state_reconciler: StateReconciler,
     mock_download_db: MagicMock,
@@ -1546,7 +1510,6 @@ async def test_handle_existing_feed_transcript_lang_added(
     mock_ytdlp_wrapper.fetch_new_downloads_metadata.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_feed_transcript_lang_removed(
     state_reconciler: StateReconciler,
     mock_download_db: MagicMock,
@@ -1577,7 +1540,6 @@ async def test_handle_existing_feed_transcript_lang_removed(
 # --- Tests for StateReconciler.reconcile_local_state ---
 
 
-@pytest.mark.asyncio
 async def test_reconcile_local_state_retires_removed_and_disables_paused_without_ytdlp(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,

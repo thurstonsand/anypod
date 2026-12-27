@@ -143,7 +143,6 @@ async def _search(
     }, result.total
 
 
-@pytest.mark.asyncio
 async def test_a_speaker_matches_only_where_they_say_every_word(
     index: TranscriptIndex,
 ) -> None:
@@ -162,7 +161,6 @@ async def test_a_speaker_matches_only_where_they_say_every_word(
     assert {speaker for speaker, _ in bob["bob"]} == {"Bob"}
 
 
-@pytest.mark.asyncio
 async def test_indexing_an_episode_already_indexed_replaces_it(
     index: TranscriptIndex,
 ) -> None:
@@ -182,7 +180,6 @@ async def test_indexing_an_episode_already_indexed_replaces_it(
     assert (list(cheese), cheese_total) == (["alice"], 1)
 
 
-@pytest.mark.asyncio
 async def test_the_first_search_waits_for_the_first_sync(
     index: TranscriptIndex,
 ) -> None:
@@ -201,7 +198,6 @@ async def test_the_first_search_waits_for_the_first_sync(
     assert store.syncs == 1
 
 
-@pytest.mark.asyncio
 async def test_a_later_search_answers_from_the_index_while_a_sync_runs(
     index: TranscriptIndex,
 ) -> None:
@@ -226,7 +222,6 @@ async def test_a_later_search_answers_from_the_index_while_a_sync_runs(
     assert list(after) == ["alice"]
 
 
-@pytest.mark.asyncio
 async def test_requests_during_a_sync_make_one_more_sync_that_reads_what_they_changed(
     index: TranscriptIndex,
 ) -> None:

@@ -8,7 +8,6 @@ import sqlite3
 from helpers.admin_seed import make_download
 from helpers.alembic import downgrade_migrations, run_migrations
 from helpers.downloads import seed_download
-import pytest
 
 from anypod.db import DownloadDatabase, FeedDatabase, events
 from anypod.db.sqlalchemy_core import SqlalchemyCore
@@ -23,7 +22,6 @@ def _event_types(db_path: Path) -> list[str]:
         return [t for (t,) in db.execute("SELECT type FROM event")]
 
 
-@pytest.mark.asyncio
 async def test_upgrading_queues_the_chapters_of_held_transcribed_episodes_alone(
     tmp_path: Path,
 ) -> None:

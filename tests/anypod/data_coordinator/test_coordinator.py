@@ -179,7 +179,6 @@ async def _served_download(
     return served
 
 
-@pytest.mark.asyncio
 async def test_download_phase_skips_a_download_removed_after_the_list_was_read(
     core: SqlalchemyCore,
 ) -> None:
@@ -210,7 +209,6 @@ async def test_download_phase_skips_a_download_removed_after_the_list_was_read(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failing_step", ["download", "conversion"])
 async def test_failed_retry_of_a_downloaded_episode_keeps_it_in_the_feed(
     core: SqlalchemyCore, paths: PathManager, failing_step: str
@@ -269,7 +267,6 @@ async def test_failed_retry_of_a_downloaded_episode_keeps_it_in_the_feed(
     assert await _staging_leftovers(paths) == []
 
 
-@pytest.mark.asyncio
 async def test_a_run_reports_convert_while_each_episode_converts(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -331,7 +328,6 @@ async def test_a_run_reports_convert_while_each_episode_converts(
     assert tracker.run.downloaded_count == 1
 
 
-@pytest.mark.asyncio
 async def test_retry_into_another_format_deletes_the_old_file_once_the_rss_links_the_new(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -384,7 +380,6 @@ async def test_retry_into_another_format_deletes_the_old_file_once_the_rss_links
     assert await _staging_leftovers(paths) == []
 
 
-@pytest.mark.asyncio
 async def test_download_removed_while_it_is_fetched_stays_skipped(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -421,7 +416,6 @@ async def test_download_removed_while_it_is_fetched_stays_skipped(
     assert await _staging_leftovers(paths) == []
 
 
-@pytest.mark.asyncio
 async def test_add_download_of_an_episode_older_than_since_is_archived_by_the_same_run(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -477,7 +471,6 @@ async def test_add_download_of_an_episode_older_than_since_is_archived_by_the_sa
     ]
 
 
-@pytest.mark.asyncio
 async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
     core: SqlalchemyCore,
 ) -> None:
@@ -520,7 +513,6 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
     assert not downloader.refresh_artifacts.called
 
 
-@pytest.mark.asyncio
 async def test_a_metadata_refresh_stores_the_uploader_of_an_episode_that_had_none(
     core: SqlalchemyCore,
 ) -> None:
@@ -559,7 +551,6 @@ async def test_a_metadata_refresh_stores_the_uploader_of_an_episode_that_had_non
     assert tracker.run.errors == []
 
 
-@pytest.mark.asyncio
 async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_source_fails(
     core: SqlalchemyCore,
 ) -> None:
@@ -617,7 +608,6 @@ def _refreshing(
     return coordinator, enqueuer, downloader
 
 
-@pytest.mark.asyncio
 async def test_refreshing_the_transcript_of_an_episode_without_media_says_it_was_not_redone(
     core: SqlalchemyCore,
 ) -> None:
@@ -655,7 +645,6 @@ def _chaptered(status: DownloadStatus, description: str | None) -> Download:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("what", "config", "download", "error"),
     [
@@ -748,7 +737,6 @@ async def test_refreshing_chapters_or_the_edit_queues_them_without_asking_the_so
     assert not downloader.refresh_artifacts.called
 
 
-@pytest.mark.asyncio
 async def test_refreshing_the_transcript_of_a_feed_that_does_not_transcribe_fetches_the_captions(
     core: SqlalchemyCore,
 ) -> None:
@@ -768,7 +756,6 @@ async def test_refreshing_the_transcript_of_a_feed_that_does_not_transcribe_fetc
     assert await download_db.next_transcription(excluding=[]) is None
 
 
-@pytest.mark.asyncio
 async def test_download_removed_while_its_fetch_fails_keeps_its_retry_state(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -803,7 +790,6 @@ async def test_download_removed_while_its_fetch_fails_keeps_its_retry_state(
     assert tracker.run.errors == []
 
 
-@pytest.mark.asyncio
 async def test_a_feed_whose_rss_fails_to_write_leaves_the_other_feeds_released(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:

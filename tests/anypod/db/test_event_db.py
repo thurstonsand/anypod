@@ -119,7 +119,6 @@ async def _oldest_first(event_db: EventDatabase) -> list[Event]:
 # --- record_sightings ---
 
 
-@pytest.mark.asyncio
 async def test_record_sightings_writes_seen_once_and_a_rejection_once_per_rule(
     event_db: EventDatabase,
 ) -> None:
@@ -137,7 +136,6 @@ async def test_record_sightings_writes_seen_once_and_a_rejection_once_per_rule(
     ]
 
 
-@pytest.mark.asyncio
 async def test_record_sightings_rejects_again_after_the_entry_was_queued(
     event_db: EventDatabase, db_core: SqlalchemyCore
 ) -> None:
@@ -157,7 +155,6 @@ async def test_record_sightings_rejects_again_after_the_entry_was_queued(
     ]
 
 
-@pytest.mark.asyncio
 async def test_record_sightings_of_a_stored_download_skips_seen_and_the_cursor_break(
     event_db: EventDatabase, db_core: SqlalchemyCore
 ) -> None:
@@ -177,7 +174,6 @@ async def test_record_sightings_of_a_stored_download_skips_seen_and_the_cursor_b
     ]
 
 
-@pytest.mark.asyncio
 async def test_record_sightings_of_a_cursor_break_on_a_posts_attachment_names_its_download(
     event_db: EventDatabase,
     db_core: SqlalchemyCore,
@@ -232,7 +228,6 @@ async def test_record_sightings_of_a_cursor_break_on_a_posts_attachment_names_it
     ]
 
 
-@pytest.mark.asyncio
 async def test_record_sightings_of_a_listing_past_sqlites_variable_limit(
     event_db: EventDatabase, db_core: SqlalchemyCore
 ) -> None:
@@ -256,7 +251,6 @@ async def test_record_sightings_of_a_listing_past_sqlites_variable_limit(
 # --- list_events ---
 
 
-@pytest.mark.asyncio
 async def test_list_events_filters_newest_first_and_counts_what_it_cut(
     event_db: EventDatabase,
 ) -> None:
@@ -291,7 +285,6 @@ async def test_list_events_filters_newest_first_and_counts_what_it_cut(
     assert of_run_total == 3
 
 
-@pytest.mark.asyncio
 async def test_list_events_since_and_until_are_inclusive(
     event_db: EventDatabase,
 ) -> None:
@@ -309,7 +302,6 @@ async def test_list_events_since_and_until_are_inclusive(
 # --- events_of_runs and delete_before ---
 
 
-@pytest.mark.asyncio
 async def test_events_of_runs_returns_each_runs_newest_events_up_to_the_limit(
     event_db: EventDatabase,
 ) -> None:
@@ -328,7 +320,6 @@ async def test_events_of_runs_returns_each_runs_newest_events_up_to_the_limit(
     }
 
 
-@pytest.mark.asyncio
 async def test_events_of_runs_picks_by_time_not_insertion_order(
     event_db: EventDatabase,
 ) -> None:
@@ -352,7 +343,6 @@ async def test_events_of_runs_picks_by_time_not_insertion_order(
     assert [e.summary for e in by_run["run_1"]] == ["Later."]
 
 
-@pytest.mark.asyncio
 async def test_delete_before_removes_only_older_events(
     event_db: EventDatabase,
 ) -> None:

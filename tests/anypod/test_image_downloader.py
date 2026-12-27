@@ -80,7 +80,6 @@ def image_downloader(
 # --- Tests: download_feed_image_direct ---
 
 
-@pytest.mark.asyncio
 async def test_download_feed_image_direct_invalid_feed_id(
     image_downloader: ImageDownloader,
 ) -> None:
@@ -91,7 +90,6 @@ async def test_download_feed_image_direct_invalid_feed_id(
     assert exc.value.url == "https://x"
 
 
-@pytest.mark.asyncio
 async def test_download_feed_image_direct_http_error(
     respx_mock: respx.Router,
     image_downloader: ImageDownloader,
@@ -129,7 +127,6 @@ def _feed_config(source_url: str, yt_args: list[str]) -> FeedConfig:
     )
 
 
-@pytest.mark.asyncio
 async def test_download_feed_image_from_source_success(
     image_downloader: ImageDownloader,
     ytdlp_wrapper_mock: MagicMock,
@@ -158,7 +155,6 @@ async def test_download_feed_image_from_source_success(
     )
 
 
-@pytest.mark.asyncio
 async def test_download_feed_image_from_source_returns_none(
     image_downloader: ImageDownloader,
     ytdlp_wrapper_mock: MagicMock,
@@ -173,7 +169,6 @@ async def test_download_feed_image_from_source_returns_none(
     assert res is None
 
 
-@pytest.mark.asyncio
 async def test_download_feed_image_from_source_wraps_error(
     image_downloader: ImageDownloader,
     ytdlp_wrapper_mock: MagicMock,

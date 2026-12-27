@@ -236,7 +236,6 @@ def _stored(*chapters: tuple[float, str]) -> list[Chapter]:
 _CREATORS = _stored((0, "Intro"), (14, "Squarespace"), (25, "Rockets"))
 
 
-@pytest.mark.asyncio
 async def test_the_editor_moves_the_creators_chapters_and_marks_the_ad(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -342,7 +341,6 @@ async def test_the_editor_moves_the_creators_chapters_and_marks_the_ad(
     data_coordinator.regenerate_rss.assert_awaited_once_with(FEED)
 
 
-@pytest.mark.asyncio
 async def test_the_first_message_lists_the_creators_chapters_and_the_prompt_fits_them(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -393,7 +391,6 @@ async def test_the_first_message_lists_the_creators_chapters_and_the_prompt_fits
     ]
 
 
-@pytest.mark.asyncio
 async def test_without_an_editor_the_creators_chapters_are_stored_alone(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -419,7 +416,6 @@ async def test_without_an_editor_the_creators_chapters_are_stored_alone(
     data_coordinator.regenerate_rss.assert_awaited_once_with(FEED)
 
 
-@pytest.mark.asyncio
 async def test_a_failed_run_leaves_the_creators_chapters_and_is_not_retried(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -452,7 +448,6 @@ async def test_a_failed_run_leaves_the_creators_chapters_and_is_not_retried(
     data_coordinator.regenerate_rss.assert_awaited_once_with(FEED)
 
 
-@pytest.mark.asyncio
 async def test_a_refusal_is_recorded_in_one_line_with_the_response_beside_it(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -483,7 +478,6 @@ async def test_a_refusal_is_recorded_in_one_line_with_the_response_beside_it(
     assert "signature" not in response["parts"][0]
 
 
-@pytest.mark.asyncio
 async def test_a_feeds_editor_writes_its_chapters_in_place_of_the_servers(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -573,7 +567,6 @@ async def _waiting(core: SqlalchemyCore, source_type: SourceType) -> str:
     return download_id
 
 
-@pytest.mark.asyncio
 async def test_a_mirrors_chapters_file_gives_the_creators_chapters(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -599,7 +592,6 @@ async def test_a_mirrors_chapters_file_gives_the_creators_chapters(
     assert (feed.call_count, file.call_count) == (1, 1)
 
 
-@pytest.mark.asyncio
 async def test_a_mirror_episode_without_a_chapters_file_takes_the_descriptions(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -628,7 +620,6 @@ async def test_a_mirror_episode_without_a_chapters_file_takes_the_descriptions(
     assert feed.call_count == respx_mock.calls.call_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.respx(assert_all_called=False)
 @pytest.mark.parametrize(
     ("feed", "file"),
@@ -698,7 +689,6 @@ async def test_a_chapters_file_that_cannot_be_had_leaves_the_descriptions(
     assert isinstance(warning.exc_info[1], SourceFetchError)
 
 
-@pytest.mark.asyncio
 async def test_a_feed_yt_dlp_reads_sends_no_request_for_chapters(
     core: SqlalchemyCore,
     paths: PathManager,

@@ -390,7 +390,6 @@ async def _text(store: TranscriptStore, download: Download) -> str:
     return " ".join(s.text for s in (await store.load(download)).sentences)
 
 
-@pytest.mark.asyncio
 async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -512,7 +511,6 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
     assert await DownloadDatabase(core).next_for_editor() is None
 
 
-@pytest.mark.asyncio
 async def test_a_long_transcript_is_sent_part_by_part_as_it_reads_by_then(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -567,7 +565,6 @@ async def test_a_long_transcript_is_sent_part_by_part_as_it_reads_by_then(
     assert "Pisco sentence 1 " in await _text(store, ep)
 
 
-@pytest.mark.asyncio
 async def test_the_part_being_read_settles_which_of_a_repeated_passage_moves(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -624,7 +621,6 @@ async def test_the_part_being_read_settles_which_of_a_repeated_passage_moves(
     assert [s for s in said if s[1] == twice] == [("Speaker 2", twice)] * 2
 
 
-@pytest.mark.asyncio
 async def test_a_fix_with_an_empty_right_is_refused_and_the_rest_of_its_batch_applied(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -668,7 +664,6 @@ async def test_a_fix_with_an_empty_right_is_refused_and_the_rest_of_its_batch_ap
     )
 
 
-@pytest.mark.asyncio
 async def test_a_quote_must_be_in_one_source_not_across_two(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -706,7 +701,6 @@ async def test_a_quote_must_be_in_one_source_not_across_two(
     ]
 
 
-@pytest.mark.asyncio
 async def test_the_next_episode_opens_with_the_names_and_spellings_the_last_one_taught(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -753,7 +747,6 @@ async def test_the_next_episode_opens_with_the_names_and_spellings_the_last_one_
     ]
 
 
-@pytest.mark.asyncio
 async def test_an_episode_is_edited_once_per_transcription(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -781,7 +774,6 @@ async def test_an_episode_is_edited_once_per_transcription(
     ] == ["anthropic:claude-test", "openai:gpt-test"]
 
 
-@pytest.mark.asyncio
 async def test_an_episode_queued_to_be_transcribed_again_waits_for_its_new_transcript(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -804,7 +796,6 @@ async def test_an_episode_queued_to_be_transcribed_again_waits_for_its_new_trans
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
 
 
-@pytest.mark.asyncio
 async def test_the_editor_starts_once_earlier_voices_are_recognised(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -838,7 +829,6 @@ async def test_the_editor_starts_once_earlier_voices_are_recognised(
     assert await _events(core, EventType.TRANSCRIPT_EDIT_FAILED) == []
 
 
-@pytest.mark.asyncio
 async def test_an_episode_without_voice_prints_is_edited(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -864,7 +854,6 @@ async def test_an_episode_without_voice_prints_is_edited(
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
 
 
-@pytest.mark.asyncio
 async def test_a_run_stopped_at_the_request_limit_keeps_what_it_did(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -895,7 +884,6 @@ async def test_a_run_stopped_at_the_request_limit_keeps_what_it_did(
     assert "Hasan says hello." in text
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("finish_reason", "error"),
     [
@@ -938,7 +926,6 @@ async def test_a_closing_reply_cut_off_or_filtered_is_a_failed_run(
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
 
 
-@pytest.mark.asyncio
 async def test_a_failed_run_is_recorded_and_not_tried_again_by_a_restart_or_another_model(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -979,7 +966,6 @@ async def test_a_failed_run_is_recorded_and_not_tried_again_by_a_restart_or_anot
     assert await _events(core, EventType.TRANSCRIPT_EDITED) == []
 
 
-@pytest.mark.asyncio
 async def test_asking_for_the_edit_edits_a_failed_or_edited_episode_then_its_chapters(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -1032,7 +1018,6 @@ async def test_asking_for_the_edit_edits_a_failed_or_edited_episode_then_its_cha
     assert await download_db.next_for_chapters(editor_on=True) is not None
 
 
-@pytest.mark.asyncio
 async def test_an_edit_asked_for_again_that_fails_leaves_the_chapters_and_is_listed(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -1079,7 +1064,6 @@ async def test_an_edit_asked_for_again_that_fails_leaves_the_chapters_and_is_lis
     assert (await download_db.editor_failures()).failed == {FEED: [ep.id]}
 
 
-@pytest.mark.asyncio
 async def test_without_an_editor_nothing_is_edited_and_without_a_key_the_edit_fails(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -1129,7 +1113,6 @@ def _refusal() -> ModelResponse:
     )
 
 
-@pytest.mark.asyncio
 async def test_a_refusal_is_one_line_and_its_response_is_kept_without_the_reasoning(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -1162,7 +1145,6 @@ async def test_a_refusal_is_one_line_and_its_response_is_kept_without_the_reason
     ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("unreachable", "edited"),
     [(1, True), (2, False)],
@@ -1204,7 +1186,6 @@ async def test_a_request_that_cannot_connect_is_sent_once_more(
     assert len(script.requests) == (3 if edited else 2)
 
 
-@pytest.mark.asyncio
 async def test_a_failure_other_than_a_connection_is_not_sent_again(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -1275,7 +1256,6 @@ def chat_host() -> Iterator[tuple[str, list[dict[str, Any]]]]:
     thread.join()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("effort", ["max", None])
 async def test_an_openai_compatible_host_is_sent_the_reasoning_effort_as_written(
     core: SqlalchemyCore,
@@ -1313,7 +1293,6 @@ async def test_an_openai_compatible_host_is_sent_the_reasoning_effort_as_written
     ] * 2
 
 
-@pytest.mark.asyncio
 async def test_a_redo_during_a_run_ends_in_one_edit_of_the_new_transcript(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -1347,7 +1326,6 @@ async def test_a_redo_during_a_run_ends_in_one_edit_of_the_new_transcript(
     assert "My guest is Pisco." in await _text(store, ep)
 
 
-@pytest.mark.asyncio
 async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_from_it(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -1401,7 +1379,6 @@ async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_fr
     assert await LayerDatabase(core).list_spellings(FEED, None) == ([], 0)
 
 
-@pytest.mark.asyncio
 async def test_a_podcast_that_remembers_no_spellings_offers_no_remember(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -1438,7 +1415,6 @@ async def test_a_podcast_that_remembers_no_spellings_offers_no_remember(
     assert "with Hassan." in await _text(store, other)
 
 
-@pytest.mark.asyncio
 async def test_a_run_cancelled_midway_writes_nothing_and_the_next_start_edits_the_episode(
     core: SqlalchemyCore,
     paths: PathManager,

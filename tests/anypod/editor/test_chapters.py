@@ -8,7 +8,6 @@ from datetime import date
 
 from helpers.model_script import Script, next_part
 from pydantic_ai.messages import TextPart, ToolCallPart
-import pytest
 
 from anypod.chapters.description import CreatorChapter
 from anypod.editor.chapters import CHAPTERS, run_chapters
@@ -70,7 +69,6 @@ async def _run(script: Script) -> tuple[list[float], Stop | None]:
     return [c.start for c in draft.chapters()], result.stopped
 
 
-@pytest.mark.asyncio
 async def test_a_tool_called_after_next_part_in_one_message_reads_the_part_the_model_had_read() -> (
     None
 ):
@@ -85,7 +83,6 @@ async def test_a_tool_called_after_next_part_in_one_message_reads_the_part_the_m
     assert (starts, stopped) == ([0.0, 45.0], None)
 
 
-@pytest.mark.asyncio
 async def test_a_tool_call_between_replies_before_the_end_starts_their_count_again() -> (
     None
 ):

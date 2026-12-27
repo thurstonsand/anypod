@@ -106,7 +106,6 @@ def test_every_recipe_tested_here_is_the_one_the_guide_gives() -> None:
     assert re.findall(r"^- [^:]+: `([^`]+)`", _RECIPES, re.MULTILINE) == tested
 
 
-@pytest.mark.asyncio
 async def test_video_only_keeps_the_87_video_posts_of_187_and_drops_audio_named_none(
     preview: Preview,
 ) -> None:
@@ -131,7 +130,6 @@ async def test_video_only_keeps_the_87_video_posts_of_187_and_drops_audio_named_
     assert _selected(youtube_recipe) == []
 
 
-@pytest.mark.asyncio
 async def test_title_matches_keeps_only_titles_that_start_with_ep(
     preview: Preview,
 ) -> None:
@@ -146,7 +144,6 @@ async def test_title_matches_keeps_only_titles_that_start_with_ep(
     assert _selected(recipe) == expected
 
 
-@pytest.mark.asyncio
 async def test_title_does_not_match_drops_every_title_with_audio_in_it(
     preview: Preview,
 ) -> None:
@@ -160,7 +157,6 @@ async def test_title_does_not_match_drops_every_title_with_audio_in_it(
     assert _selected(recipe) == expected
 
 
-@pytest.mark.asyncio
 async def test_longer_than_ten_minutes_keeps_entries_with_no_duration_only_with_the_question_mark(
     preview: Preview,
 ) -> None:

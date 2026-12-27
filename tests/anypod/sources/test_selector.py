@@ -63,7 +63,6 @@ async def selector(
         yield SourceSelector(ytdlp_source, podcast)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url",
     [
@@ -85,7 +84,6 @@ async def test_discover_sends_nothing_for_a_url_yt_dlp_has_a_handler_for(
     assert len(respx_mock.calls) == 0
 
 
-@pytest.mark.asyncio
 async def test_discover_finds_a_podcast_feed(
     selector: SourceSelector, ytdlp_source: MagicMock, respx_mock: respx.Router
 ) -> None:
@@ -99,7 +97,6 @@ async def test_discover_finds_a_podcast_feed(
     ytdlp_source.discover.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_discover_leaves_any_other_page_to_yt_dlp(
     selector: SourceSelector, respx_mock: respx.Router
 ) -> None:

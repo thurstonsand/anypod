@@ -149,7 +149,6 @@ def ytdlp_wrapper(
     ],
 )
 @patch.object(YtdlpCore, "extract_playlist_info")
-@pytest.mark.asyncio
 async def test_pot_provider_extractor_args(
     mock_extract_playlist_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -178,7 +177,6 @@ async def test_pot_provider_extractor_args(
 
 
 @patch.object(YtdlpCore, "extract_playlist_info")
-@pytest.mark.asyncio
 async def test_fetch_playlist_metadata_returns_feed(
     mock_extract_playlist_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -262,7 +260,6 @@ def _youtube_entry(video_id: str, title: str, upload_date: str) -> YtdlpInfo:
     ids=["older_than_cursor", "older_than_since"],
 )
 @patch.object(YtdlpCore, "extract_downloads_info")
-@pytest.mark.asyncio
 async def test_fetch_source_sightings_name_why_each_entry_was_not_taken(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -384,7 +381,6 @@ async def test_fetch_source_sightings_name_why_each_entry_was_not_taken(
     ids=["cursor", "cursor_at_since", "cursor_rewound_before_since", "since_earlier"],
 )
 @patch.object(YtdlpCore, "extract_downloads_info")
-@pytest.mark.asyncio
 async def test_fetch_source_blames_the_date_filter_for_an_entry_with_no_upload_date(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -437,7 +433,6 @@ async def test_fetch_source_blames_the_date_filter_for_an_entry_with_no_upload_d
     ids=["entry", "listing_before_any_entry", "listing_partway"],
 )
 @patch.object(YtdlpCore, "extract_downloads_info")
-@pytest.mark.asyncio
 async def test_fetch_source_keeps_an_entrys_error_and_raises_on_the_listings_own(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -485,7 +480,6 @@ async def test_fetch_source_keeps_an_entrys_error_and_raises_on_the_listings_own
 
 
 @patch.object(YtdlpCore, "extract_downloads_info")
-@pytest.mark.asyncio
 async def test_fetch_source_single_video_is_not_held_to_the_cursor(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -529,7 +523,6 @@ async def test_fetch_source_single_video_is_not_held_to_the_cursor(
 
 
 @patch.object(YtdlpCore, "extract_downloads_info")
-@pytest.mark.asyncio
 async def test_fetch_source_single_video_error_is_the_videos_own(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -574,7 +567,6 @@ async def test_fetch_source_single_video_error_is_the_videos_own(
 
 
 @patch.object(YtdlpCore, "extract_downloads_info")
-@pytest.mark.asyncio
 async def test_fetch_source_marks_a_posts_other_attachment_as_duplicate(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -767,7 +759,6 @@ _GONE = Rejection(
     [[], ["--trim-filenames", "9"], ["--print", 'anypod-observed {"id": "fake"}']],
     ids=["plain", "trim_filenames", "feed_print_like_a_tag"],
 )
-@pytest.mark.asyncio
 async def test_fetch_source_from_real_yt_dlp_is_unchanged_by_a_feeds_output_options(
     rss_source: str, real_ytdlp_wrapper: YtdlpWrapper, yt_args: list[str]
 ):
@@ -796,7 +787,6 @@ async def test_fetch_source_from_real_yt_dlp_is_unchanged_by_a_feeds_output_opti
     ]
 
 
-@pytest.mark.asyncio
 async def test_fetch_source_from_real_yt_dlp_keeps_entry_errors(
     rss_source: str, real_ytdlp_wrapper: YtdlpWrapper
 ):
@@ -812,7 +802,6 @@ async def test_fetch_source_from_real_yt_dlp_keeps_entry_errors(
     ]
 
 
-@pytest.mark.asyncio
 async def test_fetch_source_from_real_yt_dlp_raises_when_the_listing_fails(
     rss_source: str, real_ytdlp_wrapper: YtdlpWrapper
 ):
@@ -822,7 +811,6 @@ async def test_fetch_source_from_real_yt_dlp_raises_when_the_listing_fails(
 
 
 @patch.object(YtdlpCore, "extract_downloads_info")
-@pytest.mark.asyncio
 async def test_fetch_new_downloads_metadata_returns_downloads(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -886,7 +874,6 @@ async def test_fetch_new_downloads_metadata_returns_downloads(
 
 
 @patch.object(YtdlpCore, "download")
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("source_type", "expected_output"),
     [
@@ -924,7 +911,6 @@ async def test_download_feed_thumbnail_args(
 )
 @patch.object(YtdlpCore, "download")
 @patch("aiofiles.os.path.isfile")
-@pytest.mark.asyncio
 async def test_download_feed_thumbnail_returns_the_extension_it_finds(
     mock_is_file: AsyncMock,
     mock_ytdlcore_download: AsyncMock,
@@ -953,7 +939,6 @@ async def test_download_feed_thumbnail_returns_the_extension_it_finds(
 
 
 @patch.object(YtdlpCore, "download")
-@pytest.mark.asyncio
 async def test_download_media_thumbnail_success(
     mock_ytdlcore_download: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -999,7 +984,6 @@ async def test_download_media_thumbnail_success(
 
 
 @patch.object(YtdlpCore, "download")
-@pytest.mark.asyncio
 async def test_download_media_thumbnail_failure(
     mock_ytdlcore_download: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -1038,7 +1022,6 @@ async def test_download_media_thumbnail_failure(
 # --- Tests for YtdlpWrapper.download_transcript_only ---
 
 
-@pytest.mark.asyncio
 async def test_download_transcript_only_flattens_multiline_cues(
     ytdlp_wrapper: YtdlpWrapper,
     mock_youtube_handler: MagicMock,
@@ -1088,7 +1071,6 @@ async def test_download_transcript_only_flattens_multiline_cues(
 
 
 @patch.object(YtdlpCore, "download")
-@pytest.mark.asyncio
 async def test_download_media_to_file_downloads_into_the_target_directory(
     mock_ytdlcore_download: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -1138,7 +1120,6 @@ async def test_download_media_to_file_downloads_into_the_target_directory(
 
 
 @patch.object(YtdlpCore, "download")
-@pytest.mark.asyncio
 async def test_download_media_to_file_propagates_error_when_no_file(
     mock_ytdlcore_download: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
@@ -1199,7 +1180,6 @@ _KEEP_LAST = ["--playlist-items", ":5"]
     ],
 )
 @patch.object(YtdlpCore, "extract_downloads_info")
-@pytest.mark.asyncio
 async def test_cursor_and_keep_last_limit_listings_but_not_single_videos(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,

@@ -149,7 +149,6 @@ def test_extract_feed_metadata_minimal_data(
 # --- Tests for YoutubeHandler.extract_download_metadata (formerly _parse_single_video_entry) ---
 
 
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_success_basic(
     youtube_handler: YoutubeHandler, valid_video_entry_data: dict[str, Any]
 ):
@@ -175,7 +174,6 @@ async def test_parse_single_video_entry_success_basic(
 
 
 @pytest.mark.parametrize("filesize", [{}, {"filesize": 0}])
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_uses_placeholder_without_a_filesize(
     youtube_handler: YoutubeHandler,
     valid_video_entry_data: dict[str, Any],
@@ -201,7 +199,6 @@ async def test_parse_single_video_entry_uses_placeholder_without_a_filesize(
         ("flac", "audio/flac"),
     ],
 )
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_mime_type_mapping(
     youtube_handler: YoutubeHandler,
     valid_video_entry_data: dict[str, Any],
@@ -217,7 +214,6 @@ async def test_parse_single_video_entry_mime_type_mapping(
     assert download.mime_type == expected_mime
 
 
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_mime_type_unknown_type(
     youtube_handler: YoutubeHandler, valid_video_entry_data: dict[str, Any]
 ):
@@ -241,7 +237,6 @@ async def test_parse_single_video_entry_mime_type_unknown_type(
         ("release_timestamp", 1678881600, datetime(2023, 3, 15, 12, tzinfo=UTC)),
     ],
 )
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_published_without_timestamp(
     youtube_handler: YoutubeHandler,
     valid_video_entry_data: dict[str, Any],
@@ -259,7 +254,6 @@ async def test_parse_single_video_entry_published_without_timestamp(
     assert download.published == published
 
 
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_live_upcoming_video(
     youtube_handler: YoutubeHandler,
     valid_video_entry_data: dict[str, Any],
@@ -278,7 +272,6 @@ async def test_parse_single_video_entry_live_upcoming_video(
     assert download.filesize == valid_video_entry_data["filesize"]
 
 
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_source_url_priority(
     youtube_handler: YoutubeHandler, valid_video_entry_data: dict[str, Any]
 ):
@@ -320,7 +313,6 @@ def test_parse_single_video_entry_error_missing_id(
     assert e.value.download_id == "<missing_id>"
 
 
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_error_video_filtered_out(
     youtube_handler: YoutubeHandler,
     valid_video_entry_data: dict[str, Any],
@@ -339,7 +331,6 @@ async def test_parse_single_video_entry_error_video_filtered_out(
     "bad_title",
     [None, "[Deleted video]", "[Private video]"],
 )
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_error_invalid_title(
     youtube_handler: YoutubeHandler,
     bad_title: str | None,
@@ -360,7 +351,6 @@ async def test_parse_single_video_entry_error_invalid_title(
     assert e.value.download_id == entry_id
 
 
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_error_missing_all_dts(
     youtube_handler: YoutubeHandler,
     valid_video_entry_data: dict[str, Any],
@@ -383,7 +373,6 @@ async def test_parse_single_video_entry_error_missing_all_dts(
         ("release_timestamp", "not-a-number", "Failed to parse YouTube entry."),
     ],
 )
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_error_invalid_date_formats_for_dts(
     youtube_handler: YoutubeHandler,
     key: str,
@@ -411,7 +400,6 @@ async def test_parse_single_video_entry_error_invalid_date_formats_for_dts(
         ({"value": 60}, "Missing duration"),
     ],
 )
-@pytest.mark.asyncio
 async def test_parse_single_video_entry_error_invalid_duration(
     youtube_handler: YoutubeHandler,
     bad_duration: Any,
@@ -481,7 +469,6 @@ _VIDEO = "https://www.youtube.com/watch?v=video123"
         "unknown_extractor",
     ],
 )
-@pytest.mark.asyncio
 @patch.object(YtdlpCore, "extract_playlist_info")
 async def test_determine_fetch_strategy(
     mock_extract_playlist_info: AsyncMock,
@@ -509,7 +496,6 @@ async def test_determine_fetch_strategy(
     assert result == expected
 
 
-@pytest.mark.asyncio
 @patch("anypod.ytdlp_wrapper.handlers.youtube_handler.YtdlpCore.extract_playlist_info")
 async def test_determine_fetch_strategy_playlists_tab_error(
     mock_extract_playlist_info: AsyncMock,
@@ -532,7 +518,6 @@ async def test_determine_fetch_strategy_playlists_tab_error(
         await youtube_handler.determine_fetch_strategy(FEED_ID, initial_url, base_args)
 
 
-@pytest.mark.asyncio
 @patch.object(YtdlpCore, "extract_playlist_info")
 async def test_determine_fetch_strategy_discovery_fails(
     mock_extract_playlist_info: AsyncMock,
@@ -600,7 +585,6 @@ def test_thumbnail_property_preserves_query_parameters(youtube_handler: YoutubeH
         ),
     ],
 )
-@pytest.mark.asyncio
 async def test_extract_download_metadata_from_snapshot(
     youtube_handler: YoutubeHandler,
     download_id: str,

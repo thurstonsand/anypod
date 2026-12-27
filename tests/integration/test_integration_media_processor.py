@@ -74,7 +74,6 @@ def processor(path_manager: PathManager, tmp_path: Path) -> MediaProcessor:
     )
 
 
-@pytest.mark.asyncio
 async def test_light_preset_remuxes_h264_opus_mkv_to_mp4_and_embeds_thumbnail(
     processor: MediaProcessor, path_manager: PathManager, tmp_path: Path
 ) -> None:
@@ -107,7 +106,6 @@ async def test_light_preset_remuxes_h264_opus_mkv_to_mp4_and_embeds_thumbnail(
     assert streams.has_attached_pic is True
 
 
-@pytest.mark.asyncio
 async def test_optimized_preset_transcodes_h264_to_hevc_hvc1_and_embeds_thumbnail(
     processor: MediaProcessor, path_manager: PathManager, tmp_path: Path
 ) -> None:
@@ -151,7 +149,6 @@ async def test_optimized_preset_transcodes_h264_to_hevc_hvc1_and_embeds_thumbnai
     assert second.converted is False
 
 
-@pytest.mark.asyncio
 async def test_audio_only_file_converts_to_m4a_with_artwork(
     processor: MediaProcessor, path_manager: PathManager, tmp_path: Path
 ) -> None:
@@ -192,7 +189,6 @@ async def test_audio_only_file_converts_to_m4a_with_artwork(
     assert streams.has_attached_pic is True
 
 
-@pytest.mark.asyncio
 async def test_audio_only_preserves_existing_attached_pic_during_conversion(
     processor: MediaProcessor, path_manager: PathManager, tmp_path: Path
 ) -> None:
@@ -239,7 +235,6 @@ async def test_audio_only_preserves_existing_attached_pic_during_conversion(
     assert streams.has_attached_pic is True
 
 
-@pytest.mark.asyncio
 async def test_custom_hook_embeds_thumbnail_when_enabled(
     path_manager: PathManager, tmp_path: Path
 ) -> None:

@@ -91,7 +91,6 @@ def test_twitter_entry_missing_extension_raises() -> None:
 # --- TwitterHandler tests -----------------------------------------------------
 
 
-@pytest.mark.asyncio
 @patch.object(YtdlpCore, "extract_playlist_info", new_callable=AsyncMock)
 async def test_determine_fetch_strategy_single_video(
     mock_extract: AsyncMock, twitter_handler: TwitterHandler, entry_info: YtdlpInfo
@@ -129,7 +128,6 @@ def test_extract_feed_metadata(
     assert feed.remote_image_url == entry_payload["thumbnail"]
 
 
-@pytest.mark.asyncio
 async def test_extract_download_metadata_missing_filesize(
     twitter_handler: TwitterHandler,
     entry_payload: dict[str, Any],
@@ -167,7 +165,6 @@ async def test_extract_download_metadata_missing_filesize(
         ),
     ],
 )
-@pytest.mark.asyncio
 async def test_extract_download_metadata_from_snapshot(
     twitter_handler: TwitterHandler,
     download_id: str,

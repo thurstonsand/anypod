@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from helpers.alembic import run_migrations
-import pytest
 import pytest_asyncio
 
 from anypod.db import CallDatabase
@@ -38,7 +37,6 @@ def _call(name: str, at: datetime) -> Call:
     )
 
 
-@pytest.mark.asyncio
 async def test_delete_calls_before_keeps_the_cutoff_and_later(
     call_db: CallDatabase,
 ) -> None:

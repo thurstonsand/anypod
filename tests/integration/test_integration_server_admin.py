@@ -79,7 +79,6 @@ async def _create_manual_feed(
 # --- POST /admin/feeds/{feed_id}/sync ---
 
 
-@pytest.mark.asyncio
 async def test_admin_sync_feed_happy_path(
     admin_test_app: TestClient,
     feed_db: FeedDatabase,
@@ -114,7 +113,6 @@ async def test_admin_sync_feed_happy_path(
     assert run_resp.json()["status"] == RunStatus.SUCCEEDED.value
 
 
-@pytest.mark.asyncio
 async def test_admin_sync_feed_since_rewinds_cursor(
     admin_test_app: TestClient,
     feed_db: FeedDatabase,
@@ -147,7 +145,6 @@ async def test_admin_sync_feed_since_rewinds_cursor(
 # --- POST /admin/feeds/{feed_id}/retry ---
 
 
-@pytest.mark.asyncio
 async def test_admin_retry_happy_path(
     admin_test_app: TestClient,
     feed_db: FeedDatabase,
@@ -261,7 +258,6 @@ async def test_admin_retry_happy_path(
 # --- POST /admin/feeds/{feed_id}/downloads ---
 
 
-@pytest.mark.asyncio
 async def test_add_download_endpoint_downloads(
     admin_test_app: TestClient,
     feed_db: FeedDatabase,
@@ -288,7 +284,6 @@ async def test_add_download_endpoint_downloads(
     assert stored.status == DownloadStatus.DOWNLOADED
 
 
-@pytest.mark.asyncio
 async def test_add_download_of_a_failed_download_changes_nothing_until_retried(
     admin_test_app: TestClient,
     feed_db: FeedDatabase,

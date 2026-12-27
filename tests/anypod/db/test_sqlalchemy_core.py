@@ -26,7 +26,6 @@ async def db_core(tmp_path: Path) -> AsyncGenerator[SqlalchemyCore]:
     await core.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_triggers_are_created(
     db_core: SqlalchemyCore, subtests: pytest.Subtests
 ):
@@ -52,7 +51,6 @@ async def test_sqlite_triggers_are_created(
             assert trigger in triggers
 
 
-@pytest.mark.asyncio
 async def test_connections_use_wal_and_enforce_foreign_keys(db_core: SqlalchemyCore):
     """The connect listener turns on WAL mode and foreign key constraints."""
     async with db_core.engine.begin() as conn:

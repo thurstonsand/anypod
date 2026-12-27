@@ -58,7 +58,6 @@ def _queued_run(
     )
 
 
-@pytest.mark.asyncio
 async def test_run_lifecycle_keeps_progress_and_clears_current_on_finish(
     run_db: RunDatabase,
 ) -> None:
@@ -111,7 +110,6 @@ async def _run_events(core: SqlalchemyCore, run_id: str) -> list[tuple[EventType
     return [(e.type, e.summary) for e in reversed(events)]
 
 
-@pytest.mark.asyncio
 async def test_starting_and_finishing_a_run_records_both(
     run_db: RunDatabase, core: SqlalchemyCore
 ) -> None:
@@ -131,7 +129,6 @@ async def test_starting_and_finishing_a_run_records_both(
     ]
 
 
-@pytest.mark.asyncio
 async def test_interrupting_unfinished_runs_records_each_end(
     run_db: RunDatabase, core: SqlalchemyCore
 ) -> None:
@@ -148,7 +145,6 @@ async def test_interrupting_unfinished_runs_records_each_end(
     )
 
 
-@pytest.mark.asyncio
 async def test_a_write_whose_caller_is_cancelled_still_finishes(
     run_db: RunDatabase,
 ) -> None:
@@ -174,7 +170,6 @@ async def test_a_write_whose_caller_is_cancelled_still_finishes(
     assert (await run_db.get_run("run_1")).status == RunStatus.RUNNING
 
 
-@pytest.mark.asyncio
 async def test_delete_finished_before_keeps_recent_and_unfinished_runs(
     run_db: RunDatabase,
 ) -> None:
@@ -195,7 +190,6 @@ async def test_delete_finished_before_keeps_recent_and_unfinished_runs(
         await run_db.get_run("run_old")
 
 
-@pytest.mark.asyncio
 async def test_transitions_refuse_runs_in_the_wrong_status(
     run_db: RunDatabase,
 ) -> None:
@@ -215,7 +209,6 @@ async def test_transitions_refuse_runs_in_the_wrong_status(
     assert (await run_db.get_run("run_1")).status == RunStatus.FAILED
 
 
-@pytest.mark.asyncio
 async def test_unknown_run_raises_not_found(run_db: RunDatabase) -> None:
     """Reading or starting a run that does not exist raises RunNotFoundError."""
     with pytest.raises(RunNotFoundError):
@@ -224,7 +217,6 @@ async def test_unknown_run_raises_not_found(run_db: RunDatabase) -> None:
         await run_db.start_run("run_missing", "rev")
 
 
-@pytest.mark.asyncio
 async def test_interrupt_unfinished_runs_leaves_finished_runs_alone(
     run_db: RunDatabase,
 ) -> None:
@@ -249,7 +241,6 @@ async def test_interrupt_unfinished_runs_leaves_finished_runs_alone(
     }
 
 
-@pytest.mark.asyncio
 async def test_list_runs_filters_and_orders_newest_first(run_db: RunDatabase) -> None:
     """Filters combine, results are newest first, and limit cuts the oldest."""
     await run_db.create_run(_queued_run("run_old", queued_at=BASE_TIME))
@@ -286,7 +277,6 @@ async def test_list_runs_filters_and_orders_newest_first(run_db: RunDatabase) ->
     assert [r.id for r in newest_two] == ["run_other", "run_retry"]
 
 
-@pytest.mark.asyncio
 async def test_last_finished_runs_picks_latest_finish_per_feed(
     run_db: RunDatabase,
 ) -> None:
@@ -316,7 +306,6 @@ async def test_last_finished_runs_picks_latest_finish_per_feed(
     assert await run_db.count_runs(RunStatus.RUNNING) == 1
 
 
-@pytest.mark.asyncio
 async def test_get_last_finished_runs_of_one_kind_skips_later_runs_of_others(
     run_db: RunDatabase,
 ) -> None:
@@ -340,7 +329,6 @@ async def test_get_last_finished_runs_of_one_kind_skips_later_runs_of_others(
     }
 
 
-@pytest.mark.asyncio
 async def test_delete_feed_runs_keeps_unfinished_runs_and_other_feeds(
     run_db: RunDatabase,
 ) -> None:

@@ -37,7 +37,6 @@ def _revision(
     )
 
 
-@pytest.mark.asyncio
 async def test_revisions_list_newest_first_by_when_they_took_effect(
     revision_db: ConfigRevisionDatabase,
 ) -> None:
@@ -54,7 +53,6 @@ async def test_revisions_list_newest_first_by_when_they_took_effect(
     ]
 
 
-@pytest.mark.asyncio
 async def test_get_revision_returns_its_latest_row_and_text(
     revision_db: ConfigRevisionDatabase,
 ) -> None:
@@ -73,7 +71,6 @@ async def test_get_revision_returns_its_latest_row_and_text(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_revision_of_an_unrecorded_revision_raises(
     revision_db: ConfigRevisionDatabase,
 ) -> None:

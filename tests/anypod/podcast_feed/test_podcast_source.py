@@ -141,7 +141,6 @@ async def _list(
 # --- is_podcast_feed ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("content", "content_type", "expected"),
     [
@@ -172,7 +171,6 @@ async def test_is_podcast_feed_needs_rss_with_an_enclosure(
     assert route.call_count == 1
 
 
-@pytest.mark.asyncio
 async def test_is_podcast_feed_raises_when_the_host_cannot_answer_now(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -194,7 +192,6 @@ async def test_is_podcast_feed_raises_when_the_host_cannot_answer_now(
             await source.is_podcast_feed(FEED_ID, url)
 
 
-@pytest.mark.asyncio
 async def test_is_podcast_feed_is_false_for_a_refusal_that_may_be_yt_dlps(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -221,7 +218,6 @@ class _GuardedStream(httpx.AsyncByteStream):
             yield chunk
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("content_type", "chunks", "chunks_read"),
     [
@@ -251,7 +247,6 @@ async def test_is_podcast_feed_does_not_read_a_body_that_cannot_be_a_feed(
 # --- fetch_feed and the conditional read ---
 
 
-@pytest.mark.asyncio
 async def test_fetch_feed_reads_the_show(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -269,7 +264,6 @@ async def test_fetch_feed_reads_the_show(
     assert feed.remote_image_url == "https://cdn.example.com/show.jpg"
 
 
-@pytest.mark.asyncio
 async def test_an_unchanged_feed_is_read_from_a_304(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -297,7 +291,6 @@ async def test_an_unchanged_feed_is_read_from_a_304(
     assert [d.id for d in listed.downloads] == [episode_id("a", "")]
 
 
-@pytest.mark.asyncio
 async def test_a_304_without_a_held_copy_fails_the_read(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -308,7 +301,6 @@ async def test_a_304_without_a_held_copy_fails_the_read(
         await source.fetch_feed(FEED_ID, _config(), SourceType.PODCAST, None)
 
 
-@pytest.mark.asyncio
 async def test_a_new_url_is_read_without_the_old_urls_validators(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -337,7 +329,6 @@ async def test_a_new_url_is_read_without_the_old_urls_validators(
     assert "If-Modified-Since" not in headers
 
 
-@pytest.mark.asyncio
 async def test_a_feed_that_is_not_rss_fails_the_read(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -353,7 +344,6 @@ async def test_a_feed_that_is_not_rss_fails_the_read(
 # --- list_episodes ---
 
 
-@pytest.mark.asyncio
 async def test_list_episodes_sends_nothing_to_file_addresses(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -371,7 +361,6 @@ async def test_list_episodes_sends_nothing_to_file_addresses(
     assert len(respx_mock.calls) == 2  # fetch_feed and list_episodes, both the feed
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("show_link", "expected_link"),
     [
@@ -428,7 +417,6 @@ async def test_a_mirrors_rss_never_publishes_the_feeds_url(
     }
 
 
-@pytest.mark.asyncio
 async def test_list_episodes_takes_keep_last_and_stops_before_the_cursor(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -460,7 +448,6 @@ async def test_list_episodes_takes_keep_last_and_stops_before_the_cursor(
     assert len(since_cursor.sightings) == 3
 
 
-@pytest.mark.asyncio
 async def test_list_episodes_reads_a_feed_listed_oldest_first_newest_first(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -480,7 +467,6 @@ async def test_list_episodes_reads_a_feed_listed_oldest_first_newest_first(
 # --- download_media ---
 
 
-@pytest.mark.asyncio
 async def test_download_media_fetches_the_address_the_feed_lists_now(
     source: PodcastSource, respx_mock: respx.Router, tmp_path: Path
 ) -> None:
@@ -513,7 +499,6 @@ async def test_download_media_fetches_the_address_the_feed_lists_now(
     assert media.file_path.read_bytes() == file_bytes
 
 
-@pytest.mark.asyncio
 async def test_download_media_puts_the_episode_artwork_in_place(
     source: PodcastSource,
     respx_mock: respx.Router,
@@ -539,7 +524,6 @@ async def test_download_media_puts_the_episode_artwork_in_place(
     assert thumbnail.read_bytes() == b"\xff\xd8 jpg"
 
 
-@pytest.mark.asyncio
 async def test_an_episode_that_left_the_feed_fails_and_refreshes_to_nothing(
     source: PodcastSource, respx_mock: respx.Router, tmp_path: Path
 ) -> None:
@@ -560,7 +544,6 @@ async def test_an_episode_that_left_the_feed_fails_and_refreshes_to_nothing(
     assert list(target_dir.iterdir()) == []
 
 
-@pytest.mark.asyncio
 async def test_refresh_episode_takes_the_type_season_and_number_the_feed_gives_now(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -597,7 +580,6 @@ async def test_refresh_episode_takes_the_type_season_and_number_the_feed_gives_n
     )
 
 
-@pytest.mark.asyncio
 async def test_a_file_address_httpx_cannot_read_fails_the_episode(
     source: PodcastSource, respx_mock: respx.Router, tmp_path: Path
 ) -> None:
@@ -611,7 +593,6 @@ async def test_a_file_address_httpx_cannot_read_fails_the_episode(
         await source.download_media(_config(), download, target_dir)
 
 
-@pytest.mark.asyncio
 async def test_relative_file_and_transcript_urls_resolve_against_the_redirected_feed(
     source: PodcastSource, respx_mock: respx.Router, tmp_path: Path, paths: PathManager
 ) -> None:
@@ -661,7 +642,6 @@ TRANSCRIPTS = """
 """
 
 
-@pytest.mark.asyncio
 async def test_download_transcript_takes_webvtt_over_srt(
     source: PodcastSource, respx_mock: respx.Router, paths: PathManager
 ) -> None:
@@ -691,7 +671,6 @@ async def test_download_transcript_takes_webvtt_over_srt(
     )
 
 
-@pytest.mark.asyncio
 async def test_download_transcript_converts_srt(
     source: PodcastSource, respx_mock: respx.Router, paths: PathManager
 ) -> None:
@@ -715,7 +694,6 @@ async def test_download_transcript_converts_srt(
     )
 
 
-@pytest.mark.asyncio
 async def test_a_webvtt_transcript_that_starts_with_white_space_is_taken(
     source: PodcastSource, respx_mock: respx.Router, paths: PathManager
 ) -> None:
@@ -741,7 +719,6 @@ async def test_a_webvtt_transcript_that_starts_with_white_space_is_taken(
     assert stored.read_text().startswith("WEBVTT")
 
 
-@pytest.mark.asyncio
 async def test_a_transcript_in_another_language_is_not_taken(
     source: PodcastSource, respx_mock: respx.Router
 ) -> None:
@@ -764,7 +741,6 @@ async def test_a_transcript_in_another_language_is_not_taken(
 # --- the requests anypod sends ---
 
 
-@pytest.mark.asyncio
 async def test_every_request_names_anypod(
     source: PodcastSource, respx_mock: respx.Router, tmp_path: Path
 ) -> None:

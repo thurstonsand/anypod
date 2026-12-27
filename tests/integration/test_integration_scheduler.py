@@ -150,7 +150,6 @@ def create_feed_config(
 # --- Integration Tests ---
 
 
-@pytest.mark.asyncio
 async def test_scheduler_lifecycle_basic(
     mock_run_manager: MagicMock,
 ):
@@ -176,7 +175,6 @@ async def test_scheduler_lifecycle_basic(
     assert scheduler.running is False
 
 
-@pytest.mark.asyncio
 async def test_scheduler_job_execution_with_mock(
     mock_run_manager: MagicMock,
 ):
@@ -212,7 +210,6 @@ async def test_scheduler_job_execution_with_mock(
         await asyncio.sleep(0.1)  # Give time to shut down
 
 
-@pytest.mark.asyncio
 async def test_scheduler_shutdown_no_wait(
     mock_run_manager: MagicMock,
 ):
@@ -247,7 +244,6 @@ async def test_scheduler_shutdown_no_wait(
     assert scheduler.running is False
 
 
-@pytest.mark.asyncio
 async def test_scheduler_with_real_run_manager_and_file_download(
     run_manager: RunManager,
     run_db: RunDatabase,

@@ -151,7 +151,6 @@ def test_build_ffmpeg_args_noop_when_already_compliant(tmp_path: Path) -> None:
     assert args is None
 
 
-@pytest.mark.asyncio
 async def test_off_preset_leaves_media_untouched(
     path_manager: PathManager, tmp_path: Path
 ) -> None:
@@ -191,7 +190,6 @@ def _audio(codec: str) -> MediaStreamInfo:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("preset", "codec", "keep_delivered_audio", "converted"),
     [
@@ -248,7 +246,6 @@ async def test_built_in_presets_keep_delivered_mp3_and_aac_only_when_asked(
         assert src.read_bytes() == b"delivered-audio"
 
 
-@pytest.mark.asyncio
 async def test_custom_hook_renames_extension_and_passes_env_vars(
     path_manager: PathManager, tmp_path: Path
 ) -> None:
@@ -299,7 +296,6 @@ echo "converted to mp4"
     )
 
 
-@pytest.mark.asyncio
 async def test_custom_hook_nonzero_exit_raises_media_processing_error(
     path_manager: PathManager, tmp_path: Path
 ) -> None:
@@ -334,7 +330,6 @@ async def test_custom_hook_nonzero_exit_raises_media_processing_error(
     assert "hook blew up" in exc_info.value.logs
 
 
-@pytest.mark.asyncio
 async def test_custom_hook_invokes_thumbnail_embed_when_enabled(
     path_manager: PathManager, tmp_path: Path
 ) -> None:

@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 import xml.etree.ElementTree as ET
 
 from helpers.test_client import ClientProtocol as TestClient
-import pytest
 
 from anypod.db import FeedDatabase
 from anypod.db.types import Feed, SourceType
@@ -16,7 +15,6 @@ from anypod.rss import RSSFeedGenerator
 # --- Tests for RSS feed serving integration ---
 
 
-@pytest.mark.asyncio
 async def test_serve_feed_integration_with_cached_feed(
     test_app: TestClient,
     rss_generator: RSSFeedGenerator,
@@ -69,7 +67,6 @@ async def test_serve_feed_integration_with_cached_feed(
     assert description_elem.text == "A test channel for integration testing"
 
 
-@pytest.mark.asyncio
 async def test_serve_feed_head_request(
     test_app: TestClient,
     rss_generator: RSSFeedGenerator,
@@ -107,7 +104,6 @@ async def test_serve_feed_head_request(
 # --- Tests for media file serving integration ---
 
 
-@pytest.mark.asyncio
 async def test_serve_media_integration_with_real_file(
     test_app: TestClient,
     path_manager: PathManager,
@@ -135,7 +131,6 @@ async def test_serve_media_integration_with_real_file(
     assert response.headers["cache-control"] == "public, max-age=86400"
 
 
-@pytest.mark.asyncio
 async def test_serve_media_head_request(
     test_app: TestClient,
     path_manager: PathManager,
@@ -165,7 +160,6 @@ async def test_serve_media_head_request(
     assert len(response.content) == 0
 
 
-@pytest.mark.asyncio
 async def test_serve_media_range_request(
     test_app: TestClient,
     path_manager: PathManager,

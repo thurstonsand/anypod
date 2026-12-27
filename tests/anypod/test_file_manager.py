@@ -41,7 +41,6 @@ def save_file(
 # --- Tests for delete_download_file ---
 
 
-@pytest.mark.asyncio
 async def test_delete_abandoned_staging_dirs_keeps_other_tmp_files(
     file_manager: FileManager, temp_base_download_path: Path
 ):
@@ -62,7 +61,6 @@ async def test_delete_abandoned_staging_dirs_keeps_other_tmp_files(
     ) == ["gone_feed", "show", "show/feed.xml.tmp"]
 
 
-@pytest.mark.asyncio
 async def test_delete_feed_files_deletes_every_file_of_one_feed(
     file_manager: FileManager, temp_base_download_path: Path
 ):
@@ -95,7 +93,6 @@ async def test_delete_feed_files_deletes_every_file_of_one_feed(
     ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("feed_id", ["", "..", "show/../other"])
 async def test_delete_feed_files_refuses_an_id_outside_the_feed(
     file_manager: FileManager, temp_base_download_path: Path, feed_id: str
@@ -111,7 +108,6 @@ async def test_delete_feed_files_refuses_an_id_outside_the_feed(
     assert keep.exists()
 
 
-@pytest.mark.asyncio
 async def test_delete_download_file_success(file_manager: FileManager):
     """Tests successful deletion of an existing file."""
     feed_id = "delete_feed"
@@ -129,7 +125,6 @@ async def test_delete_download_file_success(file_manager: FileManager):
     assert not file_to_delete_path.exists(), "File should be deleted from disk."
 
 
-@pytest.mark.asyncio
 async def test_delete_download_file_not_found(file_manager: FileManager):
     """Tests delete_download_file raises FileNotFoundError for a non-existent file."""
     feed_id = "delete_feed_not_found"
@@ -143,7 +138,6 @@ async def test_delete_download_file_not_found(file_manager: FileManager):
 # --- Tests for get_download_file_path ---
 
 
-@pytest.mark.asyncio
 async def test_get_download_file_path_success(file_manager: FileManager):
     """Tests get_download_file_path returns the path of an existing file."""
     expected = save_file(file_manager, "show", "ep1.mp4", b"content")
@@ -151,7 +145,6 @@ async def test_get_download_file_path_success(file_manager: FileManager):
     assert await file_manager.get_download_file_path("show", "ep1", "mp4") == expected
 
 
-@pytest.mark.asyncio
 async def test_get_download_file_path_not_found(file_manager: FileManager):
     """Tests get_download_file_path raises FileNotFoundError for a missing file."""
     with pytest.raises(FileNotFoundError):
@@ -161,7 +154,6 @@ async def test_get_download_file_path_not_found(file_manager: FileManager):
 # --- Tests for get_image_path ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("download_id", [None, "video_123"])
 async def test_get_image_path_success(
     file_manager: FileManager, download_id: str | None
@@ -178,7 +170,6 @@ async def test_get_image_path_success(
     assert result_path == image_path
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("feed_id", "download_id"),
     [("image_feed_404", "missing_image"), ("", "video_123"), ("valid_feed", "")],
@@ -194,7 +185,6 @@ async def test_get_image_path_not_found(
 # --- Tests for image_exists ---
 
 
-@pytest.mark.asyncio
 async def test_image_exists_download_level_true(file_manager: FileManager):
     """Tests image_exists returns True for existing download-level images."""
     feed_id = "exists_image_feed"
@@ -209,7 +199,6 @@ async def test_image_exists_download_level_true(file_manager: FileManager):
     assert await file_manager.image_exists(feed_id, download_id, ext)
 
 
-@pytest.mark.asyncio
 async def test_image_exists_false_not_found(file_manager: FileManager):
     """Tests image_exists returns False for non-existent images."""
     feed_id = "exists_image_feed_false"
@@ -222,7 +211,6 @@ async def test_image_exists_false_not_found(file_manager: FileManager):
 # --- Tests for delete_image ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("download_id", [None, "to_delete"])
 async def test_delete_image_success(file_manager: FileManager, download_id: str | None):
     """Tests successful deletion of feed-level and download-level images."""
@@ -237,7 +225,6 @@ async def test_delete_image_success(file_manager: FileManager, download_id: str 
     assert not image_path.exists()
 
 
-@pytest.mark.asyncio
 async def test_delete_image_not_found(file_manager: FileManager):
     """Tests delete_image raises FileNotFoundError for non-existent images."""
     feed_id = "delete_image_feed_404"
@@ -248,7 +235,6 @@ async def test_delete_image_not_found(file_manager: FileManager):
         await file_manager.delete_image(feed_id, download_id, ext)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("feed_id", "download_id"), [("", "video_123"), ("valid_feed", "")]
 )
@@ -266,7 +252,6 @@ async def test_delete_image_blank_id(
 # --- Tests for get_transcript_path ---
 
 
-@pytest.mark.asyncio
 async def test_get_transcript_path_success(file_manager: FileManager):
     """Tests get_transcript_path returns correct path for existing transcripts."""
     feed_id = "transcript_feed"
@@ -289,7 +274,6 @@ async def test_get_transcript_path_success(file_manager: FileManager):
     assert result_path.exists()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("feed_id", "download_id"),
     [
@@ -309,7 +293,6 @@ async def test_get_transcript_path_not_found(
 # --- Tests for delete_transcript ---
 
 
-@pytest.mark.asyncio
 async def test_delete_transcript_success(file_manager: FileManager):
     """Tests successful deletion of transcript files."""
     feed_id = "delete_transcript_feed"
@@ -329,7 +312,6 @@ async def test_delete_transcript_success(file_manager: FileManager):
     assert not transcript_path.exists()
 
 
-@pytest.mark.asyncio
 async def test_delete_transcript_not_found(file_manager: FileManager):
     """Tests delete_transcript raises FileNotFoundError for non-existent files."""
     feed_id = "delete_transcript_feed_404"
@@ -341,7 +323,6 @@ async def test_delete_transcript_not_found(file_manager: FileManager):
         await file_manager.delete_transcript(feed_id, download_id, lang, ext)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("feed_id", "download_id"), [("", "video_123"), ("valid_feed", "")]
 )

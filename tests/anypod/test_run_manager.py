@@ -96,7 +96,6 @@ async def _wait_for_status(run_db: RunDatabase, run_id: str, status: RunStatus) 
             await asyncio.sleep(0.01)
 
 
-@pytest.mark.asyncio
 async def test_run_with_recorded_error_fails_and_unexpected_error_is_recorded(
     run_manager: RunManager, coordinator: MagicMock
 ) -> None:
@@ -131,7 +130,6 @@ async def test_run_with_recorded_error_fails_and_unexpected_error_is_recorded(
     ]
 
 
-@pytest.mark.asyncio
 async def test_queued_run_reads_the_config_current_when_it_starts(
     run_manager: RunManager,
     coordinator: MagicMock,
@@ -162,7 +160,6 @@ async def test_queued_run_reads_the_config_current_when_it_starts(
     assert seen_keep_last == [5, 9]
 
 
-@pytest.mark.asyncio
 async def test_queued_sync_of_a_feed_disabled_while_it_waited_does_nothing(
     run_manager: RunManager,
     coordinator: MagicMock,
@@ -188,7 +185,6 @@ async def test_queued_sync_of_a_feed_disabled_while_it_waited_does_nothing(
     assert coordinator.sync.call_count == 1
 
 
-@pytest.mark.asyncio
 async def test_sync_queued_behind_a_failed_apply_applies_first_and_stops_if_it_fails(
     run_manager: RunManager, coordinator: MagicMock
 ) -> None:
@@ -219,7 +215,6 @@ async def test_sync_queued_behind_a_failed_apply_applies_first_and_stops_if_it_f
     assert await run_manager.apply_error(FEED_ID) == "The source is still down."
 
 
-@pytest.mark.asyncio
 async def test_sync_whose_own_apply_found_the_feed_removed_does_nothing(
     run_manager: RunManager,
     coordinator: MagicMock,
@@ -250,7 +245,6 @@ async def test_sync_whose_own_apply_found_the_feed_removed_does_nothing(
     coordinator.sync.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_sync_queued_before_a_change_does_nothing_until_it_applies(
     run_manager: RunManager,
     event_db: EventDatabase,
@@ -317,7 +311,6 @@ async def test_sync_queued_before_a_change_does_nothing_until_it_applies(
     ]
 
 
-@pytest.mark.asyncio
 async def test_wait_returns_an_unfinished_run_when_time_is_up(
     run_manager: RunManager, coordinator: MagicMock
 ) -> None:
@@ -338,7 +331,6 @@ async def test_wait_returns_an_unfinished_run_when_time_is_up(
     assert done.status == RunStatus.SUCCEEDED
 
 
-@pytest.mark.asyncio
 async def test_shutdown_right_after_start_interrupts_the_run_and_releases_waiters(
     run_manager: RunManager, run_db: RunDatabase, coordinator: MagicMock
 ) -> None:
@@ -355,7 +347,6 @@ async def test_shutdown_right_after_start_interrupts_the_run_and_releases_waiter
     assert not coordinator.sync.called
 
 
-@pytest.mark.asyncio
 async def test_shutdown_interrupts_running_and_queued_runs(
     run_manager: RunManager, run_db: RunDatabase, coordinator: MagicMock
 ) -> None:

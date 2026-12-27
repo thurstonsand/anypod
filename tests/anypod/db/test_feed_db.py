@@ -169,7 +169,6 @@ def sample_downloads() -> list[Download]:
 # --- Tests for FeedDatabase.upsert_feed ---
 
 
-@pytest.mark.asyncio
 async def test_upsert_and_get_feed(feed_db: FeedDatabase, sample_feed: Feed):
     """Test adding a new feed and then retrieving it."""
     await feed_db.upsert_feed(sample_feed)
@@ -191,7 +190,6 @@ async def test_upsert_and_get_feed(feed_db: FeedDatabase, sample_feed: Feed):
     assert retrieved_feed.consecutive_failures == sample_feed.consecutive_failures
 
 
-@pytest.mark.asyncio
 async def test_upsert_feed_updates_existing(feed_db: FeedDatabase, sample_feed: Feed):
     """Test that upsert_feed updates an existing feed instead of raising an error."""
     # Add initial feed
@@ -236,7 +234,6 @@ async def test_upsert_feed_updates_existing(feed_db: FeedDatabase, sample_feed: 
     assert retrieved_feed.consecutive_failures == modified_feed.consecutive_failures
 
 
-@pytest.mark.asyncio
 async def test_upsert_feed_that_moves_the_cursor_records_its_cause(
     feed_db: FeedDatabase, event_db: EventDatabase, sample_feed: Feed
 ):
@@ -275,7 +272,6 @@ async def test_upsert_feed_that_moves_the_cursor_records_its_cause(
     ]
 
 
-@pytest.mark.asyncio
 async def test_upsert_feed_refuses_to_move_the_cursor_without_a_cause(
     feed_db: FeedDatabase, sample_feed: Feed
 ):
@@ -297,7 +293,6 @@ async def test_upsert_feed_refuses_to_move_the_cursor_without_a_cause(
 # --- Tests for FeedDatabase.purge_feed ---
 
 
-@pytest.mark.asyncio
 async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
@@ -428,7 +423,6 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
 # --- Tests for FeedDatabase.get_feed_by_id ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "args"),
     [
@@ -452,7 +446,6 @@ async def test_an_unknown_feed_raises_feed_not_found(
 # --- Tests for FeedDatabase.get_feeds ---
 
 
-@pytest.mark.asyncio
 async def test_get_feeds_all_and_filtered(feed_db: FeedDatabase):
     """Test getting all feeds and filtering by enabled status."""
     # Create test feeds
@@ -509,7 +502,6 @@ async def test_get_feeds_all_and_filtered(feed_db: FeedDatabase):
 # --- Tests for FeedDatabase.mark_sync_success ---
 
 
-@pytest.mark.asyncio
 async def test_mark_sync_success(
     feed_db: FeedDatabase, event_db: EventDatabase, sample_feed: Feed
 ):
@@ -550,7 +542,6 @@ async def test_mark_sync_success(
     ]
 
 
-@pytest.mark.asyncio
 async def test_rewind_sync_cursor_records_the_rewind(
     feed_db: FeedDatabase, event_db: EventDatabase, sample_feed: Feed
 ):
@@ -587,7 +578,6 @@ async def test_rewind_sync_cursor_records_the_rewind(
 # --- Tests for FeedDatabase.mark_sync_failure ---
 
 
-@pytest.mark.asyncio
 async def test_mark_sync_failure(feed_db: FeedDatabase, sample_feed: Feed):
     """Test marking a feed sync as failed."""
     # Set up feed with no previous failures
@@ -613,7 +603,6 @@ async def test_mark_sync_failure(feed_db: FeedDatabase, sample_feed: Feed):
 # --- Tests for FeedDatabase.mark_rss_generated ---
 
 
-@pytest.mark.asyncio
 async def test_mark_rss_generated(feed_db: FeedDatabase, sample_feed: Feed):
     """Test marking RSS generation for a feed."""
     # Set up feed with initial values
@@ -635,7 +624,6 @@ async def test_mark_rss_generated(feed_db: FeedDatabase, sample_feed: Feed):
 # --- Tests for FeedDatabase.retire_feed ---
 
 
-@pytest.mark.asyncio
 async def test_retire_feed_disables_it_and_records_feed_retired(
     feed_db: FeedDatabase, event_db: EventDatabase, sample_feed: Feed
 ):

@@ -191,7 +191,6 @@ async def _text(store: TranscriptStore, download: Download) -> str:
     return " ".join(s.text for s in (await store.load(download)).sentences)
 
 
-@pytest.mark.asyncio
 async def test_an_edit_leaves_no_trace_until_it_is_committed(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -216,7 +215,6 @@ async def test_an_edit_leaves_no_trace_until_it_is_committed(
     assert await store.fingerprints([ep]) != before
 
 
-@pytest.mark.asyncio
 async def test_a_committed_edit_reaches_search_in_every_episode_it_changed(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -239,7 +237,6 @@ async def test_a_committed_edit_reaches_search_in_every_episode_it_changed(
     assert sorted(m.download.id for m in after.episodes) == ["ep", "older"]
 
 
-@pytest.mark.asyncio
 async def test_fix_spelling_says_how_many_places_changed_and_where_the_first_is(
     core: SqlalchemyCore, paths: PathManager, edits: TranscriptEdits
 ) -> None:
@@ -270,7 +267,6 @@ async def test_fix_spelling_says_how_many_places_changed_and_where_the_first_is(
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_later_batch_reads_the_text_the_earlier_one_left(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -290,7 +286,6 @@ async def test_a_later_batch_reads_the_text_the_earlier_one_left(
     assert "Peace" not in await _text(store, ep)
 
 
-@pytest.mark.asyncio
 async def test_a_remembered_spelling_reaches_every_episode_of_its_podcast_alone(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -330,7 +325,6 @@ async def test_a_remembered_spelling_reaches_every_episode_of_its_podcast_alone(
     assert await store.fingerprints([older]) == {(TALK, "older"): before[TALK, "older"]}
 
 
-@pytest.mark.asyncio
 async def test_a_remembered_fix_reads_what_the_edits_earlier_fixes_wrote(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -354,7 +348,6 @@ async def test_a_remembered_fix_reads_what_the_edits_earlier_fixes_wrote(
     assert "Hassan" in await _text(store, older)
 
 
-@pytest.mark.asyncio
 async def test_naming_a_voice_names_its_speaker_in_every_episode_with_that_voice(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -384,7 +377,6 @@ async def test_naming_a_voice_names_its_speaker_in_every_episode_with_that_voice
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_name_already_taken_joins_the_label_to_that_speaker(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -415,7 +407,6 @@ async def test_a_name_already_taken_joins_the_label_to_that_speaker(
     assert await _speakers(store, later) == ["Destiny", "Speaker 2", "Speaker 3"]
 
 
-@pytest.mark.asyncio
 async def test_a_name_another_podcast_uses_starts_a_speaker_of_this_one(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -441,7 +432,6 @@ async def test_a_name_another_podcast_uses_starts_a_speaker_of_this_one(
     assert await _speakers(store, theirs) == ["Speaker 1", "Ben", "Speaker 3"]
 
 
-@pytest.mark.asyncio
 async def test_naming_a_split_voice_after_the_speaker_its_other_label_took_joins_them(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -467,7 +457,6 @@ async def test_naming_a_split_voice_after_the_speaker_its_other_label_took_joins
     assert await _speakers(store, split) == ["Destiny", "Speaker 3"]
 
 
-@pytest.mark.asyncio
 async def test_name_speaker_refuses_a_recognised_voice_an_owners_name_a_label_as_a_name_and_an_unknown_label(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -507,7 +496,6 @@ async def test_name_speaker_refuses_a_recognised_voice_an_owners_name_a_label_as
     assert unknown.outcome == NameOutcome.UNKNOWN_LABEL
 
 
-@pytest.mark.asyncio
 async def test_a_label_named_again_leaves_nothing_of_its_earlier_name(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -532,7 +520,6 @@ async def test_a_label_named_again_leaves_nothing_of_its_earlier_name(
     assert sorted(again.names_used) == ["Avi", "Pisco"]
 
 
-@pytest.mark.asyncio
 async def test_labels_the_owner_joined_into_one_speaker_take_the_last_name_given(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -563,7 +550,6 @@ async def test_labels_the_owner_joined_into_one_speaker_take_the_last_name_given
     assert await _speakers(store, ep) == ["Avi", "Speaker 3"]
 
 
-@pytest.mark.asyncio
 async def test_a_label_without_a_print_is_named_in_its_episode_alone(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -594,7 +580,6 @@ async def _said(
     return [(s.speaker, s.text) for s in (await store.load(download)).sentences]
 
 
-@pytest.mark.asyncio
 async def test_a_move_finds_its_words_as_fixed_and_keeps_them_when_spellings_change_after(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -649,7 +634,6 @@ async def test_a_move_finds_its_words_as_fixed_and_keeps_them_when_spellings_cha
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_move_takes_whole_the_words_a_spelling_wrote_and_may_end_inside_a_word(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -686,7 +670,6 @@ async def test_a_move_takes_whole_the_words_a_spelling_wrote_and_may_end_inside_
     ]
 
 
-@pytest.mark.asyncio
 async def test_first_words_may_run_past_the_passage_to_occur_only_once(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -711,7 +694,6 @@ async def test_first_words_may_run_past_the_passage_to_occur_only_once(
     ]
 
 
-@pytest.mark.asyncio
 async def test_move_passage_refuses_an_unknown_label_missing_repeated_or_too_distant_words(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -754,7 +736,6 @@ async def test_move_passage_refuses_an_unknown_label_missing_repeated_or_too_dis
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_redo_gives_moved_words_back_to_the_diarizers_label(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -779,7 +760,6 @@ async def test_a_redo_gives_moved_words_back_to_the_diarizers_label(
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_new_edit_starts_from_the_episode_as_readers_see_it(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -809,7 +789,6 @@ async def test_a_new_edit_starts_from_the_episode_as_readers_see_it(
     assert "Peace go" not in text and "Hassan" not in text
 
 
-@pytest.mark.asyncio
 async def test_a_correction_while_an_edit_is_open_refuses_the_edit_and_stays(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -842,7 +821,6 @@ async def test_a_correction_while_an_edit_is_open_refuses_the_edit_and_stays(
     assert "Hasan Piker" in " ".join(s.text for s in reopened)
 
 
-@pytest.mark.asyncio
 async def test_an_edit_opened_before_its_episode_is_transcribed_again_is_refused_whole(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -871,7 +849,6 @@ async def test_an_edit_opened_before_its_episode_is_transcribed_again_is_refused
         assert (await session.execute(select(RememberedSpelling))).all() == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("label", ["Speaker 2", "Speaker 3"], ids=["print", "no print"])
 async def test_an_edit_joining_a_label_to_a_speaker_another_redo_removed_is_refused(
     core: SqlalchemyCore,
@@ -905,7 +882,6 @@ async def test_an_edit_joining_a_label_to_a_speaker_another_redo_removed_is_refu
     assert await _speakers(store, guest) == ["Speaker 1", "Speaker 2", "Speaker 3"]
 
 
-@pytest.mark.asyncio
 async def test_the_view_shows_labels_their_names_and_the_names_the_podcast_used(
     core: SqlalchemyCore, paths: PathManager, edits: TranscriptEdits
 ) -> None:

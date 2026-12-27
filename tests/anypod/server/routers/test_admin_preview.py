@@ -330,7 +330,6 @@ async def _captures(server: Server) -> list[dict[str, Any]]:
     return response.json()["runs"]
 
 
-@pytest.mark.asyncio
 async def test_a_filter_edit_shows_what_it_selects_and_what_it_would_drop(
     server: Server,
 ) -> None:
@@ -361,7 +360,6 @@ async def test_a_filter_edit_shows_what_it_selects_and_what_it_would_drop(
     assert await server.stored() == before
 
 
-@pytest.mark.asyncio
 async def test_a_capture_is_picked_up_reused_and_taken_again_when_asked(
     server: Server,
 ) -> None:
@@ -398,7 +396,6 @@ async def test_a_capture_is_picked_up_reused_and_taken_again_when_asked(
     assert await server.stored() == before
 
 
-@pytest.mark.asyncio
 async def test_a_capture_an_older_anypod_stored_is_taken_again(server: Server) -> None:
     """A capture record in an older form is replaced, not refused."""
     taken = await _preview(server, "yt")
@@ -414,7 +411,6 @@ async def test_a_capture_an_older_anypod_stored_is_taken_again(server: Server) -
     assert [e["duration"] for e in again["entries"]] == [5484, 13221]
 
 
-@pytest.mark.asyncio
 async def test_a_capture_killed_midway_is_not_kept_and_the_next_preview_captures_again(
     server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -439,7 +435,6 @@ async def test_a_capture_killed_midway_is_not_kept_and_the_next_preview_captures
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_capture_whose_options_yt_dlp_refuses_offers_no_retry(
     server: Server,
 ) -> None:
@@ -455,7 +450,6 @@ async def test_a_capture_whose_options_yt_dlp_refuses_offers_no_retry(
     assert "retry" not in unusable.json()["error"]
 
 
-@pytest.mark.asyncio
 async def test_a_filter_yt_dlp_cannot_parse_is_refused_with_its_message(
     server: Server,
 ) -> None:
@@ -473,7 +467,6 @@ async def test_a_filter_yt_dlp_cannot_parse_is_refused_with_its_message(
     assert result.is_error
 
 
-@pytest.mark.asyncio
 async def test_a_download_limit_leaves_the_taken_entry_its_format(
     server: Server,
 ) -> None:
@@ -490,7 +483,6 @@ async def test_a_download_limit_leaves_the_taken_entry_its_format(
     assert limited["entries"][1]["format"]["vcodec"] not in (None, "none")
 
 
-@pytest.mark.asyncio
 async def test_no_edit_tests_the_current_config_and_changes_lists_nothing(
     server: Server,
 ) -> None:
@@ -505,7 +497,6 @@ async def test_no_edit_tests_the_current_config_and_changes_lists_nothing(
     assert [e["download_id"] for e in edited["entries"]] == ["fa4l_jhT_zE"]
 
 
-@pytest.mark.asyncio
 async def test_since_ends_the_listing_where_a_sync_would_stop(server: Server) -> None:
     """The source lists its Nov 25 video first, so since=Nov 26 ends the listing before the Nov 28 one."""
     preview = await _preview(server, "yt", set={"since": "2026-11-26"})
@@ -525,7 +516,6 @@ async def test_since_ends_the_listing_where_a_sync_would_stop(server: Server) ->
     }
 
 
-@pytest.mark.asyncio
 async def test_a_feed_that_does_not_exist_yet_is_previewed_from_its_edit(
     server: Server,
 ) -> None:
@@ -548,7 +538,6 @@ async def test_a_feed_that_does_not_exist_yet_is_previewed_from_its_edit(
     assert await server.stored() == before
 
 
-@pytest.mark.asyncio
 async def test_an_item_the_source_refuses_is_listed_where_the_source_lists_it(
     server: Server,
 ) -> None:
@@ -579,7 +568,6 @@ async def test_an_item_the_source_refuses_is_listed_where_the_source_lists_it(
     ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("edit", "effects"),
     [
@@ -623,7 +611,6 @@ async def test_config_effects_name_what_a_write_would_do_beyond_the_file(
 _PRIORITY = [TranscriptSource.CREATOR, TranscriptSource.AUTO]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("stored_lang", "transcribed", "edit", "effects"),
     [
@@ -687,7 +674,6 @@ async def test_config_effects_count_the_transcripts_a_write_would_change(
     assert preview["config_effects"] == effects
 
 
-@pytest.mark.asyncio
 async def test_an_option_that_changes_what_the_source_returns_is_not_replayable(
     server: Server,
 ) -> None:
@@ -702,7 +688,6 @@ async def test_an_option_that_changes_what_the_source_returns_is_not_replayable(
     assert recaptured["not_replayable"] == []
 
 
-@pytest.mark.asyncio
 async def test_a_metadata_rewrite_before_a_filter_is_not_replayable(
     server: Server,
 ) -> None:
@@ -719,7 +704,6 @@ async def test_a_metadata_rewrite_before_a_filter_is_not_replayable(
     assert unfiltered["not_replayable"] == []
 
 
-@pytest.mark.asyncio
 async def test_a_filter_on_a_field_a_capture_holds_differently_is_not_replayable(
     server: Server,
 ) -> None:
@@ -738,7 +722,6 @@ async def test_a_filter_on_a_field_a_capture_holds_differently_is_not_replayable
     ]
 
 
-@pytest.mark.asyncio
 async def test_stopping_after_failed_items_is_not_replayable(server: Server) -> None:
     """A capture holds no failed items to count toward --skip-playlist-after-errors."""
     preview = await _preview(
@@ -748,7 +731,6 @@ async def test_stopping_after_failed_items_is_not_replayable(server: Server) -> 
     assert preview["not_replayable"] == ["--skip-playlist-after-errors 1"]
 
 
-@pytest.mark.asyncio
 async def test_options_a_replay_cannot_run_are_listed_and_leave_their_files_alone(
     server: Server, tmp_path: Path
 ) -> None:
@@ -800,7 +782,6 @@ async def test_options_a_replay_cannot_run_are_listed_and_leave_their_files_alon
     assert cached.exists()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("feed_id", "body", "status", "error"),
     [
@@ -831,7 +812,6 @@ async def test_a_preview_needs_a_feed_with_a_source(
     assert response.json() == {"error": error}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "body",
     [{"set": {"url": PODCAST}}, {"set": {"url": PODCAST, "yt_args": LONG_ONLY}}],
@@ -852,7 +832,6 @@ async def test_a_preview_of_a_url_not_applied_yet_refuses_a_podcast_feed(
     assert await server.stored() == before
 
 
-@pytest.mark.asyncio
 async def test_a_preview_of_a_url_that_cannot_be_fetched_is_refused(
     server: Server,
 ) -> None:
@@ -869,7 +848,6 @@ async def test_a_preview_of_a_url_that_cannot_be_fetched_is_refused(
     assert await _captures(server) == []
 
 
-@pytest.mark.asyncio
 async def test_a_preview_of_a_feed_whose_row_says_podcast_is_refused(
     server: Server,
 ) -> None:
@@ -893,7 +871,6 @@ async def test_a_preview_of_a_feed_whose_row_says_podcast_is_refused(
     assert await _captures(server) == []
 
 
-@pytest.mark.asyncio
 async def test_preview_feed_tool_returns_the_preview(server: Server) -> None:
     """The MCP tool holds for the capture and returns the same preview."""
     async with server.mcp() as client:

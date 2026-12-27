@@ -149,7 +149,6 @@ FETCH_SINCE_DATE = datetime.now(UTC) - timedelta(days=1)
 # --- Tests for Enqueuer._handle_remaining_upcoming_downloads ---
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_upcoming_downloads_none_found(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
@@ -167,7 +166,6 @@ async def test_handle_existing_upcoming_downloads_none_found(
     )
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_upcoming_download_refetch_fails_bumps_retries(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
@@ -201,7 +199,6 @@ async def test_handle_existing_upcoming_download_refetch_fails_bumps_retries(
     mock_download_db.requeue_downloads.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_handle_existing_upcoming_download_refetch_returns_no_match(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
@@ -236,7 +233,6 @@ async def test_handle_existing_upcoming_download_refetch_returns_no_match(
 # --- Tests for Enqueuer._fetch_and_process_new_downloads ---
 
 
-@pytest.mark.asyncio
 async def test_fetch_and_process_new_feed_downloads_no_new_downloads(
     enqueuer: Enqueuer,
     mock_ytdlp_wrapper: MagicMock,
@@ -281,7 +277,6 @@ async def test_fetch_and_process_new_feed_downloads_no_new_downloads(
     mock_download_db.insert_download_if_absent.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stored", [DownloadStatus.DOWNLOADED, DownloadStatus.SKIPPED])
 async def test_fetch_and_process_new_feed_downloads_existing_finished_ignored(
     enqueuer: Enqueuer,
@@ -310,7 +305,6 @@ async def test_fetch_and_process_new_feed_downloads_existing_finished_ignored(
     mock_download_db.update_download.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_fetch_and_process_new_feed_downloads_unchanged_queued_is_left_alone(
     enqueuer: Enqueuer,
     mock_ytdlp_wrapper: MagicMock,
@@ -333,7 +327,6 @@ async def test_fetch_and_process_new_feed_downloads_unchanged_queued_is_left_alo
     mock_download_db.update_download.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_fetch_and_process_new_feed_downloads_existing_error_requeued(
     enqueuer: Enqueuer,
     mock_ytdlp_wrapper: MagicMock,
@@ -362,7 +355,6 @@ async def test_fetch_and_process_new_feed_downloads_existing_error_requeued(
     )
 
 
-@pytest.mark.asyncio
 async def test_fetch_and_process_new_feed_downloads_existing_removed_meanwhile(
     enqueuer: Enqueuer,
     mock_ytdlp_wrapper: MagicMock,
@@ -393,7 +385,6 @@ async def test_fetch_and_process_new_feed_downloads_existing_removed_meanwhile(
 # --- Tests for Enqueuer.enqueue_new_downloads ---
 
 
-@pytest.mark.asyncio
 async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
@@ -563,7 +554,6 @@ async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
     )
 
 
-@pytest.mark.asyncio
 async def test_enqueue_new_downloads_db_error_on_get_upcoming(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
@@ -588,7 +578,6 @@ async def test_enqueue_new_downloads_db_error_on_get_upcoming(
     assert exc_info.value.feed_id == FEED_ID
 
 
-@pytest.mark.asyncio
 async def test_enqueue_new_downloads_malformed_source_metadata_is_an_enqueue_error(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
@@ -607,7 +596,6 @@ async def test_enqueue_new_downloads_malformed_source_metadata_is_an_enqueue_err
         )
 
 
-@pytest.mark.asyncio
 async def test_enqueue_new_downloads_ytdlp_error_on_main_feed_fetch(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
@@ -649,7 +637,6 @@ async def test_enqueue_new_downloads_ytdlp_error_on_main_feed_fetch(
 # --- Tests for Enqueuer.refresh_metadata ---
 
 
-@pytest.mark.asyncio
 async def test_refresh_metadata_happy_path_metadata_changed(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
@@ -701,7 +688,6 @@ async def test_refresh_metadata_happy_path_metadata_changed(
     assert transcript_metadata_changed is False
 
 
-@pytest.mark.asyncio
 async def test_refresh_metadata_happy_path_no_changes(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
@@ -743,7 +729,6 @@ async def test_refresh_metadata_happy_path_no_changes(
     assert transcript_metadata_changed is False
 
 
-@pytest.mark.asyncio
 async def test_refresh_metadata_ytdlp_error_raises_enqueue_error(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
@@ -770,7 +755,6 @@ async def test_refresh_metadata_ytdlp_error_raises_enqueue_error(
     mock_download_db.refresh_download_metadata.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("update", "thumbnail_changed", "transcript_changed"),
     [
@@ -820,7 +804,6 @@ async def test_refresh_metadata_reports_what_changed(
     assert transcript_metadata_changed is transcript_changed
 
 
-@pytest.mark.asyncio
 async def test_refresh_metadata_database_operation_error(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,

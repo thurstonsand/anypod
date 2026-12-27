@@ -16,7 +16,6 @@ from anypod.ytdlp_wrapper.core import YtdlpArgs, YtdlpCore
 from anypod.ytdlp_wrapper.core.core import _listing_lines
 
 
-@pytest.mark.asyncio
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_extract_downloads_info_raises_on_dns_resolution_error(
     mock_create_subprocess_exec: AsyncMock,
@@ -40,7 +39,6 @@ async def test_extract_downloads_info_raises_on_dns_resolution_error(
         )
 
 
-@pytest.mark.asyncio
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_extract_downloads_info_ignores_non_network_ytdlp_errors(
     mock_create_subprocess_exec: AsyncMock,
@@ -65,7 +63,6 @@ async def test_extract_downloads_info_ignores_non_network_ytdlp_errors(
     assert result.payload.observed == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("returncode", "stderr"),
     [
@@ -91,7 +88,6 @@ async def test_extract_downloads_info_raises_when_yt_dlp_fails_as_a_whole(
         await YtdlpCore.extract_downloads_info(YtdlpArgs(), "https://example.com")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("call", "returncode", "stderr", "outcome", "blocked"),
     [
@@ -197,7 +193,6 @@ def test_listing_lines_drops_a_malformed_observation_and_keeps_the_selection(
     assert [info.required("id", str) for info in observed] == ["a"]
 
 
-@pytest.mark.asyncio
 async def test_cancelled_download_stops_yt_dlp_and_everything_it_started(
     caplog: pytest.LogCaptureFixture,
 ):
@@ -245,7 +240,6 @@ class _EntryRejectedError(Exception):
     pass
 
 
-@pytest.mark.asyncio
 async def test_an_entry_callback_error_reaches_the_caller_and_stops_yt_dlp(
     tmp_path: Path,
 ):

@@ -129,7 +129,6 @@ def sample_download_upcoming(test_feed: Feed) -> Download:
 # --- Tests ---
 
 
-@pytest.mark.asyncio
 async def test_update_download_updates_existing(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
@@ -152,7 +151,6 @@ async def test_update_download_updates_existing(
     assert retrieved.filesize == 4096
 
 
-@pytest.mark.asyncio
 async def test_status_transitions(
     download_db: DownloadDatabase,
     sample_download_queued: Download,
@@ -307,7 +305,6 @@ async def test_status_transitions(
     assert (error.value.feed_id, error.value.download_id) == ("bad", "missing")
 
 
-@pytest.mark.asyncio
 async def test_transitions_leave_a_download_skipped_meanwhile_alone(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
@@ -364,7 +361,6 @@ async def test_transitions_leave_a_download_skipped_meanwhile_alone(
     )
 
 
-@pytest.mark.asyncio
 async def test_insert_download_if_absent_inserts_once(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
@@ -384,7 +380,6 @@ async def test_insert_download_if_absent_inserts_once(
     assert stored.title == sample_download_queued.title
 
 
-@pytest.mark.asyncio
 async def test_set_thumbnail_extension_sets_and_clears(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
@@ -417,7 +412,6 @@ async def test_set_thumbnail_extension_sets_and_clears(
     assert after_clear.thumbnail_ext is None
 
 
-@pytest.mark.asyncio
 async def test_set_thumbnail_extension_nonexistent_download(
     download_db: DownloadDatabase,
 ):
@@ -429,7 +423,6 @@ async def test_set_thumbnail_extension_nonexistent_download(
 _CHAPTER_LIST = "0:00 Intro\n0:20 Rockets\n0:40 Wrap"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("before", "after", "queued"),
     [
@@ -459,7 +452,6 @@ async def test_refreshed_metadata_queues_chapters_when_the_chapter_list_changed(
     assert (requeued, row.chapters_queued_at is not None) == (queued, queued)
 
 
-@pytest.mark.asyncio
 async def test_a_changed_chapter_list_is_judged_from_the_row_as_stored_when_the_metadata_is(
     download_db: DownloadDatabase, sample_download_queued: Download
 ) -> None:
@@ -491,7 +483,6 @@ async def test_a_changed_chapter_list_is_judged_from_the_row_as_stored_when_the_
     )
 
 
-@pytest.mark.asyncio
 async def test_set_transcript_metadata_updates_and_preserves_filesize(
     download_db: DownloadDatabase,
     sample_download_queued: Download,
@@ -543,7 +534,6 @@ async def test_set_transcript_metadata_updates_and_preserves_filesize(
     assert cleared.filesize == 2048
 
 
-@pytest.mark.asyncio
 async def test_set_download_logs_overwrites_existing_value(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
@@ -570,7 +560,6 @@ async def test_set_download_logs_overwrites_existing_value(
     assert stored.download_logs == logs2
 
 
-@pytest.mark.asyncio
 async def test_set_download_logs_nonexistent_download_raises(
     download_db: DownloadDatabase,
 ):
@@ -579,7 +568,6 @@ async def test_set_download_logs_nonexistent_download_raises(
         await download_db.set_download_logs("missing_feed", "missing_id", "logs")
 
 
-@pytest.mark.asyncio
 async def test_requeue_downloads_multi(
     feed_db: FeedDatabase, download_db: DownloadDatabase
 ):
@@ -668,7 +656,6 @@ async def test_requeue_downloads_multi(
         )
 
 
-@pytest.mark.asyncio
 async def test_bulk_requeue_by_status_only_updates_matching(
     feed_db: FeedDatabase, download_db: DownloadDatabase, subtests: pytest.Subtests
 ):
@@ -749,7 +736,6 @@ async def test_bulk_requeue_by_status_only_updates_matching(
     assert count_second == 0
 
 
-@pytest.mark.asyncio
 async def test_bulk_requeue_requires_status(download_db: DownloadDatabase):
     """Bulk requeue without from_status should raise an error for safety."""
     with pytest.raises(DatabaseOperationError):
@@ -801,7 +787,6 @@ async def prune_feed(feed_db: FeedDatabase, download_db: DownloadDatabase) -> st
     return "prune_feed"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("keep_last", "pruned"),
     [(2, {"error", "downloaded_old", "upcoming"}), (5, set[str]())],
@@ -815,7 +800,6 @@ async def test_get_downloads_to_prune_by_keep_last(
     assert {download.id for download in found} == pruned
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("day", "pruned"),
     [
@@ -868,7 +852,6 @@ async def _transcription_events(
     return [(event.type, event.summary) for event in events]
 
 
-@pytest.mark.asyncio
 async def test_transcription_queue_takes_the_newest_request_then_the_newest_episode(
     download_db: DownloadDatabase, sample_download_queued: Download
 ) -> None:
@@ -902,7 +885,6 @@ async def test_transcription_queue_takes_the_newest_request_then_the_newest_epis
     assert await download_db.count_queued_transcriptions(excluding=[]) == 4
 
 
-@pytest.mark.asyncio
 async def test_an_episode_stays_next_until_its_transcription_is_recorded(
     download_db: DownloadDatabase,
     db_core: SqlalchemyCore,
@@ -945,7 +927,6 @@ async def test_an_episode_stays_next_until_its_transcription_is_recorded(
     assert await queue_untranscribed(download_db, feed_id) == 0
 
 
-@pytest.mark.asyncio
 async def test_a_failed_transcription_leaves_the_queue_and_says_why(
     download_db: DownloadDatabase,
     db_core: SqlalchemyCore,
@@ -972,7 +953,6 @@ async def test_a_failed_transcription_leaves_the_queue_and_says_why(
     ]
 
 
-@pytest.mark.asyncio
 async def test_an_episode_queued_again_while_it_is_transcribed_stays_queued(
     download_db: DownloadDatabase, sample_download_queued: Download
 ) -> None:
@@ -1055,7 +1035,6 @@ _MEDIA_CHANGES = pytest.mark.parametrize(
 )
 
 
-@pytest.mark.asyncio
 @_MEDIA_CHANGES
 async def test_replacing_or_removing_media_forgets_anypods_transcript(
     db_core: SqlalchemyCore,
@@ -1118,7 +1097,6 @@ async def test_replacing_or_removing_media_forgets_anypods_transcript(
     assert [data for _, data in await stored_prints(db_core)] == [voice.voiceprint]
 
 
-@pytest.mark.asyncio
 async def test_media_downloaded_again_on_a_transcribing_feed_is_queued_again(
     download_db: DownloadDatabase, sample_download_queued: Download
 ) -> None:
@@ -1144,7 +1122,6 @@ async def test_media_downloaded_again_on_a_transcribing_feed_is_queued_again(
     assert again.transcribed_at is None
 
 
-@pytest.mark.asyncio
 @_MEDIA_CHANGES
 async def test_a_transcription_of_media_since_replaced_or_removed_is_not_recorded(
     download_db: DownloadDatabase,
@@ -1178,7 +1155,6 @@ async def test_a_transcription_of_media_since_replaced_or_removed_is_not_recorde
     assert await _transcription_events(db_core, download) == []
 
 
-@pytest.mark.asyncio
 async def test_count_queued_transcriptions_leaves_out_only_the_episode_named(
     download_db: DownloadDatabase,
     feed_db: FeedDatabase,
@@ -1202,7 +1178,6 @@ async def test_count_queued_transcriptions_leaves_out_only_the_episode_named(
     assert (before, after) == (1, 1)
 
 
-@pytest.mark.asyncio
 async def test_queue_transcriptions_takes_only_downloaded_episodes(
     download_db: DownloadDatabase, sample_download_queued: Download
 ) -> None:
@@ -1218,7 +1193,6 @@ async def test_queue_transcriptions_takes_only_downloaded_episodes(
     assert await download_db.count_queued_transcriptions(excluding=[]) == 1
 
 
-@pytest.mark.asyncio
 async def test_dequeue_transcriptions_empties_only_that_feeds_part_of_the_queue(
     download_db: DownloadDatabase,
     feed_db: FeedDatabase,
@@ -1241,7 +1215,6 @@ async def test_dequeue_transcriptions_empties_only_that_feeds_part_of_the_queue(
     assert await download_db.count_queued_transcriptions(excluding=[]) == 1
 
 
-@pytest.mark.asyncio
 async def test_a_sync_writing_a_stale_row_keeps_the_transcription_state(
     download_db: DownloadDatabase, sample_download_queued: Download
 ) -> None:
@@ -1289,7 +1262,6 @@ async def _shown(
     }
 
 
-@pytest.mark.asyncio
 async def test_queue_edits_takes_only_the_named_feeds_episode(
     download_db: DownloadDatabase,
     feed_db: FeedDatabase,
@@ -1380,7 +1352,6 @@ _HOLD_CASES: list[tuple[str, dict[str, datetime], ShownStatus, ShownStatus]] = [
 ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("editor_on", [False, True])
 async def test_a_transcribing_feed_holds_an_episode_until_its_processing_ends(
     feed_db: FeedDatabase,
@@ -1455,7 +1426,6 @@ async def test_a_transcribing_feed_holds_an_episode_until_its_processing_ends(
     )
 
 
-@pytest.mark.asyncio
 async def test_feeds_to_release_names_a_feed_once_its_held_episode_is_done(
     feed_db: FeedDatabase, download_db: DownloadDatabase
 ) -> None:
@@ -1522,7 +1492,6 @@ async def test_feeds_to_release_names_a_feed_once_its_held_episode_is_done(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_download_ids_by_status_lists_one_feeds_ids_in_that_status_newest_first(
     download_db: DownloadDatabase,
     feed_db: FeedDatabase,
@@ -1557,7 +1526,6 @@ async def test_get_download_ids_by_status_lists_one_feeds_ids_in_that_status_new
     assert ids == ["newer", "older"]
 
 
-@pytest.mark.asyncio
 async def test_get_downloads_by_status(
     feed_db: FeedDatabase, download_db: DownloadDatabase
 ):
@@ -1610,7 +1578,6 @@ async def test_get_downloads_by_status(
     assert skipped == []
 
 
-@pytest.mark.asyncio
 async def test_the_database_stamps_discovery_and_download(
     download_db: DownloadDatabase, sample_download_queued: Download
 ):
@@ -1643,7 +1610,6 @@ async def test_the_database_stamps_discovery_and_download(
     assert recently < downloaded.downloaded_at <= datetime.now(UTC)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "retries", "final_status", "transitioned"),
     [
@@ -1692,7 +1658,6 @@ async def test_bump_retries(
 # --- Tests validating computed total_downloads column ---
 
 
-@pytest.mark.asyncio
 async def test_total_downloads_computed_column(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
@@ -1771,7 +1736,6 @@ async def test_total_downloads_computed_column(
     assert (await feed_db.get_feed_by_id(feed.id)).total_downloads == 1
 
 
-@pytest.mark.asyncio
 async def test_list_downloads_and_grouped_status_counts(
     feed_db: FeedDatabase,
     download_db: DownloadDatabase,
@@ -2013,7 +1977,6 @@ def test_every_download_db_write_is_classified() -> None:
     assert public == {name for name, *_ in _TRANSITIONS} | _NO_STATUS_CHANGE
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("_name", "start", "transition", "end"),
     _TRANSITIONS,
@@ -2053,7 +2016,6 @@ async def test_every_status_change_writes_its_event(
     assert events[0].run_id == expected_run
 
 
-@pytest.mark.asyncio
 async def test_failed_event_carries_the_attempt_and_its_output(
     download_db: DownloadDatabase,
     db_core: SqlalchemyCore,
@@ -2094,7 +2056,6 @@ async def test_failed_event_carries_the_attempt_and_its_output(
     )
 
 
-@pytest.mark.asyncio
 async def test_failed_event_keeps_the_tail_of_an_output_with_a_huge_line(
     download_db: DownloadDatabase,
     db_core: SqlalchemyCore,
@@ -2127,7 +2088,6 @@ async def test_failed_event_keeps_the_tail_of_an_output_with_a_huge_line(
     assert event.detail["output"] == "x" * 3984 + "\nERROR: HTTP 403"
 
 
-@pytest.mark.asyncio
 async def test_skipped_event_carries_the_reason(
     download_db: DownloadDatabase,
     db_core: SqlalchemyCore,

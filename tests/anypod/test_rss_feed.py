@@ -149,7 +149,6 @@ def feed_xml(path_manager: PathManager) -> Path:
 # --- Tests for RSSFeedGenerator.update_feed ---
 
 
-@pytest.mark.asyncio
 async def test_update_feed_database_error(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -176,7 +175,6 @@ async def test_update_feed_database_error(
 # --- Tests for RSS XML content ---
 
 
-@pytest.mark.asyncio
 async def test_generated_xml_structure(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -336,7 +334,6 @@ async def test_generated_xml_structure(
         assert item.find("itunes:episode", itunes_ns) is None
 
 
-@pytest.mark.asyncio
 async def test_a_category_listed_alone_and_with_a_subcategory_is_published(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -354,7 +351,6 @@ async def test_a_category_listed_alone_and_with_a_subcategory_is_published(
     assert {c.get("text") for c in published} == {"Sports", "Soccer"}
 
 
-@pytest.mark.asyncio
 async def test_channel_and_items_use_hosted_images_when_exts_present(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -437,7 +433,6 @@ def test_feed_config_without_metadata_fails():
     assert "Feed title is required when creating an RSS feed" in str(exc_info.value)
 
 
-@pytest.mark.asyncio
 async def test_channel_publication_date_absent_when_no_episodes(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -462,7 +457,6 @@ async def test_channel_publication_date_absent_when_no_episodes(
     assert pubdate is None
 
 
-@pytest.mark.asyncio
 async def test_manual_feed_uses_discovered_at_for_pubdate(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -513,7 +507,6 @@ async def test_manual_feed_uses_discovered_at_for_pubdate(
     assert "20 Jan 2024" in item_pubdate.text
 
 
-@pytest.mark.asyncio
 async def test_a_youtube_episode_publishes_its_url_as_its_guid(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -538,7 +531,6 @@ async def test_a_youtube_episode_publishes_its_url_as_its_guid(
     )
 
 
-@pytest.mark.asyncio
 async def test_a_mirrored_episode_publishes_its_id_and_its_html_notes(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -575,7 +567,6 @@ async def test_a_mirrored_episode_publishes_its_id_and_its_html_notes(
     assert item.find("{http://www.itunes.com/dtds/podcast-1.0.dtd}summary") is None
 
 
-@pytest.mark.asyncio
 async def test_a_mirrored_episode_publishes_its_type_season_and_number(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -607,7 +598,6 @@ async def test_a_mirrored_episode_publishes_its_type_season_and_number(
     ] == [("bonus", "3", "12"), ("trailer", "1", None)]
 
 
-@pytest.mark.asyncio
 async def test_mirrored_notes_that_cannot_be_cdata_are_published_escaped(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -636,7 +626,6 @@ async def test_mirrored_notes_that_cannot_be_cdata_are_published_escaped(
 @pytest.mark.parametrize(
     ("ext", "mime_type"), [("vtt", "text/vtt"), ("srt", "application/x-subrip")]
 )
-@pytest.mark.asyncio
 async def test_transcript_element_included_when_metadata_present(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -682,7 +671,6 @@ async def test_transcript_element_included_when_metadata_present(
     assert second_transcript is None
 
 
-@pytest.mark.asyncio
 async def test_anypods_transcript_replaces_the_captions_in_the_feed(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -717,7 +705,6 @@ async def test_anypods_transcript_replaces_the_captions_in_the_feed(
     ]
 
 
-@pytest.mark.asyncio
 async def test_chapters_link_names_their_version_and_changes_with_them(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,
@@ -766,7 +753,6 @@ async def test_chapters_link_names_their_version_and_changes_with_them(
     assert empty == [[], []]
 
 
-@pytest.mark.asyncio
 async def test_feed_with_none_description_and_empty_author_email(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,

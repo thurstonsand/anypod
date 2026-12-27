@@ -104,7 +104,6 @@ async def _calls(http: httpx2.AsyncClient, **params: Any) -> dict[str, Any]:
     return response.json()
 
 
-@pytest.mark.asyncio
 async def test_server_text_and_tools_list_match_the_committed_snapshot(
     http: httpx2.AsyncClient,
 ) -> None:
@@ -130,7 +129,6 @@ async def test_server_text_and_tools_list_match_the_committed_snapshot(
     assert listed == json.loads(SNAPSHOT.read_text())
 
 
-@pytest.mark.asyncio
 async def test_read_guide_returns_the_packaged_guide_as_markdown_text(
     connect: Connect, http: httpx2.AsyncClient
 ) -> None:
@@ -150,7 +148,6 @@ async def test_read_guide_returns_the_packaged_guide_as_markdown_text(
     assert unknown.is_error
 
 
-@pytest.mark.asyncio
 async def test_search_finds_a_passage_and_read_continues_from_it(
     connect: Connect, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -206,7 +203,6 @@ async def test_search_finds_a_passage_and_read_continues_from_it(
     ]
 
 
-@pytest.mark.asyncio
 async def test_name_speaker_takes_a_null_name_but_not_a_missing_one(
     connect: Connect, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -239,7 +235,6 @@ async def test_name_speaker_takes_a_null_name_but_not_a_missing_one(
     assert missing.content != unnamed.content
 
 
-@pytest.mark.asyncio
 async def test_session_syncs_lists_removes_and_retries(
     connect: Connect, http: httpx2.AsyncClient, coordinator: MagicMock
 ) -> None:
@@ -306,7 +301,6 @@ async def test_session_syncs_lists_removes_and_retries(
     assert json.loads(text.text) == sync.structured_content
 
 
-@pytest.mark.asyncio
 async def test_a_removal_whose_rss_rewrite_fails_deletes_no_file(
     connect: Connect, coordinator: MagicMock, path_manager: PathManager
 ) -> None:
@@ -326,7 +320,6 @@ async def test_a_removal_whose_rss_rewrite_fails_deletes_no_file(
     assert media.read_bytes() == b"media"
 
 
-@pytest.mark.asyncio
 async def test_a_run_still_going_after_the_hold_returns_with_a_note(
     connect: Connect,
     coordinator: MagicMock,
@@ -357,7 +350,6 @@ async def test_a_run_still_going_after_the_hold_returns_with_a_note(
     assert finished.structured_content["note"] is None
 
 
-@pytest.mark.asyncio
 async def test_add_download_starts_an_import_by_mcp(
     connect: Connect, submissions: MagicMock
 ) -> None:
@@ -384,7 +376,6 @@ async def test_add_download_starts_an_import_by_mcp(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("name", "arguments", "outcome", "sentence"),
     [
@@ -483,7 +474,6 @@ async def test_a_call_that_fails_returns_one_sentence_and_is_recorded(
     assert not coordinator.mock_calls
 
 
-@pytest.mark.asyncio
 async def test_a_call_the_sdk_refuses_before_the_tool_runs_is_answered_and_recorded(
     http: httpx2.AsyncClient,
 ) -> None:
@@ -512,7 +502,6 @@ async def test_a_call_the_sdk_refuses_before_the_tool_runs_is_answered_and_recor
     )
 
 
-@pytest.mark.asyncio
 async def test_a_null_argument_counts_as_omitting_it(
     connect: Connect, coordinator: MagicMock
 ) -> None:
@@ -540,7 +529,6 @@ async def test_a_null_argument_counts_as_omitting_it(
     ]
 
 
-@pytest.mark.asyncio
 async def test_refresh_metadata_takes_null_downloads_but_not_none_at_all(
     connect: Connect, coordinator: MagicMock
 ) -> None:
@@ -558,7 +546,6 @@ async def test_refresh_metadata_takes_null_downloads_but_not_none_at_all(
     assert coordinator.refresh_metadata.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_a_call_succeeds_under_any_host_and_origin_without_a_session(
     http: httpx2.AsyncClient,
 ) -> None:
@@ -586,7 +573,6 @@ async def test_a_call_succeeds_under_any_host_and_origin_without_a_session(
     assert (call["client"], call["outcome"]) == ("proxied-agent/1.0", "ok")
 
 
-@pytest.mark.asyncio
 async def test_the_transport_requests_are_not_recorded_as_admin_calls(
     connect: Connect, http: httpx2.AsyncClient
 ) -> None:

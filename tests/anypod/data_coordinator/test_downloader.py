@@ -182,7 +182,6 @@ def sample_feed_config() -> FeedConfig:
 # --- Tests for _handle_download_success ---
 
 
-@pytest.mark.asyncio
 @patch("aiofiles.os.stat", new_callable=AsyncMock, return_value=MagicMock(st_size=1024))
 async def test_handle_download_success_updates_db(
     _mock_stat: AsyncMock,
@@ -222,7 +221,6 @@ async def test_handle_download_success_updates_db(
     )
 
 
-@pytest.mark.asyncio
 @patch("aiofiles.os.stat", new_callable=AsyncMock, return_value=MagicMock(st_size=1024))
 async def test_handle_download_success_updates_mime_type_from_final_file(
     _mock_stat: AsyncMock,
@@ -247,7 +245,6 @@ async def test_handle_download_success_updates_mime_type_from_final_file(
     assert (marked["ext"], marked["mime_type"]) == ("mp4", "video/mp4")
 
 
-@pytest.mark.asyncio
 @patch("aiofiles.os.stat", new_callable=AsyncMock, return_value=MagicMock(st_size=1024))
 async def test_handle_download_success_uses_octet_stream_for_unknown_extension(
     _mock_stat: AsyncMock,
@@ -272,7 +269,6 @@ async def test_handle_download_success_uses_octet_stream_for_unknown_extension(
     )
 
 
-@pytest.mark.asyncio
 @patch("aiofiles.os.stat", new_callable=AsyncMock, return_value=MagicMock(st_size=1024))
 async def test_handle_download_success_db_update_fails_raises_downloader_error(
     _mock_stat: AsyncMock,
@@ -296,7 +292,6 @@ async def test_handle_download_success_db_update_fails_raises_downloader_error(
     assert exc_info.value.download_id == sample_download.id
 
 
-@pytest.mark.asyncio
 @patch("aiofiles.os.stat", new_callable=AsyncMock, return_value=MagicMock(st_size=1024))
 async def test_handle_download_success_handles_ffprobe_errors(
     _mock_stat: AsyncMock,
@@ -322,7 +317,6 @@ async def test_handle_download_success_handles_ffprobe_errors(
 # --- Tests for _handle_download_failure ---
 
 
-@pytest.mark.asyncio
 async def test_handle_download_failure_bumps_retries(
     downloader: Downloader,
     mock_download_db: MagicMock,
@@ -346,7 +340,6 @@ async def test_handle_download_failure_bumps_retries(
     )
 
 
-@pytest.mark.asyncio
 async def test_handle_download_failure_db_error_logged(
     downloader: Downloader,
     mock_download_db: MagicMock,
@@ -372,7 +365,6 @@ async def test_handle_download_failure_db_error_logged(
 # --- Tests for download_artifacts ---
 
 
-@pytest.mark.asyncio
 @patch.object(Downloader, "_handle_download_success", new_callable=AsyncMock)
 @patch("anypod.data_coordinator.downloader.time")
 async def test_download_artifacts_all_success_flow(
@@ -422,7 +414,6 @@ async def test_download_artifacts_all_success_flow(
     )
 
 
-@pytest.mark.asyncio
 async def test_download_artifacts_all_downloads_transcript_through_shared_path(
     downloader: Downloader,
     mock_ytdlp_wrapper: MagicMock,
@@ -495,7 +486,6 @@ async def test_download_artifacts_all_downloads_transcript_through_shared_path(
     assert sample_download.filesize == 2048
 
 
-@pytest.mark.asyncio
 async def test_download_artifacts_transcript_only_embeds_into_mp4_and_updates_filesize(
     downloader: Downloader,
     mock_ytdlp_wrapper: MagicMock,
@@ -554,7 +544,6 @@ async def test_download_artifacts_transcript_only_embeds_into_mp4_and_updates_fi
     assert sample_download.filesize == 4096
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("ext", ["m4a", "mp3", "opus"])
 async def test_download_artifacts_transcript_only_skips_embed_for_audio(
     downloader: Downloader,
@@ -594,7 +583,6 @@ async def test_download_artifacts_transcript_only_skips_embed_for_audio(
     assert sample_download.filesize == 1000
 
 
-@pytest.mark.asyncio
 async def test_download_artifacts_transcript_only_ffmpeg_failure_is_best_effort(
     downloader: Downloader,
     mock_ytdlp_wrapper: MagicMock,
@@ -633,7 +621,6 @@ async def test_download_artifacts_transcript_only_ffmpeg_failure_is_best_effort(
     assert sample_download.filesize == 1000
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "transcript_source",
     [TranscriptSource.NOT_AVAILABLE, None],
@@ -676,7 +663,6 @@ async def test_download_artifacts_all_transcript_not_applicable_is_none(
     assert result.transcript_downloaded is None
 
 
-@pytest.mark.asyncio
 async def test_download_artifacts_all_ytdlp_failure_returns_failure(
     downloader: Downloader,
     mock_ytdlp_wrapper: MagicMock,
@@ -713,7 +699,6 @@ async def test_download_artifacts_all_ytdlp_failure_returns_failure(
 # --- Tests for get_ready_downloads and download_one ---
 
 
-@pytest.mark.asyncio
 async def test_get_ready_downloads_db_fetch_error_raises_downloader_error(
     downloader: Downloader, mock_download_db: MagicMock, sample_feed_config: FeedConfig
 ):
@@ -728,7 +713,6 @@ async def test_get_ready_downloads_db_fetch_error_raises_downloader_error(
     assert exc_info.value.__cause__ is db_error
 
 
-@pytest.mark.asyncio
 @patch.object(Downloader, "download_artifacts", new_callable=AsyncMock)
 @patch.object(Downloader, "_handle_download_failure", new_callable=AsyncMock)
 async def test_download_one_succeeds_when_only_the_transcript_fails(
@@ -769,7 +753,6 @@ def feed_config_with_delay() -> FeedConfig:
     )
 
 
-@pytest.mark.asyncio
 async def test_get_ready_downloads_skips_downloads_within_the_delay(
     downloader: Downloader,
     mock_download_db: MagicMock,
@@ -802,7 +785,6 @@ async def test_get_ready_downloads_skips_downloads_within_the_delay(
     assert ready == [old_download]
 
 
-@pytest.mark.asyncio
 async def test_get_ready_downloads_without_delay_returns_all(
     downloader: Downloader,
     mock_download_db: MagicMock,
@@ -829,7 +811,6 @@ async def test_get_ready_downloads_without_delay_returns_all(
 # --- Tests for download_artifacts with THUMBNAIL ---
 
 
-@pytest.mark.asyncio
 async def test_download_artifacts_thumbnail_only_success(
     downloader: Downloader,
     mock_ytdlp_wrapper: MagicMock,
@@ -857,7 +838,6 @@ async def test_download_artifacts_thumbnail_only_success(
     )
 
 
-@pytest.mark.asyncio
 async def test_download_artifacts_thumbnail_only_ytdlp_failure(
     downloader: Downloader,
     mock_ytdlp_wrapper: MagicMock,
@@ -881,7 +861,6 @@ async def test_download_artifacts_thumbnail_only_ytdlp_failure(
     mock_download_db.set_thumbnail_extension.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_download_artifacts_thumbnail_only_file_not_found(
     downloader: Downloader,
     mock_ytdlp_wrapper: MagicMock,
@@ -903,7 +882,6 @@ async def test_download_artifacts_thumbnail_only_file_not_found(
     mock_download_db.set_thumbnail_extension.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_download_artifacts_thumbnail_only_db_failure(
     downloader: Downloader,
     mock_ytdlp_wrapper: MagicMock,

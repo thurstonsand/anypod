@@ -96,7 +96,6 @@ TEST_URLS_SINGLE_AND_PLAYLIST = [row[:5] for row in TEST_URLS_PARAMS[:2]]
 INVALID_VIDEO_URL = "https://www.youtube.com/watch?v=thisvideodoesnotexistxyz"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url_type, url, expected_source_type, expected_title_contains, expected_resolved_url, transcript_source",
     TEST_URLS_PARAMS,
@@ -161,7 +160,6 @@ BIG_BUCK_BUNNY_DOWNLOAD = Download(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url_type, url, expected_source_type, expected_title_contains, expected_resolved_url, transcript_source",
     TEST_URLS_PARAMS,
@@ -245,7 +243,6 @@ async def test_fetch_metadata_success(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url_type, url, expected_source_type, expected_title_contains, expected_resolved_url, transcript_source",
     TEST_URLS_PARAMS,
@@ -302,7 +299,6 @@ TEST_URLS_WITH_TRANSCRIPTS = [
 ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url_type, url, expected_source_type, expected_title_contains, expected_resolved_url, transcript_source",
     TEST_URLS_WITH_TRANSCRIPTS,
@@ -355,7 +351,6 @@ async def test_download_transcript_only(
     assert "-->" in content, "Expected VTT file to contain timing markers"
 
 
-@pytest.mark.asyncio
 async def test_fetch_metadata_non_existent_video(
     ytdlp_wrapper: YtdlpWrapper,
     cookies_path: Path | None,
@@ -384,7 +379,6 @@ async def test_fetch_metadata_non_existent_video(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url_type, url, expected_source_type, expected_title_contains, expected_resolved_url",
     TEST_URLS_SINGLE_AND_PLAYLIST,
@@ -440,7 +434,6 @@ async def test_fetch_metadata_with_impossible_filter(
     )
 
 
-@pytest.mark.asyncio
 async def test_download_media_to_file_success(
     ytdlp_wrapper: YtdlpWrapper,
     path_manager: PathManager,
@@ -512,7 +505,6 @@ async def test_download_media_to_file_success(
     )
 
 
-@pytest.mark.asyncio
 async def test_download_media_to_file_non_existent(
     ytdlp_wrapper: YtdlpWrapper,
     tmp_path: Path,
@@ -544,7 +536,6 @@ async def test_download_media_to_file_non_existent(
         )
 
 
-@pytest.mark.asyncio
 async def test_download_media_to_file_impossible_filter(
     ytdlp_wrapper: YtdlpWrapper,
     tmp_path: Path,
@@ -570,7 +561,6 @@ async def test_download_media_to_file_impossible_filter(
     assert "might have filtered" in str(excinfo.value).lower()
 
 
-@pytest.mark.asyncio
 @patch.object(YtdlpCore, "download", new_callable=AsyncMock)
 async def test_download_media_to_file_detects_corrupt_file(
     mock_download: AsyncMock,
@@ -600,7 +590,6 @@ async def test_download_media_to_file_detects_corrupt_file(
     assert not corrupt_file.exists()
 
 
-@pytest.mark.asyncio
 async def test_fetch_metadata_with_keep_last_none_vs_limit(
     ytdlp_wrapper: YtdlpWrapper,
     cookies_path: Path | None,

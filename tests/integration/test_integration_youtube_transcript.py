@@ -22,7 +22,6 @@ VIDEO_WITH_AUTO_SUBS_ONLY = "ZY6TS8Q4C8s"
 VIDEO_WITH_NO_SUBS = "aqz-KE-bpKQ"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("lang", "path"),
     [("en", "transcript.vtt"), ("de", "nested/dirs/transcript.vtt")],
@@ -47,7 +46,6 @@ async def test_download_creator_transcript(
     assert "-->" in content
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("video_id", "lang", "source"),
     [

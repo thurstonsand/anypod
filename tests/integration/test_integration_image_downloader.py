@@ -8,7 +8,6 @@ Tests that use real ffprobe/ffmpeg commands and actual image files.
 from pathlib import Path
 
 import httpx
-import pytest
 import respx
 
 from anypod.ffprobe import FFProbe
@@ -18,7 +17,6 @@ from anypod.path_manager import PathManager
 # --- Integration Tests ---
 
 
-@pytest.mark.asyncio
 async def test_download_feed_image_direct_jpg_no_conversion(
     respx_mock: respx.Router,
     image_downloader: ImageDownloader,
@@ -42,7 +40,6 @@ async def test_download_feed_image_direct_jpg_no_conversion(
     assert expected_path.read_bytes() == jpg_content
 
 
-@pytest.mark.asyncio
 async def test_download_feed_image_direct_png_with_conversion(
     respx_mock: respx.Router,
     image_downloader: ImageDownloader,

@@ -130,7 +130,6 @@ def _edited(download: Download) -> Event:
     )
 
 
-@pytest.mark.asyncio
 async def test_a_name_reaches_every_episode_of_its_podcast_and_no_other(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -169,7 +168,6 @@ async def test_a_name_reaches_every_episode_of_its_podcast_and_no_other(
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_name_in_use_on_the_podcast_combines_the_two_speakers(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -202,7 +200,6 @@ async def test_a_name_in_use_on_the_podcast_combines_the_two_speakers(
     ]
 
 
-@pytest.mark.asyncio
 async def test_null_removes_a_name_and_a_small_voice_is_named_in_its_episode_alone(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -232,7 +229,6 @@ async def test_null_removes_a_name_and_a_small_voice_is_named_in_its_episode_alo
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_small_voice_unnamed_with_its_speaker_can_be_named_again(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -257,7 +253,6 @@ async def test_a_small_voice_unnamed_with_its_speaker_can_be_named_again(
     ]
 
 
-@pytest.mark.asyncio
 async def test_an_edit_naming_a_speaker_a_correction_combined_away_is_refused(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -284,7 +279,6 @@ async def test_an_edit_naming_a_speaker_a_correction_combined_away_is_refused(
     ]
 
 
-@pytest.mark.asyncio
 async def test_the_owners_corrections_reach_a_passage_the_editor_moved(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -318,7 +312,6 @@ async def test_the_owners_corrections_reach_a_passage_the_editor_moved(
     ]
 
 
-@pytest.mark.asyncio
 async def test_name_speaker_refuses_in_one_sentence(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -363,7 +356,6 @@ async def test_name_speaker_refuses_in_one_sentence(
     )
 
 
-@pytest.mark.asyncio
 async def test_name_speaker_refuses_a_speaker_the_editor_moved_every_word_away_from(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -398,7 +390,6 @@ async def test_name_speaker_refuses_a_speaker_the_editor_moved_every_word_away_f
     ]
 
 
-@pytest.mark.asyncio
 async def test_fix_spelling_in_one_episode_reads_what_its_earlier_fixes_left(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -447,7 +438,6 @@ async def test_fix_spelling_in_one_episode_reads_what_its_earlier_fixes_left(
     )
 
 
-@pytest.mark.asyncio
 async def test_fix_spelling_for_the_podcast_reaches_its_old_and_new_episodes_alone(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -484,7 +474,6 @@ async def test_fix_spelling_for_the_podcast_reaches_its_old_and_new_episodes_alo
     assert "with Hassan today" in await _text(client, MANUAL, "elsewhere")
 
 
-@pytest.mark.asyncio
 async def test_a_removed_spelling_reverts_everywhere_and_the_editor_cannot_bring_it_back(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -525,7 +514,6 @@ async def test_a_removed_spelling_reverts_everywhere_and_the_editor_cannot_bring
     assert "with Hasan today" in await _text(client, SCHEDULED, "first")
 
 
-@pytest.mark.asyncio
 async def test_an_edit_cannot_remember_a_spelling_removed_while_it_ran(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -547,7 +535,6 @@ async def test_an_edit_cannot_remember_a_spelling_removed_while_it_ran(
     assert "with Hassan today" in await _text(client, SCHEDULED, "first")
 
 
-@pytest.mark.asyncio
 async def test_the_editor_cannot_remember_a_removed_spelling_spaced_differently(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -570,7 +557,6 @@ async def test_the_editor_cannot_remember_a_removed_spelling_spaced_differently(
     assert "and Peace go is here" in await _text(client, SCHEDULED, "second")
 
 
-@pytest.mark.asyncio
 async def test_a_spelling_the_editor_remembers_leaves_an_owners_fix_of_another_episode(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -598,7 +584,6 @@ async def test_a_spelling_the_editor_remembers_leaves_an_owners_fix_of_another_e
     ]
 
 
-@pytest.mark.asyncio
 async def test_wrong_sides_that_match_the_same_words_are_one_spelling(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -625,7 +610,6 @@ async def test_wrong_sides_that_match_the_same_words_are_one_spelling(
     assert "with Kosmos today" in await _text(client, SCHEDULED, "first")
 
 
-@pytest.mark.asyncio
 async def test_a_podcast_wide_change_it_cannot_count_is_not_made(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -648,7 +632,6 @@ async def test_a_podcast_wide_change_it_cannot_count_is_not_made(
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_spelling_for_a_feed_removed_meanwhile_is_not_written(
     core: SqlalchemyCore,
 ) -> None:
@@ -666,7 +649,6 @@ async def test_a_spelling_for_a_feed_removed_meanwhile_is_not_written(
     assert await layer_db.list_spellings("purged", None) == ([], 0)
 
 
-@pytest.mark.asyncio
 async def test_a_feed_that_remembers_nothing_applies_a_spelling_in_its_own_episode_alone(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,

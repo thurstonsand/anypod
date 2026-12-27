@@ -76,7 +76,6 @@ SAMPLE_FEED_CONFIG = FeedConfig(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("url_type, url, source_type, resolved_url", TEST_URLS_PARAMS)
 async def test_enqueue_new_downloads_success(
     enqueuer: Enqueuer,
@@ -139,7 +138,6 @@ async def test_enqueue_new_downloads_success(
     assert download.status == DownloadStatus.QUEUED
 
 
-@pytest.mark.asyncio
 async def test_enqueue_new_downloads_invalid_url(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
@@ -190,7 +188,6 @@ async def test_enqueue_new_downloads_invalid_url(
     )
 
 
-@pytest.mark.asyncio
 async def test_enqueue_handles_existing_upcoming_downloads(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
@@ -264,7 +261,6 @@ async def test_enqueue_handles_existing_upcoming_downloads(
     assert len(remaining_upcoming) == 0
 
 
-@pytest.mark.asyncio
 async def test_enqueue_multiple_runs_idempotent(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,
@@ -317,7 +313,6 @@ async def test_enqueue_multiple_runs_idempotent(
     assert len(second_run_downloads) == len(first_run_downloads)
 
 
-@pytest.mark.asyncio
 async def test_enqueue_with_impossible_filter(
     enqueuer: Enqueuer,
     feed_db: FeedDatabase,

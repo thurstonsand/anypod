@@ -9,7 +9,6 @@ import anyio
 from fastapi import FastAPI
 from helpers.admin_seed import SCHEDULED
 import httpx
-import pytest
 import pytest_asyncio
 from starlette.types import Message, Scope
 
@@ -25,7 +24,6 @@ async def client(admin_app: FastAPI) -> AsyncGenerator[httpx.AsyncClient]:
         yield http
 
 
-@pytest.mark.asyncio
 async def test_every_admin_request_is_recorded_with_its_outcome(
     client: httpx.AsyncClient, coordinator: MagicMock
 ) -> None:
@@ -83,7 +81,6 @@ async def test_every_admin_request_is_recorded_with_its_outcome(
     assert calls[-1]["interface"] == "api"
 
 
-@pytest.mark.asyncio
 async def test_list_calls_summarizes_every_match_beyond_the_limit(
     client: httpx.AsyncClient,
 ) -> None:
@@ -116,7 +113,6 @@ async def test_list_calls_summarizes_every_match_beyond_the_limit(
     ]
 
 
-@pytest.mark.asyncio
 async def test_arguments_are_stored_as_sent_with_long_strings_cut(
     client: httpx.AsyncClient,
 ) -> None:
@@ -130,7 +126,6 @@ async def test_arguments_are_stored_as_sent_with_long_strings_cut(
     assert [call["arguments"]["reason"] for call in calls] == ["y" * 2000, ""]
 
 
-@pytest.mark.asyncio
 async def test_a_path_value_wins_over_the_query_and_the_query_over_the_body(
     client: httpx.AsyncClient,
 ) -> None:
@@ -191,7 +186,6 @@ async def _serve(app: FastAPI, method: str, path: str, chunks: list[bytes]) -> i
     return status
 
 
-@pytest.mark.asyncio
 async def test_the_recorder_reads_the_body_only_as_the_route_does(
     admin_app: FastAPI, client: httpx.AsyncClient
 ) -> None:

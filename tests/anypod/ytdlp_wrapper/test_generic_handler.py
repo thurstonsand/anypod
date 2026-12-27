@@ -44,7 +44,6 @@ def test_handler_selector_routes_known_and_generic_hosts(
     assert isinstance(handler, expected_cls)
 
 
-@pytest.mark.asyncio
 @patch.object(YtdlpCore, "extract_playlist_info", new_callable=AsyncMock)
 async def test_generic_handler_determine_fetch_strategy(
     mock_extract: AsyncMock,
@@ -69,7 +68,6 @@ async def test_generic_handler_determine_fetch_strategy(
     assert source_type == SourceType.PLAYLIST
 
 
-@pytest.mark.asyncio
 async def test_generic_handler_extract_download_metadata_with_fallbacks() -> None:
     """GenericHandler fills sensible fallbacks when duration/filesize/publish date are absent."""
     handler = GenericHandler()
@@ -95,7 +93,6 @@ async def test_generic_handler_extract_download_metadata_with_fallbacks() -> Non
     assert dl.status == DownloadStatus.QUEUED
 
 
-@pytest.mark.asyncio
 async def test_generic_handler_filters_entry_without_extension() -> None:
     """Entries without downloadable media extension raise YtdlpDownloadFilteredOutError."""
     handler = GenericHandler()

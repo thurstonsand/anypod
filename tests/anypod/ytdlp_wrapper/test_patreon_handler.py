@@ -116,7 +116,6 @@ def test_extract_feed_metadata_minimal(
 # --- Download metadata tests ---
 
 
-@pytest.mark.asyncio
 async def test_extract_download_metadata_success_with_duration(
     patreon_handler: PatreonHandler,
     ffprobe_mock: MagicMock,
@@ -133,7 +132,6 @@ async def test_extract_download_metadata_success_with_duration(
     assert download.uploader == "Creator Channel"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("download_id", "expected_uploader"),
     [
@@ -163,7 +161,6 @@ async def test_extract_download_metadata_uploader_is_campaign_not_poster(
     assert download.uploader == expected_uploader
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("filesize", [None, 0])
 async def test_extract_download_metadata_uses_placeholder_without_filesize(
     patreon_handler: PatreonHandler,
@@ -180,7 +177,6 @@ async def test_extract_download_metadata_uses_placeholder_without_filesize(
     assert download.filesize == 1
 
 
-@pytest.mark.asyncio
 async def test_extract_download_metadata_probes_duration_when_missing(
     patreon_handler: PatreonHandler,
     ffprobe_mock: MagicMock,
@@ -207,7 +203,6 @@ async def test_extract_download_metadata_probes_duration_when_missing(
     assert kwargs["headers"]["Referer"] == "https://www.patreon.com"
 
 
-@pytest.mark.asyncio
 async def test_extract_download_metadata_filtered_when_ext_missing(
     patreon_handler: PatreonHandler,
     minimal_entry_data: dict[str, Any],
@@ -219,7 +214,6 @@ async def test_extract_download_metadata_filtered_when_ext_missing(
         )
 
 
-@pytest.mark.asyncio
 async def test_extract_download_metadata_error_when_timestamp_missing(
     patreon_handler: PatreonHandler,
     valid_video_entry_data: dict[str, Any],
@@ -233,7 +227,6 @@ async def test_extract_download_metadata_error_when_timestamp_missing(
     assert e.value.download_id == data["id"]
 
 
-@pytest.mark.asyncio
 async def test_extract_download_metadata_error_when_mime_unknown(
     patreon_handler: PatreonHandler,
     valid_video_entry_data: dict[str, Any],
@@ -250,7 +243,6 @@ async def test_extract_download_metadata_error_when_mime_unknown(
 # --- Determine fetch strategy tests ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("url", "extractor", "info_type", "expected"),
     [
@@ -312,7 +304,6 @@ def test_prepare_args_passes_user_match_filters_unchanged(
     assert filters == ["vcodec & vcodec != 'none'"]
 
 
-@pytest.mark.asyncio
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_select_post_entries_one_per_post_from_real_creator_dump(
     mock_create_subprocess_exec: AsyncMock,

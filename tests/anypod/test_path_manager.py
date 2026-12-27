@@ -53,7 +53,6 @@ def test_properties_return_correct_values(path_manager: PathManager, data_dir: P
 # --- Tests for directory methods ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("directory", "expected"),
     [
@@ -76,7 +75,6 @@ async def test_feed_directory_is_created_once(
     assert first_call.is_dir()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "directory", [PathManager.feed_tmp_dir, PathManager.feed_images_dir]
 )
@@ -97,7 +95,6 @@ async def test_feed_directory_mkdir_error(
 # --- Tests for file path generation methods ---
 
 
-@pytest.mark.asyncio
 async def test_media_file_path_generation(path_manager: PathManager):
     """Tests that media_file_path generates correct file system paths."""
     feed_id = "path_test"
@@ -110,7 +107,6 @@ async def test_media_file_path_generation(path_manager: PathManager):
     assert file_path == expected_path
 
 
-@pytest.mark.asyncio
 async def test_image_path_feed_level(path_manager: PathManager):
     """Tests that image_path generates correct feed-level image file system paths."""
     feed_id = "path_test_feed"
@@ -122,7 +118,6 @@ async def test_image_path_feed_level(path_manager: PathManager):
     assert file_path == expected_path
 
 
-@pytest.mark.asyncio
 async def test_image_path_download_level(path_manager: PathManager):
     """Tests that image_path generates correct download-level image file system paths."""
     feed_id = "path_test_feed"
@@ -140,7 +135,6 @@ async def test_image_path_download_level(path_manager: PathManager):
 # --- Edge cases and error handling ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid_feed_id",
     [
@@ -181,7 +175,6 @@ async def test_invalid_feed_id_raises_error(
         await path_manager.download_images_dir(invalid_feed_id)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid_download_id",
     [
@@ -214,7 +207,6 @@ async def test_invalid_download_id_raises_error(
 # --- Tests for transcript_path ---
 
 
-@pytest.mark.asyncio
 async def test_transcript_path_generation(path_manager: PathManager):
     """Tests that transcript_path generates correct file system paths."""
     feed_id = "path_test_feed"
@@ -230,7 +222,6 @@ async def test_transcript_path_generation(path_manager: PathManager):
     assert file_path == expected_path
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid_download_id",
     [
@@ -251,7 +242,6 @@ async def test_transcript_path_invalid_download_id(
         await path_manager.transcript_path(feed_id, invalid_download_id, lang, ext)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid_lang",
     [

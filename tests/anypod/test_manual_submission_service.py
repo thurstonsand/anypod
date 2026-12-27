@@ -74,7 +74,6 @@ def sample_download() -> Download:
 # --- Tests for fetch_submission_download ---
 
 
-@pytest.mark.asyncio
 async def test_fetch_submission_download_success(
     manual_submission_service: ManualSubmissionService,
     mock_ytdlp_wrapper: MagicMock,
@@ -105,7 +104,6 @@ async def test_fetch_submission_download_success(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("answer", [YtdlpError("yt-dlp failed"), []])
 async def test_fetch_submission_download_without_media_raises_unsupported(
     manual_submission_service: ManualSubmissionService,
@@ -127,7 +125,6 @@ async def test_fetch_submission_download_without_media_raises_unsupported(
     assert exc_info.value.url == TEST_URL
 
 
-@pytest.mark.asyncio
 async def test_fetch_submission_download_upcoming_status_raises_unavailable(
     manual_submission_service: ManualSubmissionService,
     mock_ytdlp_wrapper: MagicMock,
@@ -149,7 +146,6 @@ async def test_fetch_submission_download_upcoming_status_raises_unavailable(
     assert exc_info.value.url == TEST_URL
 
 
-@pytest.mark.asyncio
 async def test_fetch_submission_download_uses_first_result_when_multiple(
     manual_submission_service: ManualSubmissionService,
     mock_ytdlp_wrapper: MagicMock,

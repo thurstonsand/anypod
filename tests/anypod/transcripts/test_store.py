@@ -111,7 +111,6 @@ async def _transcribe(
     return await record_transcribed(download_db, download.feed_id, download.id, [])
 
 
-@pytest.mark.asyncio
 async def test_anypods_transcript_replaces_the_captions_once_it_exists(
     download_db: DownloadDatabase, paths: PathManager, layer_db: LayerDatabase
 ) -> None:
@@ -136,7 +135,6 @@ async def test_anypods_transcript_replaces_the_captions_once_it_exists(
     assert before != after
 
 
-@pytest.mark.asyncio
 async def test_the_index_reads_an_episode_again_once_anypod_transcribes_it(
     tmp_path: Path,
     download_db: DownloadDatabase,
@@ -159,7 +157,6 @@ async def test_the_index_reads_an_episode_again_once_anypod_transcribes_it(
     ]
 
 
-@pytest.mark.asyncio
 async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
     tmp_path: Path,
     download_db: DownloadDatabase,
@@ -218,7 +215,6 @@ async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
     assert [p.text for m in dairy.episodes for p in m.passages] == ["The dairy quota."]
 
 
-@pytest.mark.asyncio
 async def test_an_unreadable_transcript_is_left_out_of_search_but_fails_a_direct_read(
     tmp_path: Path,
     download_db: DownloadDatabase,

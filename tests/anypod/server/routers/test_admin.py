@@ -59,7 +59,6 @@ from anypod.transcripts import TranscriptIndex
 # --- Errors shared by every endpoint ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "path", "known_feeds"),
     [
@@ -82,7 +81,6 @@ async def test_unknown_feed_lists_the_feed_ids(
     assert response.json() == {"error": f'No feed "vergecast". Feeds: {known_feeds}.'}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "path", "kwargs", "sentence"),
     [
@@ -169,7 +167,6 @@ async def test_invalid_arguments_are_refused_in_anypods_words(
 # --- Status and feeds ---
 
 
-@pytest.mark.asyncio
 async def test_status_reports_server_and_every_feed(client: httpx.AsyncClient) -> None:
     """Status names every feed with its state and download counts."""
     response = await client.get("/status")
@@ -209,7 +206,6 @@ async def test_status_reports_server_and_every_feed(client: httpx.AsyncClient) -
     assert feeds[SCHEDULED]["last_run"] is None
 
 
-@pytest.mark.asyncio
 async def test_status_lists_what_the_editor_failed_on_until_it_is_asked_again(
     client: httpx.AsyncClient, core: SqlalchemyCore, config_store: ConfigStore
 ) -> None:
@@ -280,7 +276,6 @@ async def test_status_lists_what_the_editor_failed_on_until_it_is_asked_again(
     assert none == {"model": "openai:gpt-x", "failed": [], "error": None}
 
 
-@pytest.mark.asyncio
 async def test_feeds_and_status_show_the_running_run_and_last_finished_run(
     client: httpx.AsyncClient, coordinator: MagicMock
 ) -> None:
@@ -310,7 +305,6 @@ async def test_feeds_and_status_show_the_running_run_and_last_finished_run(
 # --- Sync, and following a run ---
 
 
-@pytest.mark.asyncio
 async def test_run_queues_behind_another_reports_progress_and_finishes(
     client: httpx.AsyncClient, coordinator: MagicMock
 ) -> None:
@@ -372,7 +366,6 @@ async def test_run_queues_behind_another_reports_progress_and_finishes(
     assert finished["finished_at"] is not None
 
 
-@pytest.mark.asyncio
 async def test_a_run_queued_while_no_run_holds_the_slot_names_none(
     client: httpx.AsyncClient, run_manager: RunManager
 ) -> None:
@@ -385,7 +378,6 @@ async def test_a_run_queued_while_no_run_holds_the_slot_names_none(
     assert waiting["note"] == "Not started yet."
 
 
-@pytest.mark.asyncio
 async def test_sync_with_wait_returns_the_finished_run(
     client: httpx.AsyncClient, coordinator: MagicMock
 ) -> None:
@@ -422,7 +414,6 @@ async def test_sync_with_wait_returns_the_finished_run(
     ]
 
 
-@pytest.mark.asyncio
 async def test_sync_since_moves_the_cursor_back_to_the_start_of_that_day(
     client: httpx.AsyncClient, coordinator: MagicMock
 ) -> None:
@@ -435,7 +426,6 @@ async def test_sync_since_moves_the_cursor_back_to_the_start_of_that_day(
     assert coordinator.sync.call_args.args[3] == datetime(2026, 11, 5, tzinfo=UTC)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("feed_id", "since", "sentence"),
     [
@@ -467,7 +457,6 @@ async def test_sync_since_is_refused_when_it_cannot_move_the_cursor_back(
     assert not coordinator.sync.called
 
 
-@pytest.mark.asyncio
 async def test_disabled_feed_refuses_runs(
     client: httpx.AsyncClient, coordinator: MagicMock
 ) -> None:
@@ -493,7 +482,6 @@ async def test_disabled_feed_refuses_runs(
     ]
 
 
-@pytest.mark.asyncio
 async def test_unknown_run_is_refused(client: httpx.AsyncClient) -> None:
     """An unknown run ID is refused by name."""
     response = await client.get("/runs/run_nope")
@@ -505,7 +493,6 @@ async def test_unknown_run_is_refused(client: httpx.AsyncClient) -> None:
 # --- Retry and metadata refresh ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("body", "retried"),
     [(None, None), ({"download_ids": ["ep1", "ep2", "ep1"]}, ["ep1", "ep2"])],
@@ -529,7 +516,6 @@ async def test_retry_runs_on_named_downloads_or_every_error(
     assert coordinator.retry.call_args.args[3] == retried
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["retry", "refresh-metadata"])
 async def test_unknown_download_ids_are_refused_by_name(
     client: httpx.AsyncClient, coordinator: MagicMock, path: str
@@ -546,7 +532,6 @@ async def test_unknown_download_ids_are_refused_by_name(
     assert not coordinator.mock_calls
 
 
-@pytest.mark.asyncio
 async def test_refresh_metadata_runs_on_the_named_downloads(
     client: httpx.AsyncClient, coordinator: MagicMock
 ) -> None:
@@ -576,7 +561,6 @@ async def test_refresh_metadata_runs_on_the_named_downloads(
     )
 
 
-@pytest.mark.asyncio
 async def test_refresh_metadata_refuses_an_edit_while_no_editor_is_set(
     client: httpx.AsyncClient, coordinator: MagicMock, config_store: ConfigStore
 ) -> None:
@@ -604,7 +588,6 @@ async def test_refresh_metadata_refuses_an_edit_while_no_editor_is_set(
     )
 
 
-@pytest.mark.asyncio
 async def test_refresh_metadata_of_null_downloads_runs_on_every_downloaded_one(
     client: httpx.AsyncClient, core: SqlalchemyCore, coordinator: MagicMock
 ) -> None:
@@ -632,7 +615,6 @@ async def test_refresh_metadata_of_null_downloads_runs_on_every_downloaded_one(
 # --- Adding a download by URL ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("feed_id", [SCHEDULED, MANUAL])
 async def test_add_download_of_a_new_url_stores_it_and_runs_an_import(
     client: httpx.AsyncClient,
@@ -663,7 +645,6 @@ async def test_add_download_of_a_new_url_stores_it_and_runs_an_import(
     assert stored.status == DownloadStatus.QUEUED
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "status",
     [DownloadStatus.DOWNLOADED, DownloadStatus.SKIPPED, DownloadStatus.ERROR],
@@ -698,7 +679,6 @@ async def test_add_download_of_a_url_the_feed_has_changes_nothing(
     assert (stored.status, stored.title) == (status, "Removed Episode")
 
 
-@pytest.mark.asyncio
 async def test_two_imports_of_one_url_behind_a_busy_feed_report_new_once(
     client: httpx.AsyncClient, coordinator: MagicMock, submissions: MagicMock
 ) -> None:
@@ -730,7 +710,6 @@ async def test_two_imports_of_one_url_behind_a_busy_feed_report_new_once(
     assert sorted(r.json()["new"] for r in responses) == [False, True]
 
 
-@pytest.mark.asyncio
 async def test_add_download_refuses_a_url_yt_dlp_cannot_read(
     client: httpx.AsyncClient, coordinator: MagicMock, submissions: MagicMock
 ) -> None:
@@ -776,7 +755,6 @@ async def test_add_download_refuses_a_url_yt_dlp_cannot_read(
     }
 
 
-@pytest.mark.asyncio
 async def test_add_download_refuses_a_podcast_feed(
     client: httpx.AsyncClient, core: SqlalchemyCore, submissions: MagicMock
 ) -> None:
@@ -808,7 +786,6 @@ async def test_add_download_refuses_a_podcast_feed(
 # --- Reading and removing downloads ---
 
 
-@pytest.mark.asyncio
 async def test_list_downloads_filters_newest_first(client: httpx.AsyncClient) -> None:
     """Status, title and inclusive publish-day filters narrow the list."""
     response = await client.get(
@@ -834,7 +811,6 @@ async def test_list_downloads_filters_newest_first(client: httpx.AsyncClient) ->
     assert unbounded.json()["total"] == 3
 
 
-@pytest.mark.asyncio
 async def test_list_downloads_says_how_to_narrow_a_truncated_page(
     client: httpx.AsyncClient,
 ) -> None:
@@ -850,7 +826,6 @@ async def test_list_downloads_says_how_to_narrow_a_truncated_page(
     )
 
 
-@pytest.mark.asyncio
 async def test_get_download_returns_its_description_chapters_length_status_and_source(
     client: httpx.AsyncClient, core: SqlalchemyCore
 ) -> None:
@@ -919,7 +894,6 @@ async def test_get_download_returns_its_description_chapters_length_status_and_s
     assert unknown.status_code == 404
 
 
-@pytest.mark.asyncio
 async def test_remove_download_keeps_it_skipped_and_deletes_its_media(
     client: httpx.AsyncClient, coordinator: MagicMock, path_manager: PathManager
 ) -> None:
@@ -954,7 +928,6 @@ async def test_remove_download_keeps_it_skipped_and_deletes_its_media(
     coordinator.regenerate_rss.assert_awaited_once_with(SCHEDULED)
 
 
-@pytest.mark.asyncio
 async def test_remove_download_of_an_unknown_download_is_refused_and_recorded(
     client: httpx.AsyncClient,
 ) -> None:
@@ -973,7 +946,6 @@ async def test_remove_download_of_an_unknown_download_is_refused_and_recorded(
     ]
 
 
-@pytest.mark.asyncio
 async def test_remove_download_requires_a_reason(client: httpx.AsyncClient) -> None:
     """A removal without a reason is refused."""
     response = await client.delete(f"/feeds/{SCHEDULED}/downloads/ep1")
@@ -1054,7 +1026,6 @@ async def _found(client: httpx.AsyncClient, q: str, **params: Any) -> list[str]:
     return [e["download_id"] for e in response.json()["episodes"]]
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("transcribed")
 async def test_search_returns_the_episodes_that_say_every_word_best_first(
     client: httpx.AsyncClient,
@@ -1091,7 +1062,6 @@ async def test_search_returns_the_episodes_that_say_every_word_best_first(
     assert {p["source_url_at_start"] for p in body["episodes"][1]["passages"]} == {None}
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("transcribed")
 async def test_search_matches_word_starts_phrases_alternatives_and_exclusions(
     client: httpx.AsyncClient,
@@ -1106,7 +1076,6 @@ async def test_search_matches_word_starts_phrases_alternatives_and_exclusions(
     assert sorted(await _found(client, "dairy*: (quota)")) == ["ep1", "yt"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("transcribed")
 async def test_search_returns_a_passage_holding_a_phrase_said_across_two_sentences(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
@@ -1142,7 +1111,6 @@ async def test_search_returns_a_passage_holding_a_phrase_said_across_two_sentenc
     ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("transcribed")
 async def test_search_narrows_by_feed_publish_day_and_speaker_and_says_how_many_match(
     client: httpx.AsyncClient,
@@ -1172,7 +1140,6 @@ async def test_search_narrows_by_feed_publish_day_and_speaker_and_says_how_many_
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("transcribed")
 async def test_search_follows_a_transcript_that_changed_or_was_removed(
     client: httpx.AsyncClient,
@@ -1223,7 +1190,6 @@ def _sentence(index: int, words: int) -> str:
     return " ".join(f"s{index}w{i}" for i in range(words)) + "."
 
 
-@pytest.mark.asyncio
 async def test_read_transcript_returns_2000_words_and_reads_on_without_repeats(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -1267,7 +1233,6 @@ async def test_read_transcript_returns_2000_words_and_reads_on_without_repeats(
     assert window["next_start"] is None
 
 
-@pytest.mark.asyncio
 async def test_read_transcript_returns_a_moment_over_the_word_limit_whole(
     client: httpx.AsyncClient, core: SqlalchemyCore, path_manager: PathManager
 ) -> None:
@@ -1293,7 +1258,6 @@ async def test_read_transcript_returns_a_moment_over_the_word_limit_whole(
     assert rest["next_start"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("transcribed")
 @pytest.mark.parametrize(
     ("download_id", "params", "status_code", "sentence"),
@@ -1330,7 +1294,6 @@ async def test_read_transcript_refuses_in_one_sentence(
     assert response.json() == {"error": sentence}
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("transcribed")
 async def test_list_downloads_says_which_have_a_transcript(
     client: httpx.AsyncClient,
@@ -1351,7 +1314,6 @@ async def test_list_downloads_says_which_have_a_transcript(
 # --- Listing runs ---
 
 
-@pytest.mark.asyncio
 async def test_list_runs_filters_by_feed_and_kind_newest_first(
     client: httpx.AsyncClient,
 ) -> None:
@@ -1376,7 +1338,6 @@ async def test_list_runs_filters_by_feed_and_kind_newest_first(
 # --- Guide ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("params", "first_line"),
     [
@@ -1398,7 +1359,6 @@ async def test_guide_returns_the_main_guide_or_a_topic_as_markdown(
     assert response.text.splitlines()[0] == first_line
 
 
-@pytest.mark.asyncio
 async def test_config_guide_describes_every_config_field_and_setting(
     client: httpx.AsyncClient,
 ) -> None:
@@ -1428,7 +1388,6 @@ async def test_config_guide_describes_every_config_field_and_setting(
     assert "  - `metadata.title`: Podcast title" in lines
 
 
-@pytest.mark.asyncio
 async def test_config_guide_shows_each_default_in_a_form_the_config_accepts(
     client: httpx.AsyncClient,
 ) -> None:
@@ -1465,7 +1424,6 @@ async def test_config_guide_shows_each_default_in_a_form_the_config_accepts(
 # --- History ---
 
 
-@pytest.mark.asyncio
 async def test_events_filter_by_download_run_type_and_query_newest_first(
     client: httpx.AsyncClient, coordinator: MagicMock
 ) -> None:
@@ -1494,7 +1452,6 @@ async def test_events_filter_by_download_run_type_and_query_newest_first(
     assert [e["download_id"] for e in by_title["events"]] == ["ep2"]
 
 
-@pytest.mark.asyncio
 async def test_events_and_calls_say_when_their_record_starts_whatever_the_filters(
     client: httpx.AsyncClient,
 ) -> None:
@@ -1522,7 +1479,6 @@ async def test_events_and_calls_say_when_their_record_starts_whatever_the_filter
     assert all_calls["calls"][-1]["name"] == "GET /calls"
 
 
-@pytest.mark.asyncio
 async def test_events_until_a_date_includes_that_whole_day(
     client: httpx.AsyncClient,
 ) -> None:
@@ -1559,7 +1515,6 @@ async def test_events_until_a_date_includes_that_whole_day(
         }
     ],
 )
-@pytest.mark.asyncio
 async def test_events_of_a_configured_feed_not_yet_set_up_are_readable(
     client: httpx.AsyncClient,
 ) -> None:

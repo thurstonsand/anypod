@@ -76,7 +76,6 @@ def sample_feed_configs(sample_feed_config: FeedConfig) -> dict[str, FeedConfig]
 # --- Tests for schedule_maintenance_job ---
 
 
-@pytest.mark.asyncio
 async def test_schedule_maintenance_job_dispatches_without_warning(
     mock_run_manager: MagicMock,
     mocker: MockerFixture,
@@ -117,7 +116,6 @@ async def test_schedule_maintenance_job_dispatches_without_warning(
     warning_spy.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_a_job_scheduled_inside_a_run_does_not_log_as_that_run(
     mock_run_manager: MagicMock,
     caplog: pytest.LogCaptureFixture,
@@ -173,7 +171,6 @@ def test_get_scheduled_feed_ids_returns_correct_feeds(
 # --- Tests for next_run_at ---
 
 
-@pytest.mark.asyncio
 async def test_next_run_at_follows_the_cron_schedule(
     mock_run_manager: MagicMock,
     sample_feed_configs: dict[str, FeedConfig],
@@ -215,7 +212,6 @@ def test_job_to_feed_id(job_id: str, expected_feed_id: str | None):
 # --- Tests for _sync_feed ---
 
 
-@pytest.mark.asyncio
 async def test_feed_job_runs_its_boot_sync_first_then_scheduled_syncs(
     mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
 ):
@@ -245,7 +241,6 @@ async def test_feed_job_runs_its_boot_sync_first_then_scheduled_syncs(
     mock_run_manager.wait.assert_awaited_with("run_1", timeout=None)
 
 
-@pytest.mark.asyncio
 async def test_rescheduling_on_the_same_cron_keeps_the_pending_first_sync(
     mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
 ):
@@ -271,7 +266,6 @@ async def test_rescheduling_on_the_same_cron_keeps_the_pending_first_sync(
     ]
 
 
-@pytest.mark.asyncio
 async def test_start_runs_a_first_sync_scheduled_long_before_it(
     mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
 ):
@@ -293,7 +287,6 @@ async def test_start_runs_a_first_sync_scheduled_long_before_it(
     assert started_at <= next_run_at <= datetime.now(UTC)
 
 
-@pytest.mark.asyncio
 async def test_a_feed_whose_job_cannot_be_created_does_not_stop_the_scheduler(
     mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
 ):
@@ -309,7 +302,6 @@ async def test_a_feed_whose_job_cannot_be_created_does_not_stop_the_scheduler(
     assert scheduler._first_runs == {}
 
 
-@pytest.mark.asyncio
 async def test_rescheduling_before_start_then_unscheduling_leaves_no_job(
     mock_run_manager: MagicMock, sample_feed_configs: dict[str, FeedConfig]
 ):

@@ -104,7 +104,6 @@ def _mounted_child(_: Request) -> PlainTextResponse:
     return PlainTextResponse("")
 
 
-@pytest.mark.asyncio
 async def test_every_route_logs_one_http_request_event_to_the_log_and_the_file(
     admin_app: FastAPI,
     core: SqlalchemyCore,

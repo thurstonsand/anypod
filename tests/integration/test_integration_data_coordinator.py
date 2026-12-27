@@ -106,7 +106,6 @@ async def setup_feed_with_initial_sync(
     return await feed_db.get_feed_by_id(feed_id)
 
 
-@pytest.mark.asyncio
 async def test_sync_complete_success(
     data_coordinator: DataCoordinator,
     run_db: RunDatabase,
@@ -183,7 +182,6 @@ async def test_sync_complete_success(
     assert updated_feed.last_successful_sync > datetime(2024, 1, 1, tzinfo=UTC)
 
 
-@pytest.mark.asyncio
 async def test_sync_records_a_failed_download_and_downloads_the_rest(
     data_coordinator: DataCoordinator,
     run_db: RunDatabase,
@@ -222,7 +220,6 @@ async def test_sync_records_a_failed_download_and_downloads_the_rest(
     assert failed.thumbnail_ext is None
 
 
-@pytest.mark.asyncio
 async def test_sync_idempotency(
     data_coordinator: DataCoordinator,
     run_db: RunDatabase,
@@ -293,7 +290,6 @@ async def test_sync_idempotency(
         await file_manager.get_download_file_path(feed_id, dl.id, dl.ext)
 
 
-@pytest.mark.asyncio
 async def test_sync_with_retention_pruning(
     data_coordinator: DataCoordinator,
     run_db: RunDatabase,
@@ -414,7 +410,6 @@ async def test_sync_with_retention_pruning(
     assert len(archived_downloads) >= 2, "Should have archived old downloads"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "test_case, url, source_type, resolved_url, sync_timestamp, expected_enqueue_count, description",
     [
@@ -533,7 +528,6 @@ async def test_date_filtering_behavior(
     assert [d.thumbnail_ext for d in downloads] == ["jpg"] * expected_enqueue_count
 
 
-@pytest.mark.asyncio
 async def test_refresh_metadata_with_thumbnail_refresh(
     data_coordinator: DataCoordinator,
     run_db: RunDatabase,
@@ -602,7 +596,6 @@ async def test_refresh_metadata_with_thumbnail_refresh(
     assert await file_manager.image_exists(feed_id, BIG_BUCK_BUNNY_VIDEO_ID, "jpg")
 
 
-@pytest.mark.asyncio
 async def test_refresh_metadata_thumbnail_unchanged(
     data_coordinator: DataCoordinator,
     run_db: RunDatabase,

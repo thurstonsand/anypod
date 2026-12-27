@@ -380,7 +380,6 @@ def test_unsetting_a_feeds_last_key_leaves_it_on_defaults(config_path: Path):
     assert store.feeds["only"].is_manual
 
 
-@pytest.mark.asyncio
 async def test_watch_follows_a_symlink_switched_to_another_file(
     tmp_path: Path, config_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -404,7 +403,6 @@ async def test_watch_follows_a_symlink_switched_to_another_file(
 # --- hand edits ---
 
 
-@pytest.mark.asyncio
 async def test_valid_hand_edit_is_taken_with_source_file(
     store: ConfigStore, config_path: Path
 ):
@@ -419,7 +417,6 @@ async def test_valid_hand_edit_is_taken_with_source_file(
     assert store.status is ConfigStatus.OK
 
 
-@pytest.mark.asyncio
 async def test_a_write_of_the_same_text_keeps_the_source_of_a_hand_edit(
     store: ConfigStore, config_path: Path
 ):
@@ -439,7 +436,6 @@ async def test_a_write_of_the_same_text_keeps_the_source_of_a_hand_edit(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid",
     [
@@ -487,7 +483,6 @@ async def test_invalid_hand_edit_keeps_last_good_config(
     assert config_path.read_text(encoding="utf-8") == CONFIG
 
 
-@pytest.mark.asyncio
 async def test_edit_splices_into_a_hand_edit_not_yet_watched(
     store: ConfigStore, config_path: Path
 ):
@@ -506,7 +501,6 @@ async def test_edit_splices_into_a_hand_edit_not_yet_watched(
     assert file_change.revision == change.previous_revision
 
 
-@pytest.mark.asyncio
 async def test_unreadable_file_is_retried_once_readable(
     store: ConfigStore, config_path: Path
 ):
@@ -528,7 +522,6 @@ async def test_unreadable_file_is_retried_once_readable(
     assert store.status is ConfigStatus.OK
 
 
-@pytest.mark.asyncio
 async def test_hand_save_landing_just_after_a_write_is_taken(
     store: ConfigStore, config_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -551,7 +544,6 @@ async def test_hand_save_landing_just_after_a_write_is_taken(
     assert store.feeds["channel"].keep_last == 9
 
 
-@pytest.mark.asyncio
 async def test_own_write_is_not_delivered_as_a_hand_edit(store: ConfigStore):
     """The store's own write produces no watch event."""
     store.edit(set_keep_last(9), ConfigSource.API)

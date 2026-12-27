@@ -266,7 +266,6 @@ async def populated_test_data(
     yield SAMPLE_DOWNLOADS
 
 
-@pytest.mark.asyncio
 async def test_prune_feed_downloads_keep_last_success(
     pruner: Pruner,
     download_db: DownloadDatabase,
@@ -369,7 +368,6 @@ async def test_prune_feed_downloads_keep_last_success(
     assert len(skipped_downloads) == 1
 
 
-@pytest.mark.asyncio
 async def test_prune_feed_downloads_since_date_success(
     pruner: Pruner,
     download_db: DownloadDatabase,
@@ -433,7 +431,6 @@ async def test_prune_feed_downloads_since_date_success(
     assert len(skipped_downloads) == 1
 
 
-@pytest.mark.asyncio
 async def test_prune_feed_downloads_missing_files(
     pruner: Pruner,
     download_db: DownloadDatabase,
@@ -481,7 +478,6 @@ async def test_prune_feed_downloads_missing_files(
     assert "downloaded_old_1" in archived_ids
 
 
-@pytest.mark.asyncio
 async def test_prune_feed_downloads_future_date(
     pruner: Pruner,
     download_db: DownloadDatabase,

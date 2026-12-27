@@ -136,7 +136,6 @@ def _scratch(paths: PathManager) -> list[Path]:
     return list(paths.transcription_tmp_dir.rglob("*"))
 
 
-@pytest.mark.asyncio
 async def test_the_queue_leaves_episodes_of_a_feed_that_no_longer_transcribes(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -156,7 +155,6 @@ async def test_the_queue_leaves_episodes_of_a_feed_that_no_longer_transcribes(
     assert not paths.models_dir.exists()
 
 
-@pytest.mark.asyncio
 async def test_an_episode_whose_media_is_gone_fails_and_leaves_the_queue(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -177,7 +175,6 @@ async def test_an_episode_whose_media_is_gone_fails_and_leaves_the_queue(
     assert await download_db.next_transcription(excluding=[]) is None
 
 
-@pytest.mark.asyncio
 async def test_unfetchable_models_send_a_held_episode_to_its_chapters_and_keep_a_published_one_queued(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -245,7 +242,6 @@ def _silent_video(path: Path) -> None:
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 @pytest.mark.parametrize(
     ("write_media", "summary"),
@@ -357,7 +353,6 @@ async def _starts(paths: PathManager) -> list[str]:
     return (media.parent / "starts").read_text().split()
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("stand_in")
 async def test_a_transcribed_episode_is_published_and_its_feed_rewritten(
     core: SqlalchemyCore, paths: PathManager
@@ -400,7 +395,6 @@ async def _transcribed_with(
     return await record_transcribed(download_db, FEED, download_id, [voice])
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("stand_in")
 async def test_a_voice_joins_the_speaker_its_match_was_merged_into_while_it_was_transcribed(
     core: SqlalchemyCore, paths: PathManager
@@ -531,7 +525,6 @@ _ATRIOC = voiceprint(0.2, 0.98)
 _BOTH = voiceprint(1.2, 0.98)
 
 
-@pytest.mark.asyncio
 async def test_a_voice_is_recognised_among_its_own_podcasts_speakers_alone(
     core: SqlalchemyCore,
 ) -> None:
@@ -571,7 +564,6 @@ async def test_a_voice_is_recognised_among_its_own_podcasts_speakers_alone(
     assert again == guest
 
 
-@pytest.mark.asyncio
 async def test_a_redo_that_hears_two_people_apart_gives_them_two_speakers(
     core: SqlalchemyCore,
 ) -> None:
@@ -587,7 +579,6 @@ async def test_a_redo_that_hears_two_people_apart_gives_them_two_speakers(
     assert speakers.names == {}
 
 
-@pytest.mark.asyncio
 async def test_a_redo_keeps_a_speaker_it_named_that_other_episodes_joined(
     core: SqlalchemyCore,
 ) -> None:
@@ -636,7 +627,6 @@ async def _transcribed_before_speakers(
     return await record_transcribed(DownloadDatabase(core), FEED, "ep", [])
 
 
-@pytest.mark.asyncio
 async def test_the_queue_first_recognises_the_voices_of_earlier_transcriptions(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -654,7 +644,6 @@ async def test_the_queue_first_recognises_the_voices_of_earlier_transcriptions(
     assert queue.voices_recognised.is_set()
 
 
-@pytest.mark.asyncio
 async def test_voices_recognised_before_a_later_episode_fails_still_reach_search(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -685,7 +674,6 @@ async def test_voices_recognised_before_a_later_episode_fails_still_reach_search
     assert cast(MagicMock, queue._index).request_sync.call_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("stand_in")
 async def test_an_episode_that_cannot_be_published_fails_and_the_queue_moves_on(
     core: SqlalchemyCore, paths: PathManager
@@ -720,7 +708,6 @@ async def test_an_episode_that_cannot_be_published_fails_and_the_queue_moves_on(
     assert await download_db.next_transcription(excluding=[]) is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("stand_in")
 async def test_a_killed_worker_fails_its_episode_and_leaves_nothing_behind(
     core: SqlalchemyCore, paths: PathManager
@@ -774,7 +761,6 @@ async def _seed_episodes(
     await queue_untranscribed(download_db, FEED)
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("stand_in")
 async def test_two_workers_transcribe_two_different_episodes_and_both_stop_on_cancel(
     core: SqlalchemyCore, paths: PathManager
@@ -801,7 +787,6 @@ async def test_two_workers_transcribe_two_different_episodes_and_both_stop_on_ca
     assert await _failures(core) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("stand_in")
 async def test_a_free_worker_takes_the_next_episode_while_the_other_is_busy(
     core: SqlalchemyCore, paths: PathManager

@@ -35,7 +35,6 @@ class _CountedSteps(Coroutine[Any, Any, None]):
         return self._coroutine.__await__()
 
 
-@pytest.mark.asyncio
 async def test_a_caller_in_a_cancelled_anyio_scope_waits_without_spinning() -> None:
     """An already cancelled AnyIO scope does not wake the caller over and over."""
     released = asyncio.Event()
@@ -58,7 +57,6 @@ async def test_a_caller_in_a_cancelled_anyio_scope_waits_without_spinning() -> N
     assert counted.steps < 10
 
 
-@pytest.mark.asyncio
 async def test_an_operation_failing_as_its_caller_is_cancelled_is_retrieved() -> None:
     """The failure becomes the cancellation's cause and is never left unretrieved."""
     loop = asyncio.get_running_loop()

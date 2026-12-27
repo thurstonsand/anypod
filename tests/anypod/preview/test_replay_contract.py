@@ -218,7 +218,6 @@ async def _capture(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("source", list(_MATRIX))
 async def test_replay_decides_what_a_sync_decides(
     source: str, ytdlp_wrapper: YtdlpWrapper, tmp_path: Path
@@ -285,7 +284,6 @@ def _jar(path: Path, value: str) -> Path:
     return path
 
 
-@pytest.mark.asyncio
 async def test_a_capture_reads_the_cookies_file_a_sync_reads(
     ytdlp_wrapper: YtdlpWrapper, tmp_path: Path
 ) -> None:

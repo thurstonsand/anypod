@@ -378,7 +378,6 @@ def _save_like_an_editor(path: Path, text: str) -> None:
 # --- Boot ---
 
 
-@pytest.mark.asyncio
 async def test_boot_applies_every_feed_and_schedules_its_boot_sync(
     server: Server,
 ) -> None:
@@ -401,7 +400,6 @@ async def test_boot_applies_every_feed_and_schedules_its_boot_sync(
 # --- Changing a feed ---
 
 
-@pytest.mark.asyncio
 async def test_get_feed_returns_the_effective_config_in_the_forms_the_file_takes(
     server: Server,
 ) -> None:
@@ -415,7 +413,6 @@ async def test_get_feed_returns_the_effective_config_in_the_forms_the_file_takes
     assert "enabled" in feed["from_defaults"]
 
 
-@pytest.mark.asyncio
 async def test_patch_changes_one_line_applies_it_and_the_next_sync_uses_it(
     server: Server, config_path: Path, coordinator: MagicMock
 ) -> None:
@@ -472,7 +469,6 @@ async def test_patch_changes_one_line_applies_it_and_the_next_sync_uses_it(
     assert coordinator.synced_with[-1][1].keep_last == 9
 
 
-@pytest.mark.asyncio
 async def test_applies_queued_behind_a_sync_record_what_each_put_in_effect(
     server: Server, coordinator: MagicMock
 ) -> None:
@@ -522,7 +518,6 @@ async def test_applies_queued_behind_a_sync_record_what_each_put_in_effect(
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_url_change_resets_the_cursor_and_records_why(server: Server) -> None:
     """The apply that resets the cursor for a new url records the move and its cause."""
     await server.feed_db.mark_sync_success(
@@ -563,7 +558,6 @@ async def test_a_url_change_resets_the_cursor_and_records_why(server: Server) ->
     )
 
 
-@pytest.mark.asyncio
 async def test_resending_a_write_whose_rss_rewrite_failed_rewrites_it(
     server: Server, coordinator: MagicMock
 ) -> None:
@@ -581,7 +575,6 @@ async def test_resending_a_write_whose_rss_rewrite_failed_rewrites_it(
     assert _states((await server.admin.get("/status")).json())["picks"] == "active"
 
 
-@pytest.mark.asyncio
 async def test_put_adds_a_feed_with_its_comment_and_schedules_it(
     server: Server, config_path: Path
 ) -> None:
@@ -612,7 +605,6 @@ async def test_put_adds_a_feed_with_its_comment_and_schedules_it(
     assert [run["kind"] for run in feed["recent_runs"]] == ["apply"]
 
 
-@pytest.mark.asyncio
 async def test_put_with_config_writes_the_object_as_the_block(
     server: Server, config_path: Path
 ) -> None:
@@ -632,7 +624,6 @@ async def test_put_with_config_writes_the_object_as_the_block(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "path", "body", "sentence"),
     [
@@ -697,7 +688,6 @@ async def test_invalid_edits_are_refused_in_anypods_words(
 # --- Retiring, restoring and purging a feed ---
 
 
-@pytest.mark.asyncio
 async def test_retire_keeps_downloads_and_rss_and_adding_the_block_back_restores_it(
     server: Server, config_path: Path
 ) -> None:
@@ -747,7 +737,6 @@ async def test_retire_keeps_downloads_and_rss_and_adding_the_block_back_restores
     ).status == DownloadStatus.DOWNLOADED
 
 
-@pytest.mark.asyncio
 async def test_removing_a_paused_feed_records_its_retirement(server: Server) -> None:
     """A feed paused with enabled: false and then removed is retired in its history."""
     await server.admin.patch(
@@ -763,7 +752,6 @@ async def test_removing_a_paused_feed_records_its_retirement(server: Server) -> 
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_removal_queued_behind_another_apply_is_recorded_once(
     server: Server, coordinator: MagicMock
 ) -> None:
@@ -791,7 +779,6 @@ async def test_a_removal_queued_behind_another_apply_is_recorded_once(
     assert len(history["events"]) == 1
 
 
-@pytest.mark.asyncio
 async def test_purge_deletes_a_feed_for_good_and_works_once_retired(
     server: Server, config_path: Path
 ) -> None:
@@ -836,7 +823,6 @@ async def test_purge_deletes_a_feed_for_good_and_works_once_retired(
     assert not (server.path_manager.base_data_dir / "vergecast").exists()
 
 
-@pytest.mark.asyncio
 async def test_a_purged_feeds_remaining_events_are_read_by_its_feed_id(
     server: Server,
 ) -> None:
@@ -855,7 +841,6 @@ async def test_a_purged_feeds_remaining_events_are_read_by_its_feed_id(
     assert mistyped.json() == {"error": 'No feed "vergecst". Feeds: picks.'}
 
 
-@pytest.mark.asyncio
 async def test_purge_of_a_configured_feed_retires_and_deletes_it_in_one_call(
     server: Server, config_path: Path
 ) -> None:
@@ -893,7 +878,6 @@ async def failed_boot(server: Server, unreachable: set[str]) -> None:
     await server.applier.apply_boot()
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("failed_boot")
 async def test_a_boot_whose_source_fails_leaves_the_feed_scheduled(
     server: Server,
@@ -908,7 +892,6 @@ async def test_a_boot_whose_source_fails_leaves_the_feed_scheduled(
     assert server.scheduler.is_scheduled("vergecast")
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("failed_boot")
 async def test_a_scheduled_run_applies_then_syncs_once_the_source_works(
     server: Server, unreachable: set[str], coordinator: MagicMock
@@ -931,7 +914,6 @@ async def test_a_scheduled_run_applies_then_syncs_once_the_source_works(
     assert server.scheduler.is_scheduled("vergecast")
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("failed_boot")
 async def test_a_run_while_the_source_still_fails_ends_failed_and_stays_scheduled(
     server: Server, coordinator: MagicMock
@@ -951,7 +933,6 @@ async def test_a_run_while_the_source_still_fails_ends_failed_and_stays_schedule
     assert server.scheduler.is_scheduled("vergecast")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("adapter", ["rest", "mcp"])
 @pytest.mark.usefixtures("failed_boot")
 async def test_sync_feed_on_an_apply_failed_feed_starts_a_run(
@@ -973,7 +954,6 @@ async def test_sync_feed_on_an_apply_failed_feed_starts_a_run(
     assert (await _feed_status(server, "vergecast"))["state"] == "active"
 
 
-@pytest.mark.asyncio
 async def test_sync_feed_sets_up_a_new_feed_whose_first_apply_failed(
     server: Server, unreachable: set[str]
 ) -> None:
@@ -998,7 +978,6 @@ async def test_sync_feed_sets_up_a_new_feed_whose_first_apply_failed(
     assert server.scheduler.is_scheduled("decoder")
 
 
-@pytest.mark.asyncio
 async def test_a_manual_feed_whose_apply_failed_is_applied_by_its_next_run(
     server: Server, coordinator: MagicMock
 ) -> None:
@@ -1023,7 +1002,6 @@ async def test_a_manual_feed_whose_apply_failed_is_applied_by_its_next_run(
     assert not server.scheduler.is_scheduled("picks")
 
 
-@pytest.mark.asyncio
 async def test_a_failed_apply_of_a_new_url_with_a_lower_keep_last_prunes_nothing(
     server: Server, coordinator: MagicMock
 ) -> None:
@@ -1047,7 +1025,6 @@ async def test_a_failed_apply_of_a_new_url_with_a_lower_keep_last_prunes_nothing
 # --- The config as a whole ---
 
 
-@pytest.mark.asyncio
 async def test_get_config_reads_the_file_its_settings_and_earlier_revisions(
     server: Server,
 ) -> None:
@@ -1086,7 +1063,6 @@ async def test_get_config_reads_the_file_its_settings_and_earlier_revisions(
     ]
 
 
-@pytest.mark.asyncio
 async def test_patch_defaults_applies_every_feed_they_reach(server: Server) -> None:
     """A default every feed inherits starts one apply run per feed."""
     response = await server.admin.patch(
@@ -1105,7 +1081,6 @@ async def test_patch_defaults_applies_every_feed_they_reach(server: Server) -> N
     assert server.store.feeds["vergecast"].max_errors == 5
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("env", [{"BASE_URL": "http://from-env.test"}])
 async def test_patch_settings_reports_restart_required_and_env_shadowing(
     server: Server, config_path: Path
@@ -1159,7 +1134,6 @@ async def _null_history_retention(server: Server, interface: str) -> dict[str, A
     return result.structured_content
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("interface", ["patch", "put", "mcp"])
 async def test_a_setting_written_as_null_reports_the_restart_it_needs(
     server: Server, interface: str
@@ -1172,7 +1146,6 @@ async def test_a_setting_written_as_null_reports_the_restart_it_needs(
     assert status["config"]["restart_required"] == ["history_retention"]
 
 
-@pytest.mark.asyncio
 async def test_put_config_replaces_the_file_and_applies_what_changed(
     server: Server, config_path: Path
 ) -> None:
@@ -1202,7 +1175,6 @@ async def test_put_config_replaces_the_file_and_applies_what_changed(
 # --- The file on disk ---
 
 
-@pytest.mark.asyncio
 async def test_hand_edits_apply_with_source_file_and_an_invalid_save_is_held_back(
     server: Server, config_path: Path
 ) -> None:
@@ -1258,7 +1230,6 @@ async def test_hand_edits_apply_with_source_file_and_an_invalid_save_is_held_bac
     assert recovered["config"]["status"] == "ok"
 
 
-@pytest.mark.asyncio
 async def test_an_invalid_file_on_disk_blocks_edits_until_replaced_whole(
     server: Server, config_path: Path
 ) -> None:
@@ -1287,7 +1258,6 @@ async def test_an_invalid_file_on_disk_blocks_edits_until_replaced_whole(
     assert (recovered["config"]["status"], recovered["config"]["error"]) == ("ok", None)
 
 
-@pytest.mark.asyncio
 async def test_a_read_only_config_directory_is_reported_and_refuses_writes(
     server: Server, config_path: Path, tmp_path: Path
 ) -> None:
@@ -1319,7 +1289,6 @@ async def test_a_read_only_config_directory_is_reported_and_refuses_writes(
 # --- The MCP tools ---
 
 
-@pytest.mark.asyncio
 async def test_the_config_tools_write_as_mcp_with_their_reason(
     server: Server, config_path: Path
 ) -> None:
@@ -1378,7 +1347,6 @@ async def test_the_config_tools_write_as_mcp_with_their_reason(
     ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("name", "arguments", "outcome", "sentence"),
     [
@@ -1502,7 +1470,6 @@ def fake_openai() -> Iterator[str]:
     thread.join()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model", "reachable", "compatible_path", "sentence"),
     [
@@ -1599,7 +1566,6 @@ async def test_set_config_refuses_an_editor_model_the_server_cannot_use(
     assert server.store.settings.editor is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model", "key", "address"),
     [
@@ -1641,7 +1607,6 @@ async def test_set_config_puts_an_editor_model_the_provider_has_in_force_at_once
     assert status["config"]["restart_required"] == []
 
 
-@pytest.mark.asyncio
 async def test_set_config_checks_a_model_at_the_address_the_same_write_sets(
     server: Server, fake_openai: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1670,7 +1635,6 @@ async def test_set_config_checks_a_model_at_the_address_the_same_write_sets(
     assert status["config"]["restart_required"] == []
 
 
-@pytest.mark.asyncio
 async def test_a_feed_editor_is_checked_with_its_provider_and_replaces_the_servers(
     server: Server, fake_openai: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1722,7 +1686,6 @@ async def test_a_feed_editor_is_checked_with_its_provider_and_replaces_the_serve
     ] == ["openai-compatible:kimi-k3.1-pro", "openai:gpt-6.2-sol"]
 
 
-@pytest.mark.asyncio
 async def test_a_feed_editor_without_the_servers_is_refused_by_hand_or_by_api(
     server: Server, config_path: Path
 ) -> None:
@@ -1755,7 +1718,6 @@ async def test_a_feed_editor_without_the_servers_is_refused_by_hand_or_by_api(
     assert server.store.feeds["vergecast"].editor is None
 
 
-@pytest.mark.asyncio
 async def test_a_feeds_reasoning_effort_is_set_and_unset_by_key(
     server: Server, config_path: Path, fake_openai: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

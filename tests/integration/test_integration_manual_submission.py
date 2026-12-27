@@ -66,7 +66,6 @@ def manual_admin_app(
 # --- Integration Tests ---
 
 
-@pytest.mark.asyncio
 async def test_manual_submission_full_flow(
     manual_admin_app: TestClient,
     manual_feed_setup: Feed,
@@ -109,7 +108,6 @@ async def test_manual_submission_full_flow(
     assert rss_path.exists()
 
 
-@pytest.mark.asyncio
 async def test_manual_submission_scheduled_feed_accepts(
     manual_admin_app: TestClient,
     feed_db: FeedDatabase,
@@ -165,7 +163,6 @@ def test_manual_submission_invalid_url(
     assert "error" in resp.json()
 
 
-@pytest.mark.asyncio
 async def test_manual_submission_remove_flow(
     manual_admin_app: TestClient,
     manual_feed_setup: Feed,

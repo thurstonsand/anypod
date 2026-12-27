@@ -29,7 +29,6 @@ def test_to_iso639_2(code: str, expected: str | None) -> None:
     assert _to_iso639_2(code) == expected
 
 
-@pytest.mark.asyncio
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_ffmpeg_convert_image_to_jpg_failure(
     mock_cse: AsyncMock, tmp_path: Path
@@ -45,7 +44,6 @@ async def test_ffmpeg_convert_image_to_jpg_failure(
         await ffm.convert_image_to_jpg(tmp_path / "in.png", tmp_path / "out.jpg")
 
 
-@pytest.mark.asyncio
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_embed_subtitles_replaces_media_with_remuxed_output(
     mock_cse: AsyncMock,
@@ -85,7 +83,6 @@ async def test_embed_subtitles_replaces_media_with_remuxed_output(
     assert "-movflags" in argv and argv[argv.index("-movflags") + 1] == "+faststart"
 
 
-@pytest.mark.asyncio
 @patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
 async def test_embed_subtitles_cleans_up_partial_temp_file_on_failure(
     mock_cse: AsyncMock,

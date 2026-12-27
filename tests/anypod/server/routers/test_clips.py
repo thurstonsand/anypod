@@ -200,7 +200,6 @@ def _held(gate: asyncio.Event, then: Callable[..., Any] | None) -> Callable[...,
 # --- Cutting ---
 
 
-@pytest.mark.asyncio
 async def test_create_clip_cuts_once_and_the_same_arguments_return_the_same_clip(
     client: httpx.AsyncClient, ffmpeg: MagicMock
 ) -> None:
@@ -233,7 +232,6 @@ async def test_create_clip_cuts_once_and_the_same_arguments_return_the_same_clip
     assert (sound["video"], sound["file_url"][-4:]) == (False, ".m4a")
 
 
-@pytest.mark.asyncio
 async def test_a_clip_of_an_episode_without_a_picture_is_audio_and_needs_no_transcript(
     client: httpx.AsyncClient, ffprobe: MagicMock, core: SqlalchemyCore
 ) -> None:
@@ -265,7 +263,6 @@ async def test_a_clip_of_an_episode_without_a_picture_is_audio_and_needs_no_tran
     assert (clip["first_sentence"], clip["last_sentence"]) == (None, None)
 
 
-@pytest.mark.asyncio
 async def test_a_clip_still_rendering_says_how_long_is_left_until_listed_ready(
     client: httpx.AsyncClient,
     public: httpx.AsyncClient,
@@ -296,7 +293,6 @@ async def test_a_clip_still_rendering_says_how_long_is_left_until_listed_ready(
     assert (await public.get(f"/clips/{clip_id}.mp4")).status_code == 200
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("changes", "status_code", "sentence"),
     [
@@ -357,7 +353,6 @@ async def test_create_clip_refuses_in_one_sentence(
     assert ffmpeg.cut_clip.await_count == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("interview")
 async def test_a_cut_on_anypods_transcript_starts_and_ends_on_whole_words(
     client: httpx.AsyncClient, ffmpeg: MagicMock
@@ -386,7 +381,6 @@ async def test_a_cut_on_anypods_transcript_starts_and_ends_on_whole_words(
     assert (silence["start"], silence["end"]) == ("0:15.5", "0:18")
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("interview")
 async def test_asked_again_at_a_reported_start_that_is_also_a_sentences_the_cut_takes_its_first_word(
     client: httpx.AsyncClient, ffmpeg: MagicMock
@@ -409,7 +403,6 @@ async def test_asked_again_at_a_reported_start_that_is_also_a_sentences_the_cut_
     assert again["first_sentence"] == "a word here."
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("words", "start", "end", "cut"),
     [
@@ -453,7 +446,6 @@ async def test_a_time_that_names_no_sentence_cuts_at_the_nearest_place(
     assert (at, at + duration) == (cut[0], pytest.approx(cut[1]))
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("hello_ends", "there_starts"),
     [(10.35, 10.37), (10.36, 10.36)],
@@ -506,7 +498,6 @@ silences beside it.
 """
 
 
-@pytest.mark.asyncio
 async def test_a_cut_at_a_sentences_reported_times_holds_its_first_and_last_words(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -528,7 +519,6 @@ async def test_a_cut_at_a_sentences_reported_times_holds_its_first_and_last_word
     assert (clip["start"], clip["end"]) == ("0:34.5", "0:35.6")
 
 
-@pytest.mark.asyncio
 async def test_what_is_said_in_a_clip_leaves_out_sentences_that_only_touch_it(
     client: httpx.AsyncClient,
     public: httpx.AsyncClient,
@@ -559,7 +549,6 @@ async def test_what_is_said_in_a_clip_leaves_out_sentences_that_only_touch_it(
     assert load.call_count == 0
 
 
-@pytest.mark.asyncio
 async def test_a_word_too_far_away_does_not_hide_a_near_one(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -582,7 +571,6 @@ async def test_a_word_too_far_away_does_not_hide_a_near_one(
     assert (clip["start"], clip["end"]) == ("0:03.9", "0:07")
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("interview")
 async def test_the_same_arguments_return_the_clip_after_its_episode_is_pruned(
     client: httpx.AsyncClient,
@@ -609,7 +597,6 @@ async def test_the_same_arguments_return_the_clip_after_its_episode_is_pruned(
     assert ffmpeg.cut_clip.await_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("interview")
 async def test_captions_are_highlight_by_default_on_anypods_transcript_and_part_of_the_clip(
     client: httpx.AsyncClient,
@@ -650,7 +637,6 @@ async def test_captions_are_highlight_by_default_on_anypods_transcript_and_part_
     assert "\\p1" not in drawn
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("interview")
 async def test_captions_on_an_episode_without_a_picture_make_a_video_of_the_artwork(
     client: httpx.AsyncClient,
@@ -699,7 +685,6 @@ async def test_captions_on_an_episode_without_a_picture_make_a_video_of_the_artw
     assert "\\p1" in clip_library.media_path(stored).read_text()
 
 
-@pytest.mark.asyncio
 async def test_a_failed_cut_deletes_the_clip_so_the_same_arguments_cut_it_again(
     client: httpx.AsyncClient, ffmpeg: MagicMock
 ) -> None:
@@ -717,7 +702,6 @@ async def test_a_failed_cut_deletes_the_clip_so_the_same_arguments_cut_it_again(
     assert retried["status"] == "ready"
 
 
-@pytest.mark.asyncio
 async def test_a_cut_whose_ffmpeg_dies_while_the_server_runs_fails_instead_of_rendering(
     client: httpx.AsyncClient, ffmpeg: MagicMock, mocker: MockerFixture
 ) -> None:
@@ -736,7 +720,6 @@ async def test_a_cut_whose_ffmpeg_dies_while_the_server_runs_fails_instead_of_re
     assert await _listed(client) == []
 
 
-@pytest.mark.asyncio
 async def test_a_cut_stopped_by_shutdown_is_cut_again_at_the_next_start(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -786,7 +769,6 @@ async def test_a_cut_stopped_by_shutdown_is_cut_again_at_the_next_start(
     assert (again["clip_id"], again["status"]) == (stopped["clip_id"], "ready")
 
 
-@pytest.mark.asyncio
 async def test_the_same_arguments_pick_up_a_clip_whose_render_was_lost(
     client: httpx.AsyncClient, core: SqlalchemyCore
 ) -> None:
@@ -816,7 +798,6 @@ async def test_the_same_arguments_pick_up_a_clip_whose_render_was_lost(
     assert (again["clip_id"], again["status"]) == ("lostclip0001", "ready")
 
 
-@pytest.mark.asyncio
 async def test_removing_a_clip_while_a_call_holds_for_it_refuses_that_call(
     client: httpx.AsyncClient, ffmpeg: MagicMock
 ) -> None:
@@ -840,7 +821,6 @@ async def test_removing_a_clip_while_a_call_holds_for_it_refuses_that_call(
 # --- Listing and removing ---
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("indexed", [False, True], ids=["transcripts", "index"])
 async def test_list_clips_query_matches_the_title_or_what_is_said_in_the_clip(
     client: httpx.AsyncClient,
@@ -868,7 +848,6 @@ async def test_list_clips_query_matches_the_title_or_what_is_said_in_the_clip(
     assert load.call_count == (0 if indexed else 5)
 
 
-@pytest.mark.asyncio
 @pytest.mark.usefixtures("interview")
 async def test_a_correction_shows_in_the_listing_before_the_index_reads_it(
     client: httpx.AsyncClient,
@@ -911,7 +890,6 @@ INTERLEAVED_WORDS = [
 """One speaker's long "Yes." spans another's "Red fox.", whose words fall either side of 0:11.7 to 0:12.4."""
 
 
-@pytest.mark.asyncio
 async def test_a_sentence_spanning_a_clip_with_no_word_in_it_is_not_said_in_it(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -945,7 +923,6 @@ async def test_a_sentence_spanning_a_clip_with_no_word_in_it_is_not_said_in_it(
     assert before_fox == after_fox == []
 
 
-@pytest.mark.asyncio
 async def test_a_clip_outlives_its_episodes_removal_and_remove_clip_deletes_it(
     client: httpx.AsyncClient,
     public: httpx.AsyncClient,
@@ -977,7 +954,6 @@ async def test_a_clip_outlives_its_episodes_removal_and_remove_clip_deletes_it(
     )
 
 
-@pytest.mark.asyncio
 async def test_expire_deletes_only_clips_not_opened_within_the_retention(
     client: httpx.AsyncClient,
     public: httpx.AsyncClient,
@@ -1002,7 +978,6 @@ async def test_expire_deletes_only_clips_not_opened_within_the_retention(
 # --- The public page and file ---
 
 
-@pytest.mark.asyncio
 async def test_clip_page_reads_the_transcript_when_opened_and_escapes_the_title(
     client: httpx.AsyncClient,
     public: httpx.AsyncClient,
@@ -1038,7 +1013,6 @@ async def test_clip_page_reads_the_transcript_when_opened_and_escapes_the_title(
     assert 'href="https://www.youtube.com/watch?v=talk&amp;t=58s"' in page
 
 
-@pytest.mark.asyncio
 async def test_clip_page_opens_without_reading_the_clips_file(
     client: httpx.AsyncClient,
     public: httpx.AsyncClient,
@@ -1054,7 +1028,6 @@ async def test_clip_page_opens_without_reading_the_clips_file(
     assert '<video id="media"' in response.text
 
 
-@pytest.mark.asyncio
 async def test_opening_a_clip_writes_only_a_real_open_over_an_hour_after_the_last(
     client: httpx.AsyncClient,
     public: httpx.AsyncClient,
@@ -1085,7 +1058,6 @@ async def test_opening_a_clip_writes_only_a_real_open_over_an_hour_after_the_las
     assert stored.last_opened_at >= now
 
 
-@pytest.mark.asyncio
 async def test_clip_file_is_served_in_ranges_and_only_under_its_own_extension(
     client: httpx.AsyncClient, public: httpx.AsyncClient
 ) -> None:

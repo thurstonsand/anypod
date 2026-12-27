@@ -90,7 +90,6 @@ BIG_BUCK_BUNNY_SHORT_URL = "https://youtu.be/aqz-KE-bpKQ"
 BIG_BUCK_BUNNY_EXPECTED_DURATION_SECONDS = 635  # Retrieved via yt-dlp --print duration
 
 
-@pytest.mark.asyncio
 async def test_is_jpg_file_detects_jpg(
     ffprobe: FFProbe, test_images: dict[str, Path]
 ) -> None:
@@ -99,7 +98,6 @@ async def test_is_jpg_file_detects_jpg(
     assert result is True
 
 
-@pytest.mark.asyncio
 async def test_is_jpg_file_detects_non_jpg(
     ffprobe: FFProbe, test_images: dict[str, Path]
 ) -> None:
@@ -108,7 +106,6 @@ async def test_is_jpg_file_detects_non_jpg(
     assert result is False
 
 
-@pytest.mark.asyncio
 async def test_ffmpeg_embed_subtitles_muxes_mov_text_and_replaces_existing_track(
     ffmpeg: FFmpeg, tmp_path: Path
 ) -> None:
@@ -150,7 +147,6 @@ async def test_ffmpeg_embed_subtitles_muxes_mov_text_and_replaces_existing_track
     assert tags_after["language"] == "deu"
 
 
-@pytest.mark.asyncio
 async def test_ffmpeg_embed_subtitles_failure_preserves_original(
     ffmpeg: FFmpeg, tmp_path: Path
 ) -> None:
@@ -205,7 +201,6 @@ async def _get_direct_media_url_for_video(video_url: str) -> str:
     return candidates[0]
 
 
-@pytest.mark.asyncio
 async def test_ffprobe_get_duration_from_url_basic(ffprobe: FFProbe) -> None:
     """FFProbe can obtain duration (in seconds) from a direct media URL."""
     direct_url = await _get_direct_media_url_for_video(BIG_BUCK_BUNNY_SHORT_URL)
@@ -239,7 +234,6 @@ def _y_plane_mean(path: Path, at: float, size: int) -> float:
     return sum(raw[: size * size]) / (size * size)
 
 
-@pytest.mark.asyncio
 async def test_cut_clip_starts_and_ends_between_keyframes_where_asked(
     tmp_path: Path,
 ) -> None:
@@ -350,7 +344,6 @@ def _rows(mask: np.ndarray[Any, np.dtype[np.bool_]]) -> tuple[int, int] | None:
     return (int(rows[0]), int(rows[-1])) if rows.size else None
 
 
-@pytest.mark.asyncio
 async def test_cut_clip_burns_captions_in_anypods_fonts_and_never_reads_text_as_markup(
     tmp_path: Path,
 ) -> None:
@@ -411,7 +404,6 @@ async def test_cut_clip_burns_captions_in_anypods_fonts_and_never_reads_text_as_
     assert int(silence.max()) < 40
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("stored", "pixels", "rotation", "shown", "band"),
     [
@@ -485,7 +477,6 @@ async def test_cut_clip_keeps_the_shape_a_source_is_shown_in(
     assert abs(int(lines.sum()) - across / 3) <= 3
 
 
-@pytest.mark.asyncio
 async def test_cut_clip_of_artwork_fits_the_image_into_a_square_with_the_sound(
     tmp_path: Path,
 ) -> None:
@@ -506,7 +497,6 @@ async def test_cut_clip_of_artwork_fits_the_image_into_a_square_with_the_sound(
     assert frame[60, 360].max() < 30 and frame[660, 360].max() < 30
 
 
-@pytest.mark.asyncio
 async def test_cut_clip_draws_speakers_in_two_lines_at_most_under_the_name(
     tmp_path: Path,
 ) -> None:
@@ -554,7 +544,6 @@ async def test_cut_clip_draws_speakers_in_two_lines_at_most_under_the_name(
     assert 720 * 2 / 3 <= min(tops) <= 720 * 2 / 3 + 12
 
 
-@pytest.mark.asyncio
 async def test_cut_clip_draws_a_speakers_name_too_wide_for_the_frame_on_one_line(
     tmp_path: Path,
 ) -> None:
@@ -587,7 +576,6 @@ async def test_cut_clip_draws_a_speakers_name_too_wide_for_the_frame_on_one_line
     assert 1 + int(np.count_nonzero(np.diff(lit) > 15)) == 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "captions", [ClipCaptions.HIGHLIGHT, ClipCaptions.SPEAKERS, ClipCaptions.POP]
 )
