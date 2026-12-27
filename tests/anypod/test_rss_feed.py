@@ -387,6 +387,24 @@ async def test_generated_xml_structure(
 
 
 @pytest.mark.asyncio
+async def test_a_category_listed_alone_and_with_a_subcategory_is_published(
+    rss_generator: RSSFeedGenerator,
+    mock_download_db: MagicMock,
+    test_feed: Feed,
+    capture_rss_write: dict[str, bytes],
+):
+    """A main category beside its own subcategory does not stop the RSS write."""
+    test_feed.category = PodcastCategories("Sports, Sports > Soccer")
+    mock_download_db.release.side_effect = _publishing([])
+
+    await rss_generator.update_feed(TEST_FEED_ID, test_feed)
+
+    itunes = "{http://www.itunes.com/dtds/podcast-1.0.dtd}category"
+    published = ET.fromstring(capture_rss_write["data"]).iter(itunes)
+    assert {c.get("text") for c in published} == {"Sports", "Soccer"}
+
+
+@pytest.mark.asyncio
 async def test_channel_and_items_use_hosted_images_when_exts_present(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,

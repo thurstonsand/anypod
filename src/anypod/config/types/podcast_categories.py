@@ -320,6 +320,10 @@ class PodcastCategories:
                 category_strings.append(main)
         return ", ".join(category_strings)
 
+    def _sorted(self) -> list[tuple[str, str | None]]:
+        """Return the categories in order, a main category before its subcategories."""
+        return sorted(self._categories, key=lambda c: (c[0], c[1] or ""))
+
     def itunes_rss_list(self) -> list[dict[str, str]]:
         """Convert to list of dictionaries for iTunes RSS generation.
 
@@ -328,7 +332,7 @@ class PodcastCategories:
         """
         return [
             {"cat": main, "sub": sub} if sub else {"cat": main}
-            for main, sub in sorted(self._categories)
+            for main, sub in self._sorted()
         ]
 
     def rss_list(self) -> list[dict[str, str]]:
@@ -338,14 +342,11 @@ class PodcastCategories:
             List of dictionaries in format expected by feedgen library for standard RSS categories.
             Uses only the main category as the 'term' field.
         """
-        return [{"term": main} for main, _ in sorted(self._categories)]
+        return [{"term": main} for main, _ in self._sorted()]
 
     def _config_strings(self) -> list[str]:
         """Return the categories as the strings feeds.yaml accepts, sorted."""
-        return [
-            f"{main} > {sub}" if sub else main
-            for main, sub in sorted(self._categories, key=lambda c: (c[0], c[1] or ""))
-        ]
+        return [f"{main} > {sub}" if sub else main for main, sub in self._sorted()]
 
     @classmethod
     def __get_pydantic_core_schema__(
