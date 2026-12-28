@@ -143,6 +143,40 @@ async def test_extract_download_metadata_missing_filesize(
     assert download.filesize == 1
 
 
+async def test_each_video_of_a_post_has_its_own_url_and_downloads_itself(
+    twitter_handler: TwitterHandler, entry_payload: dict[str, Any]
+) -> None:
+    """The RSS tells episodes apart by URL, and yt-dlp takes the video by its position.
+
+    Refreshing an episode asks for its own URL, so the entry then has a fragment already.
+    """
+    posts = [
+        {**entry_payload, "id": "v1", "playlist_index": 1},
+        {**entry_payload, "id": "v2", "playlist_index": 2},
+        {
+            **entry_payload,
+            "id": "v2",
+            "playlist_index": 2,
+            "webpage_url": f"{STATUS_URL}#2",
+        },
+    ]
+
+    downloads = [
+        await twitter_handler.extract_download_metadata(FEED_ID, YtdlpInfo(post))
+        for post in posts
+    ]
+
+    assert [d.source_url for d in downloads] == [
+        f"{STATUS_URL}#1",
+        f"{STATUS_URL}#2",
+        f"{STATUS_URL}#2",
+    ]
+    assert "--no-playlist" in twitter_handler.prepare_args(YtdlpArgs()).to_list()
+    args = twitter_handler.prepare_media_download_args(YtdlpArgs(), downloads[1])
+    cmd = args.to_list()
+    assert cmd[cmd.index("--playlist-items") + 1] == "2"
+
+
 # --- Real yt-dlp snapshot tests ---
 
 

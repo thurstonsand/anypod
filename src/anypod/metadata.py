@@ -100,6 +100,8 @@ def merge_download_metadata(
     updated.source_url = fetched.source_url or existing.source_url
     if updated.source_url != existing.source_url:
         changed.append("source_url")
+        # Its position is among the videos at that URL.
+        updated.playlist_index = fetched.playlist_index
 
     updated.title = fetched.title or existing.title
     if updated.title != existing.title:

@@ -1,8 +1,8 @@
 """X/Twitter-specific handler for yt-dlp operations.
 
 This module provides X/Twitter-specific implementations for fetch strategy
-determination and metadata parsing. Twitter URLs are always single videos
-(posts) with no playlist support.
+determination and metadata parsing. A Twitter URL is always one post, which
+yt-dlp reads as a playlist when it holds several videos.
 """
 
 from collections.abc import Generator
@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 import logging
 from pathlib import Path
+from urllib.parse import urldefrag
 
 from ...db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSource
 from ...exceptions import (
@@ -139,6 +140,12 @@ class TwitterEntry:
                 )
                 return None
             return best_thumbnail.url
+
+    @property
+    def playlist_index(self) -> int | None:
+        """Get the video's position among its post's videos, if there are several."""
+        with self._annotate_exceptions():
+            return self._ytdlp_info.get("playlist_index", int)
 
     @property
     def ext(self) -> str:
@@ -301,8 +308,19 @@ class TwitterHandler(SourceHandlerBase):
 
     Implements the SourceHandlerBase protocol to provide Twitter-specific
     behavior for URL classification and metadata parsing into Download
-    objects. Twitter URLs are always single video posts.
+    objects. A Twitter URL is always one post, of one or more videos.
     """
+
+    def prepare_args(self, args: YtdlpArgs) -> YtdlpArgs:
+        """Read only the video a ``/video/<n>`` URL names, not all of its post's.
+
+        Args:
+            args: Builder instance that will be sent to yt-dlp.
+
+        Returns:
+            The same builder instance for chaining.
+        """
+        return args.no_playlist()
 
     async def determine_fetch_strategy(
         self,
@@ -465,6 +483,10 @@ class TwitterHandler(SourceHandlerBase):
                 source_url = f"https://x.com/{uploader_id}/status/{entry.download_id}"
             case _, _:
                 pass
+        # The RSS identifies an episode by its URL, so a post's videos need
+        # one each. yt-dlp and X ignore the fragment.
+        if entry.playlist_index is not None:
+            source_url = f"{urldefrag(source_url).url}#{entry.playlist_index}"
 
         published_dt = entry.timestamp or entry.upload_date
         if published_dt is None:
@@ -500,6 +522,7 @@ class TwitterHandler(SourceHandlerBase):
             description=entry.description,
             uploader=entry.uploader,
             quality_info=entry.quality_info,
+            playlist_index=entry.playlist_index,
             transcript_source=transcript_source,
         )
 
@@ -512,6 +535,25 @@ class TwitterHandler(SourceHandlerBase):
             },
         )
         return parsed_download
+
+    def prepare_media_download_args(
+        self,
+        args: YtdlpArgs,
+        download: Download,
+    ) -> YtdlpArgs:
+        """Download only this episode's video of its post.
+
+        Args:
+            args: Builder instance that will be sent to yt-dlp.
+            download: The Download object being processed.
+
+        Returns:
+            The same builder instance for chaining.
+        """
+        args = args.no_playlist()
+        if download.playlist_index is not None:
+            args = args.playlist_items(download.playlist_index)
+        return args
 
     async def download_transcript(
         self,
@@ -556,6 +598,7 @@ class TwitterHandler(SourceHandlerBase):
 
         if cookies_path is not None:
             args = args.cookies(cookies_path)
+        args = self.prepare_media_download_args(args, download)
 
         if transcript_source == TranscriptSource.CREATOR:
             args = args.write_subs()

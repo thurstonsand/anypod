@@ -54,6 +54,7 @@ class YtdlpArgs:
         self._flat_playlist = False
         self._lazy_playlist = False
         self._playlist_items: str | None = None
+        self._no_playlist = False
         self._break_match_filters: str | None = None
         self._no_match_filters = False
 
@@ -153,6 +154,11 @@ class YtdlpArgs:
     def flat_playlist(self) -> YtdlpArgs:
         """Extract playlist metadata without individual entries."""
         self._flat_playlist = True
+        return self
+
+    def no_playlist(self) -> YtdlpArgs:
+        """Take only the video, of a URL that names a video and a playlist."""
+        self._no_playlist = True
         return self
 
     def playlist_items(self, item_spec: str | int) -> YtdlpArgs:
@@ -466,6 +472,8 @@ class YtdlpArgs:
             cmd.append("--flat-playlist")
         if self._lazy_playlist:
             cmd.append("--lazy-playlist")
+        if self._no_playlist:
+            cmd.append("--no-playlist")
         if self._playlist_items is not None:
             cmd.extend(["--playlist-items", self._playlist_items])
         if self._no_match_filters:

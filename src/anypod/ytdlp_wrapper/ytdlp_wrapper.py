@@ -708,6 +708,8 @@ class YtdlpWrapper:
             thumb_args, handler, user_yt_cli_args, cookies_path
         )
         thumb_args = handler.prepare_args(thumb_args)
+        if download.playlist_index is not None:
+            thumb_args = thumb_args.playlist_items(download.playlist_index)
 
         if cookies_path:
             thumb_args = thumb_args.cookies(cookies_path)
