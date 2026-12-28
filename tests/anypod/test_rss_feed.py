@@ -351,6 +351,30 @@ async def test_a_category_listed_alone_and_with_a_subcategory_is_published(
     assert {c.get("text") for c in published} == {"Sports", "Soccer"}
 
 
+async def test_characters_xml_cannot_hold_are_left_out(
+    rss_generator: RSSFeedGenerator,
+    mock_download_db: MagicMock,
+    test_feed: Feed,
+    sample_downloads: list[Download],
+    feed_xml: Path,
+):
+    """A control character in one title or description does not stop the RSS write."""
+    test_feed.title = "Sh\x0bow"
+    test_feed.description = "\x0b"
+    episode = sample_downloads[0]
+    episode.title = "Ep\x00isode \U0001f399"
+    episode.description = "Line one\nline\x1b two\ufffe"
+    mock_download_db.release.side_effect = _publishing([episode])
+
+    await rss_generator.update_feed(TEST_FEED_ID, test_feed)
+
+    root = ET.fromstring(feed_xml.read_bytes())
+    assert root.findtext("channel/title") == "Show"
+    assert root.findtext("channel/description") == "No description available"
+    assert root.findtext("channel/item/title") == "Episode \U0001f399"
+    assert root.findtext("channel/item/description") == "Line one\nline two"
+
+
 async def test_channel_and_items_use_hosted_images_when_exts_present(
     rss_generator: RSSFeedGenerator,
     mock_download_db: MagicMock,

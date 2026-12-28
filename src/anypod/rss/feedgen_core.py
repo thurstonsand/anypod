@@ -8,6 +8,7 @@ from Anypod download data.
 
 from datetime import datetime
 import logging
+import re
 
 from feedgen.feed import FeedGenerator  # type: ignore
 
@@ -19,6 +20,13 @@ from ..transcripts import TranscriptKind, transcript_kind
 from .podcast_extension import Podcast, PodcastEntryExtension
 
 logger = logging.getLogger(__name__)
+
+_NOT_XML = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _xml_text(text: str) -> str:
+    """Drop the characters XML cannot hold, one of which would stop the whole feed."""
+    return _NOT_XML.sub("", text)
 
 
 class FeedgenCore:
@@ -37,6 +45,7 @@ class FeedgenCore:
         _fg: Internal FeedGenerator instance.
         _paths: PathManager instance for resolving URLs and paths.
         _feed: Feed database object reference.
+        _title: The feed's title, as published.
     """
 
     def __init__(self, paths: PathManager, feed_id: str, feed: Feed):
@@ -54,13 +63,14 @@ class FeedgenCore:
         feed_self_url = paths.feed_url(feed_id)
         self._link = feed.link or feed_self_url
 
-        fg.title(feed.title)  # type: ignore
+        title = _xml_text(feed.title)
+        fg.title(title)  # type: ignore
         if feed.subtitle:
-            fg.podcast.itunes_subtitle(feed.subtitle)  # type: ignore
+            fg.podcast.itunes_subtitle(_xml_text(feed.subtitle))  # type: ignore
         fg.link(href=feed_self_url, rel="self")  # type: ignore
         fg.link(href=self._link, rel="alternate")  # type: ignore
         # Use a default description if missing or empty to satisfy feedgen requirements
-        description = feed.description or "No description available"
+        description = _xml_text(feed.description or "") or "No description available"
         fg.description(description)  # type: ignore
         fg.podcast.itunes_summary(description)  # type: ignore
         fg.language(feed.language or "en")  # type: ignore
@@ -82,15 +92,16 @@ class FeedgenCore:
             fg.podcast.itunes_image(image_url)  # type: ignore
             fg.image(  # type: ignore
                 url=image_url,
-                title=feed.title,
+                title=title,
                 link=self._link,
-                description=f"Artwork for {feed.title}",
+                description=f"Artwork for {title}",
             )
         if feed.author:
-            fg.podcast.itunes_author(feed.author)  # type: ignore
+            author = _xml_text(feed.author)
+            fg.podcast.itunes_author(author)  # type: ignore
             if feed.author_email:
                 fg.podcast.itunes_owner(  # type: ignore
-                    name=feed.author, email=feed.author_email
+                    name=author, email=feed.author_email
                 )
 
         fg.lastBuildDate(None)  # type: ignore # None == now()
@@ -103,6 +114,7 @@ class FeedgenCore:
         self._fg = fg  # type: ignore
         self._paths = paths
         self._feed = feed
+        self._title = title
 
     def _get_rss_pubdate(self, download: Download) -> datetime:
         """Determine the RSS pubDate for a download.
@@ -143,10 +155,11 @@ class FeedgenCore:
                 fe.guid(download.id, permalink=False)  # type: ignore
             else:
                 fe.guid(download.source_url, permalink=True)  # type: ignore
-            fe.title(download.title)  # type: ignore
-            fe.podcast.itunes_title(download.title)  # type: ignore
+            title = _xml_text(download.title)
+            fe.title(title)  # type: ignore
+            fe.podcast.itunes_title(title)  # type: ignore
 
-            description = download.description or download.title
+            description = _xml_text(download.description or "") or title
 
             # A mirrored show's notes are HTML. feedgen writes content alone as
             # the description in CDATA, byte for byte as the show wrote it;
@@ -191,7 +204,7 @@ class FeedgenCore:
             fe.published(self._get_rss_pubdate(download))  # type: ignore
             fe.source(  # type: ignore
                 url=self._link,
-                title=self._feed.title,
+                title=self._title,
             )
             fe.podcast.itunes_duration(self._format_duration(download.duration))  # type: ignore
             fe.podcast.itunes_episode_type(download.episode_type.value)  # type: ignore
