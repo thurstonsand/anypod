@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the YoutubeHandler and related YouTube-specific functionality."""
 
 from datetime import UTC, datetime

@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for RunDatabase against a migrated SQLite database."""
 
 import asyncio

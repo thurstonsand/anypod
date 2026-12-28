@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Unit tests for HandlerSelector routing and GenericHandler best-effort extraction."""
 
 from datetime import UTC, datetime

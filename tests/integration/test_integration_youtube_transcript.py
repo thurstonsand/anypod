@@ -1,7 +1,5 @@
 """Integration tests for youtube_transcript module with real YouTube transcripts."""
 
-# pyright: reportPrivateUsage=false
-
 from pathlib import Path
 
 import pytest

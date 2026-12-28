@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Integration tests for MediaProcessor using real ffmpeg/ffprobe on synthetic clips."""
 
 import asyncio

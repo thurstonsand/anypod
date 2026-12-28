@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Integration tests for StateReconciler.
 
 Tests focus on full end-to-end reconciliation including database operations,

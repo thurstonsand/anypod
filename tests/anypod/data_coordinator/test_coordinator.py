@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for DataCoordinator runs over a real database, with yt-dlp work faked."""
 
 from collections.abc import AsyncGenerator

@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the FastAPI application factory."""
 
 from collections.abc import Callable

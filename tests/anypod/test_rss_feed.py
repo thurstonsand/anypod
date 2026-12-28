@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for RSS feed generation functionality."""
 
 from collections.abc import Awaitable, Callable

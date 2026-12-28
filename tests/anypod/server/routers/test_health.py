@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the health check router."""
 
 from importlib.metadata import version

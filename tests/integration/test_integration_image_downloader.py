@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Integration tests for ImageDownloader.
 
 Tests that use real ffprobe/ffmpeg commands and actual image files.

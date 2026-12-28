@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Global pytest configuration for the test suite."""
 
 from collections.abc import Callable, Iterator

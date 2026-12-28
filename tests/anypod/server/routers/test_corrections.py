@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the correction endpoints: naming speakers, fixing spellings, and a podcast's remembered spellings."""
 
 from datetime import UTC, datetime

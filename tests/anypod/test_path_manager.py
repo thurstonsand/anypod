@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the PathManager class and its path/URL generation functionality."""
 
 from collections.abc import Awaitable, Callable

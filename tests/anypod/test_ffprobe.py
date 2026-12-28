@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Unit tests for FFProbe helper functions."""
 
 from pathlib import Path

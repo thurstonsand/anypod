@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests that every admin API request is recorded and listed by GET /calls."""
 
 from collections.abc import AsyncGenerator

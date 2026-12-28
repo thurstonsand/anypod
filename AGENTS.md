@@ -71,7 +71,7 @@ For full configuration examples, manual feed workflows, and environment variable
 
 - Unit tests should mirror source structure (found in `src/anypod`) in `/tests/anypod/`
 - Integration tests go in `/tests/integration/` with `test_integration_` prefix - run with `--integration` flag
-- Add `# pyright: reportPrivateUsage=false` to test files for protected method access
+- Test through the interface production code calls, never a private method or attribute. basedpyright enforces this; do not add `# pyright: reportPrivateUsage=false` to a file that lacks it
 - When adding new tests to an existing file:
   - function/method tests should be ordered in the same order as the actual code file
   - if there are already tests for the function you are adding a test for, add the new test next to the others

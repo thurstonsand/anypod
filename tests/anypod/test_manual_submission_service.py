@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Unit tests for ManualSubmissionService."""
 
 from datetime import UTC, datetime

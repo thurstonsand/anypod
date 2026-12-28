@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for reading a source's WebVTT captions as sentences."""
 
 from helpers.transcripts import captions

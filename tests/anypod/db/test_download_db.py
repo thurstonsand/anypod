@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the DownloadDatabase and Download model functionality."""
 
 from collections.abc import AsyncGenerator, Awaitable, Callable

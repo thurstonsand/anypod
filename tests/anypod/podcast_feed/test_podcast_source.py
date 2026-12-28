@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for PodcastSource, against hand-written feeds served by respx."""
 
 from collections.abc import AsyncIterator

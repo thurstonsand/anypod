@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for clips: cut, listed and removed through the admin API, and served publicly.
 
 ffmpeg and ffprobe are faked (see the server conftest); everything else is

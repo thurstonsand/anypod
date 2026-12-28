@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the FeedDatabase and Feed model functionality."""
 
 from collections.abc import AsyncGenerator

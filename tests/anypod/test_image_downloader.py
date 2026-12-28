@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Unit tests for ImageDownloader.
 
 Covers direct HTTP image downloads and yt-dlp-backed feed thumbnail downloads.

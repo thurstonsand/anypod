@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Unit tests for metadata utility functions."""
 
 from datetime import UTC, datetime

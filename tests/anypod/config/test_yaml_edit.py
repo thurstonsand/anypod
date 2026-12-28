@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for splicing edits into the text of feeds.yaml."""
 
 from collections.abc import Callable

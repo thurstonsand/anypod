@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the configuration loading and validation functionality."""
 
 from datetime import date, timedelta

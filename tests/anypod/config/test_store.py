@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the ConfigStore's ownership of feeds.yaml."""
 
 import asyncio

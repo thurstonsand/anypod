@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the static file serving router."""
 
 from datetime import UTC, datetime

@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the MCP server through the SDK's own client, over the real admin app.
 
 Set ANYPOD_UPDATE_SNAPSHOTS=1 to rewrite the committed tools/list snapshot

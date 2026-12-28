@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for SqlalchemyCore functionality."""
 
 from collections.abc import AsyncGenerator

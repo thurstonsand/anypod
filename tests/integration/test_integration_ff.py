@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Integration tests for FFProbe and FFmpeg utilities.
 
 Covers real ffprobe format detection and ffmpeg image conversion, cutting
