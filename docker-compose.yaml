@@ -1,6 +1,6 @@
 services:
   anypod:
-    image: ghcr.io/thurstonsand/anypod:latest # or 'nightly' to track main
+    image: ghcr.io/thurstonsand/anypod:nightly # tracks main; or a release, such as 2.0.0
     container_name: anypod
     init: true
     restart: unless-stopped

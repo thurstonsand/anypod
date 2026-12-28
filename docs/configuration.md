@@ -276,6 +276,8 @@ The following `yt-dlp` options are managed by Anypod and should not be overridde
 
 When YouTube runs with `COOKIES_PATH` set, Anypod automatically passes `--extractor-args youtubetab:skip=authcheck` unless you supply your own `youtubetab:` extractor arg in `yt_args`.
 
+Any other `--extractor-args` Anypod passes come after yours, and yt-dlp keeps only the last value for each extractor. Without a PO token provider, Anypod passes `youtube:fetch_pot=never`, so `youtube:` args in `yt_args`, such as `youtube:player_client=tv`, have no effect. With `POT_PROVIDER_URL` set, `youtube:` args work and `youtubepot-bgutilhttp:` args have no effect.
+
 ## Environment Variables
 
 Configure global application settings via environment variables. All can also be provided as CLI flags (kebab-case).
