@@ -1,6 +1,8 @@
 """Test helper for running Alembic migrations programmatically."""
 
+from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from alembic.config import Config
 
@@ -20,12 +22,22 @@ def _config(db_path: Path) -> Config:
     return config
 
 
-def run_migrations(db_path: Path) -> None:
-    """Configures and runs Alembic migrations up to 'head' for a test database.
+@cache
+def _migrated_database() -> bytes:
+    """Return the file of an empty database at the newest revision, migrated once per process."""
+    with TemporaryDirectory() as directory:
+        db_path = Path(directory) / "anypod.db"
+        command.upgrade(_config(db_path), "head")
+        assert [path.name for path in db_path.parent.iterdir()] == [db_path.name]
+        return db_path.read_bytes()
 
-    This function is synchronous and intended for test setup.
-    """
-    command.upgrade(_config(db_path), "head")
+
+def run_migrations(db_path: Path) -> None:
+    """Bring a test database to the newest revision, creating it if it does not exist."""
+    if db_path.exists():
+        command.upgrade(_config(db_path), "head")
+    else:
+        db_path.write_bytes(_migrated_database())
 
 
 def downgrade_migrations(db_path: Path, revision: str) -> None:
