@@ -608,6 +608,8 @@ async def test_requeue_downloads_multi(
             status=DownloadStatus.ARCHIVED,
             source_url="url",
             title="Archived 1",
+            transcript_ext="vtt",
+            transcript_lang="en",
             ext="mp4",
             mime_type="video/mp4",
             filesize=1024,
@@ -638,6 +640,7 @@ async def test_requeue_downloads_multi(
     assert archived1.status == DownloadStatus.QUEUED
     assert archived1.retries == 0
     assert archived1.last_error is None
+    assert (archived1.transcript_ext, archived1.transcript_lang) == (None, None)
 
     # Test empty list
     count = await download_db.requeue_downloads(

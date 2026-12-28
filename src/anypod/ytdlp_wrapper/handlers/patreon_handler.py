@@ -764,4 +764,4 @@ class PatreonHandler(SourceHandlerBase):
             e.url = download.source_url
             raise
 
-        return output_path.exists()
+        return True

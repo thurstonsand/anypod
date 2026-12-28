@@ -40,10 +40,13 @@ from anypod.ytdlp_wrapper.core import (
     YtdlpRunResult,
 )
 from anypod.ytdlp_wrapper.handlers import (
+    GenericHandler,
     HandlerSelector,
     PatreonHandler,
+    TwitterHandler,
     YoutubeHandler,
 )
+from anypod.ytdlp_wrapper.handlers.base_handler import SourceHandlerBase
 
 PATREON_SNAPSHOT = Path(__file__).parent / "snapshots" / "patreon_lemonade_stand.jsonl"
 
@@ -1028,12 +1031,18 @@ async def test_download_media_thumbnail_failure(
 # --- Tests for YtdlpWrapper.download_transcript_only ---
 
 
+@pytest.mark.parametrize(
+    "handler",
+    [GenericHandler(), TwitterHandler(), PatreonHandler(MagicMock(spec=FFProbe))],
+    ids=["generic", "twitter", "patreon"],
+)
 async def test_download_transcript_only_flattens_multiline_cues(
     ytdlp_wrapper: YtdlpWrapper,
-    mock_youtube_handler: MagicMock,
+    handler_selector_mock: MagicMock,
     paths: PathManager,
+    handler: SourceHandlerBase,
 ):
-    """Each cue's text ends up on one line; header and cue identifiers stay put."""
+    """Each cue's text ends up on one line, under the language in lower case."""
     download = Download(
         feed_id="test_feed",
         id="post123",
@@ -1054,15 +1063,16 @@ async def test_download_transcript_only_flattens_multiline_cues(
         "00:00:03.203 --> 00:00:08.861\r\nthe value of features\r\n"
     )
 
-    async def write_raw_vtt(**_kwargs: object) -> bool:
+    async def write_raw_vtt(_args: YtdlpArgs, _url: str) -> str:
         (transcripts_dir / "post123.EN.vtt").write_text(raw_vtt, newline="")
-        return True
+        return ""
 
-    mock_youtube_handler.download_transcript.side_effect = write_raw_vtt
+    handler_selector_mock.select.return_value = handler
 
-    ext = await ytdlp_wrapper.download_transcript_only(
-        download, "en", TranscriptSource.CREATOR
-    )
+    with patch.object(YtdlpCore, "download", side_effect=write_raw_vtt):
+        ext = await ytdlp_wrapper.download_transcript_only(
+            download, "en", TranscriptSource.CREATOR
+        )
 
     assert ext == "vtt"
     assert (transcripts_dir / "post123.en.vtt").read_text() == (

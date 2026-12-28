@@ -420,7 +420,8 @@ class DownloadDatabase:
         - Bulk: pass `download_ids=None` to re-queue all downloads for the feed.
           `from_status` is required for bulk operations to avoid unintended re-queuing.
 
-        Sets status to QUEUED and resets retries to 0 and last_error to NULL.
+        Sets status to QUEUED, resets retries to 0 and last_error to NULL, and
+        forgets the captions file, which the download fetches again.
 
         Args:
             feed_id: The feed identifier.
@@ -485,6 +486,8 @@ class DownloadDatabase:
                             "status": DownloadStatus.QUEUED,
                             "retries": 0,
                             "last_error": None,
+                            "transcript_ext": None,
+                            "transcript_lang": None,
                             **_MEDIA_GONE,
                         },
                     )
