@@ -22,7 +22,7 @@ passages. A chunk never spans two speakers.
 """
 
 import asyncio
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 import contextvars
 from dataclasses import dataclass
@@ -42,7 +42,7 @@ from .transcript import Sentence, Transcript, TranscriptKind
 
 logger = logging.getLogger(__name__)
 
-INDEX_VERSION = 3
+INDEX_VERSION = 4
 """Bump when the schema, the tokenizer or how transcripts are chunked changes."""
 
 CHUNK_SECONDS = 40.0
@@ -170,6 +170,15 @@ def _like_pattern(text: str) -> str:
     """Write a LIKE pattern that matches text containing ``text``."""
     escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
+
+
+def _indexed_text(texts: Iterable[str]) -> str:
+    """Return the words of ``texts`` split as a search's are.
+
+    SQLite's tokenizer alone would keep letters that ``words_of`` takes apart,
+    such as й and Korean syllables, so a search would never match them.
+    """
+    return " ".join(word for text in texts for word in words_of(text))
 
 
 type _SentenceRow = tuple[float, float, str | None, str]
@@ -361,7 +370,7 @@ class TranscriptIndex:
                     "INSERT INTO chunk_text (rowid, text) VALUES (?, ?)",
                     (
                         cursor.lastrowid,
-                        " ".join(s.text for s in sentences[first : last + 1]),
+                        _indexed_text(s.text for s in sentences[first : last + 1]),
                     ),
                 )
             connection.execute(
@@ -374,7 +383,7 @@ class TranscriptIndex:
             )
             connection.execute(
                 "INSERT INTO episode_text (rowid, text) VALUES (?, ?)",
-                (episode_id, " ".join(s.text for s in sentences)),
+                (episode_id, _indexed_text(s.text for s in sentences)),
             )
             said: dict[str, list[str]] = {}
             for sentence in sentences:
@@ -387,7 +396,7 @@ class TranscriptIndex:
                 )
                 connection.execute(
                     "INSERT INTO speaker_text (rowid, text) VALUES (?, ?)",
-                    (cursor.lastrowid, " ".join(texts)),
+                    (cursor.lastrowid, _indexed_text(texts)),
                 )
 
     def request_sync(self) -> None:

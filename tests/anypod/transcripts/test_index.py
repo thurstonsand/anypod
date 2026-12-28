@@ -161,6 +161,35 @@ async def test_a_speaker_matches_only_where_they_say_every_word(
     assert {speaker for speaker, _ in bob["bob"]} == {"Bob"}
 
 
+@pytest.mark.parametrize(
+    "said,query",
+    [
+        ("Это мой последний выпуск", "последний"),
+        ("ёлка и ещё одна", "ещё"),
+        ("Це моя країна", "країна"),
+        ("오늘은 한국어로 말합니다", "한국어로"),
+        ("Αυτή είναι η Ελλάδα", "Ελλάδα"),
+        ("यह हिन्दी है", "हिन्दी"),
+        ("The café is open", "cafe"),
+    ],
+)
+async def test_a_word_is_found_in_any_script(
+    tmp_path: Path, download_db: DownloadDatabase, said: str, query: str
+) -> None:
+    """The index splits text as a search does, whatever letters it holds."""
+    paths = PathManager(tmp_path / "data", "http://anypod.test")
+    other = _transcript((0, "Alice", "Nothing else."))
+    store = _Transcribed(
+        paths,
+        {"split": other, "alice": _transcript((0, "Alice", said)), "bob": other},
+    )
+    index = TranscriptIndex(tmp_path / "index.db", store, download_db)
+
+    found, total = await _search(index, query, None)
+
+    assert (found, total) == ({"alice": [("Alice", said)]}, 1)
+
+
 async def test_indexing_an_episode_already_indexed_replaces_it(
     index: TranscriptIndex,
 ) -> None:
