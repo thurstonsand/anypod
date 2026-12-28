@@ -4,6 +4,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
+import contextlib
 from datetime import UTC, datetime, timedelta
 import os
 from pathlib import Path
@@ -334,6 +335,15 @@ def _alive(pid: int) -> bool:
         # The read fails with ESRCH when the process is reaped after the open.
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+async def _all_die(*pids: int) -> bool:
+    """Whether every process dies; a killed one is still there while it exits."""
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(10):
+            while any(_alive(pid) for pid in pids):
+                await asyncio.sleep(0.01)
+    return not any(_alive(pid) for pid in pids)
 
 
 async def _hung_worker(paths: PathManager, download_id: str = "ep") -> tuple[int, int]:
@@ -736,7 +746,7 @@ async def test_a_killed_worker_fails_its_episode_and_leaves_nothing_behind(
         "Transcription failed: the transcriber was killed, most likely for "
         "running out of memory."
     ]
-    assert not _alive(child)
+    assert await _all_die(child)
     assert _scratch(paths) == []
 
 
@@ -781,7 +791,7 @@ async def test_two_workers_transcribe_two_different_episodes_and_both_stop_on_ca
     assert sorted(starts) == ["ep2", "ep3"]
     assert sorted(d.id for d in status.current) == ["ep2", "ep3"]
     assert status.queued == 1
-    assert not any(_alive(pid) for pids in hung for pid in pids)
+    assert await _all_die(*(pid for pids in hung for pid in pids))
     assert _scratch(paths) == []
     assert await DownloadDatabase(core).count_queued_transcriptions(excluding=[]) == 3
     assert await _failures(core) == []
