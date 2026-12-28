@@ -235,6 +235,38 @@ def test_listing_lines_drops_a_malformed_observation_and_keeps_the_selection(
     assert [info.required("id", str) for info in observed] == ["a"]
 
 
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "truncated"),
+    [
+        (0, "Incomplete data received. Giving up after 3 retries", True),
+        (101, "Incomplete data received. Giving up after 3 retries", False),
+        (0, "Incomplete data received. Retrying (1/3)...", False),
+    ],
+    ids=["gave_up", "reached_the_cursor", "recovered"],
+)
+@patch("asyncio.create_subprocess_exec", new_callable=AsyncMock)
+async def test_a_listing_youtube_stopped_answering_is_truncated(
+    mock_create_subprocess_exec: AsyncMock,
+    returncode: int,
+    stderr: str,
+    truncated: bool,
+):
+    """All yt-dlp gives is a warning, which anypod must ask for."""
+    mock_proc = MagicMock()
+    mock_proc.returncode = returncode
+    mock_proc.communicate = AsyncMock(
+        return_value=(b'{"id": "a"}', f"WARNING: [youtube:tab] {stderr}\n".encode())
+    )
+    mock_create_subprocess_exec.return_value = mock_proc
+
+    listing = (
+        await YtdlpCore.extract_downloads_info(YtdlpArgs(), "https://example.com")
+    ).payload
+
+    assert "--no-warnings" not in mock_create_subprocess_exec.call_args[0]
+    assert (len(listing.entries), listing.truncated) == (1, truncated)
+
+
 async def test_cancelled_download_stops_yt_dlp_and_everything_it_started(
     caplog: pytest.LogCaptureFixture,
 ):

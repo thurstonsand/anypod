@@ -535,7 +535,7 @@ class PodcastSource:
                     rejection=None,
                 )
             )
-        return SourceFetch(downloads=downloads, sightings=sightings, retry=False)
+        return SourceFetch(downloads=downloads, sightings=sightings, truncated=False)
 
     async def refresh_episode(
         self, feed_config: FeedConfig, download: Download

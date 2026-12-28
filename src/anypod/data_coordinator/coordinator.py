@@ -83,7 +83,7 @@ class DataCoordinator:
         """Fetch the feed's new entries from its source and queue them.
 
         Rewinds the sync cursor to ``since`` first when given. A successful
-        fetch moves the cursor to the time the fetch started; a failed one
+        fetch moves the cursor to where the next one must start; a failed one
         counts as a sync failure on the feed.
 
         Args:

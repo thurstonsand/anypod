@@ -11,6 +11,7 @@ from helpers.downloads import make_episode, seed_download
 from helpers.sources import no_podcast_source
 import pytest
 import pytest_asyncio
+from sqlalchemy import update
 
 from anypod.config import FeedConfig
 from anypod.data_coordinator.enqueuer import Enqueuer
@@ -29,6 +30,7 @@ from anypod.db.types import (
     TranscriptSource,
 )
 from anypod.exceptions import (
+    DatabaseOperationError,
     DownloadStatusChangedError,
     EnqueueError,
     SourceError,
@@ -69,7 +71,8 @@ class Source:
     Attributes:
         listed: The episodes the feed lists, each published at its own time.
         rejected: The IDs of entries it lists that no sync takes.
-        retry: Whether an entry of the listing failed in a way that can pass.
+        failing: The IDs of entries it lists that failed in a way that can pass.
+        truncated: Whether it stops answering partway through the listing.
         failure: Why the feed cannot be listed, if it cannot.
         pages: What each episode's own URL gives now; nothing is there unless set.
         meanwhile: What happens elsewhere while an episode's URL is fetched.
@@ -80,7 +83,8 @@ class Source:
     def __init__(self) -> None:
         self.listed: list[Download] = []
         self.rejected: list[str] = []
-        self.retry = False
+        self.failing: set[str] = set()
+        self.truncated = False
         self.failure: SourceError | None = None
         self.pages: dict[str, Download | SourceError] = {}
         self.meanwhile: Callable[[], Awaitable[object]] | None = None
@@ -91,7 +95,7 @@ class Source:
         self, feed: Feed, feed_config: FeedConfig, cursor: datetime
     ) -> SourceFetch:
         """List what was published since the cursor."""
-        assert (feed.source_url, feed_config) == (CONFIG.url, CONFIG)
+        assert feed.source_url == feed_config.url == CONFIG.url
         self.listed_at = datetime.now(UTC)
         if self.failure is not None:
             raise self.failure
@@ -102,8 +106,21 @@ class Source:
             + [
                 Sighting(id, None, None, None, Rejection(RejectionRule.FILTER, {}))
                 for id in self.rejected
+            ]
+            + [
+                Sighting(
+                    id,
+                    None,
+                    None,
+                    None,
+                    Rejection(
+                        RejectionRule.UNAVAILABLE,
+                        {"error": "HTTP 503", "temporary": True},
+                    ),
+                )
+                for id in self.failing
             ],
-            retry=self.retry,
+            truncated=self.truncated,
         )
 
     async def refresh_episode(
@@ -138,11 +155,20 @@ class Talk:
             SourceSelector(cast(YtdlpSource, self.source), no_podcast_source()),
         )
 
-    async def sync(self, cursor: datetime = CURSOR) -> EnqueueResult:
+    async def sync(
+        self, cursor: datetime = CURSOR, since: datetime | None = None
+    ) -> EnqueueResult:
         """Run the sync's enqueue phase."""
+        config = CONFIG.model_copy(update={"since": since})
         return await self.enqueuer.enqueue_new_downloads(
-            FEED_ID, CONFIG, cursor, RUN_ID
+            FEED_ID, config, cursor, RUN_ID
         )
+
+    async def age_history(self, age: timedelta) -> None:
+        """Make everything recorded so far have happened ``age`` ago."""
+        async with self.core.session() as session:
+            await session.execute(update(Event).values(at=datetime.now(UTC) - age))
+            await session.commit()
 
     async def refresh(
         self, download: Download
@@ -311,32 +337,86 @@ async def test_sync_leaves_an_episode_removed_after_it_was_read(talk: Talk) -> N
     assert (await talk.stored("next")).status == QUEUED
 
 
-@pytest.mark.parametrize(
-    ("retry", "cursor", "back"),
-    [
-        (False, CURSOR, timedelta(0)),
-        (True, CURSOR, None),
-        (True, NOW - timedelta(days=30), timedelta(days=7)),
-    ],
-    ids=["nothing_failed", "failed", "failed_with_an_old_cursor"],
-)
-async def test_sync_holds_the_cursor_for_an_entry_that_failed(
-    talk: Talk,
-    retry: bool,
-    cursor: datetime,
-    back: timedelta | None,
-) -> None:
-    """The cursor moves to when the listing began, or stays so the next sync lists the entry, at most a week back."""
-    talk.source.retry = retry
+async def test_sync_leaves_the_cursor_a_day_back(talk: Talk) -> None:
+    """An episode dated before midnight and listed after it is not older than the cursor."""
     started = datetime.now(UTC)
 
-    sync_time = (await talk.sync(cursor)).sync_time
+    sync_time = (await talk.sync(NOW - timedelta(days=30))).sync_time
 
     assert talk.source.listed_at is not None
-    if back is None:
-        assert sync_time == cursor
-    else:
-        assert started - back <= sync_time <= talk.source.listed_at - back
+    day = timedelta(days=1)
+    assert started - day <= sync_time <= talk.source.listed_at - day
+
+
+@pytest.mark.parametrize("failing", [set[str](), {"ep"}])
+async def test_sync_never_moves_the_cursor_back(talk: Talk, failing: set[str]) -> None:
+    """A sync takes nothing older than the one before it, nor than the feed's since."""
+    talk.source.failing = failing
+    hour_ago = NOW - timedelta(hours=1)
+
+    assert (await talk.sync(hour_ago)).sync_time == hour_ago
+    assert (await talk.sync(CURSOR, since=hour_ago)).sync_time == hour_ago
+
+
+async def test_sync_does_not_move_the_cursor_for_a_day_after_an_entry_fails(
+    talk: Talk,
+) -> None:
+    """However old the entry, the next sync lists it; one that keeps failing is listed while it is a week old."""
+    cursor = NOW - timedelta(days=30)
+    week = timedelta(days=7)
+    talk.source.failing = {"ep"}
+
+    first = await talk.sync(cursor)
+    await talk.age_history(timedelta(hours=23))
+    second = await talk.sync(cursor)
+    await talk.age_history(timedelta(hours=25))
+    started = datetime.now(UTC)
+    third = await talk.sync(cursor)
+
+    assert (first.sync_time, second.sync_time) == (cursor, cursor)
+    assert talk.source.listed_at is not None
+    assert started - week <= third.sync_time <= talk.source.listed_at - week
+
+
+async def test_sync_takes_what_a_truncated_listing_showed_and_lists_it_again(
+    talk: Talk,
+) -> None:
+    """Older episodes were never listed, so the cursor stays."""
+    cursor = NOW - timedelta(days=30)
+    talk.source.listed = [episode("ep", QUEUED)]
+    talk.source.truncated = True
+
+    result = await talk.sync(cursor)
+
+    assert (result.queued, result.sync_time) == (1, cursor)
+
+
+async def test_sync_does_not_wait_for_a_failing_entry_the_feed_has(talk: Talk) -> None:
+    """It is not missing, so the cursor moves on."""
+    await talk.store("ep", DOWNLOADED)
+    talk.source.failing = {"ep"}
+
+    sync_time = (await talk.sync(NOW - timedelta(days=30))).sync_time
+
+    assert sync_time > NOW - timedelta(days=2)
+
+
+async def test_sync_fails_when_it_cannot_tell_whether_it_has_an_episode(
+    talk: Talk,
+) -> None:
+    """The cursor does not move past an episode that may be new."""
+
+    class Unreadable(DownloadDatabase):
+        async def get_download_by_id(self, feed_id: str, download_id: str) -> Download:
+            raise DatabaseOperationError("disk I/O error")
+
+    talk.source.listed = [episode("ep", QUEUED)]
+    talk.enqueuer = talk.enqueuer_over(Unreadable(talk.core))
+
+    with pytest.raises(EnqueueError) as raised:
+        await talk.sync()
+
+    assert (raised.value.feed_id, raised.value.download_id) == (FEED_ID, "ep")
 
 
 @pytest.mark.parametrize(

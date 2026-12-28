@@ -54,15 +54,15 @@ class EventDatabase:
     @handle_db_errors("record sightings")
     async def record_sightings(
         self, feed_id: str, run_id: str | None, sightings: Sequence[Sighting]
-    ) -> None:
+    ) -> datetime | None:
         """Record what a sync saw in the source, before it stores any download.
 
         Writes ``seen`` for an entry that neither an earlier event saw nor the
         feed has as a download, so a download that predates the history is
         not reported as new. Writes ``rejected`` for an entry the sync turned
         down unless the entry's last outcome was already a rejection by the
-        same rule, and except for a date rule on an entry the feed has as a
-        download: the listing breaks on the newest entry older than the
+        same rule, with an error as temporary as this one, and except for a
+        date rule on an entry the feed has as a download: the listing breaks on the newest entry older than the
         cursor, which is usually the last one an earlier sync took. An entry
         a date rule rejects and the feed holds no download of is recorded as
         the one download with its URL, if there is one: a Patreon post's
@@ -74,11 +74,15 @@ class EventDatabase:
             run_id: The sync's run, if any.
             sightings: Every entry the sync saw, in source order.
 
+        Returns:
+            When the newest of the temporary failures that keep the feed from
+            an entry began: its ``rejected`` event's time. None without one.
+
         Raises:
             DatabaseOperationError: If a query or the insert fails.
         """
         if not sightings:
-            return
+            return None
         async with self._db.session() as session:
             stored: set[str] = set()
             for batch in batched(
@@ -131,6 +135,7 @@ class EventDatabase:
                 )
                 last_outcome |= await self._last_outcomes(session, feed_id, batch)
             written: set[str] = set()
+            failing_since: list[datetime] = []
             for sighting in sightings:
                 if sighting.download_id in written:
                     continue
@@ -146,14 +151,21 @@ class EventDatabase:
                 if sighting.download_id in stored and rejection.rule in _DATE_RULES:
                     continue
                 previous = last_outcome.get(sighting.download_id)
+                temporary = rejection.detail.get("temporary")
                 if (
                     previous is not None
                     and previous.type == EventType.REJECTED
                     and previous.detail.get("rule") == rejection.rule.value
+                    and previous.detail.get("temporary") == temporary
                 ):
-                    continue
-                session.add(events.rejected(feed_id, sighting, rejection, run_id))
+                    rejected = previous
+                else:
+                    rejected = events.rejected(feed_id, sighting, rejection, run_id)
+                    session.add(rejected)
+                if temporary and sighting.download_id not in stored:
+                    failing_since.append(rejected.at)
             await session.commit()
+        return max(failing_since, default=None)
 
     @staticmethod
     async def _sole_download_by_url(

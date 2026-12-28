@@ -138,7 +138,9 @@ class Ytdlp:
     ) -> YtdlpRunResult[SourceListing]:
         """List nothing."""
         self._keep(args, url)
-        listing = SourceListing(entries=[], observed=[], errors={}, cancelled=False)
+        listing = SourceListing(
+            entries=[], observed=[], errors={}, cancelled=False, truncated=False
+        )
         return YtdlpRunResult(payload=listing, logs=None)
 
     async def update(self, channel: str) -> str:

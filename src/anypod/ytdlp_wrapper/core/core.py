@@ -63,12 +63,15 @@ class SourceListing:
             printed, by that ID: an entry's, or the listing's own.
         cancelled: Whether yt-dlp ended the listing early, as a
             ``--break-match-filters`` does at the first entry it rejects.
+        truncated: Whether YouTube stopped answering partway, so older
+            entries went unlisted.
     """
 
     entries: list[YtdlpInfo]
     observed: list[YtdlpInfo]
     errors: dict[str, str]
     cancelled: bool
+    truncated: bool
 
 
 # What anypod observes travels on stdout beside the selected entries, as lines
@@ -117,6 +120,12 @@ _FAILURE_LINES = 3
 _LISTING_ERROR = re.compile(
     r"^ERROR: (?:\[youtube:tab\]|Skipping the remaining entries)", re.MULTILINE
 )
+# All yt-dlp says when YouTube answers a page of a listing with nothing, retries
+# included: it then ends the listing as if that page were the last.
+_TRUNCATED = re.compile(
+    r"^WARNING: \[youtube:tab\] Incomplete data received\. Giving up", re.MULTILINE
+)
+_WARNING_LINE = re.compile(r"^WARNING: .*\n?", re.MULTILINE)
 # An entry that links to a page yt-dlp cannot read fails without naming its ID.
 _UNSUPPORTED_ENTRY = re.compile(r"^ERROR: Unsupported URL: ", re.MULTILINE)
 
@@ -419,7 +428,7 @@ async def _run(
         url,
         time.monotonic() - started,
         proc.returncode,
-        stderr_text,
+        _WARNING_LINE.sub("", stderr_text),
         bool(stdout),
     )
     return proc.returncode, stdout, stderr_text
@@ -571,7 +580,6 @@ class YtdlpCore:
         tag = f"anypod-{secrets.token_hex(8)} "
         cli_cmd_prefix = (
             args.quiet()
-            .no_warnings()
             .dump_json()
             .skip_download()
             .print_template("pre_process", tag + _OBSERVED_FIELDS)
@@ -583,7 +591,14 @@ class YtdlpCore:
             "Running yt-dlp for filtered downloads extraction", extra={"cmd": cmd}
         )
 
-        returncode, stdout, stderr_text = await _run(cmd, url, kind)
+        returncode, stdout, stderr = await _run(cmd, url, kind)
+        truncated = returncode != _CANCELLED and bool(_TRUNCATED.search(stderr))
+        if truncated:
+            logger.warning(
+                "YouTube stopped answering partway through a listing.",
+                extra={"host": _host(url)},
+            )
+        stderr_text = _WARNING_LINE.sub("", stderr)
         stdout_text = stdout.decode("utf-8", errors="replace").strip()
         combined_logs = _format_run_output(stdout_text, stderr_text)
 
@@ -639,6 +654,7 @@ class YtdlpCore:
                 observed=observed,
                 errors=_entry_errors(stderr_text),
                 cancelled=returncode == _CANCELLED,
+                truncated=truncated,
             ),
             logs=combined_logs,
         )

@@ -136,6 +136,30 @@ async def test_record_sightings_writes_seen_once_and_a_rejection_once_per_rule(
     ]
 
 
+async def test_record_sightings_tells_when_the_newest_temporary_failure_began(
+    db_core: SqlalchemyCore, event_db: EventDatabase
+) -> None:
+    """A private video that now gives a server error starts failing anew; an entry the feed has does not count."""
+    private = Rejection(RejectionRule.UNAVAILABLE, {"error": "Private video"})
+    down = Rejection(RejectionRule.UNAVAILABLE, {"error": "503", "temporary": True})
+    await seed_download(
+        DownloadDatabase(db_core), _download("had", DownloadStatus.DOWNLOADED)
+    )
+    old = _sighting("old", private)
+
+    before = await event_db.record_sightings(
+        FEED_ID, "run_1", [old, _sighting("had", down)]
+    )
+    began = await event_db.record_sightings(FEED_ID, "run_2", [_sighting("old", down)])
+    still = await event_db.record_sightings(FEED_ID, "run_3", [_sighting("old", down)])
+
+    [first, second] = (
+        await _list(event_db, download_id="old", types=[EventType.REJECTED])
+    )[0][::-1]
+    assert (first.run_id, second.run_id) == ("run_1", "run_2")
+    assert (before, began, still) == (None, second.at, second.at)
+
+
 async def test_record_sightings_rejects_again_after_the_entry_was_queued(
     event_db: EventDatabase, db_core: SqlalchemyCore
 ) -> None:

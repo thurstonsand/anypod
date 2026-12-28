@@ -33,9 +33,18 @@ from .types import EnqueueResult
 
 logger = logging.getLogger(__name__)
 
+LATE_WINDOW = timedelta(days=1)
+"""How far back the sync cursor stays after every sync. Sources are listed by
+upload day, so an entry dated just before midnight and listed just after it
+would otherwise be older than the cursor."""
+
 RETRY_WINDOW = timedelta(days=7)
 """How far back the sync cursor stays for an entry that failed. An entry that
 never recovers would otherwise make every later sync list more of the source."""
+
+FULL_RETRY_PERIOD = timedelta(days=1)
+"""How long after an entry first failed the sync cursor does not move at all,
+so one older than RETRY_WINDOW, as in a new feed's first sync, is listed again."""
 
 
 class Enqueuer:
@@ -420,12 +429,11 @@ class Enqueuer:
                 feed_id, fetched_dl.id
             )
         except DatabaseOperationError as e:
-            logger.error(
-                "Database error checking for existing download.",
-                extra=log_params,
-                exc_info=e,
-            )
-            return False  # Did not result in a new QUEUED download
+            raise EnqueueError(
+                "Failed to check for an existing download.",
+                feed_id=feed_id,
+                download_id=fetched_dl.id,
+            ) from e
         except DownloadNotFoundError:
             return await self._handle_newly_fetched_download(
                 fetched_dl, run_id, log_params
@@ -545,7 +553,6 @@ class Enqueuer:
             },
         )
 
-        # Use this time for last_successful_sync
         sync_timestamp = datetime.now(UTC)
         try:
             fetched = await self._sources.for_feed(feed).list_episodes(
@@ -560,7 +567,9 @@ class Enqueuer:
         all_fetched_downloads = fetched.downloads
 
         try:
-            await self._event_db.record_sightings(feed.id, run_id, fetched.sightings)
+            failing_since = await self._event_db.record_sightings(
+                feed.id, run_id, fetched.sightings
+            )
         except DatabaseOperationError as e:
             raise EnqueueError(
                 "Could not record what the source showed.",
@@ -590,9 +599,16 @@ class Enqueuer:
             "Identified downloads as newly QUEUED from main feed processing.",
             extra={**feed_log_params, "queued_count": queued_count},
         )
-        if fetched.retry:
-            sync_timestamp = max(fetch_since_date, sync_timestamp - RETRY_WINDOW)
-        return len(fetched.sightings), queued_count, sync_timestamp
+        earliest = max(fetch_since_date, feed_config.since or fetch_since_date)
+        if fetched.truncated or (
+            failing_since is not None
+            and failing_since >= sync_timestamp - FULL_RETRY_PERIOD
+        ):
+            cursor = earliest
+        else:
+            window = LATE_WINDOW if failing_since is None else RETRY_WINDOW
+            cursor = max(earliest, sync_timestamp - window)
+        return len(fetched.sightings), queued_count, cursor
 
     async def enqueue_new_downloads(
         self,

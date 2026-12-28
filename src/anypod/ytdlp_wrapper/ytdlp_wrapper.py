@@ -69,6 +69,21 @@ def _sighting(info: YtdlpInfo, rejection: Rejection | None) -> Sighting:
     )
 
 
+# Failures of one entry that are the server's or the network's, not the entry's.
+_PASSING_ERROR = re.compile(
+    r"HTTP Error 5\d\d|TransportError|IncompleteRead|SSLError|timed out"
+    r"|Failed to extract any player response"
+)
+
+
+def _unavailable(error: str) -> Rejection:
+    """Return the rejection of an entry yt-dlp failed on, marked when its error can pass."""
+    detail: dict[str, object] = {"error": error}
+    if _PASSING_ERROR.search(error):
+        detail["temporary"] = True
+    return Rejection(RejectionRule.UNAVAILABLE, detail)
+
+
 def _unprinted_rejection(
     info: YtdlpInfo,
     error: str | None,
@@ -89,7 +104,7 @@ def _unprinted_rejection(
         feed's own filters.
     """
     if error is not None:
-        return Rejection(RejectionRule.UNAVAILABLE, {"error": error})
+        return _unavailable(error)
     uploaded = _upload_day(info)
     # yt-dlp's `upload_date >= <cursor>` fails for an entry with no upload date;
     # that cursor is since itself only when the two are the same day.
@@ -103,12 +118,6 @@ def _unprinted_rejection(
 
 
 _URL_DELIMITERS = re.compile(r"[/?&=#.:]")
-
-# Failures of one entry that are the server's or the network's, not the entry's.
-_PASSING_ERROR = re.compile(
-    r"HTTP Error 5\d\d|TransportError|IncompleteRead|SSLError|timed out"
-    r"|Failed to extract any player response"
-)
 
 
 def _download_format(
@@ -196,7 +205,8 @@ def _sightings(
             rejection = None
         elif download_id in unreadable:
             rejection = Rejection(
-                RejectionRule.UNAVAILABLE, {"error": unreadable[download_id]}
+                RejectionRule.UNAVAILABLE,
+                {"error": unreadable[download_id], "temporary": True},
             )
         elif printed_info is None:
             rejection = _unprinted_rejection(
@@ -214,7 +224,7 @@ def _sightings(
                 title=None,
                 source_url=None,
                 upload_date=None,
-                rejection=Rejection(RejectionRule.UNAVAILABLE, {"error": error}),
+                rejection=_unavailable(error),
             )
     return list(sightings.values())
 
@@ -1290,8 +1300,7 @@ class YtdlpWrapper:
         return SourceFetch(
             downloads=parsed_downloads,
             sightings=sightings,
-            retry=bool(unreadable)
-            or any(_PASSING_ERROR.search(e) for e in listing.errors.values()),
+            truncated=listing.truncated,
         )
 
     async def fetch_new_downloads_metadata(

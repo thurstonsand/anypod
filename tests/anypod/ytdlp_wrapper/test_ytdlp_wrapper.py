@@ -184,6 +184,7 @@ async def test_fetch_source_sightings_name_why_each_entry_was_not_taken(
             observed=[newer, taken, breaker],
             errors={"privvid": "Video unavailable. This video is private"},
             cancelled=True,
+            truncated=False,
         ),
         logs=None,
     )
@@ -299,7 +300,7 @@ async def test_fetch_source_blames_the_date_filter_for_an_entry_with_no_upload_d
     )
     mock_extract_downloads_info.return_value = YtdlpRunResult(
         payload=SourceListing(
-            entries=[], observed=[undated], errors={}, cancelled=False
+            entries=[], observed=[undated], errors={}, cancelled=False, truncated=False
         ),
         logs=None,
     )
@@ -361,6 +362,7 @@ async def test_fetch_source_keeps_an_entrys_error_and_raises_on_the_listings_own
             observed=entries,
             errors={failed_id: "HTTP Error 429: Too Many Requests"},
             cancelled=False,
+            truncated=False,
         ),
         logs=None,
     )
@@ -386,7 +388,7 @@ async def test_fetch_source_keeps_an_entrys_error_and_raises_on_the_listings_own
 
 
 @pytest.mark.parametrize(
-    "error,retry",
+    "error,passes",
     [
         ("Unable to download API page: HTTP Error 503: Service Unavailable", True),
         ("Read timed out. (caused by TransportError('Read timed out.'))", True),
@@ -400,12 +402,16 @@ async def test_fetch_source_asks_for_a_retry_of_errors_that_pass(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
     error: str,
-    retry: bool,
+    passes: bool,
 ):
     """A server's or the network's error on one entry is worth another sync; the entry's own is not."""
     mock_extract_downloads_info.return_value = YtdlpRunResult(
         payload=SourceListing(
-            entries=[], observed=[], errors={"newvid": error}, cancelled=False
+            entries=[],
+            observed=[],
+            errors={"newvid": error},
+            cancelled=False,
+            truncated=False,
         ),
         logs=None,
     )
@@ -425,7 +431,9 @@ async def test_fetch_source_asks_for_a_retry_of_errors_that_pass(
         None,
     )
 
-    assert fetched.retry is retry
+    [sighting] = fetched.sightings
+    assert sighting.rejection is not None
+    assert sighting.rejection.detail.get("temporary", False) is passes
 
 
 @pytest.mark.parametrize("source_type", [SourceType.CHANNEL, SourceType.SINGLE_VIDEO])
@@ -454,7 +462,11 @@ async def test_fetch_source_takes_the_entries_beside_one_it_cannot_read(
         entries.append(YtdlpInfo(good))
     mock_extract_downloads_info.return_value = YtdlpRunResult(
         payload=SourceListing(
-            entries=entries, observed=entries, errors={}, cancelled=False
+            entries=entries,
+            observed=entries,
+            errors={},
+            cancelled=False,
+            truncated=False,
         ),
         logs=None,
     )
@@ -469,9 +481,10 @@ async def test_fetch_source_takes_the_entries_beside_one_it_cannot_read(
         return
     fetched = await fetch
     assert [d.id for d in fetched.downloads] == ["goodvid"]
-    assert fetched.retry is True
     rules = {s.download_id: s.rejection and s.rejection.rule for s in fetched.sightings}
     assert rules == {"badvid": RejectionRule.UNAVAILABLE, "goodvid": None}
+    [bad_rejection] = [s.rejection for s in fetched.sightings if s.rejection]
+    assert bad_rejection.detail["temporary"] is True
 
 
 @patch.object(YtdlpCore, "extract_downloads_info")
@@ -487,6 +500,7 @@ async def test_fetch_source_single_video_is_not_held_to_the_cursor(
             observed=[_youtube_entry("oldvid", "Older", "20261120")],
             errors={},
             cancelled=False,
+            truncated=False,
         ),
         logs=None,
     )
@@ -530,6 +544,7 @@ async def test_fetch_source_single_video_error_is_the_videos_own(
             observed=[],
             errors={"abc12345678": "This video is private"},
             cancelled=False,
+            truncated=False,
         ),
         logs=None,
     )
@@ -582,7 +597,11 @@ async def test_fetch_source_marks_a_posts_other_attachment_as_duplicate(
     video = by_id["176337435"]
     mock_extract_downloads_info.return_value = YtdlpRunResult(
         payload=SourceListing(
-            entries=[audio, video], observed=[audio, video], errors={}, cancelled=False
+            entries=[audio, video],
+            observed=[audio, video],
+            errors={},
+            cancelled=False,
+            truncated=False,
         ),
         logs=None,
     )
@@ -822,6 +841,7 @@ async def test_fetch_new_downloads_metadata_returns_the_episodes_alone(
             observed=[entry],
             errors={"gone": "Private"},
             cancelled=False,
+            truncated=False,
         ),
         logs=None,
     )
@@ -925,7 +945,9 @@ async def test_cursor_and_keep_last_limit_listings_but_not_single_videos(
 ):
     """Each limit reaches yt-dlp on its own for a listing, and neither for one video."""
     mock_extract_downloads_info.return_value = YtdlpRunResult(
-        payload=SourceListing(entries=[], observed=[], errors={}, cancelled=False),
+        payload=SourceListing(
+            entries=[], observed=[], errors={}, cancelled=False, truncated=False
+        ),
         logs=None,
     )
 
