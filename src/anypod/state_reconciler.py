@@ -656,10 +656,8 @@ class StateReconciler:
                 )
                 should_download = True
                 download_by_source = False
-            # Override removed: DB had a URL; config cleared it; natural differs from DB value
-            case (str() as old_url, None, str() as natural_url) if (
-                old_url != natural_url
-            ):
+            # Override removed, or the source has artwork it did not have before
+            case (old_url, None, str() as natural_url) if old_url != natural_url:
                 logger.debug(
                     "Image URL override removed - will download natural feed image.",
                     extra={
@@ -1116,6 +1114,8 @@ class StateReconciler:
             )
         if new_image_ext is not None:
             updated_feed.image_ext = new_image_ext
+        elif db_feed.remote_image_url and not updated_feed.remote_image_url:
+            updated_feed.image_ext = None
 
         await self._handle_transcript_config_changes(
             updated_feed,

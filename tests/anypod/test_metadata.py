@@ -173,8 +173,8 @@ def test_merge_feed_metadata_explicit_false_overrides_true():
     assert result["title"] == "Original Title"
 
 
-def test_merge_feed_metadata_removes_none_values():
-    """Test that None values are excluded from the result."""
+def test_merge_feed_metadata_clears_what_neither_side_gives():
+    """A value the config and the source both lack is None, so a removed override goes."""
     # Create a fetched feed with some None values
     fetched_feed = Feed(
         id="test_feed",
@@ -206,12 +206,9 @@ def test_merge_feed_metadata_removes_none_values():
 
     result = merge_feed_metadata(fetched_feed, feed_config)
 
-    # None values should be excluded from result
-    assert "subtitle" not in result
-    assert "description" not in result
-    assert "author" not in result
-
-    # Non-None values should be included
+    assert result["subtitle"] is None
+    assert result["description"] is None
+    assert result["author"] is None
     assert result["title"] == "Video Title"
     assert result["language"] == "en"
     assert result["author_email"] == ""

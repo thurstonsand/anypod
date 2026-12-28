@@ -762,6 +762,34 @@ async def test_handle_existing_feed_metadata_changes(
     assert updated_feed.remote_image_url == metadata.image_url
 
 
+async def test_handle_existing_feed_forgets_removed_overrides(
+    state_reconciler: StateReconciler,
+    mock_feed_db: MagicMock,
+    base_feed_config: FeedConfig,
+) -> None:
+    """Overrides the source has no value for are cleared, artwork included."""
+    existing_feed = MOCK_FEED.model_copy(
+        update={
+            "subtitle": "Mine",
+            "language": "fr",
+            "remote_image_url": OLD_IMAGE,
+            "image_ext": "jpg",
+        }
+    )
+
+    await state_reconciler._handle_existing_feed(
+        FEED_ID, base_feed_config, existing_feed, None
+    )
+
+    updated = mock_feed_db.upsert_feed.call_args[0][0]
+    assert (
+        updated.subtitle,
+        updated.language,
+        updated.remote_image_url,
+        updated.image_ext,
+    ) == (None, None, None, None)
+
+
 async def test_handle_existing_feed_since_removal_resets_sync_timestamp(
     state_reconciler: StateReconciler,
     mock_feed_db: MagicMock,
@@ -974,6 +1002,7 @@ async def test_handle_constraint_changes_database_error(
         (None, NEW_IMAGE, NEW_IMAGE, "direct", "jpg", "jpg"),
         (OLD_IMAGE, NEW_IMAGE, NEW_IMAGE, "direct", "jpg", "jpg"),
         (OLD_IMAGE, None, NEW_IMAGE, "from_source", "jpg", "jpg"),
+        (None, None, NEW_IMAGE, "from_source", "jpg", "jpg"),
         (OLD_IMAGE, OLD_IMAGE, OLD_IMAGE, None, None, None),
         (OLD_IMAGE, None, OLD_IMAGE, None, None, None),
         (None, NEW_IMAGE, NEW_IMAGE, "direct", ImageDownloadError("failed"), None),
@@ -984,6 +1013,7 @@ async def test_handle_constraint_changes_database_error(
         "override-added",
         "override-changed",
         "override-removed",
+        "source-has-some-now",
         "unchanged",
         "override-removed-same-natural-url",
         "direct-fails",
