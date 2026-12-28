@@ -1,21 +1,27 @@
-# pyright: reportPrivateUsage=false
+"""Tests for the Enqueuer: what a sync or a refresh leaves in the database for what the source gave."""
 
-"""Tests for the Enqueuer service and its download queue management."""
-
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, call
+from pathlib import Path
+from typing import Any, cast
 
+from helpers.alembic import run_migrations
+from helpers.database import events_of, lose_table
+from helpers.downloads import make_episode, seed_download
 from helpers.sources import no_podcast_source
 import pytest
+import pytest_asyncio
 
 from anypod.config import FeedConfig
 from anypod.data_coordinator.enqueuer import Enqueuer
+from anypod.data_coordinator.types import EnqueueResult
 from anypod.db import DownloadDatabase, EventDatabase, FeedDatabase
+from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     Download,
     DownloadStatus,
+    Event,
     Feed,
-    QueueCause,
     Rejection,
     RejectionRule,
     Sighting,
@@ -23,862 +29,624 @@ from anypod.db.types import (
     TranscriptSource,
 )
 from anypod.exceptions import (
-    DatabaseOperationError,
-    DownloadNotFoundError,
     DownloadStatusChangedError,
     EnqueueError,
+    SourceError,
     YtdlpApiError,
     YtdlpFieldMissingError,
 )
 from anypod.sources import SourceFetch, SourceSelector
-from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
+from anypod.ytdlp_wrapper import YtdlpSource
 
-FEED_ID = "test_feed"
-FEED_URL = "https://example.com/feed"
-DEFAULT_MAX_ERRORS = 3
+FEED_ID = "talk"
 RUN_ID = "run-1"
+NOW = datetime.now(UTC)
+CURSOR = NOW - timedelta(days=1)
 
-# Mock Feed object for testing
-MOCK_FEED = Feed(
-    id=FEED_ID,
-    title="Test Feed",
-    subtitle=None,
-    description=None,
-    language=None,
-    author=None,
-    remote_image_url=None,
-    is_enabled=True,
-    source_type=SourceType.UNKNOWN,
-    source_url="https://example.com/test",
-    last_successful_sync=datetime.min.replace(tzinfo=UTC),
+CONFIG = FeedConfig.model_validate(
+    {"url": "https://example.com/talk", "schedule": "0 * * * *", "max_errors": 3}
+)
+
+QUEUED, UPCOMING, DOWNLOADED, ERROR, SKIPPED, ARCHIVED = (
+    DownloadStatus.QUEUED,
+    DownloadStatus.UPCOMING,
+    DownloadStatus.DOWNLOADED,
+    DownloadStatus.ERROR,
+    DownloadStatus.SKIPPED,
+    DownloadStatus.ARCHIVED,
 )
 
 
-@pytest.fixture
-def mock_feed_db() -> MagicMock:
-    """Provides a MagicMock for FeedDatabase."""
-    mock = MagicMock(spec=FeedDatabase)
-    return mock
+def episode(id: str, status: DownloadStatus, **values: Any) -> Download:
+    """An episode published an hour ago, as the source gives it or the database holds it."""
+    published = {"published": NOW - timedelta(hours=1)}
+    return make_episode(FEED_ID, id, status, **(published | values))
 
 
-@pytest.fixture
-def mock_download_db() -> MagicMock:
-    """Provides a MagicMock for DownloadDatabase."""
-    mock = MagicMock(spec=DownloadDatabase)
-    mock.insert_download_if_absent = AsyncMock(return_value=True)
-    mock.refresh_download_metadata = AsyncMock(return_value=False)
-    return mock
+class Source:
+    """A feed source holding what a test puts in it.
 
-
-@pytest.fixture
-def mock_event_db() -> MagicMock:
-    """Provides a MagicMock for EventDatabase."""
-    mock = MagicMock(spec=EventDatabase)
-    return mock
-
-
-@pytest.fixture
-def mock_ytdlp_wrapper() -> MagicMock:
-    """Provides a MagicMock for YtdlpWrapper."""
-    mock = MagicMock(spec=YtdlpWrapper)
-    mock.fetch_source = AsyncMock(
-        return_value=SourceFetch(downloads=[], sightings=[], retry=False)
-    )
-    mock.fetch_new_downloads_metadata = AsyncMock(return_value=[])
-    return mock
-
-
-@pytest.fixture
-def sample_feed_config() -> FeedConfig:
-    """Provides a sample FeedConfig."""
-    return FeedConfig(
-        url=FEED_URL,
-        schedule="* * * * *",
-        yt_args="",  # type: ignore # this gets preprocessed into a dict
-        max_errors=DEFAULT_MAX_ERRORS,
-        keep_last=None,
-        since=None,
-    )
-
-
-@pytest.fixture
-def enqueuer(
-    mock_feed_db: MagicMock,
-    mock_download_db: MagicMock,
-    mock_event_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-) -> Enqueuer:
-    """Provides an Enqueuer instance with mocked dependencies."""
-    return Enqueuer(
-        feed_db=mock_feed_db,
-        download_db=mock_download_db,
-        event_db=mock_event_db,
-        sources=SourceSelector(
-            YtdlpSource(mock_ytdlp_wrapper, None), no_podcast_source()
-        ),
-    )
-
-
-def create_download(
-    id: str,
-    status: DownloadStatus,
-    title: str | None = None,
-    duration: int = 120,
-    retries: int = 0,
-) -> Download:
-    """Helper function to create Download objects for tests."""
-    current_time = datetime.now(UTC)
-    return Download(
-        feed_id=FEED_ID,
-        id=id,
-        source_url=f"https://example.com/video/{id}",
-        title=title or f"Test Video {id}",
-        published=current_time,
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=0,
-        duration=duration,
-        status=status,
-        discovered_at=current_time,
-        updated_at=current_time,
-        retries=retries,
-    )
-
-
-FETCH_SINCE_DATE = datetime.now(UTC) - timedelta(days=1)
-
-
-# --- Tests for Enqueuer._handle_remaining_upcoming_downloads ---
-
-
-async def test_handle_existing_upcoming_downloads_none_found(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test _handle_remaining_upcoming_downloads when no upcoming downloads are in DB."""
-    mock_download_db.get_downloads_by_status.return_value = []
-
-    count = await enqueuer._handle_remaining_upcoming_downloads(
-        MOCK_FEED, sample_feed_config, RUN_ID
-    )
-    assert count == 0
-    mock_download_db.get_downloads_by_status.assert_awaited_once_with(
-        DownloadStatus.UPCOMING, feed_id=FEED_ID
-    )
-
-
-@pytest.mark.parametrize(
-    "error",
-    [YtdlpApiError("Fetch failed", feed_id=FEED_ID), YtdlpFieldMissingError("ext")],
-    ids=["fetch", "unreadable"],
-)
-async def test_handle_existing_upcoming_download_refetch_fails_bumps_retries(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-    error: Exception,
-):
-    """An upcoming video that cannot be fetched or read costs a retry, not the sync."""
-    upcoming_dl = create_download("video1", DownloadStatus.UPCOMING)
-    mock_download_db.get_downloads_by_status.return_value = [upcoming_dl]
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.side_effect = error
-    # Simulate bump_retries not transitioning to ERROR
-    mock_download_db.bump_retries.return_value = (1, DownloadStatus.UPCOMING, False)
-
-    count = await enqueuer._handle_remaining_upcoming_downloads(
-        MOCK_FEED, sample_feed_config, RUN_ID
-    )
-
-    assert count == 0
-    mock_download_db.bump_retries.assert_awaited_once_with(
-        feed_id=FEED_ID,
-        download_id="video1",
-        error_message="Failed to re-fetch metadata for upcoming download.",
-        max_allowed_errors=sample_feed_config.max_errors,
-        from_status=DownloadStatus.UPCOMING,
-        output=None,
-        run_id=RUN_ID,
-    )
-    mock_download_db.mark_as_queued_from_upcoming.assert_not_called()
-    mock_download_db.requeue_downloads.assert_not_called()
-
-
-async def test_handle_existing_upcoming_download_refetch_returns_no_match(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test upcoming download refetch returns no matching download or multiple."""
-    upcoming_dl = create_download("video1", DownloadStatus.UPCOMING)
-    mock_download_db.get_downloads_by_status.return_value = [upcoming_dl]
-    # Simulate no matching download found in refetched results
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [
-        create_download("video_other", DownloadStatus.QUEUED)
-    ]
-    mock_download_db.bump_retries.return_value = (1, DownloadStatus.UPCOMING, False)
-
-    count = await enqueuer._handle_remaining_upcoming_downloads(
-        MOCK_FEED, sample_feed_config, RUN_ID
-    )
-
-    assert count == 0
-    mock_download_db.bump_retries.assert_awaited_once_with(
-        feed_id=FEED_ID,
-        download_id="video1",
-        error_message="Original ID not found in re-fetched metadata, or mismatched/multiple downloads found.",
-        max_allowed_errors=sample_feed_config.max_errors,
-        from_status=DownloadStatus.UPCOMING,
-        output=None,
-        run_id=RUN_ID,
-    )
-
-
-# --- Tests for Enqueuer._fetch_and_process_new_downloads ---
-
-
-async def test_fetch_and_process_new_feed_downloads_no_new_downloads(
-    enqueuer: Enqueuer,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    mock_event_db: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test _fetch_and_process_new_downloads when no new downloads are fetched.
-
-    What the source showed is still recorded for the sync's run.
+    Attributes:
+        listed: The episodes the feed lists, each published at its own time.
+        rejected: The IDs of entries it lists that no sync takes.
+        retry: Whether an entry of the listing failed in a way that can pass.
+        failure: Why the feed cannot be listed, if it cannot.
+        pages: What each episode's own URL gives now; nothing is there unless set.
+        meanwhile: What happens elsewhere while an episode's URL is fetched.
+        fetched: The IDs of the episodes whose URL was fetched.
+        listed_at: When the feed was listed.
     """
-    filtered = Sighting(
-        download_id="filtered1",
-        title="Filtered",
-        source_url="https://example.com/video/filtered1",
-        upload_date=None,
-        rejection=Rejection(RejectionRule.FILTER, {}),
-    )
-    mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[], sightings=[filtered], retry=False
-    )
 
-    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
-    )
-    assert count == 0
-    mock_event_db.record_sightings.assert_awaited_once_with(FEED_ID, RUN_ID, [filtered])
-    mock_ytdlp_wrapper.fetch_source.assert_awaited_once_with(
-        FEED_ID,
-        MOCK_FEED.source_type,
-        MOCK_FEED.source_url,
-        MOCK_FEED.resolved_url,
-        sample_feed_config.yt_args,
-        FETCH_SINCE_DATE,
-        sample_feed_config.since,
-        sample_feed_config.keep_last,
-        sample_feed_config.transcript_lang,
-        sample_feed_config.transcript_source_priority,
-        None,
-    )
-    mock_download_db.get_download_by_id.assert_not_called()
-    mock_download_db.insert_download_if_absent.assert_not_called()
+    def __init__(self) -> None:
+        self.listed: list[Download] = []
+        self.rejected: list[str] = []
+        self.retry = False
+        self.failure: SourceError | None = None
+        self.pages: dict[str, Download | SourceError] = {}
+        self.meanwhile: Callable[[], Awaitable[object]] | None = None
+        self.fetched: list[str] = []
+        self.listed_at: datetime | None = None
 
-
-@pytest.mark.parametrize("stored", [DownloadStatus.DOWNLOADED, DownloadStatus.SKIPPED])
-async def test_fetch_and_process_new_feed_downloads_existing_finished_ignored(
-    enqueuer: Enqueuer,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    sample_feed_config: FeedConfig,
-    stored: DownloadStatus,
-):
-    """Test that a DOWNLOADED or SKIPPED item is not requeued if fetched again as QUEUED."""
-    existing_downloaded_in_db = create_download("video_done", stored)
-    fetched_again_as_queued = create_download("video_done", DownloadStatus.QUEUED)
-
-    mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[fetched_again_as_queued], sightings=[], retry=False
-    )
-    mock_download_db.get_download_by_id.return_value = existing_downloaded_in_db
-
-    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
-    )
-
-    assert count == 0
-    mock_download_db.get_download_by_id.assert_awaited_once_with(FEED_ID, "video_done")
-    mock_download_db.requeue_downloads.assert_not_called()
-    mock_download_db.insert_download_if_absent.assert_not_called()
-    mock_download_db.update_download.assert_not_called()
-
-
-async def test_fetch_and_process_new_feed_downloads_unchanged_queued_is_left_alone(
-    enqueuer: Enqueuer,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """A download already queued, listed again unchanged, is neither written nor counted."""
-    queued = create_download("video_queued", DownloadStatus.QUEUED)
-    mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[queued.model_copy()], sightings=[], retry=False
-    )
-    mock_download_db.get_download_by_id.return_value = queued
-
-    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
-    )
-
-    assert count == 0
-    mock_download_db.insert_download_if_absent.assert_not_called()
-    mock_download_db.update_download.assert_not_called()
-
-
-async def test_fetch_and_process_new_feed_downloads_existing_error_requeued(
-    enqueuer: Enqueuer,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test that if DB status is ERROR and fetched status is QUEUED, it calls requeue_downloads."""
-    existing_error_in_db = create_download("video_err", DownloadStatus.ERROR, retries=1)
-    fetched_as_queued = existing_error_in_db.model_copy(
-        update={"status": DownloadStatus.QUEUED, "retries": 0}
-    )
-
-    mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[fetched_as_queued], sightings=[], retry=False
-    )
-    mock_download_db.get_download_by_id.return_value = existing_error_in_db
-
-    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
-    )
-
-    assert count == 1  # Because it was re-queued
-    mock_download_db.get_download_by_id.assert_awaited_once_with(FEED_ID, "video_err")
-    mock_download_db.update_download.assert_awaited_once_with(
-        fetched_as_queued, DownloadStatus.ERROR, [], RUN_ID
-    )
-
-
-async def test_fetch_and_process_new_feed_downloads_existing_removed_meanwhile(
-    enqueuer: Enqueuer,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """A download removed after it was read is not queued, and the sync goes on."""
-    existing_error_in_db = create_download("video_err", DownloadStatus.ERROR, retries=1)
-    mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[create_download("video_err", DownloadStatus.QUEUED)],
-        sightings=[],
-        retry=False,
-    )
-    mock_download_db.get_download_by_id.return_value = existing_error_in_db
-    mock_download_db.update_download.side_effect = DownloadStatusChangedError(
-        "Download is SKIPPED, not ERROR.",
-        feed_id=FEED_ID,
-        download_id="video_err",
-        expected=DownloadStatus.ERROR,
-        actual=DownloadStatus.SKIPPED,
-    )
-
-    _, count, _ = await enqueuer._fetch_and_process_new_downloads(
-        MOCK_FEED, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
-    )
-
-    assert count == 0
-
-
-# --- Tests for Enqueuer.enqueue_new_downloads ---
-
-
-async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_feed_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test the main enqueue_new_downloads with a mix of scenarios."""
-    mock_feed_db.get_feed_by_id.return_value = MOCK_FEED  # Return mock feed
-    # --- Setup for main feed fetch ---
-    # 1. New VOD from feed
-    new_vod_feed = create_download("feed_new_vod", DownloadStatus.QUEUED)
-    # 2. Existing UPCOMING in DB, now fetched as VOD from feed
-    existing_up3_db = create_download("feed_up3_now_vod", DownloadStatus.UPCOMING)
-    fetched_up3_as_vod = existing_up3_db.model_copy(
-        update={"status": DownloadStatus.QUEUED}
-    )
-    # 3. New upcoming from feed
-    new_upcoming_feed = create_download("feed_new_upcoming", DownloadStatus.UPCOMING)
-
-    # Main feed fetch returns these 3 items
-    listed = [new_vod_feed, fetched_up3_as_vod, new_upcoming_feed]
-    mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=listed,
-        sightings=[
-            Sighting(
-                download_id=d.id,
-                title=d.title,
-                source_url=d.source_url,
-                upload_date=None,
-                rejection=None,
-            )
-            for d in listed
-        ]
-        + [
-            Sighting(
-                download_id="filtered",
-                title=None,
-                source_url=None,
-                upload_date=None,
-                rejection=Rejection(RejectionRule.FILTER, {}),
-            )
-        ],
-        retry=False,
-    )
-
-    # --- Setup for _handle_remaining_upcoming_downloads ---
-    # 4. Upcoming that becomes VOD (not returned by main feed)
-    upcoming1_db = create_download("up1", DownloadStatus.UPCOMING)
-    upcoming1_refetched_vod = create_download("up1", DownloadStatus.QUEUED)
-    # 5. Upcoming that stays upcoming (not returned by main feed)
-    upcoming2_db = create_download("up2", DownloadStatus.UPCOMING)
-    upcoming2_refetched_upcoming = create_download("up2", DownloadStatus.UPCOMING)
-
-    # get_downloads_by_status is called after main feed processing
-    # By then, existing_up3_db would have been updated to QUEUED, so only return truly remaining UPCOMING
-    mock_download_db.get_downloads_by_status.return_value = [upcoming1_db, upcoming2_db]
-
-    # The individual re-fetches for remaining upcoming downloads
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.side_effect = [
-        [upcoming1_refetched_vod],  # Re-fetch for up1
-        [upcoming2_refetched_upcoming],  # Re-fetch for up2
-    ]
-
-    # Mock get_download_by_id calls for main feed processing
-    # This depends on the order of the main fetch's downloads
-    mock_download_db.get_download_by_id.side_effect = [
-        DownloadNotFoundError(
-            message="Not found", feed_id=FEED_ID, download_id="feed_new_vod"
-        ),  # new_vod_feed
-        existing_up3_db,  # fetched_up3_as_vod
-        DownloadNotFoundError(
-            message="Not found", feed_id=FEED_ID, download_id="feed_new_upcoming"
-        ),  # new_upcoming_feed
-    ]
-
-    # --- Execute ---
-    before_call = datetime.now(UTC)
-    result = await enqueuer.enqueue_new_downloads(
-        FEED_ID, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
-    )
-
-    # --- Assertions ---
-    # Expected:
-    # - upcoming1_db -> QUEUED (1)
-    # - new_vod_feed -> QUEUED (1)
-    # - existing_up3_db -> QUEUED (1)
-    # Every entry the main listing showed counts as seen, taken or not; the
-    # upcoming re-fetches do not.
-    assert result.seen == 4
-    assert result.queued == 3
-    assert before_call <= result.sync_time
-
-    # Assert calls for _handle_remaining_upcoming_downloads
-    assert mock_download_db.get_downloads_by_status.call_count == 1
-    assert mock_download_db.get_downloads_by_status.call_args_list[0] == call(
-        DownloadStatus.UPCOMING, feed_id=FEED_ID
-    )
-
-    # Assert ytdlp_wrapper fetch calls
-    # The main feed fetch, then a re-fetch for each of upcoming1_db and upcoming2_db
-    mock_ytdlp_wrapper.fetch_source.assert_awaited_once_with(
-        FEED_ID,
-        MOCK_FEED.source_type,
-        MOCK_FEED.source_url,
-        MOCK_FEED.resolved_url,
-        sample_feed_config.yt_args,
-        FETCH_SINCE_DATE,
-        sample_feed_config.since,
-        sample_feed_config.keep_last,
-        sample_feed_config.transcript_lang,
-        sample_feed_config.transcript_source_priority,
-        None,
-    )
-    assert mock_ytdlp_wrapper.fetch_new_downloads_metadata.call_count == 2
-    expected_calls = [
-        call(
-            feed_id=FEED_ID,
-            source_type=SourceType.SINGLE_VIDEO,
-            source_url="https://example.com/video/up1",
-            resolved_url=None,
-            user_yt_cli_args=sample_feed_config.yt_args,
-            fetch_since_date=None,
-            keep_last=None,
-            transcript_lang=sample_feed_config.transcript_lang,
-            transcript_source_priority=sample_feed_config.transcript_source_priority,
-            cookies_path=None,
-        ),
-        call(
-            feed_id=FEED_ID,
-            source_type=SourceType.SINGLE_VIDEO,
-            source_url="https://example.com/video/up2",
-            resolved_url=None,
-            user_yt_cli_args=sample_feed_config.yt_args,
-            fetch_since_date=None,
-            keep_last=None,
-            transcript_lang=sample_feed_config.transcript_lang,
-            transcript_source_priority=sample_feed_config.transcript_source_priority,
-            cookies_path=None,
-        ),
-    ]
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.assert_has_calls(expected_calls)
-
-    # Assert download_db calls
-    # - mark_as_queued_from_upcoming called for upcoming1_db (from _handle_remaining_upcoming_downloads)
-    # - insert_download_if_absent called for the new new_vod_feed and new_upcoming_feed
-    # - update_download called for existing_up3_db, guarded on UPCOMING
-    mock_download_db.mark_as_queued_from_upcoming.assert_has_calls(
-        [
-            call(FEED_ID, upcoming1_db.id, RUN_ID),
-        ]
-    )
-    assert mock_download_db.mark_as_queued_from_upcoming.call_count == 1
-
-    assert mock_download_db.insert_download_if_absent.call_args_list == [
-        call(new_vod_feed, QueueCause.DISCOVERED, RUN_ID),
-        call(new_upcoming_feed, QueueCause.DISCOVERED, RUN_ID),
-    ]
-    [(updated, from_status, changed, run_id)] = [
-        c.args for c in mock_download_db.update_download.call_args_list
-    ]
-    assert (updated.id, updated.status, from_status, changed, run_id) == (
-        existing_up3_db.id,
-        DownloadStatus.QUEUED,
-        DownloadStatus.UPCOMING,
-        [],
-        RUN_ID,
-    )
-
-
-async def test_enqueue_new_downloads_db_error_on_get_upcoming(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_feed_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test EnqueueError when DB fails during fetching upcoming downloads."""
-    mock_feed_db.get_feed_by_id.return_value = MOCK_FEED  # Return mock feed
-    # Mock main feed fetch to succeed but get_downloads_by_status fails
-    mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[], sightings=[], retry=False
-    )
-    mock_download_db.get_downloads_by_status.side_effect = DatabaseOperationError(
-        "DB error"
-    )
-    with pytest.raises(EnqueueError) as exc_info:
-        await enqueuer.enqueue_new_downloads(
-            FEED_ID, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
+    async def list_episodes(
+        self, feed: Feed, feed_config: FeedConfig, cursor: datetime
+    ) -> SourceFetch:
+        """List what was published since the cursor."""
+        assert (feed.source_url, feed_config) == (CONFIG.url, CONFIG)
+        self.listed_at = datetime.now(UTC)
+        if self.failure is not None:
+            raise self.failure
+        taken = [d for d in self.listed if d.published >= cursor]
+        return SourceFetch(
+            downloads=taken,
+            sightings=[Sighting(d.id, d.title, d.source_url, None, None) for d in taken]
+            + [
+                Sighting(id, None, None, None, Rejection(RejectionRule.FILTER, {}))
+                for id in self.rejected
+            ],
+            retry=self.retry,
         )
-    assert "Could not fetch upcoming downloads from DB" in str(exc_info.value)
-    assert exc_info.value.feed_id == FEED_ID
+
+    async def refresh_episode(
+        self, feed_config: FeedConfig, download: Download
+    ) -> Download | None:
+        """Give what the episode's own URL gives now."""
+        assert feed_config == CONFIG
+        self.fetched.append(download.id)
+        if self.meanwhile is not None:
+            await self.meanwhile()
+        page = self.pages.get(download.id)
+        if isinstance(page, SourceError):
+            raise page
+        return page
+
+
+class Talk:
+    """The feed under test: its database, its source and the enqueuer between them."""
+
+    def __init__(self, core: SqlalchemyCore) -> None:
+        self.core = core
+        self.downloads = DownloadDatabase(core)
+        self.source = Source()
+        self.enqueuer = self.enqueuer_over(self.downloads)
+
+    def enqueuer_over(self, downloads: DownloadDatabase) -> Enqueuer:
+        """An enqueuer of this feed reading downloads through ``downloads``."""
+        return Enqueuer(
+            FeedDatabase(self.core),
+            downloads,
+            EventDatabase(self.core),
+            SourceSelector(cast(YtdlpSource, self.source), no_podcast_source()),
+        )
+
+    async def sync(self, cursor: datetime = CURSOR) -> EnqueueResult:
+        """Run the sync's enqueue phase."""
+        return await self.enqueuer.enqueue_new_downloads(
+            FEED_ID, CONFIG, cursor, RUN_ID
+        )
+
+    async def refresh(
+        self, download: Download
+    ) -> tuple[Download, list[str], bool, bool]:
+        """Refresh a stored episode's metadata."""
+        feed = await FeedDatabase(self.core).get_feed_by_id(FEED_ID)
+        return await self.enqueuer.refresh_metadata(feed, CONFIG, download, RUN_ID)
+
+    async def store(self, id: str, status: DownloadStatus, **values: Any) -> Download:
+        """Put an episode in the database, and return it as read back."""
+        await seed_download(self.downloads, episode(id, status, **values))
+        return await self.stored(id)
+
+    async def stored(self, id: str) -> Download:
+        """The episode as the database holds it."""
+        return await self.downloads.get_download_by_id(FEED_ID, id)
+
+    async def skip(self, id: str) -> None:
+        """Remove an episode from the feed, as an admin would."""
+        await self.downloads.skip_download(FEED_ID, id, "removed")
+
+    async def events(self, id: str) -> list[Event]:
+        """What the run recorded about an entry, oldest first."""
+        return await events_of(self.core, FEED_ID, id, RUN_ID)
+
+    async def history(self, id: str) -> list[str]:
+        """The sentences the run recorded about an entry, oldest first."""
+        return [event.summary for event in await self.events(id)]
+
+
+@pytest_asyncio.fixture
+async def talk(tmp_path: Path) -> AsyncGenerator[Talk]:
+    """A feed with no episodes yet, which anypod transcribes."""
+    run_migrations(tmp_path / "anypod.db")
+    core = SqlalchemyCore(tmp_path)
+    await FeedDatabase(core).upsert_feed(
+        Feed(
+            id=FEED_ID,
+            is_enabled=True,
+            source_type=SourceType.PLAYLIST,
+            source_url=CONFIG.url,
+            last_successful_sync=CURSOR,
+            transcribe=True,
+        )
+    )
+    yield Talk(core)
+    await core.close()
+
+
+# --- Syncing: what the feed lists ---
+
+
+async def test_sync_stores_what_it_has_not_seen_and_records_what_it_rejects(
+    talk: Talk,
+) -> None:
+    """A video is queued, an announced one waits, and an entry nobody wants is only recorded."""
+    talk.source.listed = [
+        episode("video", QUEUED),
+        episode("premiere", UPCOMING, published=NOW + timedelta(days=1)),
+        episode("old", QUEUED, published=CURSOR - timedelta(days=1)),
+    ]
+    talk.source.rejected = ["short"]
+
+    result = await talk.sync()
+
+    assert (result.seen, result.queued) == (3, 1)
+    assert (await talk.stored("video")).status == QUEUED
+    assert (await talk.stored("premiere")).status == UPCOMING
+    assert await talk.history("video") == [
+        "Seen in the source for the first time.",
+        "Queued: a sync found it in the source.",
+    ]
+    assert [e.type.value for e in await talk.events("premiere")] == ["seen", "upcoming"]
+    assert [e.type.value for e in await talk.events("short")] == ["seen", "rejected"]
+    assert await talk.history("old") == []
 
 
 @pytest.mark.parametrize(
-    "retry,cursor_age,held_back",
+    ("before", "listed", "after", "queued", "history"),
     [
-        (False, timedelta(days=1), timedelta(0)),
-        (True, timedelta(days=1), timedelta(days=1)),
-        (True, timedelta(days=30), timedelta(days=7)),
+        (UPCOMING, QUEUED, QUEUED, 1, ["it was announced and can now be downloaded."]),
+        (ERROR, QUEUED, QUEUED, 1, ["the source still lists it after it failed."]),
+        (ARCHIVED, QUEUED, QUEUED, 1, ["the source lists it and it was archived."]),
+        (ERROR, UPCOMING, UPCOMING, 0, ["not downloadable yet."]),
+        (DOWNLOADED, QUEUED, DOWNLOADED, 0, []),
+        (SKIPPED, QUEUED, SKIPPED, 0, []),
+        (QUEUED, QUEUED, QUEUED, 0, []),
+    ],
+)
+async def test_sync_moves_an_episode_it_has_to_what_the_source_now_shows(
+    talk: Talk,
+    before: DownloadStatus,
+    listed: DownloadStatus,
+    after: DownloadStatus,
+    queued: int,
+    history: list[str],
+) -> None:
+    """An episode that can be downloaded now is queued, but one anypod has or was told to drop is not."""
+    await talk.store("ep", before)
+    talk.source.listed = [episode("ep", listed)]
+    talk.source.pages = {"ep": episode("ep", UPCOMING)}
+
+    result = await talk.sync()
+
+    assert ((await talk.stored("ep")).status, result.queued) == (after, queued)
+    recorded = await talk.history("ep")
+    assert len(recorded) == len(history)
+    assert all(end in line for end, line in zip(history, recorded, strict=True))
+
+
+async def test_sync_gives_a_failed_episode_all_its_attempts_again(talk: Talk) -> None:
+    """An episode in ERROR that the source still lists starts over, with its new title."""
+    await talk.store("ep", ERROR, retries=3, last_error="HTTP 500")
+    talk.source.listed = [episode("ep", QUEUED, title="Renamed")]
+
+    await talk.sync()
+
+    stored = await talk.stored("ep")
+    assert (stored.retries, stored.last_error, stored.title) == (0, None, "Renamed")
+    assert (await talk.events("ep"))[-1].detail == {"changed": ["title"]}
+
+
+@pytest.mark.parametrize("status", [DOWNLOADED, SKIPPED])
+async def test_sync_leaves_a_finished_episodes_metadata(
+    talk: Talk, status: DownloadStatus
+) -> None:
+    """A listing does not rename an episode that is in the feed, or was removed from it."""
+    await talk.store("ep", status)
+    talk.source.listed = [episode("ep", QUEUED, title="Renamed")]
+
+    await talk.sync()
+
+    assert (await talk.stored("ep")).title == "Episode ep"
+
+
+async def test_sync_renames_an_episode_still_announced(talk: Talk) -> None:
+    """An announced episode takes the source's new title and goes on waiting."""
+    await talk.store("ep", UPCOMING, published=NOW + timedelta(days=1))
+    talk.source.listed = [
+        episode("ep", UPCOMING, title="Renamed", published=NOW + timedelta(days=1))
+    ]
+
+    result = await talk.sync()
+
+    stored = await talk.stored("ep")
+    assert (stored.title, stored.status, result.queued) == ("Renamed", UPCOMING, 0)
+
+
+async def test_sync_leaves_an_episode_removed_after_it_was_read(talk: Talk) -> None:
+    """An admin's removal between the sync's read and its write stands, and the sync goes on."""
+
+    class RemovedOnceRead(DownloadDatabase):
+        async def get_download_by_id(self, feed_id: str, download_id: str) -> Download:
+            read = await super().get_download_by_id(feed_id, download_id)
+            await self.skip_download(feed_id, download_id, "removed")
+            return read
+
+    await talk.store("ep", ERROR)
+    talk.source.listed = [episode("ep", QUEUED), episode("next", QUEUED)]
+    talk.enqueuer = talk.enqueuer_over(RemovedOnceRead(talk.core))
+
+    result = await talk.sync()
+
+    assert result.queued == 1
+    assert (await talk.stored("ep")).status == SKIPPED
+    assert (await talk.stored("next")).status == QUEUED
+
+
+@pytest.mark.parametrize(
+    ("retry", "cursor", "back"),
+    [
+        (False, CURSOR, timedelta(0)),
+        (True, CURSOR, None),
+        (True, NOW - timedelta(days=30), timedelta(days=7)),
     ],
     ids=["nothing_failed", "failed", "failed_with_an_old_cursor"],
 )
-async def test_enqueue_new_downloads_holds_the_cursor_back_for_a_failed_entry(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_feed_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
+async def test_sync_holds_the_cursor_for_an_entry_that_failed(
+    talk: Talk,
     retry: bool,
-    cursor_age: timedelta,
-    held_back: timedelta,
-):
-    """The next sync lists the entry again, but never more than a week of the source."""
-    mock_feed_db.get_feed_by_id.return_value = MOCK_FEED
-    mock_download_db.get_downloads_by_status.return_value = []
-    mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[], sightings=[], retry=retry
-    )
-    now = datetime.now(UTC)
+    cursor: datetime,
+    back: timedelta | None,
+) -> None:
+    """The cursor moves to when the listing began, or stays so the next sync lists the entry, at most a week back."""
+    talk.source.retry = retry
+    started = datetime.now(UTC)
 
-    result = await enqueuer.enqueue_new_downloads(
-        FEED_ID, sample_feed_config, now - cursor_age, RUN_ID
-    )
+    sync_time = (await talk.sync(cursor)).sync_time
 
-    assert abs(result.sync_time - (now - held_back)) < timedelta(minutes=1)
-
-
-async def test_enqueue_new_downloads_malformed_source_metadata_is_an_enqueue_error(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_feed_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Metadata yt-dlp returns but anypod cannot parse fails the fetch like an API error."""
-    mock_feed_db.get_feed_by_id.return_value = MOCK_FEED
-    mock_download_db.get_downloads_by_status.return_value = []
-    mock_ytdlp_wrapper.fetch_source.side_effect = YtdlpFieldMissingError("upload_date")
-
-    with pytest.raises(EnqueueError):
-        await enqueuer.enqueue_new_downloads(
-            FEED_ID, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
-        )
-
-
-async def test_enqueue_new_downloads_ytdlp_error_on_main_feed_fetch(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_feed_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test EnqueueError when YTDLP fails during main feed metadata fetch."""
-    mock_feed_db.get_feed_by_id.return_value = MOCK_FEED  # Return mock feed
-    mock_download_db.get_downloads_by_status.return_value = []  # No upcoming
-    mock_ytdlp_wrapper.fetch_source.side_effect = YtdlpApiError(
-        "YTDLP error", feed_id=FEED_ID, url=FEED_URL
-    )
-
-    with pytest.raises(EnqueueError) as exc_info:
-        await enqueuer.enqueue_new_downloads(
-            FEED_ID, sample_feed_config, FETCH_SINCE_DATE, RUN_ID
-        )
-
-    assert "Could not fetch downloads metadata" in str(exc_info.value)
-    assert exc_info.value.feed_id == FEED_ID
-    assert exc_info.value.feed_url == FEED_URL
-    # Ensure ytdlp_wrapper.fetch_source was called for the main feed
-    mock_ytdlp_wrapper.fetch_source.assert_awaited_once_with(
-        FEED_ID,
-        MOCK_FEED.source_type,
-        MOCK_FEED.source_url,
-        MOCK_FEED.resolved_url,
-        sample_feed_config.yt_args,
-        FETCH_SINCE_DATE,
-        sample_feed_config.since,
-        sample_feed_config.keep_last,
-        sample_feed_config.transcript_lang,
-        sample_feed_config.transcript_source_priority,
-        None,
-    )
-
-
-# --- Tests for Enqueuer.refresh_metadata ---
-
-
-async def test_refresh_metadata_happy_path_metadata_changed(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test refresh_metadata when metadata changes are detected."""
-    existing_download = create_download(
-        "video1", DownloadStatus.DOWNLOADED, title="Old Title", duration=100
-    )
-    fetched_download = create_download(
-        "video1", DownloadStatus.QUEUED, title="New Title", duration=150
-    )
-
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [fetched_download]
-
-    (
-        download,
-        changed_fields,
-        thumbnail_url_changed,
-        transcript_metadata_changed,
-    ) = await enqueuer.refresh_metadata(
-        MOCK_FEED,
-        sample_feed_config,
-        existing_download,
-        RUN_ID,
-    )
-
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.assert_awaited_once_with(
-        feed_id=FEED_ID,
-        source_type=SourceType.SINGLE_VIDEO,
-        source_url=existing_download.source_url,
-        resolved_url=None,
-        user_yt_cli_args=sample_feed_config.yt_args,
-        fetch_since_date=None,
-        keep_last=None,
-        transcript_lang=sample_feed_config.transcript_lang,
-        transcript_source_priority=sample_feed_config.transcript_source_priority,
-        cookies_path=None,
-    )
-    mock_download_db.refresh_download_metadata.assert_awaited_once_with(
-        download, changed_fields, RUN_ID
-    )
-    assert download.title == "New Title"
-    assert download.duration == 100  # Duration preserved from existing
-    assert download.status == DownloadStatus.DOWNLOADED  # Status preserved
-    assert "title" in changed_fields
-    assert thumbnail_url_changed is False  # No thumbnail URL in test data
-    assert transcript_metadata_changed is False
-
-
-async def test_refresh_metadata_happy_path_no_changes(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test refresh_metadata when no metadata changes are detected.
-
-    The refresh is still persisted, with no changed fields, so it is recorded.
-    """
-    existing_download = create_download(
-        "video1", DownloadStatus.DOWNLOADED, title="Same Title", duration=100
-    )
-    # Create fetched download with identical content
-    fetched_download = existing_download.model_copy()
-    fetched_download.status = DownloadStatus.QUEUED
-
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [fetched_download]
-
-    (
-        download,
-        changed_fields,
-        thumbnail_url_changed,
-        transcript_metadata_changed,
-    ) = await enqueuer.refresh_metadata(
-        MOCK_FEED,
-        sample_feed_config,
-        existing_download,
-        RUN_ID,
-    )
-
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.assert_awaited_once()
-    mock_download_db.refresh_download_metadata.assert_awaited_once_with(
-        existing_download, [], RUN_ID
-    )
-    assert download == existing_download
-    assert changed_fields == []
-    assert thumbnail_url_changed is False
-    assert transcript_metadata_changed is False
-
-
-async def test_refresh_metadata_ytdlp_error_raises_enqueue_error(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test refresh_metadata raises EnqueueError when yt-dlp fetch fails."""
-    existing_download = create_download("video1", DownloadStatus.DOWNLOADED)
-
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.side_effect = YtdlpApiError(
-        message="yt-dlp failure", feed_id=FEED_ID, url=existing_download.source_url
-    )
-
-    with pytest.raises(EnqueueError) as exc_info:
-        await enqueuer.refresh_metadata(
-            MOCK_FEED,
-            sample_feed_config,
-            existing_download,
-            RUN_ID,
-        )
-
-    assert exc_info.value.feed_id == FEED_ID
-    assert exc_info.value.download_id == "video1"
-    mock_download_db.refresh_download_metadata.assert_not_called()
+    assert talk.source.listed_at is not None
+    if back is None:
+        assert sync_time == cursor
+    else:
+        assert started - back <= sync_time <= talk.source.listed_at - back
 
 
 @pytest.mark.parametrize(
-    ("update", "thumbnail_changed", "transcript_changed"),
-    [
-        ({"remote_thumbnail_url": "https://example.com/new_thumb.jpg"}, True, False),
-        ({"transcript_source": TranscriptSource.AUTO}, False, True),
-    ],
-    ids=["thumbnail", "transcript"],
+    "failure",
+    [YtdlpApiError("HTTP 429"), YtdlpFieldMissingError("upload_date")],
+    ids=["blocked", "unreadable"],
 )
-async def test_refresh_metadata_reports_what_changed(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-    update: dict[str, object],
-    thumbnail_changed: bool,
-    transcript_changed: bool,
-):
-    """Test refresh_metadata tells a thumbnail URL change from a transcript change."""
-    existing_download = create_download(
-        "video1",
-        DownloadStatus.DOWNLOADED,
-        title="Title",
-    )
-    existing_download.remote_thumbnail_url = "https://example.com/old_thumb.jpg"
-    existing_download.transcript_lang = "en"
-    existing_download.transcript_source = TranscriptSource.CREATOR
+async def test_sync_fails_when_the_feed_cannot_be_listed(
+    talk: Talk, failure: SourceError
+) -> None:
+    """No result comes back, so nothing moves the cursor past what was not listed."""
+    talk.source.failure = failure
 
-    fetched_download = existing_download.model_copy(update=update)
-    fetched_download.status = DownloadStatus.QUEUED
+    with pytest.raises(EnqueueError) as raised:
+        await talk.sync()
 
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [fetched_download]
-
-    (
-        _,
-        _,
-        thumbnail_url_changed,
-        transcript_metadata_changed,
-    ) = await enqueuer.refresh_metadata(
-        MOCK_FEED,
-        sample_feed_config,
-        existing_download,
-        RUN_ID,
-    )
-
-    mock_download_db.refresh_download_metadata.assert_awaited_once()
-    assert thumbnail_url_changed is thumbnail_changed
-    assert transcript_metadata_changed is transcript_changed
+    assert (raised.value.feed_id, raised.value.feed_url) == (FEED_ID, CONFIG.url)
 
 
-async def test_refresh_metadata_database_operation_error(
-    enqueuer: Enqueuer,
-    mock_download_db: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_feed_config: FeedConfig,
-):
-    """Test refresh_metadata raises EnqueueError on DatabaseOperationError."""
-    existing_download = create_download(
-        "video1",
-        DownloadStatus.DOWNLOADED,
-        title="Old Title",
-    )
-    fetched_download = existing_download.model_copy(
-        update={
-            "title": "New Title",
-        }
-    )
-    fetched_download.status = DownloadStatus.QUEUED
+# --- Syncing: announced episodes the feed does not list ---
 
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.return_value = [fetched_download]
-    mock_download_db.refresh_download_metadata.side_effect = DatabaseOperationError(
-        "Database failure"
-    )
 
-    with pytest.raises(EnqueueError) as exc_info:
-        await enqueuer.refresh_metadata(
-            MOCK_FEED,
-            sample_feed_config,
-            existing_download,
-            RUN_ID,
+async def test_sync_queues_an_announced_episode_once_it_can_be_downloaded(
+    talk: Talk,
+) -> None:
+    """Each episode whose time has come is looked up at its own URL; one still to come, or of another feed, is not."""
+    await FeedDatabase(talk.core).upsert_feed(
+        Feed(
+            id="other",
+            is_enabled=True,
+            source_type=SourceType.PLAYLIST,
+            source_url="https://example.com/other",
+            last_successful_sync=CURSOR,
         )
+    )
+    await seed_download(talk.downloads, make_episode("other", "others", UPCOMING))
+    await talk.store("aired", UPCOMING)
+    await talk.store("late", UPCOMING)
+    await talk.store("tomorrow", UPCOMING, published=NOW + timedelta(days=1))
+    talk.source.pages = {
+        "aired": episode("aired", QUEUED),
+        "late": episode("late", UPCOMING),
+    }
+    talk.source.listed = [episode("video", QUEUED), episode("video2", QUEUED)]
 
-    assert exc_info.value.feed_id == FEED_ID
-    assert exc_info.value.download_id == "video1"
-    mock_download_db.refresh_download_metadata.assert_awaited_once()
+    result = await talk.sync()
+
+    assert (result.seen, result.queued) == (2, 3)
+    assert sorted(talk.source.fetched) == ["aired", "late"]
+    assert (await talk.stored("aired")).status == QUEUED
+    assert (await talk.stored("late")).status == UPCOMING
+    assert await talk.history("aired") == [
+        "Queued: it was announced and can now be downloaded."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("page", "output"),
+    [
+        (YtdlpApiError("HTTP 500", logs="ERROR: HTTP 500"), "ERROR: HTTP 500"),
+        (YtdlpFieldMissingError("ext"), None),
+        (None, None),
+    ],
+    ids=["failed", "unreadable", "gone"],
+)
+async def test_an_announced_episode_that_cannot_be_looked_up_costs_an_attempt(
+    talk: Talk, page: SourceError | None, output: str | None
+) -> None:
+    """One bad episode loses an attempt, gives up at max_errors, and does not stop the others."""
+    await talk.store("first", UPCOMING, retries=1)
+    await talk.store("last", UPCOMING, retries=2)
+    await talk.store("aired", UPCOMING)
+    talk.source.pages = {"aired": episode("aired", QUEUED)}
+    if page is not None:
+        talk.source.pages |= {"first": page, "last": page}
+
+    result = await talk.sync()
+
+    assert result.queued == 1
+    first, last = await talk.stored("first"), await talk.stored("last")
+    assert (first.status, first.retries) == (UPCOMING, 2)
+    assert (last.status, last.retries) == (ERROR, 3)
+    assert first.last_error
+    [failed] = await talk.events("first")
+    assert (failed.type.value, failed.detail["output"]) == ("failed", output)
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_an_announced_episode_removed_while_looked_up_stays_removed(
+    talk: Talk, available: bool
+) -> None:
+    """Neither the video nor the failure brings back an episode an admin removed."""
+    await talk.store("ep", UPCOMING)
+    talk.source.meanwhile = lambda: talk.skip("ep")
+    if available:
+        talk.source.pages = {"ep": episode("ep", QUEUED)}
+
+    result = await talk.sync()
+
+    stored = await talk.stored("ep")
+    assert (stored.status, stored.retries, result.queued) == (SKIPPED, 0, 0)
+
+
+# --- Syncing: feeds with nothing to list, and a database that fails ---
+
+
+async def test_sync_of_a_manual_feed_asks_the_source_nothing(talk: Talk) -> None:
+    """A feed filled by hand has no listing, and its cursor moves to now."""
+    talk.source.listed = [episode("video", QUEUED)]
+    manual = FeedConfig.model_validate(
+        {"schedule": "manual", "metadata": {"title": "By hand"}}
+    )
+    started = datetime.now(UTC)
+
+    result = await talk.enqueuer.enqueue_new_downloads(FEED_ID, manual, CURSOR, RUN_ID)
+
+    assert (result.seen, result.queued, talk.source.listed_at) == (0, 0, None)
+    assert started <= result.sync_time <= datetime.now(UTC)
+
+
+async def test_sync_of_a_feed_not_in_the_database_fails(talk: Talk) -> None:
+    """The error names the feed."""
+    with pytest.raises(EnqueueError) as raised:
+        await talk.enqueuer.enqueue_new_downloads("other", CONFIG, CURSOR, RUN_ID)
+
+    assert (raised.value.feed_id, raised.value.feed_url) == ("other", CONFIG.url)
+
+
+@pytest.mark.parametrize(
+    ("table", "stored", "rejected"),
+    [
+        ("feed", None, []),
+        ("event", None, ["short"]),
+        ("download", None, []),
+        ("event", UPCOMING, []),
+    ],
+    ids=["feed", "sightings", "announced", "queueing"],
+)
+async def test_sync_fails_when_the_database_does(
+    talk: Talk,
+    table: str,
+    stored: DownloadStatus | None,
+    rejected: list[str],
+) -> None:
+    """A database failure fails the sync with the error the run records."""
+    if stored is not None:
+        await talk.store("ep", stored)
+        talk.source.pages = {"ep": episode("ep", QUEUED)}
+    talk.source.rejected = rejected
+    await lose_table(talk.core, table)
+
+    with pytest.raises(EnqueueError) as raised:
+        await talk.sync()
+
+    assert raised.value.feed_id == FEED_ID
+
+
+@pytest.mark.parametrize("stored", [None, ERROR], ids=["new", "known"])
+async def test_sync_fails_when_a_listed_episode_cannot_be_stored(
+    talk: Talk, stored: DownloadStatus | None
+) -> None:
+    """The error names the episode, and the sync does not report the entry as taken."""
+
+    class LostOnceRead(DownloadDatabase):
+        async def get_download_by_id(self, feed_id: str, download_id: str) -> Download:
+            try:
+                return await super().get_download_by_id(feed_id, download_id)
+            finally:
+                await lose_table(talk.core, "event")
+
+    if stored is not None:
+        await talk.store("ep", stored)
+    talk.source.listed = [episode("ep", QUEUED)]
+    talk.enqueuer = talk.enqueuer_over(LostOnceRead(talk.core))
+
+    with pytest.raises(EnqueueError) as raised:
+        await talk.sync()
+
+    assert raised.value.download_id == "ep"
+
+
+# --- Refreshing one episode ---
+
+
+async def test_refresh_stores_what_the_source_gives_now(talk: Talk) -> None:
+    """The new title is stored and recorded; the episode's status and media stay as they are."""
+    before = await talk.store("ep", DOWNLOADED)
+    talk.source.pages = {"ep": episode("ep", QUEUED, title="Renamed", duration=900)}
+
+    returned, changed, thumbnail_changed, transcript_changed = await talk.refresh(
+        before
+    )
+
+    stored = await talk.stored("ep")
+    assert (stored.title, stored.status, stored.duration) == (
+        "Renamed",
+        DOWNLOADED,
+        600,
+    )
+    assert returned.title == "Renamed"
+    assert (changed, thumbnail_changed, transcript_changed) == (
+        ["title"],
+        False,
+        False,
+    )
+    assert await talk.history("ep") == ["Metadata re-fetched; changed: title."]
+
+
+async def test_refresh_is_recorded_when_nothing_changed(talk: Talk) -> None:
+    """The history shows the metadata was fetched again."""
+    before = await talk.store("ep", DOWNLOADED)
+    talk.source.pages = {"ep": episode("ep", QUEUED)}
+
+    _, changed, _, _ = await talk.refresh(before)
+
+    assert changed == []
+    assert await talk.history("ep") == ["Metadata re-fetched; nothing changed."]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"remote_thumbnail_url": "https://example.com/new.jpg"}, (True, False)),
+        ({"transcript_ext": "srt"}, (False, True)),
+        ({"transcript_lang": "de"}, (False, True)),
+        ({"transcript_source": TranscriptSource.AUTO}, (False, True)),
+    ],
+    ids=["thumbnail", "ext", "lang", "source"],
+)
+async def test_refresh_tells_which_files_are_out_of_date(
+    talk: Talk, change: dict[str, object], expected: tuple[bool, bool]
+) -> None:
+    """The caller learns whether to fetch the thumbnail or the transcript again."""
+    files: dict[str, object] = {
+        "remote_thumbnail_url": "https://example.com/old.jpg",
+        "transcript_ext": "vtt",
+        "transcript_lang": "en",
+        "transcript_source": TranscriptSource.CREATOR,
+    }
+    before = await talk.store("ep", DOWNLOADED, **files)
+    talk.source.pages = {"ep": episode("ep", QUEUED, **(files | change))}
+
+    _, _, thumbnail_changed, transcript_changed = await talk.refresh(before)
+
+    assert (thumbnail_changed, transcript_changed) == expected
+
+
+async def test_refresh_queues_chapters_again_when_the_creator_lists_new_ones(
+    talk: Talk,
+) -> None:
+    """A new chapter list in the description is reported with the fields that changed."""
+    asked_before = NOW - timedelta(hours=1)
+    before = await talk.store("ep", DOWNLOADED, chapters_queued_at=asked_before)
+    talk.source.pages = {
+        "ep": episode("ep", QUEUED, description="0:00 Intro\n1:00 News\n5:00 Sport")
+    }
+
+    _, changed, _, _ = await talk.refresh(before)
+
+    assert changed == ["description", "chapters"]
+    asked = (await talk.stored("ep")).chapters_queued_at
+    assert asked is not None
+    assert asked > asked_before
+
+
+@pytest.mark.parametrize(
+    "page", [YtdlpApiError("HTTP 500"), None], ids=["failed", "gone"]
+)
+async def test_refresh_fails_when_the_source_does_not_have_the_episode(
+    talk: Talk, page: SourceError | None
+) -> None:
+    """The error names the episode, and nothing is recorded."""
+    before = await talk.store("ep", DOWNLOADED)
+    if page is not None:
+        talk.source.pages = {"ep": page}
+
+    with pytest.raises(EnqueueError) as raised:
+        await talk.refresh(before)
+
+    assert (raised.value.feed_id, raised.value.download_id) == (FEED_ID, "ep")
+    assert await talk.history("ep") == []
+
+
+@pytest.mark.parametrize("fault", ["purged", "database"])
+async def test_refresh_fails_when_it_cannot_be_stored(talk: Talk, fault: str) -> None:
+    """The error names the episode, whether its row is gone or the database failed."""
+    before = await talk.store("ep", DOWNLOADED)
+    talk.source.pages = {"ep": episode("ep", QUEUED)}
+    talk.source.meanwhile = lambda: (
+        FeedDatabase(talk.core).purge_feed(FEED_ID, 0, RUN_ID)
+        if fault == "purged"
+        else lose_table(talk.core, "event")
+    )
+
+    with pytest.raises(EnqueueError) as raised:
+        await talk.refresh(before)
+
+    assert (raised.value.feed_id, raised.value.download_id) == (FEED_ID, "ep")
+
+
+async def test_refresh_leaves_an_episode_removed_while_it_was_fetched(
+    talk: Talk,
+) -> None:
+    """The caller learns the status changed, and the new title is not stored."""
+    before = await talk.store("ep", DOWNLOADED)
+    talk.source.pages = {"ep": episode("ep", QUEUED, title="Renamed")}
+    talk.source.meanwhile = lambda: talk.skip("ep")
+
+    with pytest.raises(DownloadStatusChangedError):
+        await talk.refresh(before)
+
+    stored = await talk.stored("ep")
+    assert (stored.status, stored.title) == (SKIPPED, "Episode ep")

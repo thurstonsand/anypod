@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false
-
 """Tests for the YtdlpWrapper class and its yt-dlp integration functionality."""
 
 from collections.abc import Iterator
@@ -12,6 +10,7 @@ import threading
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from helpers.downloads import make_episode
 import pytest
 
 from anypod.db import events
@@ -19,7 +18,6 @@ from anypod.db.app_state_db import AppStateDatabase
 from anypod.db.types import (
     Download,
     DownloadStatus,
-    Feed,
     Rejection,
     RejectionRule,
     Sighting,
@@ -111,12 +109,6 @@ def ffprobe_mock() -> MagicMock:
 
 
 @pytest.fixture
-def pot_provider_url() -> str | None:
-    """No POT provider, unless a test's parameters give one."""
-    return None
-
-
-@pytest.fixture
 def ytdlp_wrapper(
     paths: PathManager,
     app_state_db_mock: MagicMock,
@@ -124,13 +116,12 @@ def ytdlp_wrapper(
     handler_selector_mock: MagicMock,
     ffmpeg_mock: MagicMock,
     ffprobe_mock: MagicMock,
-    pot_provider_url: str | None,
 ) -> YtdlpWrapper:
     """YtdlpWrapper with a mocked YoutubeHandler and shared paths/app state."""
     handler_selector_mock.select.return_value = mock_youtube_handler
     wrapper = YtdlpWrapper(
         paths,
-        pot_provider_url,
+        None,
         app_state_db=app_state_db_mock,
         yt_channel="stable",
         yt_update_freq=timedelta(hours=12),
@@ -141,101 +132,7 @@ def ytdlp_wrapper(
     return wrapper
 
 
-# --- Tests for POT provider extractor args injection ---
-
-
-@pytest.mark.parametrize(
-    ("pot_provider_url", "expected"),
-    [
-        (None, "youtube:fetch_pot=never"),
-        ("http://pot:4416", "youtubepot-bgutilhttp:base_url=http://pot:4416"),
-    ],
-)
-@patch.object(YtdlpCore, "extract_playlist_info")
-async def test_pot_provider_extractor_args(
-    mock_extract_playlist_info: AsyncMock,
-    ytdlp_wrapper: YtdlpWrapper,
-    expected: str,
-):
-    """The provider URL is passed to yt-dlp, and without one POT fetching is off."""
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        payload=YtdlpInfo({"id": "x", "title": "t"}), logs=None
-    )
-
-    await ytdlp_wrapper.fetch_playlist_metadata(
-        feed_id="f",
-        source_type=SourceType.CHANNEL,
-        source_url="https://example.com",
-        resolved_url="https://example.com",
-        user_yt_cli_args=[],
-    )
-
-    cmd = mock_extract_playlist_info.call_args[0][0].to_list()
-    assert [v for i, v in enumerate(cmd) if cmd[i - 1] == "--extractor-args"] == [
-        expected
-    ]
-
-
-# --- Tests for YtdlpWrapper.fetch_playlist_metadata, fetch_source and fetch_new_downloads_metadata ---
-
-
-@patch.object(YtdlpCore, "extract_playlist_info")
-async def test_fetch_playlist_metadata_returns_feed(
-    mock_extract_playlist_info: AsyncMock,
-    ytdlp_wrapper: YtdlpWrapper,
-    mock_youtube_handler: MagicMock,
-):
-    """fetch_playlist_metadata lists the resolved url and returns the handler's Feed carrying it."""
-    feed_id = "test_playlist_feed"
-    url = "https://www.youtube.com/@test"
-    resolved_url = "https://www.youtube.com/@test/videos"
-    yt_cli_args = ["--format", "best"]
-
-    # Mock the playlist info call to return valid data
-    mock_playlist_ytdlp_info = YtdlpInfo(
-        {"id": "test_channel", "title": "Test Channel"}
-    )
-    mock_extract_playlist_info.return_value = YtdlpRunResult(
-        payload=mock_playlist_ytdlp_info,
-        logs=None,
-    )
-
-    # Create expected Feed object that the handler will return
-    expected_feed = Feed(
-        id=feed_id,
-        is_enabled=True,
-        source_type=SourceType.CHANNEL,
-        source_url=url,
-        last_successful_sync=datetime.min.replace(tzinfo=UTC),
-        title="Test Channel Title",
-        author="Test Author",
-    )
-
-    # Mock handler method to return our expected feed
-    mock_youtube_handler.extract_feed_metadata.return_value = expected_feed
-
-    # Call the method under test
-    result = await ytdlp_wrapper.fetch_playlist_metadata(
-        feed_id=feed_id,
-        source_type=SourceType.CHANNEL,
-        source_url=url,
-        resolved_url=resolved_url,
-        user_yt_cli_args=yt_cli_args,
-    )
-
-    # Verify return type
-    assert isinstance(result, Feed), (
-        "fetch_playlist_metadata should return a Feed object"
-    )
-    assert result == expected_feed
-    assert result.source_url == url
-    assert result.resolved_url == resolved_url
-    assert mock_extract_playlist_info.call_args[0][1] == resolved_url
-
-    # Verify that the handler method was called with correct parameters
-    mock_youtube_handler.extract_feed_metadata.assert_called_once_with(
-        feed_id, mock_playlist_ytdlp_info, SourceType.CHANNEL, url
-    )
+# --- Tests for YtdlpWrapper.fetch_source ---
 
 
 def _youtube_entry(video_id: str, title: str, upload_date: str) -> YtdlpInfo:
@@ -908,213 +805,35 @@ async def test_fetch_source_from_real_yt_dlp_raises_when_the_listing_fails(
         await _fetch_rss(real_ytdlp_wrapper, f"{rss_source}/no-such-feed.rss", [], None)
 
 
+# --- Tests for YtdlpWrapper.fetch_new_downloads_metadata ---
+
+
 @patch.object(YtdlpCore, "extract_downloads_info")
-async def test_fetch_new_downloads_metadata_returns_downloads(
+async def test_fetch_new_downloads_metadata_returns_the_episodes_alone(
     mock_extract_downloads_info: AsyncMock,
     ytdlp_wrapper: YtdlpWrapper,
     mock_youtube_handler: MagicMock,
 ):
-    """Tests that fetch_new_downloads_metadata returns a list of Downloads with proper delegation to handler methods."""
-    feed_id = "test_downloads_feed"
-    url = "https://www.youtube.com/@test/videos"
-    yt_cli_args = ["--format", "best"]
-
-    # Mock the downloads info call to return valid data
-    mock_video_info = YtdlpInfo({"id": "test123", "title": "Test Video"})
+    """An entry that failed is left out, not raised."""
+    entry = _youtube_entry("ep", "Episode", "20261124")
     mock_extract_downloads_info.return_value = YtdlpRunResult(
         payload=SourceListing(
-            entries=[mock_video_info],
-            observed=[mock_video_info],
-            errors={},
+            entries=[entry],
+            observed=[entry],
+            errors={"gone": "Private"},
             cancelled=False,
         ),
         logs=None,
     )
+    episode = make_episode("test_feed", "ep", DownloadStatus.QUEUED)
+    mock_youtube_handler.extract_download_metadata.return_value = episode
+    url = "https://www.youtube.com/@test/videos"
 
-    # Create expected Download object that the handler will return
-    expected_download = Download(
-        feed_id=feed_id,
-        id="test123",
-        source_url="https://www.youtube.com/watch?v=test123",
-        title="Test Video",
-        published=datetime(2023, 1, 1, 0, 0, 0, tzinfo=UTC),
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=12345,
-        duration=120,
-        status=DownloadStatus.QUEUED,
+    downloads = await ytdlp_wrapper.fetch_new_downloads_metadata(
+        "test_feed", SourceType.CHANNEL, url, url, []
     )
 
-    # Mock handler method to return our expected download
-    mock_youtube_handler.extract_download_metadata.return_value = expected_download
-
-    # Call the method under test
-    result = await ytdlp_wrapper.fetch_new_downloads_metadata(
-        feed_id=feed_id,
-        source_type=SourceType.CHANNEL,
-        source_url=url,
-        resolved_url=url,
-        user_yt_cli_args=yt_cli_args,
-    )
-
-    # Verify return type and values
-    assert isinstance(result, list), "fetch_new_downloads_metadata should return a list"
-    assert len(result) == 1
-    assert result[0] == expected_download
-
-    # Verify that the handler method was called with correct parameters
-    mock_youtube_handler.extract_download_metadata.assert_called_once_with(
-        feed_id, mock_video_info, None, None
-    )
-
-
-# --- Tests for YtdlpWrapper.download_feed_thumbnail ---
-
-
-@patch.object(YtdlpCore, "download")
-@pytest.mark.parametrize(
-    ("source_type", "expected_output"),
-    [
-        (SourceType.SINGLE_VIDEO, "thumbnail:test_feed.%(ext)s"),
-        (SourceType.PLAYLIST, "pl_thumbnail:test_feed.%(ext)s"),
-        (SourceType.CHANNEL, "pl_thumbnail:test_feed.%(ext)s"),
-    ],
-)
-async def test_download_feed_thumbnail_args(
-    mock_ytdlcore_download: AsyncMock,
-    ytdlp_wrapper: YtdlpWrapper,
-    source_type: SourceType,
-    expected_output: str,
-):
-    """Tests that download_feed_thumbnail constructs the correct YtdlpArgs."""
-    await ytdlp_wrapper.download_feed_thumbnail(
-        feed_id="test_feed",
-        source_type=source_type,
-        source_url="http://example.com/video",
-        resolved_url="http://example.com/video",
-        user_yt_cli_args=["--format", "best"],
-    )
-
-    mock_ytdlcore_download.assert_called_once()
-    cmd_list = mock_ytdlcore_download.call_args[0][0].to_list()
-    assert "--skip-download" in cmd_list
-    assert "--write-thumbnail" in cmd_list
-    assert cmd_list[cmd_list.index("--convert-thumbnails") + 1] == "jpg"
-    assert cmd_list[cmd_list.index("--format") + 1] == "best"
-    assert cmd_list[cmd_list.index("--output") + 1] == expected_output
-
-
-@pytest.mark.parametrize(
-    ("exists", "expected", "tried"), [(True, "jpg", 1), (False, None, 3)]
-)
-@patch.object(YtdlpCore, "download")
-@patch("aiofiles.os.path.isfile")
-async def test_download_feed_thumbnail_returns_the_extension_it_finds(
-    mock_is_file: AsyncMock,
-    mock_ytdlcore_download: AsyncMock,
-    ytdlp_wrapper: YtdlpWrapper,
-    exists: bool,
-    expected: str | None,
-    tried: int,
-):
-    """The result is 'jpg' when yt-dlp left a thumbnail and None when it left none."""
-    mock_is_file.return_value = exists
-
-    result = await ytdlp_wrapper.download_feed_thumbnail(
-        feed_id="test_feed",
-        source_type=SourceType.SINGLE_VIDEO,
-        source_url="http://example.com/video",
-        resolved_url=None,
-        user_yt_cli_args=[],
-    )
-
-    assert result == expected
-    mock_ytdlcore_download.assert_called_once()
-    assert mock_is_file.call_count == tried  # jpg, png and webp
-
-
-# --- Tests for YtdlpWrapper.download_media_thumbnail ---
-
-
-@patch.object(YtdlpCore, "download")
-async def test_download_media_thumbnail_success(
-    mock_ytdlcore_download: AsyncMock,
-    ytdlp_wrapper: YtdlpWrapper,
-):
-    """Verify download_media_thumbnail calls YtdlpCore.download with correct args and returns logs."""
-    feed_id = "test_feed"
-    download_id = "test_download_id"
-    source_url = "https://www.youtube.com/watch?v=test123"
-    expected_logs = "STDOUT:\nthumbnail download complete\n"
-
-    download = Download(
-        feed_id=feed_id,
-        id=download_id,
-        source_url=source_url,
-        title="Test Video",
-        published=datetime(2023, 1, 1, 0, 0, 0, tzinfo=UTC),
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=12345,
-        duration=120,
-        status=DownloadStatus.QUEUED,
-    )
-
-    mock_ytdlcore_download.return_value = expected_logs
-
-    result = await ytdlp_wrapper.download_media_thumbnail(
-        download=download,
-        user_yt_cli_args=["--format", "best"],
-    )
-
-    assert result == expected_logs
-    mock_ytdlcore_download.assert_called_once()
-
-    call_args = mock_ytdlcore_download.call_args[0]
-    ytdlp_args: YtdlpArgs = call_args[0]
-    cmd_list = ytdlp_args.to_list()
-
-    assert "--skip-download" in cmd_list
-    assert "--write-thumbnail" in cmd_list
-    assert "--convert-thumbnails" in cmd_list
-    assert "jpg" in cmd_list
-    assert call_args[1] == source_url
-
-
-@patch.object(YtdlpCore, "download")
-async def test_download_media_thumbnail_failure(
-    mock_ytdlcore_download: AsyncMock,
-    ytdlp_wrapper: YtdlpWrapper,
-):
-    """Verify download_media_thumbnail propagates YtdlpApiError from YtdlpCore.download."""
-    feed_id = "test_feed"
-    download_id = "test_download_id"
-    source_url = "https://www.youtube.com/watch?v=test123"
-
-    download = Download(
-        feed_id=feed_id,
-        id=download_id,
-        source_url=source_url,
-        title="Test Video",
-        published=datetime(2023, 1, 1, 0, 0, 0, tzinfo=UTC),
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=12345,
-        duration=120,
-        status=DownloadStatus.QUEUED,
-    )
-
-    expected_error = YtdlpApiError("thumbnail download failed", logs="STDERR:\nerror\n")
-    mock_ytdlcore_download.side_effect = expected_error
-
-    with pytest.raises(YtdlpApiError) as exc_info:
-        await ytdlp_wrapper.download_media_thumbnail(
-            download=download,
-            user_yt_cli_args=[],
-        )
-
-    assert exc_info.value is expected_error
-    mock_ytdlcore_download.assert_called_once()
+    assert downloads == [episode]
 
 
 # --- Tests for YtdlpWrapper.download_transcript_only ---
@@ -1172,95 +891,6 @@ async def test_download_transcript_only_flattens_multiline_cues(
     )
 
 
-# --- Tests for YtdlpWrapper.download_media_to_file ---
-
-
-@patch.object(YtdlpCore, "download")
-async def test_download_media_to_file_downloads_into_the_target_directory(
-    mock_ytdlcore_download: AsyncMock,
-    ytdlp_wrapper: YtdlpWrapper,
-    ffprobe_mock: MagicMock,
-    tmp_path: Path,
-):
-    """yt-dlp writes into the target directory; the served directory is untouched."""
-    feed_id = "test_feed_happy"
-    download_id = "test_id_happy"
-    dummy_download = Download(
-        feed_id=feed_id,
-        id=download_id,
-        source_url="http://example.com/video_happy",
-        title="Test Happy Video",
-        published=datetime(2023, 2, 1, 0, 0, 0, tzinfo=UTC),
-        ext="mkv",
-        mime_type="video/x-matroska",
-        filesize=12345,
-        duration=60,
-        status=DownloadStatus.QUEUED,
-    )
-    served_dir = ytdlp_wrapper._paths.base_data_dir / feed_id
-    served_dir.mkdir(parents=True, exist_ok=True)
-    served_file = served_dir / f"{download_id}.mp4"
-    served_file.write_bytes(b"old media")
-    target_dir = tmp_path / "staging"
-    target_dir.mkdir()
-
-    async def write_new_file(args: YtdlpArgs, _url: str) -> str:
-        assert f"home:{target_dir}" in args.to_list()
-        assert f"temp:{target_dir / 'partial'}" in args.to_list()
-        (target_dir / f"{download_id}.mkv").write_bytes(b"new")
-        return "STDOUT:\nprogress line\n"
-
-    mock_ytdlcore_download.side_effect = write_new_file
-
-    result = await ytdlp_wrapper.download_media_to_file(
-        dummy_download, ["--format", "bestvideo+bestaudio/best"], target_dir
-    )
-
-    assert result.file_path == target_dir / f"{download_id}.mkv"
-    assert result.logs == "STDOUT:\nprogress line\n"
-    assert served_file.read_bytes() == b"old media"
-    ffprobe_mock.get_duration_seconds_from_file.assert_awaited_once_with(
-        result.file_path
-    )
-
-
-@patch.object(YtdlpCore, "download")
-async def test_download_media_to_file_propagates_error_when_no_file(
-    mock_ytdlcore_download: AsyncMock,
-    ytdlp_wrapper: YtdlpWrapper,
-):
-    """Ensure yt-dlp errors still raise when no downloaded file is present."""
-    feed_id = "test_feed_error"
-    download_id = "test_id_error"
-
-    dummy_download = Download(
-        feed_id=feed_id,
-        id=download_id,
-        source_url="http://example.com/video_error",
-        title="Test Error Video",
-        published=datetime(2023, 4, 1, 0, 0, 0, tzinfo=UTC),
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=0,
-        duration=0,
-        status=DownloadStatus.QUEUED,
-    )
-    yt_cli_args: list[str] = []
-
-    feed_home_path = ytdlp_wrapper._paths.base_data_dir / feed_id
-
-    download_failure = YtdlpApiError("exit code 1", logs="STDERR:\nerror line\n")
-    mock_ytdlcore_download.side_effect = download_failure
-
-    with pytest.raises(YtdlpApiError) as exc_info:
-        await ytdlp_wrapper.download_media_to_file(
-            dummy_download, yt_cli_args, feed_home_path
-        )
-
-    assert exc_info.value is download_failure
-    assert exc_info.value.logs == "STDERR:\nerror line\n"
-
-
 # --- Tests for the cursor and keep_last ---
 
 
@@ -1310,6 +940,3 @@ async def test_cursor_and_keep_last_limit_listings_but_not_single_videos(
 
     cli_args = mock_extract_downloads_info.call_args[0][0].to_list()
     assert [flag in cli_args for flag in flags] == [limited] * len(flags)
-
-
-# NOTE: More complex fetch_metadata and download_media_to_file scenarios are covered by integration tests

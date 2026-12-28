@@ -1,909 +1,732 @@
-# pyright: reportPrivateUsage=false
+"""Tests for the Downloader: what an attempt leaves in the feed's row, history and files."""
 
-"""Tests for the Downloader service.
-
-This module contains unit tests for the Downloader class, which is responsible
-for processing items in the download queue, interacting with YtdlpWrapper for
-media fetching, FileManager for storage, and DownloadDatabase for status updates.
-"""
-
+import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from helpers.sources import no_podcast_source
+from helpers.alembic import run_migrations
+from helpers.database import events_of, lose_table
+from helpers.downloads import make_episode, seed_download
 import pytest
+import pytest_asyncio
 
 from anypod.config import FeedConfig
-from anypod.config.types import FeedMetadataOverrides
 from anypod.data_coordinator import RunTracker
 from anypod.data_coordinator.downloader import Downloader
-from anypod.data_coordinator.types import ArtifactDownloadResult, DownloadArtifact
-from anypod.db import DownloadDatabase
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType, TranscriptSource
+from anypod.data_coordinator.types import ArtifactDownloadResult
+from anypod.db import DownloadDatabase, FeedDatabase, RunDatabase
+from anypod.db.sqlalchemy_core import SqlalchemyCore
+from anypod.db.types import (
+    Download,
+    DownloadStatus,
+    Feed,
+    Run,
+    RunKind,
+    RunStatus,
+    RunTrigger,
+    SourceType,
+    TranscriptSource,
+)
 from anypod.exceptions import (
-    DatabaseOperationError,
     DownloadError,
     FFmpegError,
     FFProbeError,
+    MediaProcessingError,
+    SourceError,
     YtdlpApiError,
 )
 from anypod.ffmpeg import FFmpeg
 from anypod.ffprobe import FFProbe
 from anypod.file_manager import FileManager
 from anypod.media_processor import MediaProcessor, ProcessedMediaResult
+from anypod.path_manager import PathManager
+from anypod.podcast_feed import PodcastSource
 from anypod.sources import DownloadedMedia, SourceSelector
-from anypod.ytdlp_wrapper import YtdlpSource, YtdlpWrapper
+from anypod.ytdlp_wrapper import YtdlpSource
 
-RUN_ID = "run_1"
+FEED_ID = "talk"
+RUN_ID = "run-1"
+NOW = datetime.now(UTC)
 
-# Mock Feed object for testing
-MOCK_FEED = Feed(
-    id="test_feed",
-    title="Test Feed",
-    subtitle=None,
-    description=None,
-    language=None,
-    author=None,
-    remote_image_url=None,
-    is_enabled=True,
-    source_type=SourceType.UNKNOWN,
-    source_url="https://example.com/test",
-    last_successful_sync=datetime.min.replace(tzinfo=UTC),
+QUEUED, DOWNLOADED, ERROR, SKIPPED = (
+    DownloadStatus.QUEUED,
+    DownloadStatus.DOWNLOADED,
+    DownloadStatus.ERROR,
+    DownloadStatus.SKIPPED,
 )
-
-# --- Fixtures ---
-
-
-@pytest.fixture
-def mock_download_db() -> MagicMock:
-    """Provides a mock DownloadDatabase."""
-    mock = MagicMock(spec=DownloadDatabase)
-    return mock
+CREATOR = TranscriptSource.CREATOR
 
 
-@pytest.fixture
-def mock_file_manager() -> MagicMock:
-    """Provides a mock FileManager with specific async method mocks."""
-    mock = MagicMock(spec=FileManager)
-
-    mock.get_download_file_path = AsyncMock(return_value=Path("/final/video.mp4"))
-    mock.get_transcript_path = AsyncMock(return_value=Path("/transcripts/video.en.vtt"))
-    mock.image_exists = AsyncMock(return_value=False)
-    mock.get_image_path = AsyncMock(side_effect=FileNotFoundError())
-    mock.new_staging_dir = AsyncMock(return_value=Path("/data/tmp/test_feed/staging"))
-
-    async def publish(feed: str, download_id: str, staged: Path) -> Path:
-        return Path(f"/data/media/{feed}/{download_id}{staged.suffix}")
-
-    mock.publish_download_file = AsyncMock(side_effect=publish)
-
-    return mock
-
-
-@pytest.fixture
-def mock_ytdlp_wrapper() -> MagicMock:
-    """Provides a mock YtdlpWrapper."""
-    mock = MagicMock(spec=YtdlpWrapper)
-    return mock
-
-
-@pytest.fixture
-def mock_ffprobe() -> MagicMock:
-    """Provides a mock FFProbe."""
-    mock = MagicMock(spec=FFProbe)
-    mock.get_duration_seconds_from_file = AsyncMock(return_value=321)
-    return mock
-
-
-def _passthrough_media(*, media_path: Path, **_kwargs: object) -> ProcessedMediaResult:
-    """Return the original media path unchanged."""
-    return ProcessedMediaResult(file_path=media_path, converted=False)
-
-
-@pytest.fixture
-def mock_media_processor() -> MagicMock:
-    """Provides a pass-through mock MediaProcessor."""
-    mock = MagicMock(spec=MediaProcessor)
-    mock.process = AsyncMock(side_effect=_passthrough_media)
-    return mock
-
-
-@pytest.fixture
-def mock_ffmpeg() -> MagicMock:
-    """Provides a mock FFmpeg."""
-    mock = MagicMock(spec=FFmpeg)
-    return mock
-
-
-@pytest.fixture
-def run_tracker() -> MagicMock:
-    """Provides a mock RunTracker of the run downloading."""
-    mock = MagicMock(spec=RunTracker)
-    mock.run_id = RUN_ID
-    return mock
-
-
-@pytest.fixture
-def downloader(
-    mock_download_db: MagicMock,
-    mock_file_manager: MagicMock,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_ffprobe: MagicMock,
-    mock_ffmpeg: MagicMock,
-    mock_media_processor: MagicMock,
-) -> Downloader:
-    """Provides a Downloader instance with mocked dependencies."""
-    return Downloader(
-        mock_download_db,
-        mock_file_manager,
-        SourceSelector(YtdlpSource(mock_ytdlp_wrapper, None), no_podcast_source()),
-        mock_ffprobe,
-        mock_ffmpeg,
-        mock_media_processor,
+def config(**values: object) -> FeedConfig:
+    """The feed's config, which gives a download three attempts."""
+    return FeedConfig.model_validate(
+        {
+            "url": "https://example.com/talk",
+            "schedule": "0 * * * *",
+            "max_errors": 3,
+            **values,
+        }
     )
 
 
-@pytest.fixture
-def sample_download() -> Download:
-    """Provides a sample Download object."""
-    base_time = datetime(2023, 1, 1, 12, 0, 0, tzinfo=UTC)
-    return Download(
-        feed_id="test_feed",
-        id="test_dl_id_1",
-        source_url="http://example.com/video1",
-        title="Test Video 1",
-        published=base_time,
-        ext="mp4",
-        mime_type="video/mp4",
-        duration=120,
-        status=DownloadStatus.QUEUED,
-        discovered_at=base_time,
-        updated_at=base_time,
-        description="Original description",
-        filesize=0,
-    )
+class Source:
+    """A feed source that writes the files a test gives it, as yt-dlp would.
 
+    Attributes:
+        ext: The format the media arrives in.
+        image: Whether the episode has a thumbnail.
+        captions: The format of the source's captions, if it has any.
+        failure: Why every fetch fails, if it does.
+        meanwhile: What happens elsewhere while the media is fetched.
+        fetched: What was fetched, in order.
+    """
 
-@pytest.fixture
-def sample_feed_config() -> FeedConfig:
-    """Provides a sample FeedConfig object."""
-    return FeedConfig(
-        url="http://example.com/feed_url",
-        yt_args="--format best",  # type: ignore # this gets preprocessed into a dict
-        schedule="0 0 * * *",  # type: ignore
-        keep_last=10,
-        since=None,
-        max_errors=3,
-        metadata=FeedMetadataOverrides(title="Test Podcast"),  # type: ignore
-    )
+    def __init__(self, paths: PathManager) -> None:
+        self._paths = paths
+        self.ext = "mp4"
+        self.image = True
+        self.captions: str | None = "vtt"
+        self.failure: SourceError | None = None
+        self.meanwhile: Callable[[], Awaitable[object]] | None = None
+        self.fetched: list[str] = []
 
+    async def download_media(
+        self, feed_config: FeedConfig, download: Download, target_dir: Path
+    ) -> DownloadedMedia:
+        """Write the media into the staging directory, and the thumbnail into place."""
+        assert feed_config.url == config().url
+        self.fetched.append("media")
+        file = target_dir / f"{download.id}.{self.ext}"
+        file.write_bytes(b"fetched")
+        if self.meanwhile is not None:
+            await self.meanwhile()
+        if self.failure is not None:
+            raise self.failure
+        await self._write_image(download)
+        return DownloadedMedia(file_path=file, logs="yt-dlp log")
 
-# --- Tests for _handle_download_success ---
-
-
-@patch("aiofiles.os.stat", new_callable=AsyncMock, return_value=MagicMock(st_size=1024))
-async def test_handle_download_success_updates_db(
-    _mock_stat: AsyncMock,
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    mock_file_manager: MagicMock,
-    mock_ffprobe: MagicMock,
-    sample_download: Download,
-):
-    """Tests that _handle_download_success updates download, and drops a transcript of earlier media."""
-    downloaded_file = Path("/path/to/downloaded_video.mp4")
-    logs = "yt-dlp stdout/stderr"
-
-    await downloader._handle_download_success(
-        sample_download, downloaded_file, logs, 42, True, RUN_ID
-    )
-
-    mock_ffprobe.get_duration_seconds_from_file.assert_awaited_once_with(
-        downloaded_file
-    )
-    mock_download_db.mark_as_downloaded.assert_awaited_once_with(
-        sample_download.feed_id,
-        sample_download.id,
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=1024,
-        duration=321,
-        download_logs=logs,
-        thumbnail_ext=None,
-        from_status=DownloadStatus.QUEUED,
-        seconds_taken=42,
-        queue_transcription=True,
-        run_id=RUN_ID,
-    )
-    mock_file_manager.delete_raw_transcript.assert_awaited_once_with(
-        sample_download.feed_id, sample_download.id
-    )
-
-
-@patch("aiofiles.os.stat", new_callable=AsyncMock, return_value=MagicMock(st_size=1024))
-async def test_handle_download_success_updates_mime_type_from_final_file(
-    _mock_stat: AsyncMock,
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    sample_download: Download,
-):
-    """MIME type follows the final file path after post-processing."""
-    sample_download.ext = "webm"
-    sample_download.mime_type = "video/webm"
-
-    await downloader._handle_download_success(
-        sample_download,
-        Path("/path/to/downloaded_video.mp4"),
-        "logs",
-        42,
-        False,
-        RUN_ID,
-    )
-
-    marked = mock_download_db.mark_as_downloaded.call_args.kwargs
-    assert (marked["ext"], marked["mime_type"]) == ("mp4", "video/mp4")
-
-
-@patch("aiofiles.os.stat", new_callable=AsyncMock, return_value=MagicMock(st_size=1024))
-async def test_handle_download_success_uses_octet_stream_for_unknown_extension(
-    _mock_stat: AsyncMock,
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    sample_download: Download,
-):
-    """Unknown media extensions use a safe generic MIME type."""
-    await downloader._handle_download_success(
-        sample_download,
-        Path("/path/to/downloaded_video.unknownext"),
-        "logs",
-        42,
-        False,
-        RUN_ID,
-    )
-
-    marked = mock_download_db.mark_as_downloaded.call_args.kwargs
-    assert (marked["ext"], marked["mime_type"]) == (
-        "unknownext",
-        "application/octet-stream",
-    )
-
-
-@patch("aiofiles.os.stat", new_callable=AsyncMock, return_value=MagicMock(st_size=1024))
-async def test_handle_download_success_db_update_fails_raises_downloader_error(
-    _mock_stat: AsyncMock,
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    sample_download: Download,
-):
-    """Tests that DB operation failure in _handle_download_success raises DownloadError."""
-    downloaded_file = Path("/path/to/downloaded_video.mp4")
-    logs = "yt-dlp stdout/stderr"
-    db_error = DatabaseOperationError("DB boom")
-    mock_download_db.mark_as_downloaded.side_effect = db_error
-
-    with pytest.raises(DownloadError) as exc_info:
-        await downloader._handle_download_success(
-            sample_download, downloaded_file, logs, 42, False, RUN_ID
-        )
-
-    assert exc_info.value.__cause__ is db_error
-    assert exc_info.value.feed_id == sample_download.feed_id
-    assert exc_info.value.download_id == sample_download.id
-
-
-@patch("aiofiles.os.stat", new_callable=AsyncMock, return_value=MagicMock(st_size=1024))
-async def test_handle_download_success_handles_ffprobe_errors(
-    _mock_stat: AsyncMock,
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    mock_ffprobe: MagicMock,
-    sample_download: Download,
-):
-    """Even if ffprobe fails, downloading should still succeed with metadata fallback."""
-    mock_ffprobe.get_duration_seconds_from_file.side_effect = FFProbeError("probe boom")
-    downloaded_file = Path("/path/to/downloaded_video.mp4")
-    logs = "yt-dlp stdout/stderr"
-    original_duration = sample_download.duration
-
-    await downloader._handle_download_success(
-        sample_download, downloaded_file, logs, 42, False, RUN_ID
-    )
-
-    marked = mock_download_db.mark_as_downloaded.call_args.kwargs
-    assert marked["duration"] == original_duration
-
-
-# --- Tests for _handle_download_failure ---
-
-
-async def test_handle_download_failure_bumps_retries(
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-):
-    """Tests that _handle_download_failure calls bump_retries on DB manager."""
-    error = ValueError("Download exploded")
-    await downloader._handle_download_failure(
-        sample_download, sample_feed_config, error, RUN_ID
-    )
-
-    mock_download_db.bump_retries.assert_awaited_once_with(
-        feed_id=sample_download.feed_id,
-        download_id=sample_download.id,
-        error_message=str(error),
-        max_allowed_errors=sample_feed_config.max_errors,
-        from_status=DownloadStatus.QUEUED,
-        output=None,
-        run_id=RUN_ID,
-    )
-
-
-async def test_handle_download_failure_db_error_logged(
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-):
-    """Tests that DB errors during bump_retries are logged and not re-raised."""
-    error = ValueError("Download exploded")
-    mock_download_db.bump_retries.side_effect = DatabaseOperationError(
-        "DB boom for retries"
-    )
-
-    try:
-        await downloader._handle_download_failure(
-            sample_download, sample_feed_config, error, RUN_ID
-        )
-    except Exception as e:
-        pytest.fail(
-            f"_handle_download_failure should not raise an exception, but got: {e}"
-        )
-
-
-# --- Tests for download_artifacts ---
-
-
-@patch.object(Downloader, "_handle_download_success", new_callable=AsyncMock)
-@patch("anypod.data_coordinator.downloader.time")
-async def test_download_artifacts_all_success_flow(
-    mock_time: MagicMock,
-    mock_handle_success: AsyncMock,
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-    run_tracker: MagicMock,
-):
-    """Tests the success path of download_artifacts with ALL artifacts and no transcript configured."""
-    downloaded_path = Path("/final/video.mp4")
-    logs = "yt-dlp stdout/stderr"
-    mock_ytdlp_wrapper.download_media_to_file.return_value = DownloadedMedia(
-        file_path=downloaded_path,
-        logs=logs,
-    )
-
-    def set_thumbnail_ext(*_args: object, **_kwargs: object) -> None:
-        sample_download.thumbnail_ext = "jpg"
-
-    mock_handle_success.side_effect = set_thumbnail_ext
-    mock_time.monotonic.side_effect = [100.0, 142.4]
-
-    result = await downloader.download_artifacts(
-        sample_download,
-        MOCK_FEED,
-        sample_feed_config,
-        DownloadArtifact.ALL,
-        run_tracker,
-    )
-
-    assert result.media_downloaded is True
-    assert result.thumbnail_downloaded is True
-    assert result.transcript_downloaded is None
-    mock_ytdlp_wrapper.download_media_to_file.assert_called_once_with(
-        sample_download,
-        sample_feed_config.yt_args,
-        Path("/data/tmp/test_feed/staging"),
-        cookies_path=None,
-        media_conversion=sample_feed_config.media_conversion,
-    )
-    mock_ytdlp_wrapper.download_transcript_only.assert_not_awaited()
-    mock_handle_success.assert_called_once_with(
-        sample_download, downloaded_path, logs, 42, False, RUN_ID
-    )
-
-
-async def test_download_artifacts_all_downloads_transcript_through_shared_path(
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    mock_file_manager: MagicMock,
-    mock_ffmpeg: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-    run_tracker: MagicMock,
-    tmp_path: Path,
-):
-    """ALL downloads media then falls through to transcript download, MP4 embed, and persistence."""
-    sample_download.ext = "webm"  # metadata ext differs from final remuxed mp4
-    sample_download.transcript_source = TranscriptSource.CREATOR
-    sample_feed_config.transcript_lang = "en"
-
-    downloaded_path = tmp_path / "video.mp4"
-    downloaded_path.write_bytes(b"0" * 1024)
-    subtitle_path = tmp_path / "video.en.vtt"
-    subtitle_path.write_text("WEBVTT\n\n", encoding="utf-8")
-
-    mock_ytdlp_wrapper.download_media_to_file.return_value = DownloadedMedia(
-        file_path=downloaded_path,
-        logs="ok",
-    )
-    mock_file_manager.image_exists.return_value = True
-    mock_file_manager.get_download_file_path.return_value = downloaded_path
-    mock_file_manager.get_transcript_path.return_value = subtitle_path
-    mock_ytdlp_wrapper.download_transcript_only.return_value = "vtt"
-
-    async def grow_file_on_embed(
-        media_path: Path, subtitle_path: Path, lang: str
+    async def download_thumbnail(
+        self, feed_config: FeedConfig, download: Download
     ) -> None:
-        media_path.write_bytes(b"1" * 2048)
+        """Write the thumbnail into place."""
+        assert feed_config.url == config().url
+        self.fetched.append("thumbnail")
+        if self.failure is not None:
+            raise self.failure
+        await self._write_image(download)
 
-    mock_ffmpeg.embed_subtitles.side_effect = grow_file_on_embed
+    async def download_transcript(
+        self,
+        feed_config: FeedConfig,
+        download: Download,
+        transcript_lang: str,
+        transcript_source: TranscriptSource,
+    ) -> str | None:
+        """Write the captions into place."""
+        assert feed_config.url == config().url
+        self.fetched.append(f"{transcript_source.value} {transcript_lang} captions")
+        if self.failure is not None:
+            raise self.failure
+        if self.captions is not None:
+            file = await self._paths.transcript_path(
+                download.feed_id, download.id, transcript_lang, self.captions
+            )
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("captions")
+        return self.captions
 
-    result = await downloader.download_artifacts(
-        sample_download,
-        MOCK_FEED,
-        sample_feed_config,
-        DownloadArtifact.ALL,
-        run_tracker,
+    async def _write_image(self, download: Download) -> None:
+        if self.image:
+            file = await self._paths.image_path(download.feed_id, download.id, "jpg")
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"image")
+
+
+class Talk:
+    """The feed under test: its files, database and source, and the downloader between them.
+
+    Attributes:
+        ffprobe: Reads every media file as 61 seconds long unless told otherwise.
+        ffmpeg: Embeds captions by adding them to the end of the media file.
+        convert: Converts media; leaves it as it is unless told otherwise.
+    """
+
+    def __init__(self, core: SqlalchemyCore, data_dir: Path, run: RunTracker) -> None:
+        self.core = core
+        self.run = run
+        self.downloads = DownloadDatabase(core)
+        self.paths = PathManager(data_dir, "http://anypod.test")
+        self.source = Source(self.paths)
+
+        async def probe(media: Path) -> int | None:
+            return 61 if media.exists() else None
+
+        self.ffprobe = MagicMock(spec=FFProbe)
+        self.ffprobe.get_duration_seconds_from_file = AsyncMock(side_effect=probe)
+
+        async def embed(media_path: Path, subtitle_path: Path, lang: str) -> None:
+            media_path.write_bytes(media_path.read_bytes() + subtitle_path.read_bytes())
+
+        self.ffmpeg = MagicMock(spec=FFmpeg)
+        self.ffmpeg.embed_subtitles = AsyncMock(side_effect=embed)
+
+        async def keep(*, media_path: Path, **_: object) -> ProcessedMediaResult:
+            return ProcessedMediaResult(file_path=media_path, converted=False)
+
+        processor = MagicMock(spec=MediaProcessor)
+        self.convert = processor.process = AsyncMock(side_effect=keep)
+
+        self.downloader = Downloader(
+            self.downloads,
+            FileManager(self.paths),
+            SourceSelector(
+                cast(YtdlpSource, self.source), cast(PodcastSource, self.source)
+            ),
+            self.ffprobe,
+            self.ffmpeg,
+            processor,
+        )
+
+    async def store(
+        self, status: DownloadStatus = QUEUED, id: str = "ep", **values: Any
+    ) -> Download:
+        """Put an episode in the database, and return it as read back."""
+        published = {"published": NOW - timedelta(days=2)}
+        episode = make_episode(FEED_ID, id, status, **(published | values))
+        await seed_download(self.downloads, episode)
+        return await self.stored(id)
+
+    async def stored(self, id: str = "ep") -> Download:
+        """The episode as the database holds it."""
+        return await self.downloads.get_download_by_id(FEED_ID, id)
+
+    async def feed(self) -> Feed:
+        """The feed's row."""
+        return await FeedDatabase(self.core).get_feed_by_id(FEED_ID)
+
+    async def download(
+        self, download: Download, feed_config: FeedConfig | None = None
+    ) -> ArtifactDownloadResult | None:
+        """Download an episode in the run."""
+        return await self.downloader.download_one(
+            download, await self.feed(), feed_config or config(), self.run
+        )
+
+    async def refresh(
+        self,
+        download: Download,
+        feed_config: FeedConfig | None = None,
+        *,
+        thumbnail_url_changed: bool = False,
+        transcript_metadata_changed: bool = False,
+        force_transcript: bool = False,
+    ) -> tuple[bool | None, bool | None]:
+        """Refresh the files a metadata refresh found out of date."""
+        return await self.downloader.refresh_artifacts(
+            download,
+            await self.feed(),
+            feed_config or config(transcript_lang="en"),
+            thumbnail_url_changed,
+            transcript_metadata_changed,
+            force_transcript,
+        )
+
+    async def media(self, ext: str = "mp4") -> Path:
+        """Where the episode's media is served from."""
+        file = await self.paths.media_file_path(FEED_ID, "ep", ext)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        return file
+
+    async def events(self) -> list[dict[str, object]]:
+        """The details of what the run recorded about the episode, oldest first."""
+        events = await events_of(self.core, FEED_ID, "ep", RUN_ID)
+        return [{"type": e.type.value, **e.detail} for e in events]
+
+    async def staged(self) -> list[Path]:
+        """What is left of downloads in progress."""
+        roots = await self.paths.staging_roots()
+        return [left for root in roots for left in root.iterdir()]
+
+
+@pytest_asyncio.fixture
+async def talk(tmp_path: Path) -> AsyncGenerator[Talk]:
+    """A feed with no episodes yet, and a run on it."""
+    run_migrations(tmp_path / "anypod.db")
+    core = SqlalchemyCore(tmp_path)
+    await FeedDatabase(core).upsert_feed(
+        Feed(
+            id=FEED_ID,
+            is_enabled=True,
+            source_type=SourceType.PLAYLIST,
+            source_url="https://example.com/talk",
+            last_successful_sync=NOW,
+            transcribe=True,
+        )
     )
-
-    assert result.media_downloaded is True
-    assert result.thumbnail_downloaded is True
-    assert result.transcript_downloaded is True
-    mock_ytdlp_wrapper.download_media_thumbnail.assert_not_awaited()
-    mock_ytdlp_wrapper.download_transcript_only.assert_awaited_once_with(
-        download=sample_download,
-        transcript_lang="en",
-        transcript_source=TranscriptSource.CREATOR,
-        cookies_path=None,
+    run_db = RunDatabase(core)
+    await run_db.create_run(
+        Run(
+            id=RUN_ID,
+            feed_id=FEED_ID,
+            kind=RunKind.SYNC,
+            trigger=RunTrigger.API,
+            status=RunStatus.QUEUED,
+            queued_at=NOW,
+        )
     )
-    mock_ffmpeg.embed_subtitles.assert_awaited_once_with(
-        media_path=downloaded_path,
-        subtitle_path=subtitle_path,
-        lang="en",
+    run = RunTracker(run_db, await run_db.start_run(RUN_ID, "rev"))
+    yield Talk(core, tmp_path / "data", run)
+    await core.close()
+
+
+# --- Downloading an episode ---
+
+
+async def test_a_download_is_served_and_described_by_what_arrived(talk: Talk) -> None:
+    """Size and length come from the file, its log is kept, and nothing stays in staging."""
+    old_transcript = talk.paths.raw_transcript_path(FEED_ID, "ep")
+    old_transcript.parent.mkdir(parents=True)
+    old_transcript.write_text("{}")
+
+    with patch("anypod.data_coordinator.downloader.time") as clock:
+        clock.monotonic.side_effect = [100.0, 141.6]
+        result = await talk.download(await talk.store(), config(transcribe=True))
+
+    assert result == ArtifactDownloadResult(
+        media_downloaded=True, thumbnail_downloaded=True, transcript_downloaded=None
     )
-    mock_download_db.set_transcript_metadata.assert_awaited_once_with(
-        feed_id=sample_download.feed_id,
-        download_id=sample_download.id,
-        transcript_ext="vtt",
-        transcript_lang="en",
-        transcript_source=TranscriptSource.CREATOR,
-        filesize=2048,
-    )
-    assert sample_download.ext == "mp4"
-    assert sample_download.filesize == 2048
+    assert (await talk.media()).read_bytes() == b"fetched"
+    stored = await talk.stored()
+    assert (stored.status, stored.filesize, stored.duration) == (DOWNLOADED, 7, 61)
+    assert (stored.thumbnail_ext, stored.download_logs) == ("jpg", "yt-dlp log")
+    assert stored.transcription_queued_at is not None
+    assert not old_transcript.exists()
+    assert await talk.staged() == []
+    [downloaded] = await talk.events()
+    assert (downloaded["type"], downloaded["filesize"]) == ("downloaded", 7)
+    assert downloaded["seconds_taken"] == 42
 
 
-async def test_download_artifacts_transcript_only_embeds_into_mp4_and_updates_filesize(
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    mock_file_manager: MagicMock,
-    mock_ffmpeg: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-    tmp_path: Path,
-):
-    """Standalone TRANSCRIPT download embeds subtitles into existing MP4 and updates filesize."""
-    sample_download.status = DownloadStatus.DOWNLOADED
-    sample_download.ext = "mp4"
-    sample_download.filesize = 1000
-    sample_download.transcript_source = TranscriptSource.AUTO
-    sample_feed_config.transcript_lang = "en"
+async def test_a_download_without_a_thumbnail_says_so(talk: Talk) -> None:
+    """A thumbnail the source did not give is not claimed, and a feed that does not transcribe queues nothing."""
+    talk.source.image = False
 
-    media_path = tmp_path / "video.mp4"
-    media_path.write_bytes(b"0" * 1000)
-    subtitle_path = tmp_path / "video.en.vtt"
-    subtitle_path.write_text("WEBVTT\n\n", encoding="utf-8")
+    result = await talk.download(await talk.store())
 
-    mock_file_manager.get_download_file_path.return_value = media_path
-    mock_file_manager.get_transcript_path.return_value = subtitle_path
-    mock_ytdlp_wrapper.download_transcript_only.return_value = "vtt"
-
-    async def grow_file_on_embed(
-        media_path: Path, subtitle_path: Path, lang: str
-    ) -> None:
-        media_path.write_bytes(b"1" * 4096)
-
-    mock_ffmpeg.embed_subtitles.side_effect = grow_file_on_embed
-
-    result = await downloader.download_artifacts(
-        sample_download,
-        MOCK_FEED,
-        sample_feed_config,
-        DownloadArtifact.TRANSCRIPT,
-        None,
-    )
-
-    assert result.transcript_downloaded is True
-    mock_ffmpeg.embed_subtitles.assert_awaited_once_with(
-        media_path=media_path,
-        subtitle_path=subtitle_path,
-        lang="en",
-    )
-    mock_download_db.set_transcript_metadata.assert_awaited_once_with(
-        feed_id=sample_download.feed_id,
-        download_id=sample_download.id,
-        transcript_ext="vtt",
-        transcript_lang="en",
-        transcript_source=TranscriptSource.AUTO,
-        filesize=4096,
-    )
-    assert sample_download.filesize == 4096
-
-
-@pytest.mark.parametrize("ext", ["m4a", "mp3", "opus"])
-async def test_download_artifacts_transcript_only_skips_embed_for_audio(
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    mock_ffmpeg: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-    ext: str,
-):
-    """Audio-only containers skip FFmpeg subtitle embedding and leave filesize untouched."""
-    sample_download.status = DownloadStatus.DOWNLOADED
-    sample_download.ext = ext
-    sample_download.filesize = 1000
-    sample_download.transcript_source = TranscriptSource.CREATOR
-    sample_feed_config.transcript_lang = "en"
-    mock_ytdlp_wrapper.download_transcript_only.return_value = "vtt"
-
-    result = await downloader.download_artifacts(
-        sample_download,
-        MOCK_FEED,
-        sample_feed_config,
-        DownloadArtifact.TRANSCRIPT,
-        None,
-    )
-
-    assert result.transcript_downloaded is True
-    mock_ffmpeg.embed_subtitles.assert_not_awaited()
-    mock_download_db.set_transcript_metadata.assert_awaited_once_with(
-        feed_id=sample_download.feed_id,
-        download_id=sample_download.id,
-        transcript_ext="vtt",
-        transcript_lang="en",
-        transcript_source=TranscriptSource.CREATOR,
-        filesize=None,
-    )
-    assert sample_download.filesize == 1000
-
-
-async def test_download_artifacts_transcript_only_ffmpeg_failure_is_best_effort(
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    mock_ffmpeg: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-):
-    """FFmpeg failure during subtitle embed still persists transcript metadata."""
-    sample_download.status = DownloadStatus.DOWNLOADED
-    sample_download.ext = "mp4"
-    sample_download.filesize = 1000
-    sample_download.transcript_source = TranscriptSource.CREATOR
-    sample_feed_config.transcript_lang = "en"
-    mock_ytdlp_wrapper.download_transcript_only.return_value = "vtt"
-    mock_ffmpeg.embed_subtitles.side_effect = FFmpegError("remux boom")
-
-    result = await downloader.download_artifacts(
-        sample_download,
-        MOCK_FEED,
-        sample_feed_config,
-        DownloadArtifact.TRANSCRIPT,
-        None,
-    )
-
-    assert result.transcript_downloaded is True
-    assert result.errors == []
-    mock_download_db.set_transcript_metadata.assert_awaited_once_with(
-        feed_id=sample_download.feed_id,
-        download_id=sample_download.id,
-        transcript_ext="vtt",
-        transcript_lang="en",
-        transcript_source=TranscriptSource.CREATOR,
-        filesize=None,
-    )
-    assert sample_download.filesize == 1000
+    assert result is not None
+    assert result.thumbnail_downloaded is False
+    stored = await talk.stored()
+    assert (stored.thumbnail_ext, stored.transcription_queued_at) == (None, None)
 
 
 @pytest.mark.parametrize(
-    "transcript_source",
-    [TranscriptSource.NOT_AVAILABLE, None],
+    ("ext", "mime_type"),
+    [("m4a", "audio/mp4"), ("unheard-of", "application/octet-stream")],
 )
-@patch.object(Downloader, "_handle_download_success", new_callable=AsyncMock)
-async def test_download_artifacts_all_transcript_not_applicable_is_none(
-    mock_handle_success: AsyncMock,
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-    run_tracker: MagicMock,
-    transcript_source: TranscriptSource | None,
-):
-    """Returns None for transcript_downloaded when transcript is not applicable."""
-    sample_download.transcript_source = transcript_source
-    sample_feed_config.transcript_lang = "en"
+async def test_a_download_in_another_format_leaves_the_old_file_to_the_caller(
+    talk: Talk, ext: str, mime_type: str
+) -> None:
+    """The row describes the new file; the old one stays while the RSS still links to it."""
+    talk.source.ext = ext
+    (await talk.media("mp4")).write_bytes(b"old")
 
-    downloaded_path = Path("/final/video.mp4")
-    mock_ytdlp_wrapper.download_media_to_file.return_value = DownloadedMedia(
-        file_path=downloaded_path,
-        logs="ok",
+    result = await talk.download(await talk.store(DOWNLOADED))
+
+    assert result is not None
+    assert result.superseded_media_ext == "mp4"
+    stored = await talk.stored()
+    assert (stored.ext, stored.mime_type) == (ext, mime_type)
+    assert (await talk.media(ext)).read_bytes() == b"fetched"
+    assert (await talk.media("mp4")).read_bytes() == b"old"
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        AsyncMock(side_effect=FFProbeError("unreadable")),
+        AsyncMock(return_value=0),
+    ],
+    ids=["failed", "zero"],
+)
+async def test_media_whose_length_cannot_be_read_keeps_the_sources(
+    talk: Talk, probe: AsyncMock
+) -> None:
+    """The download succeeds with the duration the source gave."""
+    talk.ffprobe.get_duration_seconds_from_file = probe
+
+    await talk.download(await talk.store())
+
+    stored = await talk.stored()
+    assert (stored.status, stored.duration) == (DOWNLOADED, 600)
+
+
+@pytest.mark.parametrize(
+    ("source_type", "keep_delivered_audio"),
+    [(SourceType.PLAYLIST, False), (SourceType.PODCAST, True)],
+)
+async def test_converted_media_is_what_is_served(
+    talk: Talk, source_type: SourceType, keep_delivered_audio: bool
+) -> None:
+    """The conversion gets the feed's settings and the thumbnail, and its log follows the source's."""
+    asked: dict[str, object] = {}
+
+    async def convert(*, media_path: Path, **settings: object) -> ProcessedMediaResult:
+        asked.update(settings)
+        converted = media_path.with_suffix(".m4a")
+        converted.write_bytes(b"smaller")
+        return ProcessedMediaResult(converted, converted=True, logs="ffmpeg log")
+
+    talk.convert.side_effect = convert
+    feed = await talk.feed()
+    feed.source_type = source_type
+    await FeedDatabase(talk.core).upsert_feed(feed)
+
+    await talk.download(await talk.store(), config(media_conversion="light"))
+
+    assert (await talk.media("m4a")).read_bytes() == b"smaller"
+    stored = await talk.stored()
+    assert (stored.ext, stored.download_logs) == ("m4a", "yt-dlp log\n\nffmpeg log")
+    assert asked == {
+        "feed_id": FEED_ID,
+        "download_id": "ep",
+        "source_url": "https://example.com/talk/ep",
+        "preset": "light",
+        "embed_thumbnail": True,
+        "thumbnail_path": await talk.paths.image_path(FEED_ID, "ep", "jpg"),
+        "keep_delivered_audio": keep_delivered_audio,
+    }
+
+
+@pytest.mark.parametrize(
+    ("failing", "logs", "output"),
+    [
+        ("fetch", "ERROR: HTTP 500", "ERROR: HTTP 500"),
+        ("conversion", "yt-dlp log\n\nffmpeg log", "ffmpeg log"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("attempts_before", "status"), [(0, QUEUED), (2, ERROR)], ids=["first", "last"]
+)
+async def test_a_failed_download_costs_an_attempt(
+    talk: Talk,
+    failing: str,
+    logs: str,
+    output: str,
+    attempts_before: int,
+    status: DownloadStatus,
+) -> None:
+    """The failure is raised, what the tool printed is kept, and the last attempt gives up."""
+    if failing == "fetch":
+        talk.source.failure = YtdlpApiError("HTTP 500", logs="ERROR: HTTP 500")
+    else:
+        talk.convert.side_effect = MediaProcessingError("no", logs="ffmpeg log")
+
+    with pytest.raises(DownloadError) as raised:
+        await talk.download(await talk.store(retries=attempts_before))
+
+    assert (raised.value.feed_id, raised.value.download_id) == (FEED_ID, "ep")
+    stored = await talk.stored()
+    assert (stored.status, stored.retries) == (status, attempts_before + 1)
+    assert stored.last_error == str(raised.value)
+    assert stored.download_logs == logs
+    [failed] = await talk.events()
+    assert (failed["type"], failed["output"]) == ("failed", output)
+    assert not (await talk.media()).exists()
+    assert await talk.staged() == []
+
+
+async def test_a_failed_redownload_keeps_the_episode_it_has(talk: Talk) -> None:
+    """The row, its log and the served file stay; only the history says it failed."""
+    (await talk.media()).write_bytes(b"old")
+    before = await talk.store(DOWNLOADED, download_logs="old log")
+    talk.source.failure = YtdlpApiError("HTTP 500", logs="ERROR: HTTP 500")
+
+    with pytest.raises(DownloadError):
+        await talk.download(before)
+
+    stored = await talk.stored()
+    assert (stored.status, stored.retries) == (DOWNLOADED, 0)
+    assert stored.download_logs == "old log"
+    assert (await talk.media()).read_bytes() == b"old"
+    [failed] = await talk.events()
+    assert (failed["type"], failed["output"]) == ("failed", "ERROR: HTTP 500")
+
+
+@pytest.mark.parametrize("failure", [None, YtdlpApiError("HTTP 500")])
+async def test_an_episode_removed_while_it_is_fetched_stays_removed(
+    talk: Talk, failure: YtdlpApiError | None
+) -> None:
+    """Neither the file nor the failure is kept, and nothing is raised."""
+    talk.source.failure = failure
+    talk.source.meanwhile = lambda: talk.downloads.skip_download(FEED_ID, "ep", "no")
+
+    assert await talk.download(await talk.store()) is None
+
+    stored = await talk.stored()
+    assert (stored.status, stored.retries) == (SKIPPED, 0)
+    assert not (await talk.media()).exists()
+    assert await talk.events() == []
+
+
+@pytest.mark.parametrize(
+    ("ext", "kept"), [("mp4", True), ("m4a", False)], ids=["recorded_path", "new_path"]
+)
+async def test_a_file_the_database_cannot_record_is_deleted_unless_the_row_names_it(
+    talk: Talk, ext: str, kept: bool
+) -> None:
+    """A database failure is raised, and leaves no file that nothing serves."""
+    talk.source.ext = ext
+    talk.source.meanwhile = lambda: lose_table(talk.core, "event")
+
+    with pytest.raises(DownloadError) as raised:
+        await talk.download(await talk.store())
+
+    assert (raised.value.feed_id, raised.value.download_id) == (FEED_ID, "ep")
+    assert (await talk.media(ext)).exists() is kept
+
+
+async def test_a_file_that_cannot_be_put_in_place_costs_an_attempt(talk: Talk) -> None:
+    """A full or read-only disk is a failed download like any other."""
+    with (
+        patch("aiofiles.os.replace", new=AsyncMock(side_effect=OSError)),
+        pytest.raises(DownloadError) as raised,
+    ):
+        await talk.download(await talk.store())
+
+    assert (raised.value.feed_id, raised.value.download_id) == (FEED_ID, "ep")
+    stored = await talk.stored()
+    assert (stored.status, stored.retries) == (QUEUED, 1)
+    assert stored.last_error == str(raised.value)
+    assert [event["type"] for event in await talk.events()] == ["failed"]
+    assert await talk.staged() == []
+
+
+async def test_a_download_cut_off_leaves_the_episode_queued(talk: Talk) -> None:
+    """A shutdown costs no attempt, and the unfinished file is deleted."""
+    talk.convert.side_effect = asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await talk.download(await talk.store())
+
+    stored = await talk.stored()
+    assert (stored.status, stored.retries) == (QUEUED, 0)
+    assert await talk.staged() == []
+
+
+# --- The source's captions ---
+
+
+async def test_captions_are_embedded_in_a_video(talk: Talk) -> None:
+    """The media that arrived decides that, not what the source announced; its size counts the captions."""
+    episode = await talk.store(
+        ext="webm", mime_type="video/webm", transcript_source=CREATOR
     )
 
-    def set_thumbnail_ext(*_args: object, **_kwargs: object) -> None:
-        sample_download.thumbnail_ext = "jpg"
+    result = await talk.download(episode, config(transcript_lang="en"))
 
-    mock_handle_success.side_effect = set_thumbnail_ext
+    assert result is not None
+    assert result.transcript_downloaded is True
+    assert talk.source.fetched == ["media", "creator en captions"]
+    assert (await talk.media()).read_bytes() == b"fetchedcaptions"
+    stored = await talk.stored()
+    assert (stored.transcript_ext, stored.transcript_lang) == ("vtt", "en")
+    assert stored.transcript_source == CREATOR
+    assert (stored.ext, stored.mime_type) == ("mp4", "video/mp4")
+    assert stored.filesize == episode.filesize == len(b"fetchedcaptions")
 
-    result = await downloader.download_artifacts(
-        sample_download,
-        MOCK_FEED,
-        sample_feed_config,
-        DownloadArtifact.ALL,
-        run_tracker,
+
+@pytest.mark.parametrize("why", ["audio", "ffmpeg"])
+async def test_captions_that_cannot_be_embedded_are_still_served(
+    talk: Talk, why: str
+) -> None:
+    """Audio has no captions track, and a failed embed leaves the media as it was."""
+    ext = "m4a" if why == "audio" else "mp4"
+    talk.source.ext = ext
+    if why == "ffmpeg":
+        talk.ffmpeg.embed_subtitles.side_effect = FFmpegError("no")
+
+    result = await talk.download(
+        await talk.store(transcript_source=CREATOR), config(transcript_lang="en")
     )
 
-    assert result.media_downloaded is True
-    assert result.thumbnail_downloaded is True
+    assert result is not None
+    assert (result.transcript_downloaded, result.errors) == (True, [])
+    assert (await talk.media(ext)).read_bytes() == b"fetched"
+    stored = await talk.stored()
+    assert (stored.transcript_ext, stored.filesize) == ("vtt", 7)
+
+
+async def test_an_episode_whose_captions_are_missing_is_still_downloaded(
+    talk: Talk,
+) -> None:
+    """Captions are extra: without them the episode is served and names none."""
+    talk.source.captions = None
+
+    result = await talk.download(
+        await talk.store(transcript_source=CREATOR), config(transcript_lang="en")
+    )
+
+    assert result is not None
+    assert (result.media_downloaded, result.transcript_downloaded) == (True, False)
+    stored = await talk.stored()
+    assert (stored.status, stored.transcript_ext) == (DOWNLOADED, None)
+
+
+@pytest.mark.parametrize(
+    ("lang", "source"),
+    [(None, CREATOR), ("en", None), ("en", TranscriptSource.NOT_AVAILABLE)],
+)
+async def test_captions_nobody_wants_or_has_are_not_asked_for(
+    talk: Talk, lang: str | None, source: TranscriptSource | None
+) -> None:
+    """The feed must name a language, and the source must have captions."""
+    result = await talk.download(
+        await talk.store(transcript_source=source), config(transcript_lang=lang)
+    )
+
+    assert result is not None
     assert result.transcript_downloaded is None
+    assert talk.source.fetched == ["media"]
 
 
-async def test_download_artifacts_all_ytdlp_failure_returns_failure(
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-    run_tracker: MagicMock,
-):
-    """Tests that YtdlpApiError during download returns failure result."""
-    original_ytdlp_error = YtdlpApiError(
-        message="yt-dlp failed",
-        feed_id=sample_download.feed_id,
-        download_id=sample_download.id,
-        logs="stderr output",
-    )
-    mock_ytdlp_wrapper.download_media_to_file.side_effect = original_ytdlp_error
+# --- Refreshing an episode's files ---
 
-    result = await downloader.download_artifacts(
-        sample_download,
-        MOCK_FEED,
-        sample_feed_config,
-        DownloadArtifact.ALL,
-        run_tracker,
-    )
 
-    assert result.media_downloaded is False
-    assert len(result.errors) == 1
-    downloader.download_db.set_download_logs.assert_awaited_once_with(  # type: ignore[attr-defined] this is an AsyncMock
-        feed_id=sample_download.feed_id,
-        download_id=sample_download.id,
-        logs="stderr output",
+@pytest.mark.parametrize(
+    ("thumbnail_ext", "url", "url_changed", "fetched"),
+    [
+        ("jpg", "https://example.com/new.jpg", True, True),
+        (None, "https://example.com/new.jpg", False, True),
+        (None, None, False, False),
+        ("jpg", "https://example.com/new.jpg", False, False),
+    ],
+    ids=["changed", "missing", "none", "up_to_date"],
+)
+async def test_refresh_fetches_a_new_or_missing_thumbnail(
+    talk: Talk,
+    thumbnail_ext: str | None,
+    url: str | None,
+    url_changed: bool,
+    fetched: bool,
+) -> None:
+    """The media is not fetched again for it."""
+    episode = await talk.store(
+        DOWNLOADED, thumbnail_ext=thumbnail_ext, remote_thumbnail_url=url
     )
 
+    results = await talk.refresh(episode, thumbnail_url_changed=url_changed)
 
-# --- Tests for get_ready_downloads and download_one ---
-
-
-async def test_get_ready_downloads_db_fetch_error_raises_downloader_error(
-    downloader: Downloader, mock_download_db: MagicMock, sample_feed_config: FeedConfig
-):
-    """Tests that DB error when fetching queued items raises DownloadError."""
-    db_error = DatabaseOperationError("DB fetch failed")
-    mock_download_db.get_downloads_by_status.side_effect = db_error
-
-    with pytest.raises(DownloadError) as exc_info:
-        await downloader.get_ready_downloads("test_feed", sample_feed_config)
-
-    assert exc_info.value.feed_id == "test_feed"
-    assert exc_info.value.__cause__ is db_error
+    assert results == (True if fetched else None, None)
+    assert talk.source.fetched == (["thumbnail"] if fetched else [])
+    if fetched:
+        assert (await talk.stored()).thumbnail_ext == "jpg"
 
 
-@patch.object(Downloader, "download_artifacts", new_callable=AsyncMock)
-@patch.object(Downloader, "_handle_download_failure", new_callable=AsyncMock)
-async def test_download_one_succeeds_when_only_the_transcript_fails(
-    mock_handle_failure: AsyncMock,
-    mock_download_artifacts: AsyncMock,
-    downloader: Downloader,
-    sample_feed_config: FeedConfig,
-    sample_download: Download,
-):
-    """Best-effort transcript failure after media succeeds does not fail or bump retries."""
-    mock_download_artifacts.return_value = ArtifactDownloadResult(
-        media_downloaded=True,
-        thumbnail_downloaded=True,
-        transcript_downloaded=False,
+@pytest.mark.parametrize("why", ["source", "no_file", "database"])
+async def test_refresh_reports_a_thumbnail_it_could_not_get(
+    talk: Talk, why: str
+) -> None:
+    """The row does not name a thumbnail that is not there."""
+    episode = await talk.store(DOWNLOADED)
+    if why == "source":
+        talk.source.failure = YtdlpApiError("HTTP 500")
+    elif why == "no_file":
+        talk.source.image = False
+    else:
+        await lose_table(talk.core, "download")
+
+    assert await talk.refresh(episode, thumbnail_url_changed=True) == (False, None)
+
+    if why != "database":
+        assert (await talk.stored()).thumbnail_ext is None
+
+
+@pytest.mark.parametrize(
+    ("changed", "forced", "lang", "source", "fetched"),
+    [
+        (True, False, "en", TranscriptSource.AUTO, True),
+        (False, True, "en", CREATOR, True),
+        (False, False, "en", CREATOR, False),
+        (True, True, None, CREATOR, False),
+        (True, True, "en", TranscriptSource.NOT_AVAILABLE, False),
+    ],
+    ids=["changed", "forced", "up_to_date", "not_configured", "not_available"],
+)
+async def test_refresh_fetches_captions_that_changed_or_were_asked_for(
+    talk: Talk,
+    changed: bool,
+    forced: bool,
+    lang: str | None,
+    source: TranscriptSource,
+    fetched: bool,
+) -> None:
+    """They are embedded in the media the episode already has."""
+    (await talk.media()).write_bytes(b"old")
+    episode = await talk.store(DOWNLOADED, transcript_source=source, filesize=3)
+
+    results = await talk.refresh(
+        episode,
+        config(transcript_lang=lang),
+        transcript_metadata_changed=changed,
+        force_transcript=forced,
     )
 
-    assert await downloader.download_one(
-        sample_download, MOCK_FEED, sample_feed_config, None
-    )
-    mock_handle_failure.assert_not_awaited()
+    assert results == (None, True if fetched else None)
+    assert talk.source.fetched == ([f"{source.value} en captions"] if fetched else [])
+    assert (await talk.stored()).filesize == (len(b"oldcaptions") if fetched else 3)
 
 
-# --- Tests for download_delay filtering ---
+@pytest.mark.parametrize("why", ["source", "database"])
+async def test_refresh_reports_captions_it_could_not_get(talk: Talk, why: str) -> None:
+    """A failure of the source or the database is reported, not raised."""
+    episode = await talk.store(DOWNLOADED, transcript_source=CREATOR)
+    if why == "source":
+        talk.source.failure = YtdlpApiError("HTTP 500")
+    else:
+        await lose_table(talk.core, "download")
+
+    assert await talk.refresh(episode, force_transcript=True) == (None, False)
 
 
-@pytest.fixture
-def feed_config_with_delay() -> FeedConfig:
-    """Provides a FeedConfig with download_delay configured."""
-    return FeedConfig(
-        url="http://example.com/feed_url",
-        yt_args="--format best",  # type: ignore # this gets preprocessed
-        schedule="0 0 * * *",  # type: ignore
-        keep_last=10,
-        since=None,
-        max_errors=3,
-        download_delay=timedelta(hours=24),
-        metadata=FeedMetadataOverrides(title="Test Podcast"),  # type: ignore
-    )
+async def test_captions_without_the_media_are_still_served(talk: Talk) -> None:
+    """An episode whose media is gone from disk has nothing to embed them in."""
+    episode = await talk.store(DOWNLOADED, transcript_source=CREATOR)
+
+    assert await talk.refresh(episode, force_transcript=True) == (None, True)
+
+    assert (await talk.stored()).transcript_ext == "vtt"
 
 
-async def test_get_ready_downloads_skips_downloads_within_the_delay(
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    feed_config_with_delay: FeedConfig,
-    sample_download: Download,
-):
-    """Downloads published within the delay window are skipped."""
-    now = datetime.now(UTC)
-
-    old_download = sample_download.model_copy(
-        update={
-            "id": "old_dl",
-            "published": now - timedelta(hours=48),
-        }
-    )
-    recent_download = sample_download.model_copy(
-        update={
-            "id": "recent_dl",
-            "published": now - timedelta(hours=12),
-        }
-    )
-
-    mock_download_db.get_downloads_by_status.return_value = [
-        old_download,
-        recent_download,
-    ]
-
-    ready = await downloader.get_ready_downloads("test_feed", feed_config_with_delay)
-
-    assert ready == [old_download]
+# --- Choosing what to download ---
 
 
-async def test_get_ready_downloads_without_delay_returns_all(
-    downloader: Downloader,
-    mock_download_db: MagicMock,
-    sample_feed_config: FeedConfig,
-    sample_download: Download,
-):
-    """Without download_delay configured, a download published just now is ready."""
-    now = datetime.now(UTC)
+@pytest.mark.parametrize(("delay", "ready"), [(None, ["new", "old"]), ("24h", ["old"])])
+async def test_queued_episodes_wait_out_the_feeds_delay(
+    talk: Talk, delay: str | None, ready: list[str]
+) -> None:
+    """Only the feed's own queued episodes are ready, the newest first."""
+    other = (await talk.feed()).model_copy(update={"id": "other"})
+    await FeedDatabase(talk.core).upsert_feed(other)
+    await seed_download(talk.downloads, make_episode("other", "others", QUEUED))
+    await talk.store(id="old", published=NOW - timedelta(hours=25))
+    await talk.store(id="new", published=NOW - timedelta(hours=23))
+    await talk.store(DOWNLOADED, id="done")
 
-    recent_download = sample_download.model_copy(
-        update={
-            "id": "recent_dl",
-            "published": now - timedelta(minutes=5),
-        }
+    found = await talk.downloader.get_ready_downloads(
+        FEED_ID, config(download_delay=delay)
     )
 
-    mock_download_db.get_downloads_by_status.return_value = [recent_download]
-
-    ready = await downloader.get_ready_downloads("test_feed", sample_feed_config)
-
-    assert ready == [recent_download]
+    assert [d.id for d in found] == ready
 
 
-# --- Tests for download_artifacts with THUMBNAIL ---
+async def test_a_queue_that_cannot_be_read_is_a_download_error(talk: Talk) -> None:
+    """The error names the feed."""
+    await lose_table(talk.core, "download")
 
+    with pytest.raises(DownloadError) as raised:
+        await talk.downloader.get_ready_downloads(FEED_ID, config())
 
-async def test_download_artifacts_thumbnail_only_success(
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    mock_file_manager: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-):
-    """Tests successful thumbnail-only download updates database and returns True."""
-    mock_file_manager.image_exists.return_value = True
-
-    result = await downloader.download_artifacts(
-        sample_download, MOCK_FEED, sample_feed_config, DownloadArtifact.THUMBNAIL, None
-    )
-
-    assert result.thumbnail_downloaded is True
-    mock_ytdlp_wrapper.download_media_thumbnail.assert_awaited_once_with(
-        sample_download, sample_feed_config.yt_args, None
-    )
-    mock_file_manager.image_exists.assert_awaited_once_with(
-        sample_download.feed_id, sample_download.id, "jpg"
-    )
-    mock_download_db.set_thumbnail_extension.assert_awaited_once_with(
-        sample_download.feed_id, sample_download.id, "jpg"
-    )
-
-
-async def test_download_artifacts_thumbnail_only_ytdlp_failure(
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-):
-    """Tests yt-dlp failure returns False without updating database."""
-    mock_ytdlp_wrapper.download_media_thumbnail.side_effect = YtdlpApiError(
-        message="Thumbnail fetch failed",
-        feed_id=sample_download.feed_id,
-        download_id=sample_download.id,
-    )
-
-    result = await downloader.download_artifacts(
-        sample_download, MOCK_FEED, sample_feed_config, DownloadArtifact.THUMBNAIL, None
-    )
-
-    assert result.thumbnail_downloaded is False
-    mock_ytdlp_wrapper.download_media_thumbnail.assert_awaited_once()
-    mock_download_db.set_thumbnail_extension.assert_not_awaited()
-
-
-async def test_download_artifacts_thumbnail_only_file_not_found(
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    mock_file_manager: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-):
-    """Tests returns False when thumbnail file not found after download."""
-    mock_file_manager.image_exists.return_value = False
-
-    result = await downloader.download_artifacts(
-        sample_download, MOCK_FEED, sample_feed_config, DownloadArtifact.THUMBNAIL, None
-    )
-
-    assert result.thumbnail_downloaded is False
-    mock_ytdlp_wrapper.download_media_thumbnail.assert_awaited_once()
-    mock_file_manager.image_exists.assert_awaited_once()
-    mock_download_db.set_thumbnail_extension.assert_not_awaited()
-
-
-async def test_download_artifacts_thumbnail_only_db_failure(
-    downloader: Downloader,
-    mock_ytdlp_wrapper: MagicMock,
-    mock_download_db: MagicMock,
-    mock_file_manager: MagicMock,
-    sample_download: Download,
-    sample_feed_config: FeedConfig,
-):
-    """Tests database failure returns error in result."""
-    mock_file_manager.image_exists.return_value = True
-    db_error = DatabaseOperationError("DB update failed")
-    mock_download_db.set_thumbnail_extension.side_effect = db_error
-
-    result = await downloader.download_artifacts(
-        sample_download, MOCK_FEED, sample_feed_config, DownloadArtifact.THUMBNAIL, None
-    )
-
-    assert result.thumbnail_downloaded is False
-    assert len(result.errors) == 1
-    assert isinstance(result.errors[0], DownloadError)
-    assert result.errors[0].__cause__ is db_error
-    assert result.errors[0].feed_id == sample_download.feed_id
-    assert result.errors[0].download_id == sample_download.id
-    mock_ytdlp_wrapper.download_media_thumbnail.assert_awaited_once()
-    mock_download_db.set_thumbnail_extension.assert_awaited_once()
+    assert raised.value.feed_id == FEED_ID

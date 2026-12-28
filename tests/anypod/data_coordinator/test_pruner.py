@@ -1,685 +1,269 @@
-# pyright: reportPrivateUsage=false
+"""Tests for the Pruner: which episodes a retention rule archives, and which files go with them."""
 
-"""Tests for the Pruner service.
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
+import os
+from pathlib import Path
+from unittest.mock import patch
 
-This module contains unit tests for the Pruner class, which is responsible
-for identifying and removing old downloads according to configured retention
-rules, including file deletion and database record archiving.
-"""
-
-import datetime
-from unittest.mock import AsyncMock, MagicMock, call
-
+from helpers.admin_seed import make_download
+from helpers.alembic import run_migrations
+from helpers.database import events_of, lose_table
+from helpers.downloads import seed_download
 import pytest
+import pytest_asyncio
 
 from anypod.data_coordinator.pruner import Pruner
-from anypod.db import DownloadDatabase
-from anypod.db.types import ArchiveRule, Download, DownloadStatus
-from anypod.exceptions import (
-    DatabaseOperationError,
-    DownloadStatusChangedError,
-    FileOperationError,
-    PruneError,
-)
+from anypod.db import DownloadDatabase, FeedDatabase
+from anypod.db.sqlalchemy_core import SqlalchemyCore
+from anypod.db.types import Download, DownloadStatus, Feed, SourceType
+from anypod.exceptions import PruneError
 from anypod.file_manager import FileManager
+from anypod.path_manager import PathManager
 
-RUN_ID = "run_1"
+FEED_ID = "talk"
+RUN_ID = "run-1"
 
-# --- Fixtures ---
+DOWNLOADED, ARCHIVED, SKIPPED = (
+    DownloadStatus.DOWNLOADED,
+    DownloadStatus.ARCHIVED,
+    DownloadStatus.SKIPPED,
+)
 
-
-@pytest.fixture
-def mock_download_db() -> MagicMock:
-    """Provides a mock DownloadDatabase."""
-    mock = MagicMock(spec=DownloadDatabase)
-    return mock
-
-
-@pytest.fixture
-def mock_file_manager() -> AsyncMock:
-    """Provides a mock FileManager."""
-    return AsyncMock(spec=FileManager)
+BY_KEEP_LAST = [
+    "Archived: it is older than the newest keep_last downloads; its media is deleted."
+]
+BY_SINCE = ["Archived: it was published before since; its media is deleted."]
 
 
-@pytest.fixture
-def pruner(
-    mock_download_db: MagicMock,
-    mock_file_manager: AsyncMock,
-) -> Pruner:
-    """Provides a Pruner instance with mocked dependencies."""
-    return Pruner(mock_download_db, mock_file_manager)
+class Talk:
+    """A feed with files on disk, and the pruner over it."""
 
+    def __init__(self, core: SqlalchemyCore, data_dir: Path) -> None:
+        self.core = core
+        self.downloads = DownloadDatabase(core)
+        self.paths = PathManager(data_dir, "http://anypod.test")
+        self.pruner = Pruner(self.downloads, FileManager(self.paths))
 
-@pytest.fixture
-def sample_downloaded_item() -> Download:
-    """Provides a sample Download object with DOWNLOADED status."""
-    base_time = datetime.datetime(2023, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
-    return Download(
-        feed_id="test_feed",
-        id="test_dl_id_1",
-        source_url="http://example.com/video1",
-        title="Test Video 1",
-        published=base_time,
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=1024000,
-        duration=120,
-        status=DownloadStatus.DOWNLOADED,
-        discovered_at=base_time,
-        updated_at=base_time,
-    )
+    async def store(
+        self, id: str, day: int, status: DownloadStatus = DOWNLOADED
+    ) -> dict[str, Path]:
+        """Store an episode published on a day of November, and write its files if it has any.
 
+        Returns:
+            Each of its files, by what it holds.
+        """
+        download = make_download(
+            id, status, id, datetime(2026, 11, day, tzinfo=UTC), FEED_ID
+        )
+        if status != DOWNLOADED:
+            await seed_download(self.downloads, download)
+            return {}
+        download.thumbnail_ext = "jpg"
+        download.transcript_lang, download.transcript_ext = "en", "vtt"
+        await seed_download(self.downloads, download)
+        files = {
+            "media": await self.paths.media_file_path(FEED_ID, id, "mp4"),
+            "image": await self.paths.image_path(FEED_ID, id, "jpg"),
+            "captions": await self.paths.transcript_path(FEED_ID, id, "en", "vtt"),
+            "transcript": self.paths.raw_transcript_path(FEED_ID, id),
+        }
+        for file in files.values():
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(id)
+        return files
 
-@pytest.fixture
-def sample_queued_item() -> Download:
-    """Provides a sample Download object with QUEUED status."""
-    base_time = datetime.datetime(2023, 1, 2, 12, 0, 0, tzinfo=datetime.UTC)
-    return Download(
-        feed_id="test_feed",
-        id="test_dl_id_2",
-        source_url="http://example.com/video2",
-        title="Test Video 2",
-        published=base_time,
-        ext="mp4",
-        mime_type="video/mp4",
-        filesize=0,
-        duration=180,
-        status=DownloadStatus.QUEUED,
-        discovered_at=base_time,
-        updated_at=base_time,
-    )
-
-
-# --- Tests for Pruner.identify_prune_candidates ---
-
-
-async def testidentify_prune_candidates_keep_last_only(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    sample_downloaded_item: Download,
-):
-    """Tests identify_prune_candidates with only keep_last rule."""
-    downloads_to_prune = [sample_downloaded_item]
-    mock_download_db.get_downloads_to_prune_by_keep_last.return_value = (
-        downloads_to_prune
-    )
-
-    result = await pruner.identify_prune_candidates(
-        "test_feed", keep_last=5, prune_before_date=None
-    )
-
-    assert len(result) == 1
-    download, rule = result[sample_downloaded_item.id]
-    assert download.content_equals(sample_downloaded_item)
-    assert rule == ArchiveRule.KEEP_LAST
-
-    mock_download_db.get_downloads_to_prune_by_keep_last.assert_awaited_once_with(
-        "test_feed", 5
-    )
-    mock_download_db.get_downloads_to_prune_by_since.assert_not_called()
-
-
-async def testidentify_prune_candidates_date_only(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    sample_downloaded_item: Download,
-):
-    """Tests identify_prune_candidates with only prune_before_date rule."""
-    downloads_to_prune = [sample_downloaded_item]
-    cutoff_date = datetime.datetime(2023, 6, 1, tzinfo=datetime.UTC)
-    mock_download_db.get_downloads_to_prune_by_since.return_value = downloads_to_prune
-
-    result = await pruner.identify_prune_candidates(
-        "test_feed", keep_last=None, prune_before_date=cutoff_date
-    )
-
-    assert len(result) == 1
-    download, rule = result[sample_downloaded_item.id]
-    assert download.content_equals(sample_downloaded_item)
-    assert rule == ArchiveRule.SINCE
-
-    mock_download_db.get_downloads_to_prune_by_since.assert_awaited_once_with(
-        "test_feed", cutoff_date
-    )
-    mock_download_db.get_downloads_to_prune_by_keep_last.assert_not_called()
-
-
-async def testidentify_prune_candidates_both_rules_union(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    sample_downloaded_item: Download,
-    sample_queued_item: Download,
-):
-    """Tests identify_prune_candidates combines results from both rules."""
-    keep_last_results = [sample_downloaded_item]
-    date_results = [sample_downloaded_item, sample_queued_item]  # overlap + additional
-    cutoff_date = datetime.datetime(2023, 6, 1, tzinfo=datetime.UTC)
-
-    mock_download_db.get_downloads_to_prune_by_keep_last.return_value = (
-        keep_last_results
-    )
-    mock_download_db.get_downloads_to_prune_by_since.return_value = date_results
-
-    result = await pruner.identify_prune_candidates(
-        "test_feed", keep_last=3, prune_before_date=cutoff_date
-    )
-
-    # Should be union: {sample_downloaded_item, sample_queued_item}, and the
-    # download both rules select is archived by since
-    assert len(result) == 2
-    downloaded, downloaded_rule = result[sample_downloaded_item.id]
-    queued, queued_rule = result[sample_queued_item.id]
-    assert downloaded.content_equals(sample_downloaded_item)
-    assert queued.content_equals(sample_queued_item)
-    assert (downloaded_rule, queued_rule) == (ArchiveRule.SINCE, ArchiveRule.SINCE)
-    mock_download_db.get_downloads_to_prune_by_keep_last.assert_awaited_once_with(
-        "test_feed", 3
-    )
-    mock_download_db.get_downloads_to_prune_by_since.assert_awaited_once_with(
-        "test_feed", cutoff_date
-    )
-
-
-async def testidentify_prune_candidates_no_rules_returns_empty(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-):
-    """Tests identify_prune_candidates returns no candidates when no rules provided."""
-    result = await pruner.identify_prune_candidates(
-        "test_feed", keep_last=None, prune_before_date=None
-    )
-
-    assert result == {}
-    mock_download_db.get_downloads_to_prune_by_keep_last.assert_not_called()
-    mock_download_db.get_downloads_to_prune_by_since.assert_not_called()
-
-
-async def testidentify_prune_candidates_keep_last_db_error_raises_prune_error(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-):
-    """Tests identify_prune_candidates raises PruneError on DB error for keep_last."""
-    db_error = DatabaseOperationError("DB fetch failed")
-    mock_download_db.get_downloads_to_prune_by_keep_last.side_effect = db_error
-
-    with pytest.raises(PruneError) as exc_info:
-        await pruner.identify_prune_candidates(
-            "test_feed", keep_last=5, prune_before_date=None
+    async def prune(
+        self, keep_last: int | None = None, since_day: int | None = None
+    ) -> tuple[int, int]:
+        """Prune the feed; returns how many episodes were archived and media files deleted."""
+        since = since_day and datetime(2026, 11, since_day, tzinfo=UTC)
+        return await self.pruner.prune_feed_downloads(
+            FEED_ID, keep_last, since or None, RUN_ID
         )
 
-    assert exc_info.value.feed_id == "test_feed"
-    assert exc_info.value.__cause__ is db_error
+    async def status(self, id: str) -> DownloadStatus:
+        """An episode's status now."""
+        return (await self.downloads.get_download_by_id(FEED_ID, id)).status
+
+    async def history(self, id: str) -> list[str]:
+        """What the run recorded about an episode."""
+        return [e.summary for e in await events_of(self.core, FEED_ID, id, RUN_ID)]
 
 
-# --- Tests for Pruner._handle_image_deletion ---
+def left(files: dict[str, Path]) -> set[str]:
+    """Which of an episode's files are still on disk."""
+    return {name for name, file in files.items() if file.exists()}
 
 
-async def test_handle_image_deletion_success(
-    pruner: Pruner,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _handle_image_deletion successfully deletes image."""
-    # Add thumbnail extension to the download
-    download_with_image = sample_downloaded_item.model_copy(
-        update={"thumbnail_ext": "jpg"}
+ALL_FILES = {"media", "image", "captions", "transcript"}
+
+
+@pytest_asyncio.fixture
+async def talk(tmp_path: Path) -> AsyncGenerator[Talk]:
+    """A feed with no episodes yet."""
+    run_migrations(tmp_path / "anypod.db")
+    core = SqlalchemyCore(tmp_path)
+    await FeedDatabase(core).upsert_feed(
+        Feed(
+            id=FEED_ID,
+            is_enabled=True,
+            source_type=SourceType.PLAYLIST,
+            source_url="https://example.com/talk",
+            last_successful_sync=datetime(2026, 11, 1, tzinfo=UTC),
+        )
     )
-
-    await pruner._handle_image_deletion(download_with_image, "test_feed")
-
-    mock_file_manager.delete_image.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "jpg"
-    )
+    yield Talk(core, tmp_path / "data")
+    await core.close()
 
 
-async def test_handle_image_deletion_no_thumbnail_ext(
-    pruner: Pruner,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _handle_image_deletion skips deletion when no thumbnail_ext."""
-    # Download without thumbnail_ext (None by default)
-    await pruner._handle_image_deletion(sample_downloaded_item, "test_feed")
+async def test_keep_last_archives_older_episodes_and_deletes_all_their_files(
+    talk: Talk,
+) -> None:
+    """The newest episodes stay with their files; the media of the rest is counted."""
+    files = {
+        id: await talk.store(id, day) for id, day in [("a", 1), ("b", 2), ("c", 3)]
+    }
 
-    mock_file_manager.delete_image.assert_not_called()
+    assert await talk.prune(keep_last=1) == (2, 2)
 
-
-# --- Tests for Pruner._handle_transcript_deletion ---
-
-
-async def test_handle_transcript_deletion_success(
-    pruner: Pruner,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _handle_transcript_deletion successfully deletes transcript."""
-    download_with_transcript = sample_downloaded_item.model_copy(
-        update={"transcript_lang": "en", "transcript_ext": "vtt"}
-    )
-
-    await pruner._handle_transcript_deletion(download_with_transcript, "test_feed")
-
-    mock_file_manager.delete_transcript.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "en", "vtt"
-    )
+    assert [await talk.status(id) for id in "abc"] == [ARCHIVED, ARCHIVED, DOWNLOADED]
+    assert [left(files[id]) for id in "abc"] == [set(), set(), ALL_FILES]
+    assert await talk.history("a") == BY_KEEP_LAST
+    assert await talk.history("c") == []
 
 
-async def test_handle_transcript_deletion_no_transcript_metadata(
-    pruner: Pruner,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _handle_transcript_deletion skips deletion when no transcript metadata."""
-    # Download without transcript metadata (None by default)
-    await pruner._handle_transcript_deletion(sample_downloaded_item, "test_feed")
+async def test_since_names_the_reason_when_both_rules_archive_an_episode(
+    talk: Talk,
+) -> None:
+    """Each episode either rule selects is archived once; ``since`` would hold whatever keep_last became."""
+    for id, day in [("a", 1), ("b", 2), ("c", 3)]:
+        await talk.store(id, day)
 
-    mock_file_manager.delete_transcript.assert_not_called()
+    assert await talk.prune(keep_last=1, since_day=2) == (2, 2)
 
-
-async def test_handle_transcript_deletion_missing_lang_skips(
-    pruner: Pruner,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _handle_transcript_deletion skips deletion when transcript_lang is missing."""
-    download_with_ext_only = sample_downloaded_item.model_copy(
-        update={"transcript_ext": "vtt"}
-    )
-
-    await pruner._handle_transcript_deletion(download_with_ext_only, "test_feed")
-
-    mock_file_manager.delete_transcript.assert_not_called()
+    assert await talk.history("a") == BY_SINCE
+    assert await talk.history("b") == BY_KEEP_LAST
+    assert await talk.status("c") == DOWNLOADED
 
 
-async def test_handle_transcript_deletion_missing_ext_skips(
-    pruner: Pruner,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _handle_transcript_deletion skips deletion when transcript_ext is missing."""
-    download_with_lang_only = sample_downloaded_item.model_copy(
-        update={"transcript_lang": "en"}
-    )
+async def test_since_alone_archives_what_was_published_before_it(talk: Talk) -> None:
+    """Episodes from the day itself stay."""
+    await talk.store("a", 1)
+    await talk.store("b", 2)
 
-    await pruner._handle_transcript_deletion(download_with_lang_only, "test_feed")
+    assert await talk.prune(since_day=2) == (1, 1)
 
-    mock_file_manager.delete_transcript.assert_not_called()
+    assert [await talk.status(id) for id in "ab"] == [ARCHIVED, DOWNLOADED]
 
 
-async def test_handle_transcript_deletion_file_not_found_continues(
-    pruner: Pruner,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _handle_transcript_deletion continues when transcript file not found."""
-    download_with_transcript = sample_downloaded_item.model_copy(
-        update={"transcript_lang": "en", "transcript_ext": "vtt"}
-    )
-    mock_file_manager.delete_transcript.side_effect = FileNotFoundError(
-        "Transcript not found"
-    )
+async def test_a_feed_with_no_retention_rule_keeps_everything(talk: Talk) -> None:
+    """Without keep_last and since nothing is archived."""
+    files = await talk.store("a", 1)
 
-    # Should not raise an exception
-    await pruner._handle_transcript_deletion(download_with_transcript, "test_feed")
+    assert await talk.prune() == (0, 0)
 
-    mock_file_manager.delete_transcript.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "en", "vtt"
-    )
-
-
-async def test_handle_transcript_deletion_file_operation_error_raises_prune_error(
-    pruner: Pruner,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _handle_transcript_deletion raises PruneError on FileOperationError."""
-    download_with_transcript = sample_downloaded_item.model_copy(
-        update={"transcript_lang": "en", "transcript_ext": "vtt"}
-    )
-    file_error = FileOperationError("Permission denied")
-    mock_file_manager.delete_transcript.side_effect = file_error
-
-    with pytest.raises(PruneError) as exc_info:
-        await pruner._handle_transcript_deletion(download_with_transcript, "test_feed")
-
-    assert exc_info.value.feed_id == "test_feed"
-    assert exc_info.value.download_id == sample_downloaded_item.id
-    assert exc_info.value.__cause__ is file_error
-
-
-# --- Tests for Pruner._handle_file_deletion ---
-
-
-async def test_handle_file_deletion_success(
-    pruner: Pruner,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _handle_file_deletion successfully deletes file."""
-    await pruner._handle_file_deletion(sample_downloaded_item, "test_feed")
-
-    mock_file_manager.delete_download_file.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "mp4"
-    )
-
-
-async def test_handle_file_deletion_file_operation_error_raises_prune_error(
-    pruner: Pruner,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _handle_file_deletion raises PruneError on FileOperationError."""
-    file_error = FileOperationError("Permission denied")
-    mock_file_manager.delete_download_file.side_effect = file_error
-
-    with pytest.raises(PruneError) as exc_info:
-        await pruner._handle_file_deletion(sample_downloaded_item, "test_feed")
-
-    assert exc_info.value.feed_id == "test_feed"
-    assert exc_info.value.download_id == sample_downloaded_item.id
-    assert exc_info.value.__cause__ is file_error
-
-
-# --- Tests for Pruner._process_single_download_for_pruning ---
-
-
-async def test_process_single_download_downloaded_file_deleted_successfully(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _process_single_download_for_pruning returns True when file is deleted."""
-    result = await pruner._process_single_download_for_pruning(
-        sample_downloaded_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-    )
-
-    assert result is True
-    mock_file_manager.delete_download_file.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "mp4"
-    )
-    mock_file_manager.delete_raw_transcript.assert_awaited_once_with(
-        "test_feed", "test_dl_id_1"
-    )
-    mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed",
-        sample_downloaded_item.id,
-        sample_downloaded_item.status,
-        ArchiveRule.KEEP_LAST,
-        RUN_ID,
-    )
+    assert await talk.status("a") == DOWNLOADED
+    assert left(files) == ALL_FILES
 
 
 @pytest.mark.parametrize(
-    "archive_error",
-    [
-        DownloadStatusChangedError(
-            "Download is SKIPPED, not DOWNLOADED.",
-            feed_id="test_feed",
-            download_id="test_dl_id_1",
-            expected=DownloadStatus.DOWNLOADED,
-            actual=DownloadStatus.SKIPPED,
-        ),
-        DatabaseOperationError("disk I/O error"),
-    ],
+    "status", [DownloadStatus.QUEUED, DownloadStatus.UPCOMING, DownloadStatus.ERROR]
 )
-async def test_process_single_download_keeps_files_when_archive_does_not_apply(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-    archive_error: Exception,
-):
-    """A download whose archive is refused or fails keeps its media, image and transcript."""
-    mock_download_db.archive_download.side_effect = archive_error
+async def test_an_episode_never_downloaded_is_archived_without_a_file(
+    talk: Talk, status: DownloadStatus
+) -> None:
+    """It counts as archived, and no file is counted."""
+    await talk.store("a", 1, status)
 
-    with pytest.raises((DownloadStatusChangedError, DatabaseOperationError)):
-        await pruner._process_single_download_for_pruning(
-            sample_downloaded_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-        )
+    assert await talk.prune(since_day=2) == (1, 0)
 
-    mock_file_manager.delete_download_file.assert_not_called()
-    mock_file_manager.delete_image.assert_not_called()
-    mock_file_manager.delete_transcript.assert_not_called()
+    assert await talk.status("a") == ARCHIVED
 
 
-async def test_process_single_download_downloaded_file_not_found_returns_false(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _process_single_download_for_pruning returns False when file not found."""
-    mock_file_manager.delete_download_file.side_effect = FileNotFoundError(
-        "File not found"
-    )
+@pytest.mark.parametrize("missing", sorted(ALL_FILES))
+async def test_a_file_already_gone_does_not_keep_the_others(
+    talk: Talk, missing: str
+) -> None:
+    """The episode is archived and its other files deleted; media not found is not counted."""
+    files = await talk.store("a", 1)
+    files[missing].unlink()
 
-    result = await pruner._process_single_download_for_pruning(
-        sample_downloaded_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-    )
+    assert await talk.prune(since_day=2) == (1, 0 if missing == "media" else 1)
 
-    assert result is False
-    mock_file_manager.delete_download_file.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "mp4"
-    )
-    mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed",
-        sample_downloaded_item.id,
-        sample_downloaded_item.status,
-        ArchiveRule.KEEP_LAST,
-        RUN_ID,
-    )
+    assert await talk.status("a") == ARCHIVED
+    assert left(files) == set()
 
 
-@pytest.mark.parametrize("status", [DownloadStatus.QUEUED, DownloadStatus.UPCOMING])
-async def test_process_single_download_non_downloaded_no_file_deletion(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    mock_file_manager: AsyncMock,
-    sample_queued_item: Download,
-    status: DownloadStatus,
-):
-    """Tests _process_single_download_for_pruning skips file deletion for non-DOWNLOADED items."""
-    sample_queued_item.status = status
+@pytest.mark.parametrize("stuck", sorted(ALL_FILES))
+async def test_a_file_that_cannot_be_deleted_does_not_stop_the_next_episode(
+    talk: Talk, stuck: str
+) -> None:
+    """The next episode is archived with all its files; a stuck image or transcript leaves the episode's other files deleted."""
+    first = await talk.store("a", 2)
+    second = await talk.store("b", 1)
+    unlink = os.remove
 
-    result = await pruner._process_single_download_for_pruning(
-        sample_queued_item, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-    )
+    async def remove(path: Path) -> None:
+        if path == first[stuck]:
+            raise PermissionError(path)
+        unlink(path)
 
-    assert result is False
-    mock_file_manager.delete_download_file.assert_not_called()
-    mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed",
-        sample_queued_item.id,
-        status,
-        ArchiveRule.KEEP_LAST,
-        RUN_ID,
-    )
+    with patch("aiofiles.os.remove", new=remove):
+        _, deleted = await talk.prune(since_day=3)
 
-
-async def test_process_single_download_downloaded_with_transcript_deletes_all(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _process_single_download_for_pruning deletes file, image, and transcript for DOWNLOADED items."""
-    download_with_all = sample_downloaded_item.model_copy(
-        update={
-            "thumbnail_ext": "jpg",
-            "transcript_lang": "en",
-            "transcript_ext": "vtt",
-        }
-    )
-
-    result = await pruner._process_single_download_for_pruning(
-        download_with_all, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-    )
-
-    assert result is True
-    mock_file_manager.delete_download_file.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "mp4"
-    )
-    mock_file_manager.delete_image.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "jpg"
-    )
-    mock_file_manager.delete_transcript.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "en", "vtt"
-    )
-    mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed",
-        download_with_all.id,
-        download_with_all.status,
-        ArchiveRule.KEEP_LAST,
-        RUN_ID,
-    )
+    assert [await talk.status(id) for id in "ab"] == [ARCHIVED, ARCHIVED]
+    assert left(second) == set()
+    if stuck == "media":
+        assert deleted == 1
+        assert stuck in left(first)
+    else:
+        assert deleted == 2
+        assert left(first) == {stuck}
 
 
-async def test_process_single_download_transcript_deletion_error_continues(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-):
-    """Tests _process_single_download_for_pruning continues archival when transcript deletion fails."""
-    download_with_transcript = sample_downloaded_item.model_copy(
-        update={"transcript_lang": "en", "transcript_ext": "vtt"}
-    )
-    mock_file_manager.delete_transcript.side_effect = FileOperationError(
-        "Permission denied"
-    )
+async def test_an_episode_removed_after_it_was_chosen_is_left_alone(
+    talk: Talk,
+) -> None:
+    """An admin's removal between the choice and the archive stands, and pruning goes on."""
 
-    result = await pruner._process_single_download_for_pruning(
-        download_with_transcript, "test_feed", ArchiveRule.KEEP_LAST, RUN_ID
-    )
+    class RemovedOnceChosen(DownloadDatabase):
+        async def get_downloads_to_prune_by_since(
+            self, feed_id: str, since: datetime
+        ) -> list[Download]:
+            chosen = await super().get_downloads_to_prune_by_since(feed_id, since)
+            await self.skip_download(feed_id, "a", "removed")
+            return chosen
 
-    # File deletion succeeded
-    assert result is True
-    mock_file_manager.delete_download_file.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "mp4"
-    )
-    # Transcript deletion was attempted
-    mock_file_manager.delete_transcript.assert_called_once_with(
-        "test_feed", "test_dl_id_1", "en", "vtt"
-    )
-    # Download should still be archived despite transcript deletion failure
-    mock_download_db.archive_download.assert_awaited_once_with(
-        "test_feed",
-        download_with_transcript.id,
-        download_with_transcript.status,
-        ArchiveRule.KEEP_LAST,
-        RUN_ID,
-    )
+    files = await talk.store("a", 2)
+    await talk.store("b", 1)
+    talk.pruner = Pruner(RemovedOnceChosen(talk.core), FileManager(talk.paths))
+
+    assert await talk.prune(since_day=3) == (1, 1)
+
+    assert [await talk.status(id) for id in "ab"] == [SKIPPED, ARCHIVED]
+    assert left(files) == ALL_FILES
 
 
-# --- Tests for Pruner.prune_feed_downloads ---
+async def test_an_episode_that_cannot_be_archived_keeps_its_files(talk: Talk) -> None:
+    """Files go only once the archive is stored, so a database failure loses nothing."""
+    files = await talk.store("a", 1)
+    await lose_table(talk.core, "event")
+
+    assert await talk.prune(since_day=2) == (0, 0)
+
+    assert await talk.status("a") == DOWNLOADED
+    assert left(files) == ALL_FILES
 
 
-async def test_prune_feed_downloads_no_candidates_returns_zero_counts(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-):
-    """Tests prune_feed_downloads returns (0,0) when no candidates are found."""
-    mock_download_db.get_downloads_to_prune_by_keep_last.return_value = []
-    mock_download_db.get_downloads_to_prune_by_since.return_value = []
+@pytest.mark.parametrize(("keep_last", "since_day"), [(1, None), (None, 2)])
+async def test_pruning_fails_when_the_episodes_cannot_be_read(
+    talk: Talk, keep_last: int | None, since_day: int | None
+) -> None:
+    """The error names the feed."""
+    await lose_table(talk.core, "download")
 
-    archived_count, files_deleted_count = await pruner.prune_feed_downloads(
-        "test_feed", keep_last=5, prune_before_date=None, run_id=RUN_ID
-    )
+    with pytest.raises(PruneError) as raised:
+        await talk.prune(keep_last, since_day)
 
-    assert archived_count == 0
-    assert files_deleted_count == 0
-
-
-async def test_prune_feed_downloads_processes_candidates_and_counts(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    mock_file_manager: AsyncMock,
-    sample_downloaded_item: Download,
-    sample_queued_item: Download,
-):
-    """Tests prune_feed_downloads processes candidates and returns correct counts."""
-    candidates = [sample_downloaded_item, sample_queued_item]
-    mock_download_db.get_downloads_to_prune_by_keep_last.return_value = candidates
-
-    archived_count, files_deleted_count = await pruner.prune_feed_downloads(
-        "test_feed", keep_last=1, prune_before_date=None, run_id=RUN_ID
-    )
-
-    assert archived_count == 2  # Both items archived
-    assert files_deleted_count == 1  # Only DOWNLOADED item had file deleted
-    assert mock_file_manager.delete_download_file.call_count == 1
-    assert mock_download_db.archive_download.call_count == 2
-    mock_download_db.archive_download.assert_has_calls(
-        [
-            call(
-                "test_feed",
-                sample_downloaded_item.id,
-                DownloadStatus.DOWNLOADED,
-                ArchiveRule.KEEP_LAST,
-                RUN_ID,
-            ),
-            call(
-                "test_feed",
-                sample_queued_item.id,
-                DownloadStatus.QUEUED,
-                ArchiveRule.KEEP_LAST,
-                RUN_ID,
-            ),
-        ],
-        any_order=True,
-    )
-
-
-async def test_prune_feed_downloads_candidate_identification_error_raises_prune_error(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-):
-    """Tests prune_feed_downloads raises PruneError on candidate identification failure."""
-    db_error = DatabaseOperationError("DB fetch failed")
-    mock_download_db.get_downloads_to_prune_by_keep_last.side_effect = db_error
-
-    with pytest.raises(PruneError) as exc_info:
-        await pruner.prune_feed_downloads(
-            "test_feed", keep_last=5, prune_before_date=None, run_id=RUN_ID
-        )
-
-    assert exc_info.value.feed_id == "test_feed"
-    assert exc_info.value.__cause__ is db_error
-
-
-async def test_prune_feed_downloads_individual_failure_continues_processing(
-    pruner: Pruner,
-    mock_download_db: MagicMock,
-    sample_downloaded_item: Download,
-    sample_queued_item: Download,
-):
-    """Tests prune_feed_downloads continues processing other items when one fails."""
-    dl1 = sample_downloaded_item
-    dl2 = sample_queued_item.model_copy(update={"id": "fail_item"})
-    dl3 = sample_downloaded_item.model_copy(update={"id": "success_item"})
-
-    candidates = [dl1, dl2, dl3]
-    mock_download_db.get_downloads_to_prune_by_keep_last.return_value = candidates
-
-    # Make dl2 fail during archival, others succeed
-    def archive_side_effect(
-        _feed_id: str,
-        download_id: str,
-        _from_status: DownloadStatus,
-        _rule: ArchiveRule,
-        _run_id: str | None,
-    ) -> None:
-        if download_id == "fail_item":
-            raise DatabaseOperationError("Archive failed for fail_item")
-
-    mock_download_db.archive_download.side_effect = archive_side_effect
-
-    archived_count, files_deleted_count = await pruner.prune_feed_downloads(
-        "test_feed", keep_last=1, prune_before_date=None, run_id=RUN_ID
-    )
-
-    # dl1 and dl3 succeed (2 archived, 2 files deleted), dl2 fails (logged but processing continues)
-    assert archived_count == 2
-    assert files_deleted_count == 2
-    assert mock_download_db.archive_download.call_count == 3  # All attempts made
+    assert raised.value.feed_id == FEED_ID

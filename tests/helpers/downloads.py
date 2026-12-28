@@ -2,10 +2,29 @@
 
 """Seeding of download rows for tests."""
 
+from datetime import UTC, datetime
+from typing import Any
+
 from sqlalchemy.dialects.sqlite import insert
 
 from anypod.db import DownloadDatabase
 from anypod.db.types import Download, DownloadStatus
+
+
+def make_episode(
+    feed_id: str, id: str, status: DownloadStatus, **values: Any
+) -> Download:
+    """Build a ten-minute video of a feed, with ``values`` in place of its defaults."""
+    defaults: dict[str, Any] = {
+        "source_url": f"https://example.com/{feed_id}/{id}",
+        "title": f"Episode {id}",
+        "published": datetime(2024, 9, 1, tzinfo=UTC),
+        "ext": "mp4",
+        "mime_type": "video/mp4",
+        "filesize": 1,
+        "duration": 600,
+    }
+    return Download(feed_id=feed_id, id=id, status=status, **(defaults | values))
 
 
 async def seed_download(download_db: DownloadDatabase, download: Download) -> None:
