@@ -14,10 +14,13 @@ class SourceFetch:
         downloads: The downloads the sync takes, in source order.
         sightings: Every entry the listing showed, with why it was not taken
             when it was not.
+        retry: Whether an entry failed in a way that can pass, so the next
+            sync must list it again.
     """
 
     downloads: list[Download]
     sightings: list[Sighting]
+    retry: bool
 
 
 @dataclass(frozen=True, slots=True)

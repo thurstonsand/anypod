@@ -184,7 +184,7 @@ class FeedDatabase:
 
         Args:
             feed_id: The feed identifier.
-            sync_time: The new sync cursor: when the successful sync's fetch began.
+            sync_time: The new sync cursor.
             run_id: The sync's run, if any.
 
         Raises:

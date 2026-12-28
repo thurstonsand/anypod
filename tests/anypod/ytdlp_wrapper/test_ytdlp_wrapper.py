@@ -26,7 +26,7 @@ from anypod.db.types import (
     SourceType,
     TranscriptSource,
 )
-from anypod.exceptions import YtdlpApiError
+from anypod.exceptions import YtdlpApiError, YtdlpDataError
 from anypod.ffmpeg import FFmpeg
 from anypod.ffprobe import FFProbe
 from anypod.path_manager import PathManager
@@ -486,6 +486,95 @@ async def test_fetch_source_keeps_an_entrys_error_and_raises_on_the_listings_own
             await fetch
     else:
         assert [s.download_id for s in (await fetch).sightings] == [failed_id]
+
+
+@pytest.mark.parametrize(
+    "error,retry",
+    [
+        ("Unable to download API page: HTTP Error 503: Service Unavailable", True),
+        ("Read timed out. (caused by TransportError('Read timed out.'))", True),
+        ("Failed to extract any player response", True),
+        ("Private video. Sign in if you've been granted access", False),
+        ("Unable to download webpage: HTTP Error 404: Not Found", False),
+    ],
+)
+@patch.object(YtdlpCore, "extract_downloads_info")
+async def test_fetch_source_asks_for_a_retry_of_errors_that_pass(
+    mock_extract_downloads_info: AsyncMock,
+    ytdlp_wrapper: YtdlpWrapper,
+    error: str,
+    retry: bool,
+):
+    """A server's or the network's error on one entry is worth another sync; the entry's own is not."""
+    mock_extract_downloads_info.return_value = YtdlpRunResult(
+        payload=SourceListing(
+            entries=[], observed=[], errors={"newvid": error}, cancelled=False
+        ),
+        logs=None,
+    )
+    url = "https://www.youtube.com/@test/videos"
+
+    fetched = await ytdlp_wrapper.fetch_source(
+        "test_feed",
+        SourceType.CHANNEL,
+        url,
+        url,
+        [],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+
+    assert fetched.retry is retry
+
+
+@pytest.mark.parametrize("source_type", [SourceType.CHANNEL, SourceType.SINGLE_VIDEO])
+@patch.object(YtdlpCore, "extract_downloads_info")
+async def test_fetch_source_takes_the_entries_beside_one_it_cannot_read(
+    mock_extract_downloads_info: AsyncMock,
+    ytdlp_wrapper: YtdlpWrapper,
+    handler_selector_mock: MagicMock,
+    source_type: SourceType,
+):
+    """One entry with no duration does not stop its feed, but fails a URL that is only it."""
+    url = "https://www.youtube.com/@test/videos"
+    good = {
+        "id": "goodvid",
+        "title": "Good",
+        "webpage_url": "https://www.youtube.com/watch?v=goodvid",
+        "extractor": "youtube",
+        "timestamp": 1795000000,
+        "ext": "mp4",
+        "duration": 60,
+        "filesize": 5,
+    }
+    bad = {**good, "id": "badvid", "title": "Bad", "duration": None}
+    entries = [YtdlpInfo(bad)]
+    if source_type == SourceType.CHANNEL:
+        entries.append(YtdlpInfo(good))
+    mock_extract_downloads_info.return_value = YtdlpRunResult(
+        payload=SourceListing(
+            entries=entries, observed=entries, errors={}, cancelled=False
+        ),
+        logs=None,
+    )
+    handler_selector_mock.select.return_value = YoutubeHandler()
+    fetch = ytdlp_wrapper.fetch_source(
+        "test_feed", source_type, url, url, [], None, None, None, None, None, None
+    )
+
+    if source_type == SourceType.SINGLE_VIDEO:
+        with pytest.raises(YtdlpDataError):
+            await fetch
+        return
+    fetched = await fetch
+    assert [d.id for d in fetched.downloads] == ["goodvid"]
+    assert fetched.retry is True
+    rules = {s.download_id: s.rejection and s.rejection.rule for s in fetched.sightings}
+    assert rules == {"badvid": RejectionRule.UNAVAILABLE, "goodvid": None}
 
 
 @patch.object(YtdlpCore, "extract_downloads_info")

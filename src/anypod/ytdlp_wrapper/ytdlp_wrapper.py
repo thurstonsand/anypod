@@ -32,7 +32,9 @@ from ..exceptions import (
     FFmpegError,
     FFProbeError,
     YtdlpApiError,
+    YtdlpDataError,
     YtdlpDownloadFilteredOutError,
+    describe_error,
 )
 from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
@@ -102,6 +104,12 @@ def _unprinted_rejection(
 
 _URL_DELIMITERS = re.compile(r"[/?&=#.:]")
 
+# Failures of one entry that are the server's or the network's, not the entry's.
+_PASSING_ERROR = re.compile(
+    r"HTTP Error 5\d\d|TransportError|IncompleteRead|SSLError|timed out"
+    r"|Failed to extract any player response"
+)
+
 
 def _download_format(
     user_yt_cli_args: list[str],
@@ -152,6 +160,7 @@ def _sightings(
     cursor: date | None,
     since: date | None,
     listing_ids: set[str | None],
+    unreadable: dict[str, str],
 ) -> list[Sighting]:
     """Decide, for every entry a listing showed, whether the sync took it and why not.
 
@@ -170,6 +179,7 @@ def _sightings(
         since: The feed's ``since`` day, if set.
         listing_ids: The IDs that name the listing itself, whose errors are
             no entry's.
+        unreadable: Why each selected entry anypod could not parse failed, by ID.
 
     Returns:
         One sighting per entry, in the order yt-dlp reached them; entries
@@ -184,6 +194,10 @@ def _sightings(
         printed_info = printed.get(download_id)
         if download_id in taken:
             rejection = None
+        elif download_id in unreadable:
+            rejection = Rejection(
+                RejectionRule.UNAVAILABLE, {"error": unreadable[download_id]}
+            )
         elif printed_info is None:
             rejection = _unprinted_rejection(
                 info, listing.errors.get(download_id), cursor, since
@@ -1016,6 +1030,7 @@ class YtdlpWrapper:
                 cursor,
                 cursor,
                 _listing_ids(listing, [source_url, fetch_url] if listed else []),
+                {},
             )
         }
         stop: str | None = None
@@ -1122,7 +1137,7 @@ class YtdlpWrapper:
         entries: list[YtdlpInfo],
         transcript_lang: str | None,
         transcript_source_priority: list[TranscriptSource] | None,
-    ) -> list[Download]:
+    ) -> tuple[list[Download], dict[str, str]]:
         """Parse selected entries into downloads, skipping ones yt-dlp filtered out.
 
         Parsing can reach the network: the Patreon handler probes a media URL
@@ -1138,10 +1153,12 @@ class YtdlpWrapper:
                 Without one, no transcript is looked up.
 
         Returns:
-            The parsed downloads, in source order.
+            The parsed downloads, in source order, and why each entry that
+            could not be parsed failed, by ID.
         """
         handler = self._handler_selector.select(url)
         parsed_downloads: list[Download] = []
+        unreadable: dict[str, str] = {}
         for ytdlp_info in entries:
             try:
                 download = await handler.extract_download_metadata(
@@ -1156,9 +1173,17 @@ class YtdlpWrapper:
                     "Video filtered out by yt-dlp, skipping.",
                     extra={"feed_id": feed_id},
                 )
+            except YtdlpDataError as e:
+                download_id = ytdlp_info.required("id", str)
+                logger.warning(
+                    "Could not read an entry, skipping it.",
+                    extra={"feed_id": feed_id, "download_id": download_id},
+                    exc_info=e,
+                )
+                unreadable[download_id] = describe_error(e)
             else:
                 parsed_downloads.append(download)
-        return parsed_downloads
+        return parsed_downloads, unreadable
 
     async def fetch_source(
         self,
@@ -1205,6 +1230,7 @@ class YtdlpWrapper:
         Raises:
             YtdlpApiError: If yt-dlp fails to execute, or could not list the
                 whole source, so entries may be missing.
+            YtdlpDataError: If a single video's metadata cannot be read.
         """
         resolved_url = resolved_url or source_url
         listing = await self.extract_download_entries(
@@ -1230,17 +1256,16 @@ class YtdlpWrapper:
                     url=resolved_url,
                 )
         selection = self.select_download_entries(resolved_url, listing.entries)
-        parsed_downloads = (
-            await self.parse_downloads(
-                feed_id,
-                resolved_url,
-                selection.selected,
-                transcript_lang,
-                transcript_source_priority,
-            )
-            if selection.selected
-            else []
+        parsed_downloads, unreadable = await self.parse_downloads(
+            feed_id,
+            resolved_url,
+            selection.selected,
+            transcript_lang,
+            transcript_source_priority,
         )
+        if source_type == SourceType.SINGLE_VIDEO and not parsed_downloads:
+            for download_id, error in unreadable.items():
+                raise YtdlpDataError(error, feed_id=feed_id, download_id=download_id)
         cursor_applied = source_type != SourceType.SINGLE_VIDEO and fetch_since_date
         sightings = _sightings(
             listing,
@@ -1249,6 +1274,7 @@ class YtdlpWrapper:
             fetch_since_date.date() if cursor_applied and fetch_since_date else None,
             since.date() if since else None,
             listing_ids,
+            unreadable,
         )
 
         logger.debug(
@@ -1261,7 +1287,12 @@ class YtdlpWrapper:
                 "num_entries_seen": len(sightings),
             },
         )
-        return SourceFetch(downloads=parsed_downloads, sightings=sightings)
+        return SourceFetch(
+            downloads=parsed_downloads,
+            sightings=sightings,
+            retry=bool(unreadable)
+            or any(_PASSING_ERROR.search(e) for e in listing.errors.values()),
+        )
 
     async def fetch_new_downloads_metadata(
         self,

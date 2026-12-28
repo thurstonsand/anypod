@@ -5,7 +5,7 @@ feed metadata, identifying new downloads, and managing their status in the
 database for subsequent processing by the Downloader.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import logging
 from typing import Any
 
@@ -32,6 +32,10 @@ from ..sources import SourceSelector
 from .types import EnqueueResult
 
 logger = logging.getLogger(__name__)
+
+RETRY_WINDOW = timedelta(days=7)
+"""How far back the sync cursor stays for an entry that failed. An entry that
+never recovers would otherwise make every later sync list more of the source."""
 
 
 class Enqueuer:
@@ -208,7 +212,7 @@ class Enqueuer:
             refetched_download = await self._sources.for_feed(feed).refresh_episode(
                 feed_config, db_download
             )
-        except SourceFetchError as e:
+        except SourceError as e:
             error_message = "Failed to re-fetch metadata for upcoming download."
             logger.warning(
                 error_message,
@@ -224,7 +228,7 @@ class Enqueuer:
                 error_message,
                 feed_config.max_errors,
                 db_download.status,
-                e.logs,
+                e.logs if isinstance(e, SourceFetchError) else None,
                 run_id,
                 download_log_params,
             )
@@ -530,7 +534,7 @@ class Enqueuer:
 
         Returns:
             A tuple of (count of entries the listing showed, count of downloads
-            newly set to QUEUED status, sync timestamp)
+            newly set to QUEUED status, the new sync cursor)
         """
         feed_log_params = {"feed_id": feed.id, "feed_url": feed_config.url}
         logger.debug(
@@ -586,6 +590,8 @@ class Enqueuer:
             "Identified downloads as newly QUEUED from main feed processing.",
             extra={**feed_log_params, "queued_count": queued_count},
         )
+        if fetched.retry:
+            sync_timestamp = max(fetch_since_date, sync_timestamp - RETRY_WINDOW)
         return len(fetched.sightings), queued_count, sync_timestamp
 
     async def enqueue_new_downloads(
@@ -617,7 +623,6 @@ class Enqueuer:
         Returns:
             What the fetch saw, how many downloads it newly set to QUEUED, and the
             sync timestamp to store as the feed's last successful sync.
-
 
         Raises:
             EnqueueError: If a critical, non-recoverable error occurs during the enqueue process.
@@ -718,7 +723,7 @@ class Enqueuer:
             fetched_download = await self._sources.for_feed(feed).refresh_episode(
                 feed_config, existing_download
             )
-        except SourceFetchError as e:
+        except SourceError as e:
             raise EnqueueError(
                 "Failed to fetch fresh metadata from the source.",
                 feed_id=feed_id,

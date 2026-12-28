@@ -81,7 +81,9 @@ def mock_event_db() -> MagicMock:
 def mock_ytdlp_wrapper() -> MagicMock:
     """Provides a MagicMock for YtdlpWrapper."""
     mock = MagicMock(spec=YtdlpWrapper)
-    mock.fetch_source = AsyncMock(return_value=SourceFetch(downloads=[], sightings=[]))
+    mock.fetch_source = AsyncMock(
+        return_value=SourceFetch(downloads=[], sightings=[], retry=False)
+    )
     mock.fetch_new_downloads_metadata = AsyncMock(return_value=[])
     return mock
 
@@ -166,18 +168,22 @@ async def test_handle_existing_upcoming_downloads_none_found(
     )
 
 
+@pytest.mark.parametrize(
+    "error",
+    [YtdlpApiError("Fetch failed", feed_id=FEED_ID), YtdlpFieldMissingError("ext")],
+    ids=["fetch", "unreadable"],
+)
 async def test_handle_existing_upcoming_download_refetch_fails_bumps_retries(
     enqueuer: Enqueuer,
     mock_download_db: MagicMock,
     mock_ytdlp_wrapper: MagicMock,
     sample_feed_config: FeedConfig,
+    error: Exception,
 ):
-    """Test upcoming download refetch failure, leading to retry bump."""
+    """An upcoming video that cannot be fetched or read costs a retry, not the sync."""
     upcoming_dl = create_download("video1", DownloadStatus.UPCOMING)
     mock_download_db.get_downloads_by_status.return_value = [upcoming_dl]
-    mock_ytdlp_wrapper.fetch_new_downloads_metadata.side_effect = YtdlpApiError(
-        message="Fetch failed", feed_id=FEED_ID, url=upcoming_dl.source_url
-    )
+    mock_ytdlp_wrapper.fetch_new_downloads_metadata.side_effect = error
     # Simulate bump_retries not transitioning to ERROR
     mock_download_db.bump_retries.return_value = (1, DownloadStatus.UPCOMING, False)
 
@@ -252,7 +258,7 @@ async def test_fetch_and_process_new_feed_downloads_no_new_downloads(
         rejection=Rejection(RejectionRule.FILTER, {}),
     )
     mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[], sightings=[filtered]
+        downloads=[], sightings=[filtered], retry=False
     )
 
     _, count, _ = await enqueuer._fetch_and_process_new_downloads(
@@ -290,7 +296,7 @@ async def test_fetch_and_process_new_feed_downloads_existing_finished_ignored(
     fetched_again_as_queued = create_download("video_done", DownloadStatus.QUEUED)
 
     mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[fetched_again_as_queued], sightings=[]
+        downloads=[fetched_again_as_queued], sightings=[], retry=False
     )
     mock_download_db.get_download_by_id.return_value = existing_downloaded_in_db
 
@@ -314,7 +320,7 @@ async def test_fetch_and_process_new_feed_downloads_unchanged_queued_is_left_alo
     """A download already queued, listed again unchanged, is neither written nor counted."""
     queued = create_download("video_queued", DownloadStatus.QUEUED)
     mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[queued.model_copy()], sightings=[]
+        downloads=[queued.model_copy()], sightings=[], retry=False
     )
     mock_download_db.get_download_by_id.return_value = queued
 
@@ -340,7 +346,7 @@ async def test_fetch_and_process_new_feed_downloads_existing_error_requeued(
     )
 
     mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[fetched_as_queued], sightings=[]
+        downloads=[fetched_as_queued], sightings=[], retry=False
     )
     mock_download_db.get_download_by_id.return_value = existing_error_in_db
 
@@ -364,7 +370,9 @@ async def test_fetch_and_process_new_feed_downloads_existing_removed_meanwhile(
     """A download removed after it was read is not queued, and the sync goes on."""
     existing_error_in_db = create_download("video_err", DownloadStatus.ERROR, retries=1)
     mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[create_download("video_err", DownloadStatus.QUEUED)], sightings=[]
+        downloads=[create_download("video_err", DownloadStatus.QUEUED)],
+        sightings=[],
+        retry=False,
     )
     mock_download_db.get_download_by_id.return_value = existing_error_in_db
     mock_download_db.update_download.side_effect = DownloadStatusChangedError(
@@ -428,6 +436,7 @@ async def test_enqueue_new_downloads_full_flow_mixed_scenarios(
                 rejection=Rejection(RejectionRule.FILTER, {}),
             )
         ],
+        retry=False,
     )
 
     # --- Setup for _handle_remaining_upcoming_downloads ---
@@ -565,7 +574,7 @@ async def test_enqueue_new_downloads_db_error_on_get_upcoming(
     mock_feed_db.get_feed_by_id.return_value = MOCK_FEED  # Return mock feed
     # Mock main feed fetch to succeed but get_downloads_by_status fails
     mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
-        downloads=[], sightings=[]
+        downloads=[], sightings=[], retry=False
     )
     mock_download_db.get_downloads_by_status.side_effect = DatabaseOperationError(
         "DB error"
@@ -576,6 +585,40 @@ async def test_enqueue_new_downloads_db_error_on_get_upcoming(
         )
     assert "Could not fetch upcoming downloads from DB" in str(exc_info.value)
     assert exc_info.value.feed_id == FEED_ID
+
+
+@pytest.mark.parametrize(
+    "retry,cursor_age,held_back",
+    [
+        (False, timedelta(days=1), timedelta(0)),
+        (True, timedelta(days=1), timedelta(days=1)),
+        (True, timedelta(days=30), timedelta(days=7)),
+    ],
+    ids=["nothing_failed", "failed", "failed_with_an_old_cursor"],
+)
+async def test_enqueue_new_downloads_holds_the_cursor_back_for_a_failed_entry(
+    enqueuer: Enqueuer,
+    mock_download_db: MagicMock,
+    mock_feed_db: MagicMock,
+    mock_ytdlp_wrapper: MagicMock,
+    sample_feed_config: FeedConfig,
+    retry: bool,
+    cursor_age: timedelta,
+    held_back: timedelta,
+):
+    """The next sync lists the entry again, but never more than a week of the source."""
+    mock_feed_db.get_feed_by_id.return_value = MOCK_FEED
+    mock_download_db.get_downloads_by_status.return_value = []
+    mock_ytdlp_wrapper.fetch_source.return_value = SourceFetch(
+        downloads=[], sightings=[], retry=retry
+    )
+    now = datetime.now(UTC)
+
+    result = await enqueuer.enqueue_new_downloads(
+        FEED_ID, sample_feed_config, now - cursor_age, RUN_ID
+    )
+
+    assert abs(result.sync_time - (now - held_back)) < timedelta(minutes=1)
 
 
 async def test_enqueue_new_downloads_malformed_source_metadata_is_an_enqueue_error(
