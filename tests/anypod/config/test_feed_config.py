@@ -2,8 +2,10 @@
 
 from pydantic import BaseModel, ValidationError
 import pytest
+import yaml
 
 from anypod.config import AppSettings, FeedConfig
+from anypod.config.types import MediaConversionPreset
 
 
 @pytest.mark.parametrize("model", [FeedConfig, AppSettings])
@@ -117,3 +119,15 @@ def test_schedule_the_scheduler_runs_is_accepted(schedule: str):
     feed = FeedConfig.model_validate({"url": "https://x.test", "schedule": schedule})
 
     assert feed.schedule is not None
+
+
+@pytest.mark.parametrize("written", ["off", "'off'", "OFF"])
+def test_media_conversion_off_needs_no_quotes(written: str):
+    """YAML reads a bare off as false, and it still turns conversion off."""
+    config = yaml.safe_load(
+        f"url: https://x.test\nschedule: '@daily'\nmedia_conversion: {written}\n"
+    )
+
+    assert (
+        FeedConfig.model_validate(config).media_conversion == MediaConversionPreset.OFF
+    )

@@ -230,6 +230,8 @@ class FeedConfig(BaseModel):
         match v:
             case None:
                 return MediaConversionPreset.LIGHT
+            case False:  # YAML reads an unquoted off as false
+                return MediaConversionPreset.OFF
             case str() as s:
                 normalized = s.strip().lower()
                 if not normalized:
