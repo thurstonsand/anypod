@@ -965,12 +965,16 @@ async def test_sync_feed_sets_up_a_new_feed_whose_first_apply_failed(
         json={"set": {"url": "https://example.com/decoder", "schedule": "0 6 * * *"}},
     )
     failed_state = (await _feed_status(server, "decoder"))["state"]
+    runs = await server.admin.get("/runs", params={"feed_id": "decoder"})
+    downloads = await server.admin.get("/feeds/decoder/downloads")
     assert server.scheduler.is_scheduled("decoder")
     unreachable.clear()
 
     sync = (await server.admin.post("/feeds/decoder/sync", params={"wait": 5})).json()
 
     assert added.json()["run"]["status"] == "failed"
+    assert [r["run_id"] for r in runs.json()["runs"]] == [added.json()["run"]["run_id"]]
+    assert (downloads.status_code, downloads.json()["downloads"]) == (200, [])
     assert failed_state == "apply_failed"
     assert (sync["kind"], sync["status"]) == ("sync", "succeeded")
     decoder = await _feed_status(server, "decoder")
@@ -1317,7 +1321,15 @@ async def test_the_config_tools_write_as_mcp_with_their_reason(
             {"feed_id": "picks", "reason": "Not listened to.", "purge": True},
         )
         config = await client.call_tool("get_config", {})
+    calls = (await server.admin.get("/calls")).json()["calls"]
 
+    assert {c["name"]: c["run_id"] for c in calls if c["interface"] == "mcp"} == {
+        "get_feed": None,
+        "set_feed": changed.structured_content["run"]["run_id"],
+        "set_config": None,  # it applied two feeds, and a call records one run
+        "remove_feed": removed.structured_content["run"]["run_id"],
+        "get_config": None,
+    }
     assert feed.structured_content["yaml"] == (
         'url: "https://example.com/vergecast"\nschedule: "0 * * * *"\n'
         "keep_last: 5 # trimmed for disk space\n"

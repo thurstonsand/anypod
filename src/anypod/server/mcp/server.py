@@ -30,7 +30,7 @@ from mcp.server.streamable_http_manager import (
 from mcp.server.transport_security import TransportSecuritySettings
 import mcp_types as types
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from starlette.requests import Request
 
 from ...db.types import CallInterface, CallOutcome
@@ -43,6 +43,10 @@ from ...exceptions import (
 )
 from ...metrics import MetricEvent, error_field
 from ...operations import Operations
+from ...operations.config import ConfigWriteResult
+from ...operations.feeds import FeedWriteResult
+from ...operations.preview import PreviewCapturing
+from ...operations.run_result import RunResult
 from ...operations.status import anypod_version
 from ...validation_sentences import describe_invalid_arguments
 from ..errors import UNEXPECTED_FAILURE
@@ -64,6 +68,19 @@ def _client(ctx: ServerRequestContext[Any, Any]) -> str | None:
     if isinstance(request, Request):
         return cast(Request[Any], request).headers.get("user-agent")
     return None
+
+
+def _run_id(result: BaseModel) -> str | None:
+    """Return the one run a call started or returned, if there is one."""
+    match result:
+        case RunResult(run_id=run_id):
+            return run_id
+        case FeedWriteResult(run=run) | PreviewCapturing(run=run):
+            return run.run_id
+        case ConfigWriteResult(runs=[run]):
+            return run.run_id
+        case _:
+            return None
 
 
 def _error_result(sentence: str) -> types.CallToolResult:
@@ -234,8 +251,7 @@ class McpServer:
                 else:
                     outcome, error = CallOutcome.OK, None
                     structured = value.model_dump(mode="json")
-                    if isinstance(structured.get("run_id"), str):
-                        run_id = structured["run_id"]
+                    run_id = _run_id(value)
                     text = (
                         json.dumps(structured)
                         if tool.text_field is None

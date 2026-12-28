@@ -526,10 +526,11 @@ class FixSpelling:
             result = await self._layer_db.remember_spelling(
                 feed_id, spelling, dry_run, measure
             )
-        except FeedNotFoundError:
-            # Removed since it was checked: checking again refuses it as unknown.
+        except FeedNotFoundError as e:
+            # Removed since it was checked, which checking again refuses as
+            # unknown, or configured and never set up.
             await require_known_feed(self._config_store, self._feed_db, feed_id)
-            raise
+            raise OperationRefusedError(NOT_REMEMBERING) from e
         if result is None:
             raise OperationRefusedError(NOT_REMEMBERING)
         if not dry_run:

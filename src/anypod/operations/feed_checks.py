@@ -3,9 +3,10 @@
 An operation that starts a run needs the feed in the config, enabled and
 set up in the database, unless its last config apply failed: a run on such
 a feed applies the config again first, which also sets the feed up. An
-operation that reads needs the feed in the database only, so retired feeds
-stay readable. Each refusal names what the caller could send instead, and a
-write records its refusal in the feed's history.
+operation that reads takes any feed the config or the database has, so retired
+feeds and ones whose first apply failed stay readable. Each refusal names what
+the caller could send instead, and a write records its refusal in the feed's
+history.
 """
 
 from collections.abc import AsyncGenerator, Iterable
@@ -89,23 +90,22 @@ async def require_runnable_feed(
 
 async def require_known_feed(
     config_store: ConfigStore, feed_db: FeedDatabase, feed_id: str
-) -> Feed:
-    """Return a feed's database row, configured or retired.
+) -> None:
+    """Require a feed to exist: configured, set up or not, or retired.
 
     Args:
         config_store: Source of every feed's configuration.
         feed_db: Feed database.
         feed_id: The feed identifier.
 
-    Returns:
-        The feed's database row.
-
     Raises:
-        UnknownFeedError: If the database has no such feed.
+        UnknownFeedError: If neither the config nor the database has the feed.
         DatabaseOperationError: If reading feeds fails.
     """
+    if feed_id in config_store.feeds:
+        return
     try:
-        return await feed_db.get_feed_by_id(feed_id)
+        await feed_db.get_feed_by_id(feed_id)
     except FeedNotFoundError as e:
         known = {feed.id for feed in await feed_db.get_feeds()} | set(
             config_store.feeds

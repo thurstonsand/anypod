@@ -121,11 +121,7 @@ class GetHistory:
                 it readable.
             DatabaseOperationError: If the query fails.
         """
-        if (
-            feed_id is not None
-            and feed_id not in self._config_store.feeds
-            and not await self._event_db.has_feed_events(feed_id)
-        ):
+        if feed_id is not None and not await self._event_db.has_feed_events(feed_id):
             await require_known_feed(self._config_store, self._feed_db, feed_id)
         events, total = await self._event_db.list_events(
             feed_id=feed_id,
