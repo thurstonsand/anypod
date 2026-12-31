@@ -15,7 +15,7 @@ memory, which the caller commits.
 import asyncio
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 import json
 import logging
 from typing import Any
@@ -26,7 +26,9 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import (
     ContentFilterError,
     ModelConnectionError,
+    ModelServerError,
     ModelTimeoutError,
+    ModelUnavailableError,
     RetryModelRequest,
     UsageLimitExceeded,
 )
@@ -72,30 +74,37 @@ pydantic_ai.BANNER_ENABLED = False
 TOOL_RETRIES = 3
 """How often a tool call with malformed arguments is sent back to be made again."""
 
-CONNECTION_RETRY_SECONDS = 10.0
-"""How long a request that could not reach the provider waits to be sent once more.
+RETRY_SECONDS = (10.0, 60.0, 300.0)
+"""How long a request that failed for a passing reason waits before each time it is sent again.
 
 The proxy in front of the provider is replaced nightly, and its name does
-not resolve for about six seconds. The OpenAI SDK's own two retries of a
-failed connection all fall within the first second and a half.
+not resolve for about six seconds. An overloaded OpenAI has asked for 347
+seconds, and the proxy refused the requests made meanwhile. The
+OpenAI SDK's own two retries fall within the first two seconds, and it makes
+none when the provider asks for more than two minutes.
 """
+
+LONGEST_RETRY_SECONDS = 900.0
+"""The longest wait a provider may ask for; the run fails at once when it asks for more."""
 
 
 @dataclass
-class RetryConnection(AbstractCapability[Any]):
-    """Send a request that could not reach the provider once more, ``CONNECTION_RETRY_SECONDS`` later.
+class RetryRequest(AbstractCapability[Any]):
+    """Send a request again, up to ``len(RETRY_SECONDS)`` times, when its failure should pass.
 
+    That is a provider that could not be reached, is overloaded or
+    unavailable, or failed with a server error. Each wait is the next of
+    ``RETRY_SECONDS``, or what the provider asked for when that is longer.
     Only the failed request is sent again, not the requests of the run
-    that were answered. No other failure is retried, a timeout included:
-    the provider may have acted on a request it was slow to answer.
+    that were answered. No other failure is retried: not a timeout, since
+    the provider may have acted on a request it was slow to answer, and not
+    a rate limit or an exhausted quota.
 
     Attributes:
         log_params: The episode and the editor model, for the log.
-        _retried: The steps of the run whose request was sent again.
     """
 
     log_params: dict[str, str]
-    _retried: set[int] = field(default_factory=set[int])
 
     async def on_model_request_error(
         self,
@@ -104,23 +113,30 @@ class RetryConnection(AbstractCapability[Any]):
         request_context: ModelRequestContext,
         error: Exception,
     ) -> ModelResponse:
-        """Send the request again once after a failed connection; raise anything else."""
+        """Send the request again after a failure that should pass; raise anything else."""
         if (
-            not isinstance(error, ModelConnectionError)
+            not isinstance(
+                error, ModelConnectionError | ModelUnavailableError | ModelServerError
+            )
             or isinstance(error, ModelTimeoutError)
-            or ctx.run_step in self._retried
+            or request_context.attempt > len(RETRY_SECONDS)
         ):
             raise error
-        self._retried.add(ctx.run_step)
+        seconds = max(
+            RETRY_SECONDS[request_context.attempt - 1], error.retry_after or 0.0
+        )
+        if seconds > LONGEST_RETRY_SECONDS:
+            raise error
         logger.warning(
-            "Could not reach the model's provider; sending the request again shortly.",
+            "The model's provider did not answer; sending the request again shortly.",
             extra={
                 **self.log_params,
                 "error": error_field(error),
-                "retry_seconds": CONNECTION_RETRY_SECONDS,
+                "attempt": request_context.attempt,
+                "retry_seconds": seconds,
             },
         )
-        await asyncio.sleep(CONNECTION_RETRY_SECONDS)
+        await asyncio.sleep(seconds)
         raise RetryModelRequest()
 
 
@@ -407,7 +423,7 @@ async def run_editor(
                 model=model,
                 deps=run,
                 usage_limits=UsageLimits(request_limit=PART_REQUEST_LIMIT),
-                capabilities=[RetryConnection(log_params)],
+                capabilities=[RetryRequest(log_params)],
             ) as agent_run:
                 try:
                     async for _ in agent_run:

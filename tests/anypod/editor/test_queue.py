@@ -26,9 +26,15 @@ from helpers.transcripts import raw_conversation, record_transcribed
 from helpers.voices import recognised_as
 from pydantic_ai import models
 from pydantic_ai.exceptions import (
+    ModelAPIError,
     ModelConnectionError,
     ModelNotFoundError,
+    ModelOverloadedError,
+    ModelQuotaExceededError,
+    ModelRateLimitError,
+    ModelServerError,
     ModelTimeoutError,
+    ModelUnavailableError,
 )
 from pydantic_ai.messages import (
     FinishReason,
@@ -65,7 +71,6 @@ from anypod.db.types import (
     SourceType,
     Spelling,
 )
-from anypod.editor import agent
 from anypod.editor.agent import EDITOR
 from anypod.editor.limits import PART_REQUEST_LIMIT
 from anypod.editor.prompt import SYSTEM_PROMPT
@@ -1145,65 +1150,113 @@ async def test_a_refusal_is_one_line_and_its_response_is_kept_without_the_reason
     ]
 
 
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The seconds slept for, in order, none of them really waited."""
+    slept: list[float] = []
+    sleep = asyncio.sleep
+
+    async def record(seconds: float) -> None:
+        """Note the wait and yield once."""
+        if seconds:
+            slept.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+    return slept
+
+
+def _unreachable() -> ModelAPIError:
+    """The failure of a provider whose name does not resolve."""
+    return ModelConnectionError(
+        "gpt-test",
+        "Connection error: [Errno -3] Temporary failure in name resolution",
+        phase="connect",
+    )
+
+
+def _overloaded(retry_after: float | None) -> ModelAPIError:
+    """An overloaded provider's refusal, asking for a wait of ``retry_after``."""
+    return ModelOverloadedError(
+        "gpt-test", "Our servers are overloaded", retry_after=retry_after
+    )
+
+
 @pytest.mark.parametrize(
-    ("unreachable", "edited"),
-    [(1, True), (2, False)],
+    ("failures", "waited", "edited"),
+    [
+        ([_unreachable()], [10], True),
+        ([_overloaded(347)], [347], True),
+        ([_overloaded(5), ModelServerError("gpt-test", "boom")], [10, 60], True),
+        ([_overloaded(None)] * 3, [10, 60, 300], True),
+        ([_overloaded(None)] * 4, [10, 60, 300], False),
+        ([_overloaded(900)], [900], True),
+        # None is a request answered: the next one has its own three retries.
+        (
+            [ModelUnavailableError("gpt-test", "no auth"), None, _overloaded(None)],
+            [10, 10],
+            True,
+        ),
+        ([_overloaded(901)], [], False),
+    ],
 )
-async def test_a_request_that_cannot_connect_is_sent_once_more(
+async def test_a_request_whose_failure_should_pass_is_sent_again(
     core: SqlalchemyCore,
     paths: PathManager,
     edits: TranscriptEdits,
     config_store: ConfigStore,
-    monkeypatch: pytest.MonkeyPatch,
-    unreachable: int,
+    waits: list[float],
+    failures: list[ModelAPIError | None],
+    waited: list[float],
     edited: bool,
 ) -> None:
-    """One failed connection is retried; a second fails the run, which is not tried again."""
-    monkeypatch.setattr(agent, "CONNECTION_RETRY_SECONDS", 0.0)
+    """Three retries, each after its own wait or the provider's longer one, up to 15 minutes."""
     await _transcribe(core, paths)
-    failures = iter(range(unreachable))
+    left = iter(failures)
 
-    async def connect() -> Sequence[ModelResponsePart]:
-        if next(failures, None) is not None:
-            raise ModelConnectionError(
-                "gpt-test",
-                "Connection error: [Errno -3] Temporary failure in name resolution",
-                phase="connect",
-            )
+    async def answer() -> Sequence[ModelResponsePart]:
+        if (error := next(left, None)) is not None:
+            raise error
         return [TextPart("Done.")]
 
-    script = Script(connect)
+    script = Script(answer)
     with EDITOR.override(model=script.model):
         await _drain(_queue(core, edits, config_store))
 
-    assert bool(await _events(core, EventType.TRANSCRIPT_EDITED)) is edited
-    failed = await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)
-    assert [event.detail["error"] for event in failed] == (
-        []
-        if edited
-        else ["Connection error: [Errno -3] Temporary failure in name resolution."]
+    assert waits == waited
+    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == (1 if edited else 0)
+    assert len(await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)) == (
+        0 if edited else 1
     )
-    assert len(script.requests) == (3 if edited else 2)
 
 
-async def test_a_failure_other_than_a_connection_is_not_sent_again(
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModelTimeoutError("gpt-test", "Request timed out.", phase="read"),
+        ModelQuotaExceededError("gpt-test", "No credits", retry_after=5),
+        ModelRateLimitError("gpt-test", "Slow down", retry_after=5),
+    ],
+)
+async def test_another_failure_is_not_sent_again(
     core: SqlalchemyCore,
     paths: PathManager,
     edits: TranscriptEdits,
     config_store: ConfigStore,
-    monkeypatch: pytest.MonkeyPatch,
+    waits: list[float],
+    error: ModelAPIError,
 ) -> None:
-    """A timeout fails the run at its first request: the provider may have acted on it."""
-    monkeypatch.setattr(agent, "CONNECTION_RETRY_SECONDS", 0.0)
+    """A timeout, a rate limit or an exhausted quota fails the run at its first request."""
     await _transcribe(core, paths)
 
-    async def timeout() -> Sequence[ModelResponsePart]:
-        raise ModelTimeoutError("gpt-test", "Request timed out.", phase="read")
+    async def fail() -> Sequence[ModelResponsePart]:
+        raise error
 
-    script = Script(timeout)
+    script = Script(fail)
     with EDITOR.override(model=script.model):
         await _drain(_queue(core, edits, config_store))
 
+    assert waits == []
     assert len(script.requests) == 1
     assert len(await _events(core, EventType.TRANSCRIPT_EDIT_FAILED)) == 1
 
