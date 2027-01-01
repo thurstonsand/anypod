@@ -5,7 +5,7 @@ database layer can return them without importing the transcripts package.
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 
@@ -38,11 +38,18 @@ class Spelling:
         by_owner: Whether the owner set it with ``fix_spelling``. The words
             it writes are the owner's, and no fix of the editor's that comes
             after it changes them.
+        digest: Identifies the spelling. It is worked out once, since the
+            digest of an episode's layers reads thousands of them.
     """
 
     wrong: str
     right: str
     by_owner: bool
+    digest: bytes = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        data = json.dumps([self.wrong, self.right, self.by_owner]).encode()
+        object.__setattr__(self, "digest", hashlib.sha256(data).digest()[:16])
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,12 +100,15 @@ class Layers:
             A short hexadecimal digest.
         """
         data = [
-            [[s.wrong, s.right, s.by_owner] for s in self.remembered],
-            [[[s.wrong, s.right, s.by_owner] for s in batch] for batch in self.fixes],
+            len(self.remembered),
+            [len(batch) for batch in self.fixes],
             [[m.first, m.last, m.label, m.transcript] for m in self.moves],
             sorted(self.names.items()),
         ]
-        return hashlib.sha256(json.dumps(data).encode()).hexdigest()[:16]
+        found = hashlib.sha256(json.dumps(data).encode())
+        for spellings in (self.remembered, *self.fixes):
+            found.update(b"".join([s.digest for s in spellings]))
+        return found.hexdigest()[:16]
 
 
 AS_TRANSCRIBED = Layers(remembered=(), fixes=(), moves=(), names={})

@@ -485,20 +485,27 @@ async def read_layers(
     moves: dict[EpisodeKey, list[Move]] = defaultdict(list)
     names: dict[EpisodeKey, dict[str, str]] = defaultdict(dict)
     owners: dict[EpisodeKey, set[str]] = defaultdict(set)
-    for fix in (
+    for feed_id, download_id, batch, wrong, right, by_owner in (
         await session.execute(
-            select(EpisodeFix)
+            select_columns(
+                col(EpisodeFix.feed_id),
+                col(EpisodeFix.download_id),
+                col(EpisodeFix.batch),
+                col(EpisodeFix.wrong),
+                col(EpisodeFix.right),
+                col(EpisodeFix.by_owner),
+            )
             .where(
                 tuple_(col(EpisodeFix.feed_id), col(EpisodeFix.download_id)).in_(keys)
             )
             .order_by(col(EpisodeFix.batch), col(EpisodeFix.id))
         )
-    ).scalars():
-        fixes[fix.feed_id, fix.download_id][fix.batch].append(
-            Spelling(fix.wrong, fix.right, by_owner=fix.by_owner)
+    ).all():
+        fixes[feed_id, download_id][batch].append(
+            Spelling(wrong, right, by_owner=by_owner)
         )
-        if fix.by_owner:
-            owners[fix.feed_id, fix.download_id].add(spelling_key(fix.wrong))
+        if by_owner:
+            owners[feed_id, download_id].add(spelling_key(wrong))
     wanted = set(keys)
     for feed_id, download_id, batch, wrong, wrong_key, right in (
         await session.execute(
@@ -543,9 +550,14 @@ async def read_layers(
                 transcript=move.transcript,
             )
         )
-    for voice, speaker in (
+    for feed_id, download_id, label, name in (
         await session.execute(
-            select(Voice, Speaker)
+            select(
+                col(Voice.feed_id),
+                col(Voice.download_id),
+                col(Voice.label),
+                col(Speaker.name),
+            )
             .join(Speaker, col(Speaker.id) == col(Voice.speaker_id))
             .where(
                 tuple_(col(Voice.feed_id), col(Voice.download_id)).in_(keys),
@@ -553,8 +565,8 @@ async def read_layers(
             )
         )
     ).all():
-        assert speaker.name is not None
-        names[voice.feed_id, voice.download_id][voice.label] = speaker.name
+        assert name is not None
+        names[feed_id, download_id][label] = name
 
     def applied(key: EpisodeKey) -> tuple[Spelling, ...]:
         # Copied whole, less the few left out: a podcast remembers thousands
