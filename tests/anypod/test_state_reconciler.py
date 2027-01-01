@@ -332,7 +332,7 @@ async def test_a_new_feed_is_stored_as_discovered_and_configured(talk: Talk) -> 
 
 async def test_a_new_feeds_cursor_starts_at_since(talk: Talk) -> None:
     """The first sync looks no further back; a feed added paused is stored paused."""
-    await talk.apply(since="2024-06-01", enabled=False)
+    await talk.apply(since=JUNE, enabled=False)
 
     feed = await talk.feed()
     assert (feed.last_successful_sync, feed.since) == (JUNE, JUNE)
@@ -460,11 +460,9 @@ async def test_applying_the_same_config_again_changes_nothing(talk: Talk) -> Non
     talk.images.download_feed_image_from_source.assert_awaited_once()
 
 
-@pytest.mark.parametrize(
-    ("since", "cursor"), [(None, MIN_SYNC_DATE), ("2024-06-01", JUNE)]
-)
+@pytest.mark.parametrize(("since", "cursor"), [(None, MIN_SYNC_DATE), (JUNE, JUNE)])
 async def test_enabling_a_feed_again_starts_it_over(
-    talk: Talk, since: str | None, cursor: datetime
+    talk: Talk, since: datetime | None, cursor: datetime
 ) -> None:
     """Pausing keeps its cursor and failures; resuming clears them and finds the source again."""
     await talk.apply(since=since)
