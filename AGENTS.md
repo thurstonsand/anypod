@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Anypod converts yt-dlp-supported sources (YouTube channels/playlists, Patreon posts, X/Twitter video statuses) into RSS podcast feeds. It runs as a long-lived service that periodically fetches metadata, downloads media files, and generates podcast-consumable RSS feeds.
+Anypod converts yt-dlp-supported sources (YouTube channels/playlists, Patreon posts, X/Twitter video statuses) and plain podcast feeds into RSS podcast feeds. It runs as a long-lived service that periodically fetches metadata, downloads media files, and generates podcast-consumable RSS feeds.
 
 **Scope**: Self-hosted, small-scale (dozens of feeds), no authentication. RSS feeds and media are publicly accessible; admin interfaces assume trusted local access.
 
@@ -16,10 +16,9 @@ uv run pre-commit run --all-files
 
 # Testing
 uv run pytest                  # Fast tests
-uv run pytest --integration    # Integration tests (hits real YouTube endpoints, use sparingly)
 ```
 
-Use `uv run pre-commit run --all-files` before finalizing work. Use `uv run pytest` (and `--integration` when relevant) to validate behavior.
+Run both before finalizing work. Don't run the whole `--integration` suite: YouTube bot-blocks the machine's IP, which production may share. Run only the integration tests your change touches, by name.
 
 For individual lint/type tools, dev server/debug scripts, coverage runs, Docker workflows, and yt-dlp research, see `docs/development.md`.
 
@@ -92,3 +91,4 @@ For full configuration examples, manual feed workflows, and environment variable
 
 - Database schema changes
 - Changes to `pyproject.toml` dependencies
+- Any name, description or message an MCP client reads: propose the exact text, in the fewest words that carry the information
