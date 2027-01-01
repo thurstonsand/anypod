@@ -26,9 +26,10 @@ editor's.
 
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
-from functools import cache
+from functools import cache, lru_cache
+from itertools import pairwise
 import re
 import sys
 
@@ -158,6 +159,61 @@ def _pattern(spellings: Sequence[Spelling]) -> tuple[re.Pattern[str], list[int]]
         return branches[0] if len(branches) == 1 else f"(?:{'|'.join(branches)})"
 
     return re.compile(r"(?<!\w)" + emit(root)), owners
+
+
+_WORD = re.compile(r"\w+")
+
+
+def _folded_words(text: str) -> list[str]:
+    """Split text into its runs of letters and digits, folded as spellings match them."""
+    return [
+        word.lower() if word.isascii() else "".join(map(fold, word))
+        for word in _WORD.findall(text)
+    ]
+
+
+@lru_cache(maxsize=2**17)
+def _needs(wrong: str) -> tuple[str, ...]:
+    """What a text must hold for a wrong side to match in it: its word, or each pair of words in a row."""
+    words = _folded_words(wrong)
+    return tuple(words) if len(words) < 2 else tuple(map(" ".join, pairwise(words)))
+
+
+def heard_text(words: Iterable[str]) -> str:
+    """Write transcribed words as ``that_may_apply`` reads them.
+
+    Args:
+        words: The words as transcribed.
+
+    Returns:
+        The words, folded and without punctuation, separated by spaces.
+    """
+    return " ".join(_folded_words(" ".join(words)))
+
+
+def that_may_apply(layers: Layers, heard: str) -> Layers:
+    """Leave out the remembered spellings that change nothing in an episode.
+
+    A remembered spelling only ever replaces words as transcribed, since the
+    editor's leave alone what the owner's wrote. So one whose words were never
+    transcribed in a row changes nothing, and two sets of layers that are
+    equal without such spellings read the same.
+
+    Args:
+        layers: The layers of the episode.
+        heard: Its transcribed words, as ``heard_text`` writes them.
+
+    Returns:
+        The layers, with only the remembered spellings that may match.
+    """
+    words = heard.split(" ")
+    said = {*words, *map(" ".join, pairwise(words))}
+    return replace(
+        layers,
+        remembered=tuple(
+            s for s in layers.remembered if said.issuperset(_needs(s.wrong))
+        ),
+    )
 
 
 def _times(old: Sequence[SpokenWord], new: Sequence[str]) -> list[tuple[float, float]]:
@@ -325,6 +381,7 @@ def correct(
     Returns:
         The words as readers see them, each with the label that says it.
     """
+    layers = that_may_apply(layers, heard_text(word.text for word in words))
     out = move(words, layers.moves, transcript)
     out, _ = apply_spellings(out, [s for s in layers.remembered if s.by_owner])
     out, _ = apply_spellings(out, [s for s in layers.remembered if not s.by_owner])

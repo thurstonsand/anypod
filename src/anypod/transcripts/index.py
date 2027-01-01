@@ -6,8 +6,10 @@ from the transcripts in the background whenever something asks for it: the
 server's start, a transcript published, a layer changed. An episode whose
 transcript changed, by its fingerprint, is indexed again, replacing what was
 indexed for it in one transaction, and one whose transcript is gone is
-dropped. A missing file, or one written by an older version of this module,
-is rebuilt from scratch.
+dropped. A spelling its podcast remembers changes the fingerprint of every
+episode but the words of few, so an episode that still reads as indexed only
+takes the new fingerprint. A missing file, or one written by an older version
+of this module, is rebuilt from scratch.
 
 A search waits only for the first sync since the server started. After that
 it answers from the index as it stands, in one read snapshot, while a sync
@@ -37,12 +39,12 @@ from ..db.types import Download, DownloadStatus
 from ..exceptions import TranscriptReadError
 from ..metrics import MetricEvent, ended_by
 from .query import SearchQuery, words_of
-from .store import TranscriptStore, transcript_kind
-from .transcript import Sentence, Transcript, TranscriptKind
+from .store import LoadedTranscript, TranscriptStore, transcript_kind
+from .transcript import Sentence, TranscriptKind
 
 logger = logging.getLogger(__name__)
 
-INDEX_VERSION = 4
+INDEX_VERSION = 5
 """Bump when the schema, the tokenizer or how transcripts are chunked changes."""
 
 CHUNK_SECONDS = 40.0
@@ -56,10 +58,17 @@ CREATE TABLE episode (
     feed_id TEXT NOT NULL,
     download_id TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
+    -- The digest of the reading indexed; NULL for the source's captions.
+    reading TEXT,
     tenths INTEGER NOT NULL,
     first_chunk INTEGER,
     last_chunk INTEGER,
     UNIQUE (feed_id, download_id)
+);
+-- Each of anypod's episodes as transcribed, to tell which corrections change it.
+CREATE TABLE heard (
+    episode_id INTEGER PRIMARY KEY,
+    text TEXT NOT NULL
 );
 CREATE TABLE sentence (
     episode_id INTEGER NOT NULL,
@@ -307,6 +316,7 @@ class TranscriptIndex:
             "DELETE FROM episode_speaker WHERE episode_id = ?", (episode_id,)
         )
         connection.execute("DELETE FROM sentence WHERE episode_id = ?", (episode_id,))
+        connection.execute("DELETE FROM heard WHERE episode_id = ?", (episode_id,))
         connection.execute("DELETE FROM episode_text WHERE rowid = ?", (episode_id,))
         connection.execute("DELETE FROM episode WHERE id = ?", (episode_id,))
 
@@ -316,9 +326,45 @@ class TranscriptIndex:
             for episode_id in episode_ids:
                 self._delete(connection, episode_id)
 
-    def _add(
-        self, key: tuple[str, str], fingerprint: str, transcript: Transcript
-    ) -> None:
+    def _readings(
+        self, keys: Iterable[tuple[str, str]]
+    ) -> dict[tuple[str, str], tuple[str, str]]:
+        """Read the digest and the transcribed words each episode of anypod's was indexed with."""
+        with self._connect() as connection:
+            return {
+                key: found
+                for key in keys
+                if (
+                    found := connection.execute(
+                        "SELECT reading, heard.text FROM episode "
+                        "JOIN heard ON heard.episode_id = episode.id "
+                        "WHERE feed_id = ? AND download_id = ?",
+                        key,
+                    ).fetchone()
+                )
+            }
+
+    def _keep(
+        self, unchanged: dict[tuple[str, str], tuple[str, str]]
+    ) -> set[tuple[str, str]]:
+        """Give episodes that read as indexed the fingerprint they have now.
+
+        Returns:
+            Those it did. An episode a cancelled sync wrote meanwhile (see
+            ``_add``) no longer has the reading, and is left out.
+        """
+        with self._connect() as connection, connection:
+            return {
+                key
+                for key, (fingerprint, reading) in unchanged.items()
+                if connection.execute(
+                    "UPDATE episode SET fingerprint = ? "
+                    "WHERE feed_id = ? AND download_id = ? AND reading = ?",
+                    (fingerprint, *key, reading),
+                ).rowcount
+            }
+
+    def _add(self, key: tuple[str, str], loaded: LoadedTranscript) -> None:
         """Index one episode's transcript, replacing whatever is indexed for it.
 
         A sync cancelled while this runs on its worker thread, such as a
@@ -326,6 +372,7 @@ class TranscriptIndex:
         this commits, so that sync can find the episode missing and index it
         as well; the later of the two replaces the other.
         """
+        transcript, reading = loaded.transcript, loaded.reading
         sentences = transcript.sentences
         with self._connect() as connection, connection:
             existing = connection.execute(
@@ -334,11 +381,21 @@ class TranscriptIndex:
             if existing is not None:
                 self._delete(connection, existing[0])
             cursor = connection.execute(
-                "INSERT INTO episode (feed_id, download_id, fingerprint, tenths) "
-                "VALUES (?, ?, ?, ?)",
-                (*key, fingerprint, transcript.tenths),
+                "INSERT INTO episode (feed_id, download_id, fingerprint, reading, "
+                "tenths) VALUES (?, ?, ?, ?, ?)",
+                (
+                    *key,
+                    loaded.fingerprint,
+                    reading.digest if reading else None,
+                    transcript.tenths,
+                ),
             )
             episode_id = cursor.lastrowid
+            if reading is not None:
+                connection.execute(
+                    "INSERT INTO heard (episode_id, text) VALUES (?, ?)",
+                    (episode_id, reading.heard),
+                )
             connection.executemany(
                 'INSERT INTO sentence (episode_id, position, start, "end", '
                 "words_start, words_end, speaker, text) "
@@ -479,6 +536,31 @@ class TranscriptIndex:
             },
         )
 
+    async def _reading_as_indexed(
+        self, downloads: list[Download]
+    ) -> set[tuple[str, str]]:
+        """Find the episodes whose changed layers change none of their words.
+
+        They take their new fingerprint, so the next sync does not ask again.
+
+        Args:
+            downloads: Indexed episodes of anypod's whose fingerprint changed.
+
+        Returns:
+            The feed ID and download ID of each that needs no indexing.
+        """
+        readings = await asyncio.to_thread(
+            self._readings, [(d.feed_id, d.id) for d in downloads]
+        )
+        now = await self._store.reread(
+            [d for d in downloads if (d.feed_id, d.id) in readings],
+            {key: heard for key, (_, heard) in readings.items()},
+        )
+        unchanged = {
+            key: found for key, found in now.items() if found[1] == readings[key][0]
+        }
+        return await asyncio.to_thread(self._keep, unchanged)
+
     async def _update(self) -> tuple[int, int, int]:
         """Index what changed since the last sync.
 
@@ -500,16 +582,26 @@ class TranscriptIndex:
             for key, (episode_id, _) in indexed.items()
             if key not in fingerprints
         ]
+        changed = {
+            key: fingerprint
+            for key, fingerprint in fingerprints.items()
+            if not (key in indexed and indexed[key][1] == fingerprint)
+            and self._unreadable.get(key) != fingerprint
+        }
+        unchanged = await self._reading_as_indexed(
+            [
+                downloads[key]
+                for key in changed
+                if key in indexed
+                and transcript_kind(downloads[key]) == TranscriptKind.ANYPOD
+            ]
+        )
         added = 0
-        for key, fingerprint in fingerprints.items():
-            if key in indexed and indexed[key][1] == fingerprint:
-                continue
-            if self._unreadable.get(key) == fingerprint:
+        for key, fingerprint in changed.items():
+            if key in unchanged:
                 continue
             try:
-                transcript, loaded = await self._store.load_with_fingerprint(
-                    downloads[key]
-                )
+                loaded = await self._store.load_with_fingerprint(downloads[key])
             except (FileNotFoundError, TranscriptReadError) as e:
                 if isinstance(e, TranscriptReadError):
                     logger.error(
@@ -522,7 +614,7 @@ class TranscriptIndex:
                 if key in indexed:
                     removed.append(indexed[key][0])
                 continue
-            await asyncio.to_thread(self._add, key, loaded, transcript)
+            await asyncio.to_thread(self._add, key, loaded)
             added += 1
         if removed:
             await asyncio.to_thread(self._remove, removed)

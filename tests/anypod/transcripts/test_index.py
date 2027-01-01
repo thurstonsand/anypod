@@ -26,6 +26,7 @@ from anypod.transcripts import (
     TranscriptStore,
     parse_query,
 )
+from anypod.transcripts.store import LoadedTranscript
 
 FEED = "talk"
 
@@ -46,11 +47,11 @@ class _Transcribed(TranscriptStore):
         self.loads.set()
         self.syncs = 0
 
-    async def load_with_fingerprint(self, download: Download) -> tuple[Transcript, str]:
+    async def load_with_fingerprint(self, download: Download) -> LoadedTranscript:
         self.loading.set()
         await self.loads.wait()
         transcript = self.transcripts[download.id]
-        return transcript, str(id(transcript))
+        return LoadedTranscript(transcript, str(id(transcript)), None)
 
     async def fingerprints(
         self, downloads: list[Download]
@@ -201,7 +202,10 @@ async def test_indexing_an_episode_already_indexed_replaces_it(
     """
     await index.sync()
 
-    index._add((FEED, "alice"), "v2", _transcript((0, "Alice", "The cheese quota.")))
+    index._add(
+        (FEED, "alice"),
+        LoadedTranscript(_transcript((0, "Alice", "The cheese quota.")), "v2", None),
+    )
     dairy, dairy_total = await _search(index, "dairy quota", "alice")
     cheese, cheese_total = await _search(index, "cheese quota", "alice")
 

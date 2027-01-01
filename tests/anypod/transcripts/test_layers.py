@@ -284,6 +284,39 @@ def test_correct_applies_the_owners_remembered_spellings_before_the_editors() ->
     ]
 
 
+@pytest.mark.parametrize(
+    "said,wrong,reads",
+    [
+        (("the", "foo-bar,"), "Foo", "the X-bar,"),
+        (("foo-", "bar."), "foo- bar", "X."),
+        (("(HASSAN's", "house)"), "hassan's  house", "(X)"),
+        (
+            ("\u039a\u038c\u03a3\u039c\u039f\u03a3",),
+            "\u03ba\u03cc\u03c3\u03bc\u03bf\u03c2",
+            "X",
+        ),
+        (("one", "$", "two"), "$", "one X two"),
+        (("bar", "foo"), "foo bar", "bar foo"),
+    ],
+)
+def test_correct_finds_a_remembered_spelling_wherever_it_matches(
+    said: tuple[str, ...], wrong: str, reads: str
+) -> None:
+    """Leaving out the spellings an episode never says loses none that it does."""
+    words = _words(*((float(i), i + 1.0, text) for i, text in enumerate(said)))
+    layers = Layers(
+        remembered=(
+            Spelling("never said", "Y", by_owner=False),
+            Spelling(wrong, "X", by_owner=False),
+        ),
+        fixes=(),
+        moves=(),
+        names={},
+    )
+
+    assert " ".join(_texts(correct(words, layers, "t"))) == reads
+
+
 def test_a_spelling_matches_what_its_key_says_is_the_same() -> None:
     """Dotless i is another letter, and a final sigma a sigma, both in the key and in the words a spelling matches."""
     words = _words(

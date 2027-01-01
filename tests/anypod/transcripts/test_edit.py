@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 import math
 from pathlib import Path
+from unittest.mock import patch
 
 from helpers.admin_seed import make_download
 from helpers.alembic import run_migrations
@@ -235,6 +236,38 @@ async def test_a_committed_edit_reaches_search_in_every_episode_it_changed(
 
     assert before.total == 0
     assert sorted(m.download.id for m in after.episodes) == ["ep", "older"]
+
+
+async def test_a_remembered_spelling_indexes_again_only_the_episodes_that_say_it(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    index: TranscriptIndex,
+    edits: TranscriptEdits,
+) -> None:
+    """An episode without the words stays searchable without being read again, then or later."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    await _transcribed(core, paths, TALK, "older", (None, None))
+    await _transcribed(
+        core, paths, TALK, "unrelated", (None, None), raw_conversation(_DIALOGUE)
+    )
+    await index.sync()
+    edit = await edits.open(ep)
+    edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=True)])
+
+    with patch.object(
+        store, "load_with_fingerprint", wraps=store.load_with_fingerprint
+    ) as load:
+        await edit.commit(_edited(ep))
+        assert index._worker is not None
+        await index._worker
+        await index.sync()
+    pisco = await index.search(parse_query("Pisco"), None, None, None, None, 10)
+    unrelated = await index.search(parse_query("game"), None, None, None, None, 10)
+
+    assert sorted(call.args[0].id for call in load.call_args_list) == ["ep", "older"]
+    assert sorted(m.download.id for m in pisco.episodes) == ["ep", "older"]
+    assert [m.download.id for m in unrelated.episodes] == ["unrelated"]
 
 
 async def test_fix_spelling_says_how_many_places_changed_and_where_the_first_is(
