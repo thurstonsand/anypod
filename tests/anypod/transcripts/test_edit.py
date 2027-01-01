@@ -251,7 +251,7 @@ async def test_a_remembered_spelling_indexes_again_only_the_episodes_that_say_it
     await _transcribed(
         core, paths, TALK, "unrelated", (None, None), raw_conversation(_DIALOGUE)
     )
-    await index.sync()
+    await index.sync(None)
     edit = await edits.open(ep)
     edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=True)])
 
@@ -261,13 +261,41 @@ async def test_a_remembered_spelling_indexes_again_only_the_episodes_that_say_it
         await edit.commit(_edited(ep))
         assert index._worker is not None
         await index._worker
-        await index.sync()
+        await index.sync(None)
     pisco = await index.search(parse_query("Pisco"), None, None, None, None, 10)
     unrelated = await index.search(parse_query("game"), None, None, None, None, 10)
 
     assert sorted(call.args[0].id for call in load.call_args_list) == ["ep", "older"]
     assert sorted(m.download.id for m in pisco.episodes) == ["ep", "older"]
     assert [m.download.id for m in unrelated.episodes] == ["unrelated"]
+
+
+async def test_a_podcasts_sync_reads_it_alone_and_keeps_the_others_searchable(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    index: TranscriptIndex,
+    edits: TranscriptEdits,
+) -> None:
+    """An edit checks its own podcast's episodes; another podcast's stay in search."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    await _transcribed(
+        core, paths, OTHER, "elsewhere", (None, None), raw_conversation(_DIALOGUE)
+    )
+    await index.sync(None)
+    edit = await edits.open(ep)
+    edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=True)])
+
+    with patch.object(store, "fingerprints", wraps=store.fingerprints) as checked:
+        await edit.commit(_edited(ep))
+        assert index._worker is not None
+        await index._worker
+    pisco = await index.search(parse_query("Pisco"), None, None, None, None, 10)
+    game = await index.search(parse_query("game"), None, None, None, None, 10)
+
+    assert [[d.id for d in call.args[0]] for call in checked.call_args_list] == [["ep"]]
+    assert [m.download.id for m in pisco.episodes] == ["ep"]
+    assert [m.download.id for m in game.episodes] == ["elsewhere"]
 
 
 async def test_fix_spelling_says_how_many_places_changed_and_where_the_first_is(

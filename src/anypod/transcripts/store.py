@@ -21,7 +21,7 @@ from ..db.types import Download, DownloadStatus, Layers
 from ..exceptions import TranscriptReadError, describe_error
 from ..path_manager import PathManager
 from .captions import parse_captions
-from .layers import heard_text, that_may_apply
+from .layers import SpellingsSaid, heard_text
 from .raw import RawTranscript
 from .render import render
 from .transcript import Transcript, TranscriptKind
@@ -192,10 +192,11 @@ class TranscriptStore:
                 return LoadedTranscript(_read_captions(path), fingerprint, None)
             raw = read_raw(path)
             heard = heard_text(word.text for word in raw.words)
+            said = SpellingsSaid([layers]).within(layers, heard)
             return LoadedTranscript(
-                render(raw, layers),
+                render(raw, said),
                 fingerprint,
-                Reading(_fingerprint(version, that_may_apply(layers, heard)), heard),
+                Reading(_fingerprint(version, said), heard),
             )
 
         try:
@@ -263,6 +264,7 @@ class TranscriptStore:
         layers = await self._layers.layers(list(paths))
 
         def read() -> dict[tuple[str, str], tuple[str, str]]:
+            said = SpellingsSaid(layers.values())
             found: dict[tuple[str, str], tuple[str, str]] = {}
             for key, (kind, path) in paths.items():
                 try:
@@ -271,7 +273,7 @@ class TranscriptStore:
                     continue
                 found[key] = (
                     _fingerprint(version, layers[key]),
-                    _fingerprint(version, that_may_apply(layers[key], heard[key])),
+                    _fingerprint(version, said.within(layers[key], heard[key])),
                 )
             return found
 

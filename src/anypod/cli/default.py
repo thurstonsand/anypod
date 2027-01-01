@@ -709,7 +709,7 @@ async def default(config_store: ConfigStore) -> None:
 
         # Index every transcript now; the first search waits for this sync
         # only, and runs one itself if this one failed.
-        transcript_index.request_sync()
+        transcript_index.request_sync(None)
 
         # Transcribe queued episodes in the background, beside syncs.
         transcription_task = asyncio.create_task(transcription_queue.run())

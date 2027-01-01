@@ -148,7 +148,7 @@ async def test_the_index_reads_an_episode_again_once_anypod_transcribes_it(
     before = await index.search(parse_query("dairy"), None, None, None, None, 10)
 
     await _transcribe(download_db, paths, captioned)
-    await index.sync()
+    await index.sync(None)
     after = await index.search(parse_query("dairy"), None, "speaker 1", None, None, 10)
 
     assert [p.speaker for m in before.episodes for p in m.passages] == [None]
@@ -194,7 +194,7 @@ async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
         return found
 
     with patch.object(store, "fingerprints", edit_after_fingerprints):
-        await index.sync()
+        await index.sync(None)
     await layer_db.commit_edit(
         FEED,
         "ep",
@@ -207,7 +207,7 @@ async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
         changes=[],
         event=_edited(ep),
     )
-    await index.sync()
+    await index.sync(None)
     cheese = await index.search(parse_query("cheese"), None, None, None, None, 10)
     dairy = await index.search(parse_query("dairy"), None, None, None, None, 10)
 

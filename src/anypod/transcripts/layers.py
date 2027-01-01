@@ -180,7 +180,7 @@ def _needs(wrong: str) -> tuple[str, ...]:
 
 
 def heard_text(words: Iterable[str]) -> str:
-    """Write transcribed words as ``that_may_apply`` reads them.
+    """Write transcribed words as ``SpellingsSaid`` reads them.
 
     Args:
         words: The words as transcribed.
@@ -191,7 +191,7 @@ def heard_text(words: Iterable[str]) -> str:
     return " ".join(_folded_words(" ".join(words)))
 
 
-def that_may_apply(layers: Layers, heard: str) -> Layers:
+class SpellingsSaid:
     """Leave out the remembered spellings that change nothing in an episode.
 
     A remembered spelling only ever replaces words as transcribed, since the
@@ -199,21 +199,53 @@ def that_may_apply(layers: Layers, heard: str) -> Layers:
     transcribed in a row changes nothing, and two sets of layers that are
     equal without such spellings read the same.
 
-    Args:
-        layers: The layers of the episode.
-        heard: Its transcribed words, as ``heard_text`` writes them.
+    A podcast remembers thousands of spellings and an episode says few of
+    them, so they are looked up by the words they need: testing every one
+    against every episode takes seconds.
 
-    Returns:
-        The layers, with only the remembered spellings that may match.
+    Attributes:
+        _by_need: The digest and the needs of each spelling, by its first need.
+        _wordless: The digest of each spelling without letters or digits,
+            which is never left out.
     """
-    words = heard.split(" ")
-    said = {*words, *map(" ".join, pairwise(words))}
-    return replace(
-        layers,
-        remembered=tuple(
-            s for s in layers.remembered if said.issuperset(_needs(s.wrong))
-        ),
-    )
+
+    def __init__(self, episodes: Iterable[Layers]) -> None:
+        self._by_need: dict[str, list[tuple[bytes, tuple[str, ...]]]] = defaultdict(
+            list
+        )
+        self._wordless: set[bytes] = set()
+        known: set[bytes] = set()
+        for layers in episodes:
+            for spelling in layers.remembered:
+                if spelling.digest in known:
+                    continue
+                known.add(spelling.digest)
+                if needs := _needs(spelling.wrong):
+                    self._by_need[needs[0]].append((spelling.digest, needs))
+                else:
+                    self._wordless.add(spelling.digest)
+
+    def within(self, layers: Layers, heard: str) -> Layers:
+        """Return an episode's layers with only the remembered spellings it says.
+
+        Args:
+            layers: The layers of the episode, one of those given at first.
+            heard: Its transcribed words, as ``heard_text`` writes them.
+
+        Returns:
+            The layers, without the spellings that match nowhere.
+        """
+        words = heard.split(" ")
+        spoken = {*words, *map(" ".join, pairwise(words))}
+        said = self._wordless | {
+            digest
+            for need in self._by_need.keys() & spoken
+            for digest, needs in self._by_need[need]
+            if spoken.issuperset(needs)
+        }
+        return replace(
+            layers, remembered=tuple(s for s in layers.remembered if s.digest in said)
+        )
 
 
 def _times(old: Sequence[SpokenWord], new: Sequence[str]) -> list[tuple[float, float]]:
@@ -381,7 +413,9 @@ def correct(
     Returns:
         The words as readers see them, each with the label that says it.
     """
-    layers = that_may_apply(layers, heard_text(word.text for word in words))
+    layers = SpellingsSaid([layers]).within(
+        layers, heard_text(word.text for word in words)
+    )
     out = move(words, layers.moves, transcript)
     out, _ = apply_spellings(out, [s for s in layers.remembered if s.by_owner])
     out, _ = apply_spellings(out, [s for s in layers.remembered if not s.by_owner])

@@ -1156,7 +1156,7 @@ async def test_search_follows_a_transcript_that_changed_or_was_removed(
         ep1,
         captions((0, 5, "Now we only talk about cheese.")),
     )
-    await transcript_index.sync()
+    await transcript_index.sync(None)
 
     assert await _found(client, "cheese") == ["ep1"]
     assert await _found(client, "quota") == ["yt"]
@@ -1164,7 +1164,7 @@ async def test_search_follows_a_transcript_that_changed_or_was_removed(
     await client.delete(f"/feeds/{SCHEDULED}/downloads/ep1", params={"reason": "Gone."})
 
     assert await _found(client, "cheese") == []
-    await transcript_index.sync()
+    await transcript_index.sync(None)
     with closing(sqlite3.connect(path_manager.transcript_index_path)) as index:
         indexed = {row[0] for row in index.execute("SELECT download_id FROM episode")}
         orphans = [

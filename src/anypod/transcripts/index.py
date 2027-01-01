@@ -246,8 +246,8 @@ class TranscriptIndex:
         _download_db: Lists the downloads that have transcripts.
         _lock: Lets one sync write the index at a time.
         _synced: Whether a sync has finished since the server started.
-        _requested: Whether a sync was asked for since the background worker
-            last started one.
+        _requested: The feeds a sync was asked for since the background
+            worker last took one, None for every feed.
         _worker: The background task running the syncs asked for, if any.
         _unreadable: The fingerprint of each transcript that could not be
             read, by feed ID and download ID, so it is tried again only once
@@ -262,7 +262,7 @@ class TranscriptIndex:
         self._download_db = download_db
         self._lock = asyncio.Lock()
         self._synced = False
-        self._requested = False
+        self._requested: set[str | None] = set()
         self._worker: asyncio.Task[None] | None = None
         self._unreadable: dict[tuple[str, str], str] = {}
 
@@ -288,13 +288,15 @@ class TranscriptIndex:
         finally:
             connection.close()
 
-    def _indexed(self) -> dict[tuple[str, str], tuple[int, str]]:
-        """Read every indexed episode's ID and fingerprint."""
+    def _indexed(self, feed_id: str | None) -> dict[tuple[str, str], tuple[int, str]]:
+        """Read the ID and fingerprint of each indexed episode of a feed, or of every feed."""
         with self._connect() as connection:
             return {
                 (feed_id, download_id): (episode_id, fingerprint)
                 for feed_id, download_id, episode_id, fingerprint in connection.execute(
-                    "SELECT feed_id, download_id, id, fingerprint FROM episode"
+                    "SELECT feed_id, download_id, id, fingerprint FROM episode "
+                    "WHERE ?1 IS NULL OR feed_id = ?1",
+                    (feed_id,),
                 )
             }
 
@@ -456,14 +458,19 @@ class TranscriptIndex:
                     (cursor.lastrowid, _indexed_text(texts)),
                 )
 
-    def request_sync(self) -> None:
+    def request_sync(self, feed_id: str | None) -> None:
         """Bring the index up to date in the background, without waiting.
 
-        Asking while a sync runs makes one more sync follow it, however many
-        times it is asked, so what changed meanwhile is indexed too. A sync
-        that fails is logged; the next request tries again.
+        Asking while a sync runs makes one more sync of the feed follow it,
+        however many times it is asked, so what changed meanwhile is indexed
+        too. A sync that fails is logged; the feed's next request tries again.
+        Until every feed has been synced once since the server started, any
+        request syncs them all.
+
+        Args:
+            feed_id: The feed whose transcripts changed; None for every feed.
         """
-        self._requested = True
+        self._requested.add(feed_id)
         if self._worker is None or self._worker.done():
             # A fresh context, so a worker a run starts does not log as that run.
             self._worker = asyncio.create_task(
@@ -473,9 +480,13 @@ class TranscriptIndex:
     async def _run_requested(self) -> None:
         """Sync until no sync is asked for."""
         while self._requested:
-            self._requested = False
+            if None in self._requested or not self._synced:
+                self._requested.clear()
+                feed_id = None
+            else:
+                feed_id = self._requested.pop()
             try:
-                await self.sync()
+                await self.sync(feed_id)
             except Exception as e:
                 logger.error("Indexing transcripts for search failed.", exc_info=e)
 
@@ -486,32 +497,39 @@ class TranscriptIndex:
             with suppress(asyncio.CancelledError):
                 await self._worker
 
-    async def sync(self) -> None:
-        """Bring the index up to date with every download's transcript, now.
+    async def sync(self, feed_id: str | None) -> None:
+        """Bring the index up to date with the transcripts of a feed, now.
+
+        Args:
+            feed_id: The feed; None for every feed.
 
         Raises:
             DatabaseOperationError: If listing the downloads fails.
             sqlite3.Error: If the index cannot be read or written.
         """
         async with self._lock:
-            await self._sync()
+            await self._sync(feed_id)
 
-    async def _transcribed(self) -> dict[tuple[str, str], Download]:
-        """List the downloads that have a transcript, by feed ID and download ID."""
+    async def _transcribed(
+        self, feed_id: str | None
+    ) -> dict[tuple[str, str], Download]:
+        """List the downloads of a feed, or of every feed, that have a transcript, by feed ID and download ID."""
         return {
             (download.feed_id, download.id): download
             for download in await self._download_db.get_downloads_by_status(
-                DownloadStatus.DOWNLOADED
+                DownloadStatus.DOWNLOADED, feed_id
             )
             if transcript_kind(download) != TranscriptKind.NONE
         }
 
-    async def _sync(self) -> None:
+    async def _sync(self, feed_id: str | None) -> None:
         """Bring the index up to date and log its metric event; the caller holds the lock."""
-        metric = {"event": MetricEvent.SEARCH_INDEX_SYNC}
+        metric: dict[str, str] = {"event": MetricEvent.SEARCH_INDEX_SYNC}
+        if feed_id is not None:
+            metric["feed_id"] = feed_id
         started = time.monotonic()
         try:
-            indexed, removed, episodes = await self._update()
+            indexed, removed, episodes = await self._update(feed_id)
         except BaseException as e:
             level, ended = ended_by(e)
             logger.log(
@@ -549,6 +567,8 @@ class TranscriptIndex:
         Returns:
             The feed ID and download ID of each that needs no indexing.
         """
+        if not downloads:
+            return set()
         readings = await asyncio.to_thread(
             self._readings, [(d.feed_id, d.id) for d in downloads]
         )
@@ -561,14 +581,14 @@ class TranscriptIndex:
         }
         return await asyncio.to_thread(self._keep, unchanged)
 
-    async def _update(self) -> tuple[int, int, int]:
-        """Index what changed since the last sync.
+    async def _update(self, feed_id: str | None) -> tuple[int, int, int]:
+        """Index what changed in a feed, or in every feed, since its last sync.
 
         Returns:
-            How many episodes it indexed and removed, and how many the
-            index holds.
+            How many episodes it indexed and removed, and how many of the
+            feed, or of every feed, have a transcript.
         """
-        downloads = await self._transcribed()
+        downloads = await self._transcribed(feed_id)
         fingerprints = await self._store.fingerprints(list(downloads.values()))
         if gone := len(downloads) - len(fingerprints):
             logger.warning(
@@ -576,7 +596,7 @@ class TranscriptIndex:
                 "transcript search.",
                 extra={"count": gone},
             )
-        indexed = await asyncio.to_thread(self._indexed)
+        indexed = await asyncio.to_thread(self._indexed, feed_id)
         removed = [
             episode_id
             for key, (episode_id, _) in indexed.items()
@@ -618,7 +638,8 @@ class TranscriptIndex:
             added += 1
         if removed:
             await asyncio.to_thread(self._remove, removed)
-        self._synced = True
+        if feed_id is None:
+            self._synced = True
         return added, len(removed), len(fingerprints)
 
     def _search(
@@ -809,15 +830,14 @@ class TranscriptIndex:
         if not self._synced:
             async with self._lock:
                 if not self._synced:
-                    await self._sync()
+                    await self._sync(None)
         if not query.required:
             return SearchResult(episodes=[], total=0)
-        downloads = await self._transcribed()
+        downloads = await self._transcribed(feed_id)
         allowed = {
             key
             for key, download in downloads.items()
-            if (feed_id is None or download.feed_id == feed_id)
-            and (published_after is None or download.published >= published_after)
+            if (published_after is None or download.published >= published_after)
             and (published_before is None or download.published < published_before)
         }
         found, total = await asyncio.to_thread(

@@ -535,7 +535,7 @@ async def test_what_is_said_in_a_clip_leaves_out_sentences_that_only_touch_it(
 
     clip = await _cut(client, download_id="quick", start="0:34.5", end="0:35.6")
     page = (await public.get(f"/clips/{clip['clip_id']}")).text
-    await transcript_index.sync()
+    await transcript_index.sync(None)
     load = mocker.spy(TranscriptStore, "load_with_fingerprint")
     listed = (await client.get("/clips", params={"clip_id": clip["clip_id"]})).json()
 
@@ -835,7 +835,7 @@ async def test_list_clips_query_matches_the_title_or_what_is_said_in_the_clip(
     await _cut(client, start="0:58", end="1:10", title="Dairy follow-up")
     await _cut(client, start="2:58", end="3:10", title="Goodbye")
     if indexed:
-        await transcript_index.sync()
+        await transcript_index.sync(None)
     load = mocker.spy(TranscriptStore, "load_with_fingerprint")
 
     assert await _listed(client, q="dairy") == ["Dairy follow-up", "Opening"]
@@ -856,7 +856,7 @@ async def test_a_correction_shows_in_the_listing_before_the_index_reads_it(
     await _cut(client, download_id="interview", start="0:10", end="0:14", title="A")
     clip = await _cut(client, download_id="interview", start="0:12.6", end="0:14")
     await _cut(client, download_id="interview", start="0:17", end="0:18", title="C")
-    await transcript_index.sync()
+    await transcript_index.sync(None)
     mocker.patch.object(transcript_index, "request_sync")
 
     fixed = await client.post(
@@ -909,7 +909,7 @@ async def test_a_sentence_spanning_a_clip_with_no_word_in_it_is_not_said_in_it(
 
     before = (await client.get("/clips")).json()["clips"]
     before_fox = await _listed(client, q="fox")
-    await transcript_index.sync()
+    await transcript_index.sync(None)
     after = (await client.get("/clips")).json()["clips"]
     after_fox = await _listed(client, q="fox")
 

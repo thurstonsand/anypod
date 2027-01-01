@@ -363,7 +363,7 @@ class TranscriptionQueue:
                 },
             )
             return None
-        self._index.request_sync()
+        self._index.request_sync(download.feed_id)
         logger.info(
             "Transcribed episode.",
             extra={
@@ -463,7 +463,7 @@ class TranscriptionQueue:
                 recorded = True
         finally:
             if recorded:
-                self._index.request_sync()
+                self._index.request_sync(None)
 
     @staticmethod
     async def _clear(scratch: Path) -> None:

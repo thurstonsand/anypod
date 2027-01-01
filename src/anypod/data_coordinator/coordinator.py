@@ -317,7 +317,7 @@ class DataCoordinator:
     async def regenerate_rss(self, feed_id: str) -> None:
         """Write the feed's RSS from its downloads and record when it was written.
 
-        The search index is asked to catch up with the downloads too, in the
+        The search index is asked to catch up with the feed's downloads too, in the
         background, whether or not the RSS is written.
 
         Args:
@@ -328,7 +328,7 @@ class DataCoordinator:
             FeedNotFoundError: If the feed is not in the database.
             DatabaseOperationError: If a database operation fails.
         """
-        self._transcript_index.request_sync()
+        self._transcript_index.request_sync(feed_id)
         feed = await self._feed_db.get_feed_by_id(feed_id)
         await self._rss_generator.update_feed(feed_id, feed)
         await self._feed_db.mark_rss_generated(feed_id)

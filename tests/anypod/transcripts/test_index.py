@@ -200,7 +200,7 @@ async def test_indexing_an_episode_already_indexed_replaces_it(
     sync read the index, so that sync writes the episode a second time; it
     must replace what is there, not fail or add to it.
     """
-    await index.sync()
+    await index.sync(None)
 
     index._add(
         (FEED, "alice"),
@@ -220,7 +220,7 @@ async def test_the_first_search_waits_for_the_first_sync(
     store = index._store
     assert isinstance(store, _Transcribed)
     store.loads.clear()
-    index.request_sync()
+    index.request_sync(None)
     await store.loading.wait()
 
     search = asyncio.create_task(_search(index, "dairy quota", None))
@@ -235,13 +235,13 @@ async def test_a_later_search_answers_from_the_index_while_a_sync_runs(
     index: TranscriptIndex,
 ) -> None:
     """During a sync an episode being read again is found as it was, at once; after it, as it is."""
-    await index.sync()
+    await index.sync(None)
     store = index._store
     assert isinstance(store, _Transcribed)
     store.loading.clear()
     store.loads.clear()
     store.transcripts["alice"] = _transcript((0, "Alice", "The cheese quota."))
-    index.request_sync()
+    index.request_sync(None)
     await store.loading.wait()
 
     async with asyncio.timeout(1):
@@ -262,12 +262,12 @@ async def test_requests_during_a_sync_make_one_more_sync_that_reads_what_they_ch
     store = index._store
     assert isinstance(store, _Transcribed)
     store.loads.clear()
-    index.request_sync()
+    index.request_sync(None)
     await store.loading.wait()
 
     store.transcripts["bob"] = _transcript((0, "Bob", "The butter quota."))
-    index.request_sync()
-    index.request_sync()
+    index.request_sync(None)
+    index.request_sync(None)
     store.loads.set()
     assert index._worker is not None
     await index._worker

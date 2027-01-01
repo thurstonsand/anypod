@@ -342,7 +342,7 @@ class NameSpeaker:
                 )
             case SpeakerNamed(speaker=shown, episodes=episodes, combined=combined):
                 if not dry_run and episodes:
-                    self._index.request_sync()
+                    self._index.request_sync(feed_id)
                 note = (
                     None
                     if combined is None
@@ -444,7 +444,7 @@ class FixSpelling:
             await self._layer_db.add_episode_fix(
                 feed_id, download_id, download.transcribed_at, layers.digest(), spelling
             )
-            self._index.request_sync()
+            self._index.request_sync(feed_id)
         return SpellingFixResult(
             places=len(replacements),
             episodes=1,
@@ -534,7 +534,7 @@ class FixSpelling:
         if result is None:
             raise OperationRefusedError(NOT_REMEMBERING)
         if not dry_run:
-            self._index.request_sync()
+            self._index.request_sync(feed_id)
         return result
 
 
@@ -663,5 +663,5 @@ class RemoveSpelling:
             raise OperationRefusedError(
                 f'This podcast remembers no spelling for "{_words(wrong)}".'
             )
-        self._index.request_sync()
+        self._index.request_sync(feed_id)
         return removed

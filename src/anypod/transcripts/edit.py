@@ -755,7 +755,7 @@ class EpisodeEdit:
             changes=self._changes,
             event=event,
         )
-        self._index.request_sync()
+        self._index.request_sync(self._download.feed_id)
 
 
 class TranscriptEdits:
