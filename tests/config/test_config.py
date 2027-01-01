@@ -1,6 +1,7 @@
 """Tests for the configuration loading and validation functionality."""
 
-from datetime import date, timedelta
+from datetime import UTC, datetime, timedelta
+from importlib import resources
 import os
 from pathlib import Path
 from typing import Any
@@ -10,9 +11,11 @@ from pydantic import ValidationError
 import pytest
 import yaml
 
+from anypod.config import feed_config
 from anypod.config.config import (
     AppSettings,
     FeedConfig,
+    load_settings_from_text,
 )
 from anypod.config.types import FeedMetadataOverrides, MediaConversionPreset
 from anypod.exceptions import ConfigLoadError
@@ -283,37 +286,66 @@ def test_feed_config_no_yt_args_uses_default_factory():
 # --- Tests for FeedConfig.since validator ---
 
 
+def _since(written: str, top: str = "") -> datetime | None:
+    """Return the ``since`` of a feed whose config file says ``written``."""
+    settings = load_settings_from_text(
+        f"{top}\nfeeds:\n  show:\n    url: https://example.com/show\n"
+        f"    schedule: '@daily'\n    since: {written}\n"
+    )
+    return settings.feeds["show"].since
+
+
 @pytest.mark.parametrize(
-    "since_value,expected_year,expected_month,expected_day,expected_hour",
+    ("written", "midnight"),
     [
-        ("20240115", 2024, 1, 15, 5),  # January 15, 2024 (EST, no DST) -> 05:00 UTC
-        ("2024-01-15", 2024, 1, 15, 5),  # ISO YYYY-MM-DD string
-        (20240115, 2024, 1, 15, 5),  # Unquoted YAML int
-        (date(2025, 1, 15), 2025, 1, 15, 5),  # Unquoted YAML native date
-        ("2024031", 2024, 3, 1, 5),  # March 1, 2024 (strptime parses 7 digits as this)
+        ('"20240115"', datetime(2024, 1, 15, 5, tzinfo=UTC)),
+        ("20240115", datetime(2024, 1, 15, 5, tzinfo=UTC)),
+        ('"2024-01-15"', datetime(2024, 1, 15, 5, tzinfo=UTC)),
+        ("2024-01-15", datetime(2024, 1, 15, 5, tzinfo=UTC)),
+        ('"2025-06-13"', datetime(2025, 6, 13, 4, tzinfo=UTC)),
+        ("2025-06-13", datetime(2025, 6, 13, 4, tzinfo=UTC)),
     ],
 )
-@patch.dict(os.environ, {"TZ": "America/New_York"})
-def test_feed_config_since_valid_values(
-    since_value: Any,
-    expected_year: int,
-    expected_month: int,
-    expected_day: int,
-    expected_hour: int,
-):
-    """Tests that valid since values are correctly parsed."""
-    feed = FeedConfig(  # type: ignore
-        url="http://example.com",
-        schedule="* * * * *",
-        since=since_value,
+def test_since_is_midnight_on_its_own_date_in_the_set_timezone(
+    written: str, midnight: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """New York is 5 hours behind UTC in January and 4 in June, whatever the date today."""
+    monkeypatch.setenv("TZ", "America/New_York")
+
+    assert _since(written) == midnight
+
+
+def test_since_reads_a_timezone_set_in_the_config_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dates follow the setting that schedules follow, wherever it is set."""
+    monkeypatch.delenv("TZ", raising=False)
+    monkeypatch.setattr(feed_config, "SYSTEM_TIMEZONE_FILE", tmp_path / "none")
+
+    assert _since("2025-06-13", "tz: Asia/Tokyo") == datetime(
+        2025, 6, 12, 15, tzinfo=UTC
     )
-    assert feed.since is not None
-    assert feed.since.year == expected_year
-    assert feed.since.month == expected_month
-    assert feed.since.day == expected_day
-    assert feed.since.hour == expected_hour  # 00:00 EST = 05:00 UTC
-    assert feed.since.minute == 0
-    assert feed.since.second == 0
+
+
+def test_without_a_set_timezone_the_machines_rules_apply_to_each_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Winter and summer dates each get their own offset; a machine with no rules is in UTC."""
+    monkeypatch.delenv("TZ", raising=False)
+    rules = tmp_path / "localtime"
+    monkeypatch.setattr(feed_config, "SYSTEM_TIMEZONE_FILE", rules)
+    assert _since("2025-06-13") == datetime(2025, 6, 13, tzinfo=UTC)
+
+    rules.write_bytes(
+        resources.files("tzdata.zoneinfo.America").joinpath("New_York").read_bytes()
+    )
+
+    assert _since("2025-06-13") == datetime(2025, 6, 13, 4, tzinfo=UTC)
+    assert _since("2025-01-13") == datetime(2025, 1, 13, 5, tzinfo=UTC)
+    schedules = load_settings_from_text("feeds: {}").effective_timezone
+    assert [
+        datetime(2025, month, 13, tzinfo=schedules).utcoffset() for month in (1, 6)
+    ] == [timedelta(hours=-5), timedelta(hours=-4)]
 
 
 @pytest.mark.parametrize(

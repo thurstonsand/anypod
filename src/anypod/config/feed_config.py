@@ -5,11 +5,12 @@ metadata definitions, category validation, and feed-specific settings
 that control how content is fetched and processed.
 """
 
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta, tzinfo
-import os
+from pathlib import Path
 import shlex
 from typing import Any, cast
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 import pycountry
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -39,6 +40,29 @@ _RESERVED_YT_ARGS: dict[str, str | None] = {
     "--output": None,
     "--update": None,
 }
+
+SYSTEM_TIMEZONE_FILE = Path("/etc/localtime")
+"""The machine's timezone, as the rules for every date rather than today's offset."""
+
+
+CONFIGURED_TIMEZONE: ContextVar[tzinfo | None] = ContextVar(
+    "configured_timezone", default=None
+)
+"""The ``tz`` setting, while the feeds set beside it are read."""
+
+
+def system_timezone() -> tzinfo:
+    """Return the machine's timezone with its clock changes, or UTC when it sets none.
+
+    The file is read rather than its name looked up: a container's
+    ``/etc/localtime`` is commonly the host's file, mounted under a path that
+    names a different zone.
+    """
+    try:
+        with SYSTEM_TIMEZONE_FILE.open("rb") as rules:
+            return ZoneInfo.from_file(rules)
+    except FileNotFoundError:
+        return UTC
 
 
 def _reserved_option(args: list[str]) -> str | None:
@@ -353,35 +377,6 @@ class FeedConfig(BaseModel):
                     f"schedule must be 'manual', a string cron expression, or CronExpression, got {type(v).__name__}"
                 )
 
-    @staticmethod
-    def _get_local_timezone() -> tzinfo:
-        """Get local timezone using tiered lookup.
-
-        Tiered timezone lookup:
-        1. TZ environment variable
-        2. System's local timezone (from /etc/localtime on Unix)
-
-        Returns:
-            Timezone info object for the local timezone.
-
-        Raises:
-            ValueError: If timezone could not be determined.
-        """
-        # 1. Check for the TZ environment variable
-        tz_env = os.environ.get("TZ")
-        if tz_env:
-            try:
-                return ZoneInfo(tz_env)
-            except ZoneInfoNotFoundError as e:
-                raise ValueError(
-                    f"Invalid timezone specified in TZ environment variable: {tz_env}"
-                ) from e
-
-        # 2. Fallback to the system's local timezone
-        # On Unix-like systems, this resolves /etc/localtime.
-        # On Windows, it uses the Windows registry.
-        return datetime.now().astimezone().tzinfo or ZoneInfo("UTC")
-
     @field_validator("since", mode="before")
     @classmethod
     def parse_since_date(cls, v: Any) -> datetime | None:
@@ -394,7 +389,8 @@ class FeedConfig(BaseModel):
         - ``datetime.date`` objects from unquoted ISO YAML dates (e.g. ``2025-01-01``)
         - ``datetime.datetime`` objects
 
-        Local timezone is resolved via TZ env var, falling back to system timezone.
+        Local time is the ``tz`` setting's timezone, otherwise the machine's,
+        with the offset it has on that date, whatever the date today.
 
         Args:
             v: Value to parse.
@@ -406,6 +402,7 @@ class FeedConfig(BaseModel):
             ValueError: If the date format or calendar date is invalid.
             TypeError: If the value type is unsupported.
         """
+        local = CONFIGURED_TIMEZONE.get() or system_timezone()
         match v:
             case None:
                 return None
@@ -417,9 +414,7 @@ class FeedConfig(BaseModel):
                 return v.astimezone(UTC)
             case date() as d:
                 naive_dt = datetime(d.year, d.month, d.day)  # noqa: DTZ001
-                return naive_dt.replace(
-                    tzinfo=FeedConfig._get_local_timezone()
-                ).astimezone(UTC)
+                return naive_dt.replace(tzinfo=local).astimezone(UTC)
             case str() as s if not s.strip():  # Handle empty string
                 return None
             case str() | int():
@@ -435,9 +430,7 @@ class FeedConfig(BaseModel):
                     raise ValueError(
                         f"Invalid date '{date_string}' must be in YYYYMMDD or YYYY-MM-DD format"
                     )
-                return naive_dt.replace(
-                    tzinfo=FeedConfig._get_local_timezone()
-                ).astimezone(UTC)
+                return naive_dt.replace(tzinfo=local).astimezone(UTC)
             case _:
                 raise TypeError(
                     f"since must be a date (YYYY-MM-DD or YYYYMMDD) or None, got {type(v).__name__}"

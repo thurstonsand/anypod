@@ -6,7 +6,7 @@ YAML file loading capabilities.
 """
 
 from contextvars import ContextVar
-from datetime import datetime, timedelta, tzinfo
+from datetime import timedelta, tzinfo
 import json
 import logging
 from pathlib import Path
@@ -18,6 +18,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     ValidationInfo,
+    ValidatorFunctionWrapHandler,
     field_validator,
     model_validator,
 )
@@ -36,7 +37,7 @@ import pytimeparse2  # pyright: ignore[reportMissingTypeStubs]
 import yaml
 
 from ..exceptions import ConfigLoadError
-from .feed_config import BLOCKS, FeedConfig
+from .feed_config import BLOCKS, CONFIGURED_TIMEZONE, FeedConfig, system_timezone
 from .types import Editor
 from .yaml_edit import has_cycle
 
@@ -574,6 +575,18 @@ class AppSettings(BaseSettings):
             case _:
                 raise TypeError(f"tz must be a string, got {type(v).__name__}")
 
+    @field_validator("feeds", mode="wrap")
+    @classmethod
+    def read_feeds_in_timezone(
+        cls, v: Any, handler: ValidatorFunctionWrapHandler, info: ValidationInfo
+    ) -> dict[str, FeedConfig]:
+        """Read the feeds' dates in the ``tz`` setting, wherever it was set."""
+        token = CONFIGURED_TIMEZONE.set(info.data.get("tz"))
+        try:
+            return handler(v)
+        finally:
+            CONFIGURED_TIMEZONE.reset(token)
+
     @field_validator("trusted_proxies", mode="before")
     @classmethod
     def parse_trusted_proxies(cls, v: Any) -> list[str] | None:
@@ -813,7 +826,7 @@ class AppSettings(BaseSettings):
         """
         if self.tz is not None:
             return self.tz
-        return datetime.now().astimezone().tzinfo or ZoneInfo("UTC")
+        return system_timezone()
 
     @property
     def effective_custom_conversion_script(self) -> Path:

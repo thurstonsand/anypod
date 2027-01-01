@@ -136,7 +136,7 @@ feeds:
 Notes:
 
 - `schedule` accepts standard 5-field [cron expressions](https://crontab.cronhub.io/) (with POSIX Sunday `0`/`7` handled accurately in your configured `TZ`), `@hourly`/`@daily`/`@weekly`/`@monthly`, or `"manual"` for ad-hoc feeds
-- `since` accepts `YYYY-MM-DD`, `YYYYMMDD`, or unquoted YAML dates (day precision)
+- `since` accepts `YYYY-MM-DD`, `YYYYMMDD`, or unquoted YAML dates (day precision), and starts at midnight on that date in your configured `TZ`
 - `image_url` overrides feed artwork (downloaded and hosted locally)
 - `yt_args` passes extra options directly to [`yt-dlp`](https://github.com/yt-dlp/yt-dlp). Anypod's own `--extractor-args` replace yours for the same extractor: `youtube:` normally, or `youtubepot-bgutilhttp:` when `POT_PROVIDER_URL` is set
 
