@@ -13,7 +13,15 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, exists, func, text, tuple_, update
+from sqlalchemy import (
+    delete,
+    exists,
+    func,
+    select as select_columns,
+    text,
+    tuple_,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -468,24 +476,15 @@ async def read_layers(
             )
         ).all()
     )
-    remembered: dict[str, list[RememberedSpelling]] = defaultdict(list)
+    remembered: dict[str, list[Spelling]] = defaultdict(list)
+    made_by: dict[EpisodeKey, list[int]] = defaultdict(list)
+    editors: dict[tuple[str, str], int] = {}
     fixes: dict[EpisodeKey, dict[int, list[Spelling]]] = defaultdict(
         lambda: defaultdict(list)
     )
     moves: dict[EpisodeKey, list[Move]] = defaultdict(list)
     names: dict[EpisodeKey, dict[str, str]] = defaultdict(dict)
     owners: dict[EpisodeKey, set[str]] = defaultdict(set)
-    for spelling in (
-        await session.execute(
-            select(RememberedSpelling)
-            .where(
-                col(RememberedSpelling.feed_id).in_(feeds),
-                col(RememberedSpelling.removed_at).is_(None),
-            )
-            .order_by(col(RememberedSpelling.id))
-        )
-    ).scalars():
-        remembered[spelling.feed_id].append(spelling)
     for fix in (
         await session.execute(
             select(EpisodeFix)
@@ -500,6 +499,33 @@ async def read_layers(
         )
         if fix.by_owner:
             owners[fix.feed_id, fix.download_id].add(spelling_key(fix.wrong))
+    wanted = set(keys)
+    for feed_id, download_id, batch, wrong, wrong_key, right in (
+        await session.execute(
+            select_columns(
+                col(RememberedSpelling.feed_id),
+                col(RememberedSpelling.download_id),
+                col(RememberedSpelling.batch),
+                col(RememberedSpelling.wrong),
+                col(RememberedSpelling.wrong_key),
+                col(RememberedSpelling.right),
+            )
+            .where(
+                col(RememberedSpelling.feed_id).in_(feeds),
+                col(RememberedSpelling.removed_at).is_(None),
+            )
+            .order_by(col(RememberedSpelling.id))
+        )
+    ).all():
+        spelling = Spelling(wrong, right, by_owner=download_id is None)
+        if download_id is not None:
+            at = len(remembered[feed_id])
+            editors[feed_id, wrong_key] = at
+            if batch is not None:
+                made_by[feed_id, download_id].append(at)
+                if (feed_id, download_id) in wanted:
+                    fixes[feed_id, download_id][batch].append(spelling)
+        remembered[feed_id].append(spelling)
     for move in (
         await session.execute(
             select(PassageMove)
@@ -529,23 +555,25 @@ async def read_layers(
     ).all():
         assert speaker.name is not None
         names[voice.feed_id, voice.download_id][voice.label] = speaker.name
-    wanted = set(keys)
-    for spellings in remembered.values():
-        for s in spellings:
-            if s.batch is not None and (s.feed_id, s.download_id) in wanted:
-                assert s.download_id is not None
-                fixes[s.feed_id, s.download_id][s.batch].append(
-                    Spelling(s.wrong, s.right, by_owner=False)
-                )
+
+    def applied(key: EpisodeKey) -> tuple[Spelling, ...]:
+        # Copied whole, less the few left out: a podcast remembers thousands
+        # of spellings, and testing each for each episode takes minutes.
+        feed_id, _ = key
+        if not remembers.get(feed_id):
+            return ()
+        spellings = remembered[feed_id].copy()
+        left_out = set(made_by[key])
+        for wrong_key in owners[key]:
+            if (feed_id, wrong_key) in editors:
+                left_out.add(editors[feed_id, wrong_key])
+        for at in sorted(left_out, reverse=True):
+            del spellings[at]
+        return tuple(spellings)
+
     return {
         key: Layers(
-            remembered=tuple(
-                Spelling(s.wrong, s.right, by_owner=s.download_id is None)
-                for s in remembered[key[0]]
-                if remembers[key[0]]
-                and (s.batch is None or s.download_id != key[1])
-                and (s.download_id is None or s.wrong_key not in owners[key])
-            ),
+            remembered=applied(key),
             fixes=tuple(
                 tuple(batch) for _, batch in sorted(fixes.get(key, {}).items())
             ),
@@ -775,14 +803,24 @@ class LayerDatabase:
     async def layers(self, keys: Collection[EpisodeKey]) -> dict[EpisodeKey, Layers]:
         """Read the layers of each episode; see ``read_layers``.
 
+        One podcast is read at a time, so that reading every podcast's leaves
+        the event loop free in between.
+
         Args:
             keys: Each episode, as its feed ID and download ID.
 
         Returns:
             Each episode's layers, by its key.
         """
+        by_feed: dict[str, list[EpisodeKey]] = defaultdict(list)
+        for key in keys:
+            by_feed[key[0]].append(key)
         async with self._db.session() as session:
-            return await read_layers(session, keys)
+            return {
+                key: layers
+                for feed_keys in by_feed.values()
+                for key, layers in (await read_layers(session, feed_keys)).items()
+            }
 
     @handle_db_errors("read an episode's speakers")
     async def episode_speakers(self, feed_id: str, download_id: str) -> EpisodeSpeakers:
