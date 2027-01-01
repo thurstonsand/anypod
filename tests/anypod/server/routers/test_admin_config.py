@@ -1560,7 +1560,8 @@ async def test_set_config_refuses_an_editor_model_the_server_cannot_use(
             "OPENAI_COMPATIBLE_BASE_URL",
             fake_openai.removesuffix("/v1") + compatible_path,
         )
-    monkeypatch.setattr(editor_models, "LOOKUP_SECONDS", 0.5)
+    if model == "openai:gpt-slow":
+        monkeypatch.setattr(editor_models, "LOOKUP_SECONDS", 0.5)
 
     async with server.mcp() as client:
         result = await client.call_tool(
