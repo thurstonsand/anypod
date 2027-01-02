@@ -74,7 +74,28 @@ class Staging:
         embed: bool = True,
         keep_delivered_audio: bool = False,
     ) -> ProcessedMediaResult:
-        """Process media written as ``ext video/tag audio cover``, with ``-`` for a stream it lacks."""
+        """Process media written as ``receive`` takes it."""
+        self.receive(media)
+        return await self._processor.process(
+            feed_id="talk",
+            download_id="ep",
+            source_url="https://example.com/ep",
+            media_path=self.fetched,
+            preset=preset,
+            embed_thumbnail=embed,
+            keep_delivered_audio=keep_delivered_audio,
+            thumbnail_path=self.art if art else None,
+        )
+
+    async def is_slow(self, preset: MediaConversionPreset, media: str) -> bool:
+        """Ask whether processing media written as ``receive`` takes it is slow."""
+        self.receive(media)
+        return await self._processor.is_slow(
+            feed_id="talk", download_id="ep", media_path=self.fetched, preset=preset
+        )
+
+    def receive(self, media: str) -> None:
+        """Fetch media written as ``ext video/tag audio cover``, with ``-`` for a stream it lacks."""
         ext, video, audio, *cover = media.split()
         codec, _, tag = video.partition("/")
         self.ffprobe.probe_media_streams.return_value = MediaStreamInfo(
@@ -86,16 +107,6 @@ class Staging:
         )
         self.fetched = self.directory / f"ep.{ext}"
         self.fetched.write_bytes(b"fetched")
-        return await self._processor.process(
-            feed_id="talk",
-            download_id="ep",
-            source_url="https://example.com/ep",
-            media_path=self.fetched,
-            preset=preset,
-            embed_thumbnail=embed,
-            keep_delivered_audio=keep_delivered_audio,
-            thumbnail_path=self.art if art else None,
-        )
 
     def files(self) -> dict[str, bytes]:
         """Every file in the staging directory, by name."""
@@ -296,6 +307,25 @@ async def test_without_a_preset_only_artwork_is_added(
         converted=args is not None,
         logs=args and "ffmpeg log",
     )
+
+
+@pytest.mark.parametrize(
+    ("preset", "media", "slow"),
+    [
+        (OPTIMIZED, "mp4 h264/avc1 aac", True),
+        (LIGHT, "mp4 h264/avc1 aac", False),
+        (LIGHT, "webm vp9 opus", True),
+        (OPTIMIZED, "webm av1 opus", False),
+        (OPTIMIZED, "webm - opus", False),
+        (OFF, "webm vp9 opus", False),
+        (CUSTOM, "m4a - aac", True),
+    ],
+)
+async def test_only_encoding_a_picture_or_a_script_is_slow(
+    staging: Staging, preset: MediaConversionPreset, media: str, slow: bool
+) -> None:
+    """A copied picture, and audio however it is encoded, takes a run little time."""
+    assert await staging.is_slow(preset, media) is slow
 
 
 @pytest.mark.parametrize("why", ["not_wanted", "no_thumbnail", "file_missing"])

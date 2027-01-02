@@ -7,6 +7,7 @@ from importlib.metadata import version as package_version
 from pydantic import BaseModel
 
 from ..config import ConfigStatus, ConfigStore
+from ..data_coordinator import ConversionQueue
 from ..db import DownloadDatabase, FeedDatabase, RunDatabase
 from ..db.types import RunStatus
 from ..path_manager import PathManager
@@ -207,8 +208,8 @@ class ConfigState(BaseModel):
     restart_required: list[str]
 
 
-class TranscribingEpisode(BaseModel):
-    """The episode being transcribed.
+class EpisodeInProgress(BaseModel):
+    """An episode a background queue is working on.
 
     Attributes:
         feed_id: Its feed.
@@ -219,16 +220,16 @@ class TranscribingEpisode(BaseModel):
     download_id: str
 
 
-class TranscriptionState(BaseModel):
-    """What the transcription queue is doing.
+class QueueState(BaseModel):
+    """What the conversion or the transcription queue is doing.
 
     Attributes:
-        queued: How many episodes wait to be transcribed.
-        current: The episodes being transcribed.
+        queued: How many episodes wait.
+        current: The episodes it is working on.
     """
 
     queued: int
-    current: list[TranscribingEpisode]
+    current: list[EpisodeInProgress]
 
 
 class FailedEpisodes(BaseModel):
@@ -271,6 +272,7 @@ class Status(BaseModel):
         config: The state of ``feeds.yaml``.
         running: The run holding the feed lock, if any.
         queued_runs: How many runs wait for the feed lock.
+        conversion: What the conversion queue is doing.
         transcription: What the transcription queue is doing.
         editor: The editor's model and the episodes it failed on.
         feeds: Each feed's state.
@@ -283,7 +285,8 @@ class Status(BaseModel):
     config: ConfigState
     running: RunResult | None
     queued_runs: int
-    transcription: TranscriptionState
+    conversion: QueueState
+    transcription: QueueState
     editor: EditorState
     feeds: list[FeedStatus]
 
@@ -297,6 +300,7 @@ class GetStatus:
         _download_db: Knows the episodes the editor failed on.
         _run_db: Run database.
         _ytdlp_wrapper: Reports the installed yt-dlp version.
+        _conversion_queue: Reports what conversion is doing.
         _transcription_queue: Reports what transcription is doing.
     """
 
@@ -307,6 +311,7 @@ class GetStatus:
         download_db: DownloadDatabase,
         run_db: RunDatabase,
         ytdlp_wrapper: YtdlpWrapper,
+        conversion_queue: ConversionQueue,
         transcription_queue: TranscriptionQueue,
     ) -> None:
         self._config_store = config_store
@@ -314,6 +319,7 @@ class GetStatus:
         self._download_db = download_db
         self._run_db = run_db
         self._ytdlp_wrapper = ytdlp_wrapper
+        self._conversion_queue = conversion_queue
         self._transcription_queue = transcription_queue
 
     async def __call__(self) -> Status:
@@ -321,7 +327,7 @@ class GetStatus:
 
         Returns:
             Versions, the config's state, the running run, the queue length,
-            what transcription is doing, what the editor failed on, and
+            what conversion and transcription are doing, what the editor failed on, and
             every feed's state.
 
         Raises:
@@ -332,6 +338,7 @@ class GetStatus:
             feed_id=None, kind=None, status=RunStatus.RUNNING, since=None, limit=1
         )
         store = self._config_store
+        conversion = self._conversion_queue.status()
         transcription = await self._transcription_queue.status()
         editor = store.settings.editor
         failures = await self._download_db.editor_failures()
@@ -349,10 +356,18 @@ class GetStatus:
             ),
             running=RunResult.from_run(running[0], None, None) if running else None,
             queued_runs=await self._run_db.count_runs(RunStatus.QUEUED),
-            transcription=TranscriptionState(
+            conversion=QueueState(
+                queued=conversion.queued,
+                current=[
+                    EpisodeInProgress(feed_id=d.feed_id, download_id=d.id)
+                    for d in [conversion.current]
+                    if d is not None
+                ],
+            ),
+            transcription=QueueState(
                 queued=transcription.queued,
                 current=[
-                    TranscribingEpisode(feed_id=d.feed_id, download_id=d.id)
+                    EpisodeInProgress(feed_id=d.feed_id, download_id=d.id)
                     for d in transcription.current
                 ],
             ),

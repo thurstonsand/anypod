@@ -26,6 +26,8 @@ An episode is delivered when its download is `DOWNLOADED`. A run that is `queued
 
 ## An episode is missing, extra, late or failing
 
+A `converting` event means the episode was fetched and joined the conversion queue, which `conversion` in `get_status` shows; a new episode stays `QUEUED` until it is converted.
+
 A `PROCESSING` download is stored and waiting for its transcript; `transcription` in `get_status` shows the queue.
 
 An episode the editor fails on is published as transcribed and not tried again; `editor` in `get_status` lists them. Once the cause is fixed, `refresh_metadata` with `edit` tries again. When the model refuses an episode for its subject, the fix is another model: set the feed's `editor.model`.

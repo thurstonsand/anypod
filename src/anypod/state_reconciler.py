@@ -785,7 +785,6 @@ class StateReconciler:
                 feed,
                 feed_config,
                 DownloadArtifact.TRANSCRIPT,
-                None,
             )
 
             if result.transcript_downloaded:

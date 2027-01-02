@@ -20,7 +20,13 @@ from ..chapters.queue import ChaptersQueue
 from ..clips import ClipLibrary, ClipPages
 from ..config import AppSettings, ConfigStore, MediaConversionPreset
 from ..config_applier import ConfigApplier
-from ..data_coordinator import DataCoordinator, Downloader, Enqueuer, Pruner
+from ..data_coordinator import (
+    ConversionQueue,
+    DataCoordinator,
+    Downloader,
+    Enqueuer,
+    Pruner,
+)
 from ..db import (
     AppStateDatabase,
     CallDatabase,
@@ -164,6 +170,7 @@ async def graceful_shutdown(
     watch_task: asyncio.Task[None] | None,
     transcript_index: TranscriptIndex | None,
     clip_library: ClipLibrary | None,
+    conversion_task: asyncio.Task[None] | None,
     transcription_task: asyncio.Task[None] | None,
     editor_task: asyncio.Task[None] | None,
     chapters_task: asyncio.Task[None] | None,
@@ -179,6 +186,8 @@ async def graceful_shutdown(
         transcript_index: The transcript search index, whose sync in progress
             is stopped; the next start syncs again.
         clip_library: Renders clips; a render it stops resumes at the next start.
+        conversion_task: The conversion queue; the conversion in progress is
+            stopped, and a QUEUED download is fetched again after the next start.
         transcription_task: The transcription queue; the episode in progress
             stays queued and is transcribed again at the next start.
         editor_task: The editor queue; the edit in progress writes nothing
@@ -194,6 +203,7 @@ async def graceful_shutdown(
     await _cancel(reconcile_task, "Background boot apply")
     if clip_library:
         await clip_library.shutdown()
+    await _cancel(conversion_task, "Conversion queue")
     await _cancel(transcription_task, "Transcription queue")
     await _cancel(editor_task, "Editor queue")
     await _cancel(chapters_task, "Chapters queue")
@@ -278,6 +288,8 @@ async def _init(
     ClipLibrary,
     ClipPages,
     TranscriptStore,
+    DataCoordinator,
+    ConversionQueue,
     TranscriptionQueue,
     EditorQueue,
     ChaptersQueue,
@@ -366,9 +378,14 @@ async def _init(
     transcript_index = TranscriptIndex(
         path_manager.transcript_index_path, transcript_store, download_db, layer_db
     )
+    # One run (or maintenance job) holds the feed lock at a time; feeds are
+    # registered on the scheduler by their apply runs.
+    feed_lock = asyncio.Semaphore(1)
+    conversion_queue = ConversionQueue(downloader, config_store, event_db, feed_lock)
     data_coordinator = DataCoordinator(
         enqueuer=enqueuer,
         downloader=downloader,
+        conversions=conversion_queue,
         pruner=pruner,
         rss_generator=rss_generator,
         download_db=download_db,
@@ -393,9 +410,6 @@ async def _init(
     )
     await state_reconciler.reconcile_local_state()
 
-    # One run (or maintenance job) holds the feed lock at a time; feeds are
-    # registered on the scheduler by their apply runs.
-    feed_lock = asyncio.Semaphore(1)
     run_manager = RunManager(
         run_db=run_db,
         event_db=event_db,
@@ -487,6 +501,7 @@ async def _init(
         clip_db=clip_db,
         clip_library=clip_library,
         ffprobe=ffprobe,
+        conversion_queue=conversion_queue,
         transcription_queue=transcription_queue,
         cookies_path=settings.cookies_path,
     )
@@ -565,6 +580,8 @@ async def _init(
         clip_library,
         clip_pages,
         transcript_store,
+        data_coordinator,
+        conversion_queue,
         transcription_queue,
         editor_queue,
         chapters_queue,
@@ -594,6 +611,7 @@ async def default(config_store: ConfigStore) -> None:
     watch_task: asyncio.Task[None] | None = None
     transcript_index: TranscriptIndex | None = None
     clip_library: ClipLibrary | None = None
+    conversion_task: asyncio.Task[None] | None = None
     transcription_task: asyncio.Task[None] | None = None
     editor_task: asyncio.Task[None] | None = None
     chapters_task: asyncio.Task[None] | None = None
@@ -611,6 +629,8 @@ async def default(config_store: ConfigStore) -> None:
             clip_library,
             clip_pages,
             transcript_store,
+            data_coordinator,
+            conversion_queue,
             transcription_queue,
             editor_queue,
             chapters_queue,
@@ -632,6 +652,7 @@ async def default(config_store: ConfigStore) -> None:
                 watch_task,
                 transcript_index,
                 clip_library,
+                conversion_task,
                 transcription_task,
                 editor_task,
                 chapters_task,
@@ -714,6 +735,11 @@ async def default(config_store: ConfigStore) -> None:
         # only, and runs one itself if this one failed.
         transcript_index.request_sync(None)
 
+        # Convert media that runs handed over, beside syncs.
+        conversion_task = asyncio.create_task(
+            conversion_queue.run(data_coordinator.regenerate_rss)
+        )
+
         # Transcribe queued episodes in the background, beside syncs.
         transcription_task = asyncio.create_task(transcription_queue.run())
 
@@ -735,6 +761,7 @@ async def default(config_store: ConfigStore) -> None:
             watch_task,
             transcript_index,
             clip_library,
+            conversion_task,
             transcription_task,
             editor_task,
             chapters_task,

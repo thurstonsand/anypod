@@ -122,6 +122,28 @@
               }
             }
           },
+          "conversion": {
+            "type": "object",
+            "properties": {
+              "queued": {
+                "type": "integer"
+              },
+              "current": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "feed_id": {
+                      "type": "string"
+                    },
+                    "download_id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "transcription": {
             "type": "object",
             "properties": {
@@ -337,7 +359,7 @@
               "ARCHIVED"
             ],
             "type": "string",
-            "description": "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to download), `PROCESSING` (downloaded; held out of the RSS until its transcript and chapters are done), `DOWNLOADED` (in the RSS), `ERROR` (could not complete the download), `SKIPPED` (removed on purpose), `ARCHIVED` (pruned by `keep_last` or `since`)."
+            "description": "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to download or convert), `PROCESSING` (downloaded; held out of the RSS until its transcript and chapters are done), `DOWNLOADED` (in the RSS), `ERROR` (could not complete the download), `SKIPPED` (removed on purpose), `ARCHIVED` (pruned by `keep_last` or `since`)."
           },
           "query": {
             "description": "Case-insensitive substring of the title.",
@@ -1249,6 +1271,7 @@
                 "rejected",
                 "upcoming",
                 "queued",
+                "converting",
                 "downloaded",
                 "failed",
                 "archived",
@@ -1326,6 +1349,7 @@
                     "rejected",
                     "upcoming",
                     "queued",
+                    "converting",
                     "downloaded",
                     "failed",
                     "archived",

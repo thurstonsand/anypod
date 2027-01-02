@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from helpers.alembic import run_migrations
+from helpers.conversion import conversion_queue
 from helpers.downloads import seed_download
 from helpers.sources import no_podcast_source
 from helpers.transcription import idle_transcription_queue
@@ -321,6 +322,7 @@ async def server(
             FFProbe(),
         ),
         ffprobe=FFProbe(),
+        conversion_queue=conversion_queue(core, MagicMock(spec=Downloader)),
         transcription_queue=idle_transcription_queue(
             download_db, LayerDatabase(core), path_manager
         ),

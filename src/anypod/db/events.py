@@ -175,6 +175,25 @@ def _clock(seconds: int) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
+def converting(download: Download, run_id: str | None) -> Event:
+    """Build the event for a download's fetched media joining the conversion queue.
+
+    Args:
+        download: The download, as read before it was fetched.
+        run_id: The run that fetched it, if any.
+
+    Returns:
+        The event.
+    """
+    return _download_event(
+        EventType.CONVERTING,
+        download,
+        "Fetched; waiting to be converted in the background.",
+        run_id,
+        {},
+    )
+
+
 def downloaded(download: Download, seconds_taken: int, run_id: str | None) -> Event:
     """Build the event for a download's media landing on disk.
 

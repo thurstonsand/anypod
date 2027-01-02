@@ -26,11 +26,12 @@ from ..exceptions import (
 )
 from ..rss import RSSFeedGenerator
 from ..transcripts import TranscriptIndex
+from .conversion_queue import ConversionQueue
 from .downloader import Downloader
 from .enqueuer import Enqueuer
 from .pruner import Pruner
 from .run_tracker import RunTracker
-from .types import Refresh
+from .types import Refresh, StagedMedia
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ class DataCoordinator:
     Attributes:
         _enqueuer: Service for enqueueing new downloads from feed sources.
         _downloader: Service for downloading queued media files.
+        _conversions: Takes over media whose conversion is slow.
         _pruner: Service for pruning old downloads based on retention policies.
         _rss_generator: Service for generating RSS feed XML.
         _download_db: Database manager for download record operations.
@@ -58,6 +60,7 @@ class DataCoordinator:
         self,
         enqueuer: Enqueuer,
         downloader: Downloader,
+        conversions: ConversionQueue,
         pruner: Pruner,
         rss_generator: RSSFeedGenerator,
         download_db: DownloadDatabase,
@@ -66,6 +69,7 @@ class DataCoordinator:
     ):
         self._enqueuer = enqueuer
         self._downloader = downloader
+        self._conversions = conversions
         self._pruner = pruner
         self._rss_generator = rss_generator
         self._download_db = download_db
@@ -178,6 +182,10 @@ class DataCoordinator:
     ) -> list[tuple[str, str]]:
         """Download every ready queued download of the feed, one at a time.
 
+        One whose conversion is slow is fetched and handed to the conversion
+        queue, which the run does not wait for and counts as no download; one
+        already there is not fetched again.
+
         Args:
             feed_id: The feed identifier.
             feed_config: The feed's configuration.
@@ -205,6 +213,11 @@ class DataCoordinator:
         candidates = [(d.id, DownloadStatus.QUEUED) for d in ready] + [
             (download_id, DownloadStatus.DOWNLOADED) for download_id in redownload_ids
         ]
+        candidates = [
+            (download_id, expected)
+            for download_id, expected in candidates
+            if not self._conversions.holds(feed_id, download_id)
+        ]
         if not candidates:
             return superseded
         feed = await self._feed_db.get_feed_by_id(feed_id)
@@ -231,7 +244,9 @@ class DataCoordinator:
                 await run.record_error(e, download_id=download.id)
                 await run.count(failed=1)
             else:
-                if result is not None:
+                if isinstance(result, StagedMedia):
+                    await self._conversions.add(result)
+                elif result is not None:
                     await run.count(downloaded=1)
                     if result.superseded_media_ext is not None:
                         superseded.append((download.id, result.superseded_media_ext))

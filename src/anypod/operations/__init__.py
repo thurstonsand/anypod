@@ -14,7 +14,7 @@ from pathlib import Path
 from ..clips import ClipLibrary
 from ..config import ConfigStore
 from ..config_applier import ConfigApplier
-from ..data_coordinator import DataCoordinator, Pruner
+from ..data_coordinator import ConversionQueue, DataCoordinator, Pruner
 from ..db import (
     CallDatabase,
     ClipDatabase,
@@ -220,6 +220,7 @@ class Operations:
         clip_db: ClipDatabase,
         clip_library: ClipLibrary,
         ffprobe: FFProbe,
+        conversion_queue: ConversionQueue,
         transcription_queue: TranscriptionQueue,
         cookies_path: Path | None,
     ) -> Operations:
@@ -249,6 +250,7 @@ class Operations:
             clip_db: Clip database.
             clip_library: Renders clips and deletes their files.
             ffprobe: Tells whether an episode has a picture.
+            conversion_queue: Converts media in the background.
             transcription_queue: Transcribes episodes in the background.
             cookies_path: Optional cookies file for yt-dlp authentication,
                 which preview captures copy.
@@ -273,6 +275,7 @@ class Operations:
                 download_db,
                 run_db,
                 ytdlp_wrapper,
+                conversion_queue,
                 transcription_queue,
             ),
             list_feeds=list_feeds,

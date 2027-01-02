@@ -6,6 +6,8 @@ source, uses the FileManager to handle file storage, and the DownloadDatabase
 to update download statuses and metadata.
 """
 
+from collections.abc import Awaitable
+from dataclasses import replace
 from datetime import UTC, datetime
 import logging
 import mimetypes
@@ -43,7 +45,7 @@ from ..media_processor import MediaProcessor
 from ..metrics import MetricEvent, ended_by, error_field
 from ..sources import FeedSource, SourceSelector
 from .run_tracker import RunTracker
-from .types import ArtifactDownloadResult, DownloadArtifact
+from .types import ArtifactDownloadResult, DownloadArtifact, StagedMedia
 
 logger = logging.getLogger(__name__)
 
@@ -135,15 +137,7 @@ class Downloader:
 
         return duration
 
-    async def _handle_download_success(
-        self,
-        download: Download,
-        staged_file: Path,
-        logs: str,
-        seconds_taken: int,
-        transcribe: bool,
-        run_id: str | None,
-    ) -> str | None:
+    async def _handle_download_success(self, staged: StagedMedia) -> str | None:
         """Serve a finished media file and mark the download DOWNLOADED.
 
         The file is moved into the served directory, replacing a served file of
@@ -151,13 +145,7 @@ class Downloader:
         status it was read in: QUEUED, or DOWNLOADED for a re-download.
 
         Args:
-            download: The download, as read just before it was fetched.
-            staged_file: The finished media file in the download's staging directory.
-            logs: What the source printed while it fetched the file.
-            seconds_taken: How long the attempt took, conversion included.
-            transcribe: Whether its feed transcribes, so the new media joins
-                the transcription queue.
-            run_id: The run downloading it, if any.
+            staged: The finished media.
 
         Returns:
             The extension of the file the download served before, when the new
@@ -168,6 +156,8 @@ class Downloader:
                 was fetched; the fetched file is discarded and the row left alone.
             DownloadError: If file operations or the database update fail.
         """
+        download, staged_file = staged.download, staged.media_path
+        seconds_taken = round(staged.seconds)
         log_params: dict[str, Any] = {
             "feed_id": download.feed_id,
             "download_id": download.id,
@@ -212,12 +202,12 @@ class Downloader:
                 duration=duration_seconds
                 if duration_seconds is not None
                 else download.duration,
-                download_logs=logs,
+                download_logs=staged.logs,
                 thumbnail_ext="jpg" if has_thumb else None,
                 from_status=download.status,
                 seconds_taken=seconds_taken,
-                queue_transcription=transcribe,
-                run_id=run_id,
+                queue_transcription=staged.feed_config.transcribe,
+                run_id=staged.run_id,
             )
         except DownloadStatusChangedError:
             logger.info(
@@ -678,9 +668,7 @@ class Downloader:
         if artifacts == DownloadArtifact.NONE:
             return None, None
 
-        result = await self.download_artifacts(
-            download, feed, feed_config, artifacts, None
-        )
+        result = await self.download_artifacts(download, feed, feed_config, artifacts)
 
         return result.thumbnail_downloaded, result.transcript_downloaded
 
@@ -690,31 +678,19 @@ class Downloader:
         feed: Feed,
         feed_config: FeedConfig,
         artifacts: DownloadArtifact,
-        run: RunTracker | None,
     ) -> ArtifactDownloadResult:
-        """Download selected artifacts for a download.
+        """Download a download's thumbnail or captions, without its media.
 
-        When downloading MEDIA (with ALL or MEDIA flag), this method handles
-        the complete download lifecycle including status transitions. For
-        THUMBNAIL or TRANSCRIPT only downloads, only the specific artifact
-        is downloaded and persisted without changing download status.
+        Each is stored on the download, whose status does not change.
 
         Args:
             download: The Download object to process.
             feed: The download's feed, whose source the artifacts come from.
             feed_config: The configuration for the feed.
             artifacts: Which artifacts to download.
-            run: The run downloading them, if any. It is in ``convert`` while
-                the media converts, and stays there when the conversion fails,
-                so the error it records next says so.
 
         Returns:
             ArtifactDownloadResult with success/failure for each requested artifact.
-
-        Raises:
-            DownloadStatusChangedError: If the download left QUEUED while its
-                media was fetched; the fetched file is discarded.
-            DownloadError: If a critical error occurs (e.g., database failure).
         """
         log_params: dict[str, Any] = {
             "feed_id": download.feed_id,
@@ -726,134 +702,7 @@ class Downloader:
         source = self._sources.for_feed(feed)
         result = ArtifactDownloadResult()
 
-        # Handle MEDIA download (the source fetches the thumbnail with the media)
-        if DownloadArtifact.MEDIA in artifacts:
-            try:
-                staging_dir = await self.file_manager.new_staging_dir(
-                    download.feed_id, download.id
-                )
-            except FileOperationError as e:
-                raise DownloadError(
-                    message="Failed to create a staging directory.",
-                    feed_id=download.feed_id,
-                    download_id=download.id,
-                ) from e
-            # The media is downloaded and converted in the staging directory
-            # and moved into place only once it is finished, so the file it
-            # replaces stays served throughout.
-            started = time.monotonic()
-            try:
-                try:
-                    downloaded_media = await source.download_media(
-                        feed_config, download, staging_dir
-                    )
-                except SourceFetchError as e:
-                    await self._persist_download_logs(download, e.logs or "")
-                    logger.warning(
-                        "Media artifact download failed.",
-                        extra=log_params,
-                        exc_info=e,
-                    )
-                    media_error = DownloadError(
-                        message="Failed to download media to file.",
-                        feed_id=download.feed_id,
-                        download_id=download.id,
-                    )
-                    media_error.__cause__ = e
-                    return ArtifactDownloadResult(
-                        media_downloaded=False,
-                        thumbnail_downloaded=False
-                        if DownloadArtifact.THUMBNAIL in artifacts
-                        else None,
-                        transcript_downloaded=False
-                        if DownloadArtifact.TRANSCRIPT in artifacts
-                        else None,
-                        errors=[media_error],
-                    )
-
-                final_media_path = downloaded_media.file_path
-                combined_logs = downloaded_media.logs
-
-                thumb_path: Path | None = None
-                try:
-                    thumb_path = await self.file_manager.get_image_path(
-                        download.feed_id, download.id, "jpg"
-                    )
-                except FileNotFoundError, FileOperationError:
-                    thumb_path = None
-
-                if run is not None:
-                    await run.enter_phase(RunPhase.CONVERT)
-                try:
-                    processed = await self._media_processor.process(
-                        feed_id=download.feed_id,
-                        download_id=download.id,
-                        source_url=download.source_url,
-                        media_path=downloaded_media.file_path,
-                        preset=feed_config.media_conversion,
-                        embed_thumbnail=feed_config.effective_embed_thumbnail,
-                        thumbnail_path=thumb_path,
-                        keep_delivered_audio=feed.source_type == SourceType.PODCAST,
-                    )
-                except MediaProcessingError as e:
-                    failure_logs = (
-                        f"{combined_logs}\n\n{e.logs}" if e.logs else combined_logs
-                    )
-                    await self._persist_download_logs(download, failure_logs)
-                    logger.warning(
-                        "Post-download media processing failed.",
-                        extra={
-                            **log_params,
-                            "preset": feed_config.media_conversion.value,
-                        },
-                        exc_info=e,
-                    )
-                    processing_error = DownloadError(
-                        message=str(e),
-                        feed_id=download.feed_id,
-                        download_id=download.id,
-                    )
-                    processing_error.__cause__ = e
-                    return ArtifactDownloadResult(
-                        media_downloaded=False,
-                        thumbnail_downloaded=False,
-                        transcript_downloaded=False,
-                        errors=[processing_error],
-                    )
-
-                if run is not None:
-                    await run.enter_phase(RunPhase.DOWNLOAD)
-                final_media_path = processed.file_path
-                if processed.logs:
-                    combined_logs = (
-                        f"{combined_logs}\n\n{processed.logs}"
-                        if combined_logs
-                        else processed.logs
-                    )
-
-                result.superseded_media_ext = await self._handle_download_success(
-                    download,
-                    final_media_path,
-                    combined_logs,
-                    round(time.monotonic() - started),
-                    feed_config.transcribe,
-                    run.run_id if run is not None else None,
-                )
-                logger.debug(
-                    "Media artifact downloaded successfully.", extra=log_params
-                )
-
-                result.media_downloaded = True
-                if DownloadArtifact.THUMBNAIL in artifacts:
-                    result.thumbnail_downloaded = download.thumbnail_ext is not None
-            finally:
-                await self.file_manager.delete_staging_dir(staging_dir)
-
-        # Handle standalone THUMBNAIL download (MEDIA already fetches the thumbnail)
-        if (
-            DownloadArtifact.THUMBNAIL in artifacts
-            and DownloadArtifact.MEDIA not in artifacts
-        ):
+        if DownloadArtifact.THUMBNAIL in artifacts:
             try:
                 result.thumbnail_downloaded = await self._download_thumbnail_artifact(
                     source, feed_config, download, log_params
@@ -862,7 +711,6 @@ class Downloader:
                 result.thumbnail_downloaded = False
                 result.errors.append(e)
 
-        # Handle TRANSCRIPT download (runs for both ALL and standalone TRANSCRIPT)
         if DownloadArtifact.TRANSCRIPT in artifacts:
             if feed_config.transcript_lang and download.transcript_source in [
                 TranscriptSource.CREATOR,
@@ -939,44 +787,134 @@ class Downloader:
             )
         return ready_downloads
 
-    async def download_one(
+    async def _fetch(
         self,
         download: Download,
         feed: Feed,
         feed_config: FeedConfig,
-        run: RunTracker | None,
-    ) -> ArtifactDownloadResult | None:
-        """Download one download's media, thumbnail and transcript.
-
-        The download is QUEUED, or DOWNLOADED to fetch it again in place. A
-        failure of a queued download bumps its retry count, which moves it to
-        ERROR once it reaches the feed's max_errors; a failed re-download
-        leaves its row as it was. The failure is then raised.
-
-        Args:
-            download: The download, as read just before it is fetched.
-            feed: The download's feed.
-            feed_config: The configuration for the download's feed.
-            run: The run downloading it, if any; see ``download_artifacts``.
-
-        Returns:
-            The artifacts fetched, once it is downloaded; None if it changed
-            status while it was fetched, such as by being removed, in which
-            case it is left alone.
+        directory: Path,
+        run_id: str | None,
+    ) -> StagedMedia:
+        """Fetch a download's media into its staging directory, and its thumbnail into place.
 
         Raises:
-            DownloadError: If the media could not be downloaded.
+            DownloadError: If the source could not deliver the media.
+        """
+        started = time.monotonic()
+        try:
+            fetched = await self._sources.for_feed(feed).download_media(
+                feed_config, download, directory
+            )
+        except SourceFetchError as e:
+            await self._persist_download_logs(download, e.logs or "")
+            raise DownloadError(
+                message="Failed to download media to file.",
+                feed_id=download.feed_id,
+                download_id=download.id,
+            ) from e
+        return StagedMedia(
+            download=download,
+            feed=feed,
+            feed_config=feed_config,
+            directory=directory,
+            media_path=fetched.file_path,
+            logs=fetched.logs,
+            seconds=time.monotonic() - started,
+            run_id=run_id,
+        )
+
+    async def _conversion_failed(
+        self, staged: StagedMedia, error: MediaProcessingError
+    ) -> DownloadError:
+        """Keep what a failed conversion printed, and return the failure to raise."""
+        download = staged.download
+        await self._persist_download_logs(
+            download, f"{staged.logs}\n\n{error.logs}" if error.logs else staged.logs
+        )
+        return DownloadError(
+            message=str(error), feed_id=download.feed_id, download_id=download.id
+        )
+
+    async def _convert(self, staged: StagedMedia) -> StagedMedia:
+        """Process staged media as its feed's conversion preset says.
+
+        Raises:
+            MediaProcessingError: If the conversion failed.
+        """
+        download = staged.download
+        try:
+            thumbnail = await self.file_manager.get_image_path(
+                download.feed_id, download.id, "jpg"
+            )
+        except FileNotFoundError, FileOperationError:
+            thumbnail = None
+        started = time.monotonic()
+        processed = await self._media_processor.process(
+            feed_id=download.feed_id,
+            download_id=download.id,
+            source_url=download.source_url,
+            media_path=staged.media_path,
+            preset=staged.feed_config.media_conversion,
+            embed_thumbnail=staged.feed_config.effective_embed_thumbnail,
+            thumbnail_path=thumbnail,
+            keep_delivered_audio=staged.feed.source_type == SourceType.PODCAST,
+        )
+        return replace(
+            staged,
+            media_path=processed.file_path,
+            logs="\n\n".join(part for part in (staged.logs, processed.logs) if part),
+            seconds=staged.seconds + time.monotonic() - started,
+        )
+
+    async def _publish(self, staged: StagedMedia) -> ArtifactDownloadResult:
+        """Serve finished media, mark it DOWNLOADED, and fetch its captions.
+
+        Raises:
+            DownloadStatusChangedError: If the download changed status since it
+                was read; the media is discarded.
+            DownloadError: If the media could not be put in place or recorded.
+        """
+        superseded = await self._handle_download_success(staged)
+        result = await self.download_artifacts(
+            staged.download,
+            staged.feed,
+            staged.feed_config,
+            DownloadArtifact.TRANSCRIPT,
+        )
+        result.media_downloaded = True
+        result.thumbnail_downloaded = staged.download.thumbnail_ext is not None
+        result.superseded_media_ext = superseded
+        return result
+
+    async def _recorded[T](
+        self,
+        download: Download,
+        feed_config: FeedConfig,
+        run_id: str | None,
+        work: Awaitable[T],
+    ) -> T | None:
+        """Do part of a download's work, recording a failure on the download.
+
+        Args:
+            download: The download, as read before the work.
+            feed_config: The configuration for the download's feed.
+            run_id: The run that fetched the download, if any.
+            work: The work.
+
+        Returns:
+            What the work returned, or None if the download changed status
+            meanwhile, in which case it is left alone.
+
+        Raises:
+            DownloadError: If the work failed, once the failure is recorded.
         """
         metric = {
             "event": MetricEvent.MEDIA_DOWNLOAD,
             "feed_id": download.feed_id,
             "download_id": download.id,
         }
-        run_id = run.run_id if run is not None else None
         try:
-            result = await self.download_artifacts(
-                download, feed, feed_config, DownloadArtifact.ALL, run
-            )
+            return await work
         except DownloadStatusChangedError:
             logger.info(
                 "Download changed status while it was fetched; it is left alone.",
@@ -994,26 +932,184 @@ class Downloader:
             logger.log(level, "Download did not finish.", extra={**metric, **ended})
             raise
 
-        if result.media_downloaded:
-            return result
+    async def download_one(
+        self,
+        download: Download,
+        feed: Feed,
+        feed_config: FeedConfig,
+        run: RunTracker | None,
+    ) -> ArtifactDownloadResult | StagedMedia | None:
+        """Download one download's media, thumbnail and transcript.
 
-        error = (
-            result.errors[0]
-            if result.errors
-            else DownloadError(
-                "Unknown error",
+        The download is QUEUED, or DOWNLOADED to fetch it again in place. A
+        failure of a queued download bumps its retry count, which moves it to
+        ERROR once it reaches the feed's max_errors; a failed re-download
+        leaves its row as it was. The failure is then raised.
+
+        The media is fetched and converted in a staging directory and moved
+        into place only once it is finished, so the file it replaces stays
+        served throughout. Media whose conversion can take hours is returned
+        unconverted, for ``convert_staged`` and ``finish_staged`` to finish.
+
+        Args:
+            download: The download, as read just before it is fetched.
+            feed: The download's feed.
+            feed_config: The configuration for the download's feed.
+            run: The run downloading it, if any. It is in ``convert`` while
+                the media converts, and stays there when the conversion fails,
+                so the error it records next says so.
+
+        Returns:
+            The artifacts fetched, once it is downloaded; the staged media, whose
+            directory the caller deletes, when its conversion is slow; None if
+            the download changed status while it was fetched, such as by being
+            removed, in which case it is left alone.
+
+        Raises:
+            DownloadError: If the media could not be downloaded.
+        """
+        run_id = run.run_id if run is not None else None
+
+        async def work() -> ArtifactDownloadResult | StagedMedia:
+            try:
+                directory = await self.file_manager.new_staging_dir(
+                    download.feed_id, download.id
+                )
+            except FileOperationError as e:
+                raise DownloadError(
+                    message="Failed to create a staging directory.",
+                    feed_id=download.feed_id,
+                    download_id=download.id,
+                ) from e
+            handed_over = False
+            try:
+                staged = await self._fetch(
+                    download, feed, feed_config, directory, run_id
+                )
+                if run is not None:
+                    await run.enter_phase(RunPhase.CONVERT)
+                try:
+                    handed_over = await self._media_processor.is_slow(
+                        feed_id=download.feed_id,
+                        download_id=download.id,
+                        media_path=staged.media_path,
+                        preset=feed_config.media_conversion,
+                    )
+                    if handed_over:
+                        return staged
+                    staged = await self._convert(staged)
+                except MediaProcessingError as e:
+                    raise await self._conversion_failed(staged, e) from e
+                if run is not None:
+                    await run.enter_phase(RunPhase.DOWNLOAD)
+                return await self._publish(staged)
+            finally:
+                if not handed_over:
+                    await self.file_manager.delete_staging_dir(directory)
+
+        return await self._recorded(download, feed_config, run_id, work())
+
+    async def _current(self, staged: StagedMedia) -> Download:
+        """Read a staged download again, requiring the status it was fetched in.
+
+        Raises:
+            DownloadStatusChangedError: If it has another status or is gone.
+        """
+        download = staged.download
+        try:
+            current = await self.download_db.get_download_by_id(
+                download.feed_id, download.id
+            )
+            actual = current.status.value
+        except DownloadNotFoundError:
+            current, actual = None, "deleted"
+        if current is None or current.status != download.status:
+            raise DownloadStatusChangedError(
+                "Download changed status while its media waited or converted.",
                 feed_id=download.feed_id,
                 download_id=download.id,
+                expected=download.status.value,
+                actual=actual,
             )
+        return current
+
+    async def convert_staged(self, staged: StagedMedia) -> StagedMedia:
+        """Convert media ``download_one`` left unconverted, recording nothing.
+
+        Media whose download changed status since it was fetched is returned
+        unconverted, since ``finish_staged`` discards it.
+
+        Args:
+            staged: The media.
+
+        Returns:
+            The converted media.
+
+        Raises:
+            MediaProcessingError: If the conversion failed.
+        """
+        try:
+            await self._current(staged)
+        except DownloadStatusChangedError:
+            return staged
+        return await self._convert(staged)
+
+    async def finish_staged(
+        self, staged: StagedMedia, failure: MediaProcessingError | None
+    ) -> ArtifactDownloadResult | None:
+        """Serve media ``convert_staged`` converted, or record that it could not.
+
+        The caller holds the feed lock, since a run may be refreshing the
+        download's row. A failure is recorded as ``download_one`` records one.
+
+        Args:
+            staged: The media, converted unless that failed.
+            failure: Why it could not be converted, or None when it was.
+
+        Returns:
+            The artifacts fetched, or None if the download changed status since
+            it was fetched, in which case its media and thumbnail are discarded.
+
+        Raises:
+            DownloadError: If the conversion failed, or the media could not be
+                put in place or recorded.
+        """
+
+        async def work() -> ArtifactDownloadResult:
+            try:
+                current = replace(staged, download=await self._current(staged))
+            except DownloadStatusChangedError:
+                await self._delete_thumbnail(staged.download)
+                raise
+            if failure is not None:
+                raise await self._conversion_failed(current, failure) from failure
+            return await self._publish(current)
+
+        return await self._recorded(
+            staged.download, staged.feed_config, staged.run_id, work()
         )
-        if not await self._handle_download_failure(
-            download, feed_config, error, run_id
-        ):
-            return None
-        if isinstance(error, DownloadError):
-            raise error
-        raise DownloadError(
-            message="Failed to download media.",
-            feed_id=download.feed_id,
-            download_id=download.id,
-        ) from error
+
+    async def _delete_thumbnail(self, download: Download) -> None:
+        """Delete the thumbnail fetched with media that is discarded, if any.
+
+        Its row does not name it until the media is published, so whatever
+        removed the download left it in place.
+        """
+        try:
+            await self.file_manager.delete_image(download.feed_id, download.id, "jpg")
+        except FileNotFoundError:
+            return
+        except FileOperationError as e:
+            logger.warning(
+                "Failed to delete the thumbnail of discarded media.",
+                extra={"feed_id": download.feed_id, "download_id": download.id},
+                exc_info=e,
+            )
+
+    async def discard_staged(self, staged: StagedMedia) -> None:
+        """Delete staged media's directory and everything in it.
+
+        Args:
+            staged: The media, which nothing uses any more.
+        """
+        await self.file_manager.delete_staging_dir(staged.directory)

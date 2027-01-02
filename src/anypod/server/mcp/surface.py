@@ -92,6 +92,12 @@ _EVENT = object_of(
     summary=STRING,
 )
 
+_QUEUE = object_of(
+    nullable=False,
+    queued=INTEGER,
+    current=array_of(object_of(nullable=False, feed_id=STRING, download_id=STRING)),
+)
+
 _RUN = {
     "run_id": STRING,
     "feed_id": STRING,
@@ -129,7 +135,7 @@ class ListDownloadsArguments(Arguments):
         default=None,
         description=(
             "`UPCOMING` (announced, not yet downloadable), `QUEUED` (waiting to "
-            "download), `PROCESSING` (downloaded; held out of the RSS until its "
+            "download or convert), `PROCESSING` (downloaded; held out of the RSS until its "
             "transcript and chapters are done), `DOWNLOADED` (in the RSS), `ERROR` (could not "
             "complete the download), `SKIPPED` (removed on purpose), `ARCHIVED` "
             "(pruned by `keep_last` or `since`)."
@@ -495,13 +501,8 @@ GET_STATUS = Tool(
         nullable=False,
         config=object_of(nullable=False, status=enum_of(ConfigStatus, nullable=False)),
         running=object_of(nullable=True, **_RUN),
-        transcription=object_of(
-            nullable=False,
-            queued=INTEGER,
-            current=array_of(
-                object_of(nullable=False, feed_id=STRING, download_id=STRING)
-            ),
-        ),
+        conversion=_QUEUE,
+        transcription=_QUEUE,
         editor=object_of(
             nullable=False,
             model=NULLABLE_STRING,

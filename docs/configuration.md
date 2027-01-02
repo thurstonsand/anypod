@@ -141,6 +141,7 @@ Notes:
 - On a podcast feed, `light` and `optimized` leave audio that is already MP3 or AAC exactly as the show delivered it: no re-encode, no remux, and no embedded artwork.
 - `embed_thumbnail` defaults to `true` for `light` and `optimized` and `false` for `off` and `custom`. When enabled, Anypod embeds the episode thumbnail as an attached picture stream (`attached_pic`) and preserves it through conversion (including after a `custom` hook finishes).
 - Conversions run atomically in `tmp/` before swapping into `media/` so podcast clients never see half-written files.
+- Re-encoding video and `custom` scripts can take hours, so they wait in a queue of their own, one at a time, while every feed keeps syncing. A new episode stays `QUEUED` until it is converted; one fetched again stays in the feed with the file it had.
 
 #### Custom Hook Script (`media_conversion: custom`)
 

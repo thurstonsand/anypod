@@ -1,5 +1,6 @@
 """Tests for DataCoordinator runs over a real database, with yt-dlp work faked."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,13 +9,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
+from helpers.conversion import conversion_queue
+from helpers.database import events_of
 from helpers.downloads import seed_download
 from helpers.sources import no_podcast_source
 import pytest
 import pytest_asyncio
 
 from anypod.config import FeedConfig
-from anypod.data_coordinator import DataCoordinator, RunTracker
+from anypod.data_coordinator import ConversionQueue, DataCoordinator, RunTracker
+from anypod.data_coordinator.conversion_queue import ConversionStatus
 from anypod.data_coordinator.downloader import Downloader
 from anypod.data_coordinator.enqueuer import Enqueuer
 from anypod.data_coordinator.pruner import Pruner
@@ -24,6 +28,7 @@ from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
     Download,
     DownloadStatus,
+    EventType,
     Feed,
     Run,
     RunKind,
@@ -109,6 +114,7 @@ def _coordinator(
     return DataCoordinator(
         MagicMock(spec=Enqueuer),
         downloader,
+        conversion_queue(core, downloader),
         pruner,
         rss_generator,
         DownloadDatabase(core),
@@ -143,6 +149,13 @@ def _real_downloader(
         MagicMock(spec=FFmpeg),
         media_processor,
     )
+
+
+def _media_processor(slow: bool = False) -> MagicMock:
+    """A media processor whose conversions are quick, so a run does them, or slow."""
+    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor.is_slow = AsyncMock(return_value=slow)
+    return media_processor
 
 
 def _passthrough_media(*, media_path: Path, **_kwargs: object) -> ProcessedMediaResult:
@@ -232,7 +245,7 @@ async def test_failed_retry_of_a_downloaded_episode_keeps_it_in_the_feed(
 
     ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
     ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
-    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor = _media_processor()
     media_processor.process = AsyncMock(
         side_effect=MediaProcessingError("ffmpeg exited 1.")
         if failing_step == "conversion"
@@ -304,7 +317,7 @@ async def test_a_run_reports_convert_while_each_episode_converts(
 
     ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
     ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
-    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor = _media_processor()
     media_processor.process = AsyncMock(side_effect=convert)
     tracker = await _started_run(core, RunKind.RETRY)
 
@@ -326,6 +339,238 @@ async def test_a_run_reports_convert_while_each_episode_converts(
     assert tracker.run.downloaded_count == 1
 
 
+class SlowConversion:
+    """A feed whose one episode takes long to convert, with its queue running.
+
+    Attributes:
+        fetched: The episodes fetched from the source, in order.
+        converting: Set once the conversion started.
+        finish: Lets the conversion end.
+        outcome: What the conversion raises, if anything.
+        feed_lock: The lock a run holds while it works.
+        coordinator: Carries out runs on the feed.
+        queue: The conversion queue, already running.
+    """
+
+    def __init__(self, core: SqlalchemyCore, paths: PathManager) -> None:
+        self.core = core
+        self.paths = paths
+        self.fetched: list[str] = []
+        self.converting = asyncio.Event()
+        self.finish = asyncio.Event()
+        self.outcome: Exception | None = None
+        self.feed_lock = asyncio.Semaphore(1)
+
+        async def fetch(
+            download: Download, _yt_args: object, target_dir: Path, **_kwargs: object
+        ) -> DownloadedMedia:
+            self.fetched.append(download.id)
+            image = await paths.image_path(download.feed_id, download.id, "jpg")
+            image.parent.mkdir(parents=True, exist_ok=True)
+            image.write_bytes(b"image")
+            (target_dir / f"{download.id}.webm").write_bytes(b"fetched")
+            return DownloadedMedia(
+                file_path=target_dir / f"{download.id}.webm", logs="yt-dlp log"
+            )
+
+        async def convert(*, media_path: Path, **_kwargs: object) -> object:
+            self.converting.set()
+            await self.finish.wait()
+            if self.outcome is not None:
+                raise self.outcome
+            converted = media_path.with_suffix(".mp4")
+            converted.write_bytes(b"converted")
+            return ProcessedMediaResult(converted, converted=True, logs="ffmpeg log")
+
+        ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
+        ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
+        media_processor = _media_processor(slow=True)
+        media_processor.process = AsyncMock(side_effect=convert)
+        downloader = _real_downloader(core, paths, ytdlp_wrapper, media_processor)
+        pruner = MagicMock(spec=Pruner)
+        pruner.prune_feed_downloads = AsyncMock(return_value=(0, 0))
+        self.queue = ConversionQueue(
+            downloader,
+            config_store_with_feeds({FEED_ID: TRANSCRIBING}),
+            EventDatabase(core),
+            self.feed_lock,
+        )
+        self.coordinator = DataCoordinator(
+            MagicMock(spec=Enqueuer),
+            downloader,
+            self.queue,
+            pruner,
+            RSSFeedGenerator(
+                DownloadDatabase(core), config_store_with_feeds({}), paths
+            ),
+            DownloadDatabase(core),
+            FeedDatabase(core),
+            MagicMock(spec=TranscriptIndex),
+        )
+
+    async def retry(self, tracker: RunTracker, *download_ids: str) -> None:
+        """Run a retry under the feed lock, as the RunManager does."""
+        async with asyncio.timeout(5), self.feed_lock:
+            await self.coordinator.retry(
+                FEED_ID, FEED_CONFIG, tracker, list(download_ids) or None
+            )
+
+    async def settled(self) -> None:
+        """Let the conversion end and wait until the queue let go of the episode."""
+        self.finish.set()
+        async with asyncio.timeout(5):
+            while self.queue.holds(FEED_ID, "ep") or await _staging_leftovers(
+                self.paths
+            ):
+                await asyncio.sleep(0.01)
+
+    async def stored(self) -> Download:
+        """The episode as the database holds it."""
+        return await DownloadDatabase(self.core).get_download_by_id(FEED_ID, "ep")
+
+
+@pytest_asyncio.fixture
+async def slow(
+    core: SqlalchemyCore, paths: PathManager
+) -> AsyncGenerator[SlowConversion]:
+    """A feed whose conversions wait for the test, with the queue running."""
+    slow = SlowConversion(core, paths)
+    task = asyncio.create_task(slow.queue.run(slow.coordinator.regenerate_rss))
+    yield slow
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_runs_go_on_while_a_slow_conversion_works(
+    core: SqlalchemyCore, slow: SlowConversion
+) -> None:
+    """A run hands a slow conversion over and ends; the next one does not fetch the episode again."""
+    await seed_download(DownloadDatabase(core), _download("ep", DownloadStatus.QUEUED))
+    tracker = await _started_run(core, RunKind.RETRY)
+
+    await slow.retry(tracker)
+    async with asyncio.timeout(5):
+        await slow.converting.wait()
+    await slow.retry(tracker)
+
+    status = slow.queue.status()
+    assert status.current is not None
+    assert (status.queued, status.current.id) == (0, "ep")
+    assert slow.fetched == ["ep"]
+    assert (await slow.stored()).status == DownloadStatus.QUEUED
+    assert (tracker.run.downloaded_count, tracker.run.errors) == (0, [])
+    assert await _feed_enclosures(slow.paths) == []
+
+    await slow.settled()
+
+    stored = await slow.stored()
+    assert (stored.status, stored.ext) == (DownloadStatus.DOWNLOADED, "mp4")
+    assert stored.download_logs == "yt-dlp log\n\nffmpeg log"
+    assert stored.transcription_queued_at is not None
+    assert [e.type for e in await events_of(core, FEED_ID, "ep", "run_1")] == [
+        EventType.CONVERTING,
+        EventType.DOWNLOADED,
+    ]
+    assert slow.queue.status() == ConversionStatus(queued=0, current=None)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_queued_conversion_settles_only_while_no_run_works(
+    core: SqlalchemyCore, slow: SlowConversion, fails: bool
+) -> None:
+    """Neither the media nor a failure is recorded while a run holds the feed lock."""
+    slow.outcome = MediaProcessingError("ffmpeg exited 1.") if fails else None
+    await seed_download(DownloadDatabase(core), _download("ep", DownloadStatus.QUEUED))
+    await slow.retry(await _started_run(core, RunKind.RETRY))
+
+    async with slow.feed_lock:
+        slow.finish.set()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.2):
+                await slow.settled()
+        before = await slow.stored()
+        assert (before.status, before.retries) == (DownloadStatus.QUEUED, 0)
+
+    await slow.settled()
+    after = await slow.stored()
+    assert (after.status, after.retries) == (
+        (DownloadStatus.QUEUED, 1) if fails else (DownloadStatus.DOWNLOADED, 0)
+    )
+
+
+async def test_a_failed_queued_conversion_costs_an_attempt(
+    core: SqlalchemyCore, slow: SlowConversion
+) -> None:
+    """The episode records why, and the next run fetches it again."""
+    await seed_download(DownloadDatabase(core), _download("ep", DownloadStatus.QUEUED))
+    tracker = await _started_run(core, RunKind.RETRY)
+    slow.outcome = MediaProcessingError("ffmpeg exited 1.", logs="ffmpeg log")
+
+    await slow.retry(tracker)
+    await slow.settled()
+
+    stored = await slow.stored()
+    assert (stored.status, stored.retries) == (DownloadStatus.QUEUED, 1)
+    assert stored.download_logs == "yt-dlp log\n\nffmpeg log"
+
+    slow.outcome = None
+    await slow.retry(tracker)
+    await slow.settled()
+
+    assert slow.fetched == ["ep", "ep"]
+    assert (await slow.stored()).status == DownloadStatus.DOWNLOADED
+
+
+@pytest.mark.parametrize("purged", [False, True])
+async def test_an_episode_removed_while_it_converts_stays_removed(
+    core: SqlalchemyCore, slow: SlowConversion, purged: bool
+) -> None:
+    """Its converted file is discarded, whether it was skipped or its feed purged."""
+    download_db = DownloadDatabase(core)
+    await seed_download(download_db, _download("ep", DownloadStatus.QUEUED))
+    await slow.retry(await _started_run(core, RunKind.RETRY))
+    async with asyncio.timeout(5):
+        await slow.converting.wait()
+
+    if purged:
+        await FeedDatabase(core).purge_feed(FEED_ID, 0, "run_2")
+    else:
+        await download_db.skip_download(FEED_ID, "ep", "Removed by the user.")
+    await slow.settled()
+
+    assert not (await slow.paths.media_file_path(FEED_ID, "ep", "mp4")).exists()
+    assert not (await slow.paths.image_path(FEED_ID, "ep", "jpg")).exists()
+    if not purged:
+        stored = await slow.stored()
+        assert (stored.status, stored.retries) == (DownloadStatus.SKIPPED, 0)
+
+
+async def test_an_episode_converted_again_in_place_is_served_throughout(
+    core: SqlalchemyCore, slow: SlowConversion
+) -> None:
+    """A retried episode keeps its file until the RSS links to the new one."""
+    download_db = DownloadDatabase(core)
+    await seed_download(
+        download_db,
+        _download("ep", DownloadStatus.DOWNLOADED).model_copy(
+            update={"ext": "mkv", "released_at": NOW}
+        ),
+    )
+    old = await slow.paths.media_file_path(FEED_ID, "ep", "mkv")
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_bytes(b"original")
+
+    await slow.retry(await _started_run(core, RunKind.RETRY), "ep")
+    async with asyncio.timeout(5):
+        await slow.converting.wait()
+    assert old.read_bytes() == b"original"
+    assert (await slow.stored()).status == DownloadStatus.DOWNLOADED
+
+    await slow.settled()
+
+    assert [f.name for f in old.parent.iterdir()] == ["ep.mp4"]
+
+
 async def test_retry_into_another_format_deletes_the_old_file_once_the_rss_links_the_new(
     core: SqlalchemyCore, paths: PathManager
 ) -> None:
@@ -343,7 +588,7 @@ async def test_retry_into_another_format_deletes_the_old_file_once_the_rss_links
 
     ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
     ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
-    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor = _media_processor()
     media_processor.process = AsyncMock(side_effect=_passthrough_media)
     rss_generator = RSSFeedGenerator(download_db, config_store_with_feeds({}), paths)
     old_file_while_rss_written: list[bool] = []
@@ -395,7 +640,7 @@ async def test_download_removed_while_it_is_fetched_stays_skipped(
 
     ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
     ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
-    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor = _media_processor()
     media_processor.process = AsyncMock(side_effect=_passthrough_media)
     tracker = await _started_run(core, RunKind.RETRY)
 
@@ -442,14 +687,17 @@ async def test_add_download_of_an_episode_older_than_since_is_archived_by_the_sa
 
     ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
     ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
-    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor = _media_processor()
     media_processor.process = AsyncMock(side_effect=_passthrough_media)
     file_manager = FileManager(paths)
     tracker = await _started_run(core, RunKind.IMPORT)
 
+    downloader = _real_downloader(core, paths, ytdlp_wrapper, media_processor)
+
     await DataCoordinator(
         MagicMock(spec=Enqueuer),
-        _real_downloader(core, paths, ytdlp_wrapper, media_processor),
+        downloader,
+        conversion_queue(core, downloader),
         Pruner(download_db, file_manager),
         RSSFeedGenerator(download_db, config_store_with_feeds({}), paths),
         download_db,
@@ -493,6 +741,7 @@ async def test_download_removed_while_its_metadata_is_refreshed_stays_skipped(
             SourceSelector(YtdlpSource(ytdlp_wrapper, None), no_podcast_source()),
         ),
         downloader,
+        conversion_queue(core, downloader),
         MagicMock(spec=Pruner),
         MagicMock(spec=RSSFeedGenerator),
         download_db,
@@ -532,6 +781,7 @@ async def test_a_metadata_refresh_stores_the_uploader_of_an_episode_that_had_non
             SourceSelector(YtdlpSource(ytdlp_wrapper, None), no_podcast_source()),
         ),
         downloader,
+        conversion_queue(core, downloader),
         MagicMock(spec=Pruner),
         MagicMock(spec=RSSFeedGenerator),
         download_db,
@@ -558,9 +808,11 @@ async def test_refreshing_a_transcript_queues_its_transcription_even_if_the_sour
     unavailable = EnqueueError("Video unavailable.", FEED_ID, None, "ep")
     enqueuer = MagicMock(spec=Enqueuer)
     enqueuer.refresh_metadata = AsyncMock(side_effect=unavailable)
+    downloader = MagicMock(spec=Downloader)
     coordinator = DataCoordinator(
         enqueuer,
-        MagicMock(spec=Downloader),
+        downloader,
+        conversion_queue(core, downloader),
         MagicMock(spec=Pruner),
         MagicMock(spec=RSSFeedGenerator),
         download_db,
@@ -597,6 +849,7 @@ def _refreshing(
     coordinator = DataCoordinator(
         enqueuer,
         downloader,
+        conversion_queue(core, downloader),
         MagicMock(spec=Pruner),
         MagicMock(spec=RSSFeedGenerator),
         DownloadDatabase(core),
@@ -769,7 +1022,7 @@ async def test_download_removed_while_its_fetch_fails_keeps_its_retry_state(
 
     ytdlp_wrapper = MagicMock(spec=YtdlpWrapper)
     ytdlp_wrapper.download_media_to_file = AsyncMock(side_effect=fetch)
-    media_processor = MagicMock(spec=MediaProcessor)
+    media_processor = _media_processor()
     tracker = await _started_run(core, RunKind.RETRY)
 
     await _coordinator(

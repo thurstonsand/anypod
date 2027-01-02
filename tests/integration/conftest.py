@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 from fastapi.testclient import TestClient
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
+from helpers.conversion import conversion_queue
 from helpers.sources import no_podcast_source
 from helpers.test_client import ClientProtocol, create_test_client
 from helpers.transcription import idle_transcription_queue
@@ -313,6 +314,7 @@ def rss_generator(
 def data_coordinator(
     enqueuer: Enqueuer,
     downloader: Downloader,
+    db_core: SqlalchemyCore,
     pruner: Pruner,
     rss_generator: RSSFeedGenerator,
     download_db: DownloadDatabase,
@@ -322,6 +324,7 @@ def data_coordinator(
     return DataCoordinator(
         enqueuer=enqueuer,
         downloader=downloader,
+        conversions=conversion_queue(db_core, downloader),
         pruner=pruner,
         rss_generator=rss_generator,
         download_db=download_db,
@@ -490,6 +493,7 @@ def operations(
         clip_db=ClipDatabase(db_core),
         clip_library=clip_library,
         ffprobe=ffprobe,
+        conversion_queue=conversion_queue(db_core, MagicMock(spec=Downloader)),
         transcription_queue=idle_transcription_queue(
             download_db, LayerDatabase(db_core), path_manager
         ),

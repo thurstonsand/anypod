@@ -22,6 +22,7 @@ from helpers.admin_seed import (
 )
 from helpers.alembic import run_migrations
 from helpers.config_store import config_store_with_feeds
+from helpers.conversion import conversion_queue
 from helpers.downloads import seed_download
 from helpers.transcription import idle_transcription_queue
 import httpx
@@ -31,7 +32,7 @@ import pytest_asyncio
 from anypod.clips import ClipLibrary
 from anypod.config import ConfigStore, FeedConfig
 from anypod.config_applier import ConfigApplier
-from anypod.data_coordinator import DataCoordinator
+from anypod.data_coordinator import DataCoordinator, Downloader
 from anypod.db import (
     CallDatabase,
     ClipDatabase,
@@ -262,6 +263,7 @@ def admin_app(
             clip_db=ClipDatabase(core),
             clip_library=clip_library,
             ffprobe=ffprobe,
+            conversion_queue=conversion_queue(core, MagicMock(spec=Downloader)),
             transcription_queue=idle_transcription_queue(
                 download_db,
                 LayerDatabase(core),

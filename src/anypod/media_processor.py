@@ -97,6 +97,18 @@ def _format_hook_logs(stdout: str, stderr: str) -> str | None:
     return "\n\n".join(parts) if parts else None
 
 
+def _needs_video_encode(
+    streams: MediaStreamInfo, preset: MediaConversionPreset
+) -> bool:
+    """Return whether ``light`` or ``optimized`` re-encodes the file's picture."""
+    copy_codecs = (
+        _OPTIMIZED_COPY_VIDEO_CODECS
+        if preset == MediaConversionPreset.OPTIMIZED
+        else _LIGHT_COPY_VIDEO_CODECS
+    )
+    return streams.video_codec is not None and streams.video_codec not in copy_codecs
+
+
 def _build_ffmpeg_args(
     *,
     input_path: Path,
@@ -158,12 +170,7 @@ def _build_ffmpeg_args(
         return None
 
     target_ext = "mp4"
-    copy_codecs = (
-        _OPTIMIZED_COPY_VIDEO_CODECS
-        if preset == MediaConversionPreset.OPTIMIZED
-        else _LIGHT_COPY_VIDEO_CODECS
-    )
-    needs_video_encode = streams.video_codec not in copy_codecs
+    needs_video_encode = _needs_video_encode(streams, preset)
     needs_hevc_tag = (
         not needs_video_encode
         and streams.video_codec in _HEVC_CODECS
@@ -276,6 +283,54 @@ class MediaProcessor:
         self._ffprobe = ffprobe
         self._custom_script_path = custom_script_path
 
+    async def _probe(
+        self, feed_id: str, download_id: str, media_path: Path
+    ) -> MediaStreamInfo:
+        """Read which streams a media file has."""
+        try:
+            return await self._ffprobe.probe_media_streams(media_path)
+        except FFProbeError as e:
+            raise MediaProcessingError(
+                "Failed to probe media streams for conversion.",
+                feed_id=feed_id,
+                download_id=download_id,
+                logs=e.stderr,
+            ) from e
+
+    async def is_slow(
+        self,
+        *,
+        feed_id: str,
+        download_id: str,
+        media_path: Path,
+        preset: MediaConversionPreset,
+    ) -> bool:
+        """Return whether processing a file can take hours.
+
+        Re-encoding a picture can, and so can a custom hook, which may do
+        anything. Everything else copies the picture or encodes only audio.
+
+        Args:
+            feed_id: Feed identifier.
+            download_id: Download identifier.
+            media_path: Path to the downloaded media file.
+            preset: Conversion preset (off, light, optimized, custom).
+
+        Returns:
+            Whether ``process`` would run a custom hook or re-encode video.
+
+        Raises:
+            MediaProcessingError: If the file's streams cannot be read.
+        """
+        match preset:
+            case MediaConversionPreset.OFF:
+                return False
+            case MediaConversionPreset.CUSTOM:
+                return True
+            case MediaConversionPreset.LIGHT | MediaConversionPreset.OPTIMIZED:
+                streams = await self._probe(feed_id, download_id, media_path)
+                return _needs_video_encode(streams, preset)
+
     async def _embed_thumbnail_only(
         self,
         *,
@@ -289,15 +344,7 @@ class MediaProcessor:
         if ext not in _THUMBNAIL_EMBED_EXTS:
             return ProcessedMediaResult(file_path=media_path, converted=False)
 
-        try:
-            streams = await self._ffprobe.probe_media_streams(media_path)
-        except FFProbeError as e:
-            raise MediaProcessingError(
-                "Failed to probe media streams before thumbnail embedding.",
-                feed_id=feed_id,
-                download_id=download_id,
-                logs=e.stderr,
-            ) from e
+        streams = await self._probe(feed_id, download_id, media_path)
 
         if streams.has_attached_pic:
             return ProcessedMediaResult(file_path=media_path, converted=False)
@@ -396,15 +443,7 @@ class MediaProcessor:
             "input_path": str(media_path),
         }
 
-        try:
-            streams = await self._ffprobe.probe_media_streams(media_path)
-        except FFProbeError as e:
-            raise MediaProcessingError(
-                "Failed to probe media streams for conversion.",
-                feed_id=feed_id,
-                download_id=download_id,
-                logs=e.stderr,
-            ) from e
+        streams = await self._probe(feed_id, download_id, media_path)
 
         is_audio_only = streams.video_codec is None and streams.audio_codec is not None
         if (

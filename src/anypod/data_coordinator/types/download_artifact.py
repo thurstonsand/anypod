@@ -11,23 +11,19 @@ from anypod.exceptions import AnypodError
 
 
 class DownloadArtifact(Flag):
-    """Flag enum controlling which artifacts to download.
+    """Flag enum controlling which artifacts to download beside the media.
 
     Combinable via bitwise operations for flexible artifact selection.
 
     Attributes:
         NONE: No artifacts (useful for initialization).
-        MEDIA: Download media file (audio/video).
         THUMBNAIL: Download thumbnail image.
         TRANSCRIPT: Download transcript/subtitles.
-        ALL: Download all artifacts (media + thumbnail + transcript).
     """
 
     NONE = 0
-    MEDIA = auto()
     THUMBNAIL = auto()
     TRANSCRIPT = auto()
-    ALL = MEDIA | THUMBNAIL | TRANSCRIPT
 
 
 @dataclass

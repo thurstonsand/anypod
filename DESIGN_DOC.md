@@ -365,7 +365,7 @@ CREATE TABLE event (
 
 The event table is the recorded history: one row for each thing that happened, written by the code that made the decision at the moment it made it, and never changed afterwards. Nothing is inferred later.
 
-- **Download status changes.** Every `DownloadDatabase` method that changes a download's status adds its event (`queued` with `cause`, `upcoming`, `downloaded`, `failed` with `error`, `attempt`, `gave_up` and the last 20 lines of yt-dlp's `output`, at most 4,000 characters, `archived` with `rule`, `skipped` with `reason`) in the same transaction, so no status changes without one. A metadata fetch writes `metadata_refreshed` with the fields that `changed`.
+- **Download status changes.** Every `DownloadDatabase` method that changes a download's status adds its event (`queued` with `cause`, `upcoming`, `downloaded`, `failed` with `error`, `attempt`, `gave_up` and the last 20 lines of yt-dlp's `output`, at most 4,000 characters, `archived` with `rule`, `skipped` with `reason`) in the same transaction, so no status changes without one. A metadata fetch writes `metadata_refreshed` with the fields that `changed`, and media handed to the conversion queue writes `converting`, which changes no status.
 - **Runs and the cursor.** `RunDatabase` writes `run_started` and `run_finished` in the transitions that start and end a run, except a `capture`, which serves a preview and records no history. `FeedDatabase` writes `cursor_moved` whenever it moves the sync cursor: cause `sync` or `rewind` from a sync, and `url_changed`, `since_changed`, `keep_last_changed` or `enabled` from an apply that resets it. `upsert_feed` refuses an update that moves an existing feed's cursor without a cause.
 - **Config.** An apply run of a configured feed that ends without errors writes `config_applied` with the `revision` it reconciled and that revision's `source`, which can be a later write than the one that queued the run, and the feed's `changed_keys` against the config the feed's previous successful apply in this process put in effect (`null` when there is none, as at boot or for a feed just added). `FeedDatabase.retire_feed` writes `feed_retired`, once per feed that leaves the config with a config in effect: through reconciliation, or for a paused feed, whose row is already disabled, through the apply. The `source` of a revision stays with the write that first produced its text, so a later write of the same text does not take it over. `FeedDatabase.purge_feed` deletes the feed's row, downloads and events and writes `feed_purged` with the counts, in one transaction.
 - **What the source showed.** The listing extract also runs `--print "pre_process:anypod-<random> %(.{id,title,webpage_url,upload_date,playlist_id})j"`, so yt-dlp prints every entry it extracts, before its match filters, as tagged lines on the same stdout that carries the selected entries as JSON objects. The selected entries are byte-identical with and without the flag, and yt-dlp still discards each resolved entry once it is printed. The records travel on stdout and not in a file because yt-dlp expands a file path as an output template, which a feed's `yt_args` (such as `--trim-filenames`) can rewrite; the tag is new for each listing, so a feed's own `--print` cannot imitate it, and a record that does not parse or names no ID is dropped, so recording never changes what a sync selects. From the two sets, the stderr `ERROR: [extractor] <id>:` lines and the handler's choice among a Patreon post's attachments, `YtdlpWrapper.fetch_source` turns each entry into a sighting: taken, or rejected by `unavailable`, `before_since`, `before_cursor`, `duplicate` (with `kept_download_id`), or otherwise `filter`. An error is an entry's unless it names the listing itself: the playlist its entries came from, or an ID in the source or resolved URL, as when the listing failed before reaching any entry. The date rules follow the `upload_date >= <cursor>` expression anypod passes to yt-dlp, which fails for an entry with no upload date, so such an entry is rejected by `before_cursor` (`before_since` when the cursor is `since` itself) and its summary says it has no upload date. The enqueuer records them before it stores any download: `seen` the first time an entry appears (not for a download the feed already has), and `rejected` once per entry, again only when the rule changes, a failure turns temporary or permanent (`temporary` in its detail), or the entry was queued in between.
@@ -633,7 +633,7 @@ sequenceDiagram
   DB->>DC: Pull QUEUED downloads
   DC->>YW: Send for download
   YW-->>YW: Download media into the download's own staging directory
-  DC-->>DC: Convert the media in the staging directory
+  DC-->>DC: Convert the media in the staging directory, or hand a slow conversion to the ConversionQueue
   DC->>FM: Move the finished file into place, replacing the served one
   DC->>DB: Mark as DOWNLOADED only if still in the status it was read in, update metadata
 
@@ -658,7 +658,7 @@ The `Scheduler` starts a sync run, and the `RunManager` has the `DataCoordinator
 
 2.  **Download Phase**: The `Downloader` processes queued downloads:
     - Downloads media files to temporary locations via the feed's `FeedSource`
-    - Converts each file with the feed's `media_conversion` preset via `MediaProcessor`; the run is in the `convert` phase while it does, and back in `download` for the next file
+    - Converts each file with the feed's `media_conversion` preset via `MediaProcessor`; the run is in the `convert` phase while it does, and back in `download` for the next file. Media whose conversion is slow goes to the `ConversionQueue` instead (see Conversion queue), and the run moves on
     - Moves completed files to permanent storage via `FileManager`
     - Updates database with DOWNLOADED status and final metadata
 
@@ -673,6 +673,14 @@ The `Scheduler` starts a sync run, and the `RunManager` has the `DataCoordinator
     - RSS is served directly from filesystem via HTTP `FileResponse`
 
 Each phase includes comprehensive error handling and retry logic. Failed operations increment retry counters and transition downloads to ERROR status when limits are exceeded.
+
+### Conversion queue
+
+Re-encoding an episode's picture can take hours, and so can a custom hook, which may do anything (`MediaProcessor.is_slow`); copying the picture, encoding audio and adding artwork take seconds to minutes and stay in the run. Every sync waits for the feed lock, so a run fetches slow media and hands its staging directory to `ConversionQueue` (`data_coordinator/conversion_queue.py`), then prunes, writes the RSS and ends. Its `downloaded` count leaves the episode out, and a `converting` event says why.
+
+- **Working.** The queue converts one episode at a time, first come first served, without the feed lock. Once the conversion ends it takes the lock to record a failure, or to move the file into place, mark the download DOWNLOADED, fetch its captions (yt-dlp shares a cookies file with syncs), write the RSS and delete a superseded file.
+- **State.** The queue is kept in memory and its episodes keep the status they were fetched in, so a QUEUED one shows as QUEUED until it is in place, and runs pass over an episode the queue holds. A conversion cannot be resumed: after a restart a QUEUED episode is fetched again by its feed's boot sync, or by the boot's retry run on a manual feed, while a DOWNLOADED one being fetched again keeps the file it had.
+- **Ending.** A failed conversion is recorded on the download as a failed fetch is, and costs an attempt; the run that fetched it has already ended. An episode that changed status meanwhile, such as by being removed, is not converted if it still waited, and its file is discarded if it was converting. Captions and transcription follow the feed's config when the conversion ends.
 
 ### Preview
 

@@ -16,7 +16,7 @@ import pytest_asyncio
 from anypod.config import FeedConfig
 from anypod.data_coordinator import RunTracker
 from anypod.data_coordinator.downloader import Downloader
-from anypod.data_coordinator.types import ArtifactDownloadResult
+from anypod.data_coordinator.types import ArtifactDownloadResult, StagedMedia
 from anypod.db import DownloadDatabase, FeedDatabase, RunDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import (
@@ -177,6 +177,7 @@ class Talk:
             return ProcessedMediaResult(file_path=media_path, converted=False)
 
         processor = MagicMock(spec=MediaProcessor)
+        processor.is_slow = AsyncMock(return_value=False)
         self.convert = processor.process = AsyncMock(side_effect=keep)
 
         self.downloader = Downloader(
@@ -211,9 +212,11 @@ class Talk:
         self, download: Download, feed_config: FeedConfig | None = None
     ) -> ArtifactDownloadResult | None:
         """Download an episode in the run."""
-        return await self.downloader.download_one(
+        result = await self.downloader.download_one(
             download, await self.feed(), feed_config or config(), self.run
         )
+        assert not isinstance(result, StagedMedia)
+        return result
 
     async def refresh(
         self,
@@ -292,7 +295,7 @@ async def test_a_download_is_served_and_described_by_what_arrived(talk: Talk) ->
     old_transcript.write_text("{}")
 
     with patch("anypod.data_coordinator.downloader.time") as clock:
-        clock.monotonic.side_effect = [100.0, 141.6]
+        clock.monotonic.side_effect = [100.0, 130.0, 200.0, 211.6]
         result = await talk.download(await talk.store(), config(transcribe=True))
 
     assert result == ArtifactDownloadResult(

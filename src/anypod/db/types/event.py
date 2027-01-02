@@ -27,6 +27,7 @@ class EventType(StrEnum):
     REJECTED = "rejected"
     UPCOMING = "upcoming"
     QUEUED = "queued"
+    CONVERTING = "converting"
     DOWNLOADED = "downloaded"
     FAILED = "failed"
     ARCHIVED = "archived"
