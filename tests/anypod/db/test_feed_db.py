@@ -358,7 +358,6 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
                 wrong_key="c",
                 right="d",
                 download_id=kept.id,
-                batch=None,
                 created_at=datetime(2026, 12, 1, tzinfo=UTC),
             )
         )
@@ -366,7 +365,6 @@ async def test_purge_feed_leaves_only_feed_purged_and_spares_other_feeds(
             EpisodeFix(
                 feed_id=sample_feed.id,
                 download_id=kept.id,
-                batch=0,
                 wrong="a",
                 right="b",
                 by_owner=False,

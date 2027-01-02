@@ -34,6 +34,7 @@ from ..db import (
 )
 from ..db.sqlalchemy_core import SqlalchemyCore
 from ..editor.queue import EditorQueue
+from ..editor.rules import RuleReviews
 from ..exceptions import ConfigLoadError
 from ..ffmpeg import FFmpeg
 from ..ffprobe import FFProbe
@@ -448,6 +449,7 @@ async def _init(
         feed_db=feed_db,
         data_coordinator=data_coordinator,
         edits=TranscriptEdits(layer_db, transcript_index, path_manager),
+        rules=RuleReviews(layer_db, download_db, feed_db, event_db, transcript_index),
         config_store=config_store,
         voices_recognised=transcription_queue.voices_recognised,
         poll_interval=EDITOR_POLL_INTERVAL,

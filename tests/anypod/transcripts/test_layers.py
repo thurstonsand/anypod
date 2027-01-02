@@ -36,14 +36,13 @@ def test_apply_spellings_replaces_whole_words_ignoring_case_and_keeps_punctuatio
         (1.5, 1.9, "Hassanova"),
     )
 
-    out, replacements = apply_spellings(
-        words, [Spelling("Hassan", "Hasan", by_owner=False)]
-    )
+    hassan = Spelling("Hassan", "Hasan", by_owner=False)
+    out, replacements = apply_spellings(words, [hassan])
 
     assert _texts(out) == ["Hasan's", "stream,", "Hasan.", "Hassanova"]
     assert replacements == [
-        Replacement(spelling=0, first=0, count=1),
-        Replacement(spelling=0, first=2, count=1),
+        Replacement(hassan, first=0, count=1),
+        Replacement(hassan, first=2, count=1),
     ]
 
 
@@ -99,7 +98,7 @@ def test_apply_spellings_matches_every_fix_against_the_text_before_the_batch() -
     )
 
     assert _texts(out) == ["Vaush", "Vaush", "(V)"]
-    assert [r.spelling for r in replacements] == [0, 1]
+    assert [r.spelling.wrong for r in replacements] == ["Vosh", "Vaush"]
 
 
 def test_apply_spellings_prefers_the_earliest_then_longest_of_overlapping_matches() -> (
@@ -117,7 +116,7 @@ def test_apply_spellings_prefers_the_earliest_then_longest_of_overlapping_matche
     )
 
     assert _texts(out) == ["Ezra", "Levant", "Levant"]
-    assert [r.spelling for r in replacements] == [1, 0]
+    assert [r.spelling.wrong for r in replacements] == ["Ezra Levont", "Levont"]
 
 
 def test_apply_spellings_scans_on_after_each_match_and_takes_the_first_of_same_words() -> (
@@ -142,7 +141,7 @@ def test_apply_spellings_scans_on_after_each_match_and_takes_the_first_of_same_w
     )
 
     assert _texts(out) == ["XA", "AA"]
-    assert [r.spelling for r in replacements] == [1, 0]
+    assert [r.spelling.wrong for r in replacements] == ["x a", "a a"]
     assert _texts(vaush) == ["Vaush"]
 
 
@@ -166,7 +165,7 @@ def test_apply_spellings_takes_the_longer_of_wrong_sides_that_differ_only_in_cas
     )
 
     assert _texts(out) == ["B"]
-    assert [r.spelling for r in replacements] == [1]
+    assert [r.spelling.right for r in replacements] == ["B"]
 
 
 def test_apply_spellings_matches_a_wrong_side_of_any_length() -> None:
@@ -262,15 +261,22 @@ def test_apply_spellings_of_the_editor_match_only_between_the_owners_words() -> 
         )
 
 
-def test_correct_applies_the_owners_remembered_spellings_before_the_editors() -> None:
-    """A word the owner rewrote is the owner's whole; what the editor's spelling wrote elsewhere stays the editor's to fix again."""
-    words = _words((0.0, 1.0, "foo-bar"), (1.0, 2.0, "bar"))
+def test_correct_gives_each_place_to_the_first_of_its_four_writers() -> None:
+    """The owner's fix, the owner's rule, the episode's fix, the podcast's rule: each only where no earlier one wrote, and none over another's words."""
+    words = _words(
+        *((float(i), i + 0.5, t) for i, t in enumerate(["a", "b", "c", "d", "e"]))
+    )
     layers = Layers(
         remembered=(
-            Spelling("bar", "bar baz", by_owner=False),
-            Spelling("foo", "Foo", by_owner=True),
+            *(Spelling(w, f"{w}-rule", by_owner=False) for w in "abcd"),
+            Spelling("d-rule", "stacked", by_owner=False),
+            *(Spelling(w, f"{w}-owners-rule", by_owner=True) for w in "ab"),
         ),
-        fixes=((Spelling("baz", "qux", by_owner=False),),),
+        fixes=(
+            *(Spelling(w, f"{w}-fix", by_owner=False) for w in "abc"),
+            Spelling("a", "a-owners-fix", by_owner=True),
+            Spelling("d e", "D E", by_owner=False),
+        ),
         moves=(),
         names={},
     )
@@ -278,10 +284,36 @@ def test_correct_applies_the_owners_remembered_spellings_before_the_editors() ->
     out = correct(words, layers, "t")
 
     assert [(w.text, w.by_owner) for w in out] == [
-        ("Foo-bar", True),
-        ("bar", False),
-        ("qux", False),
+        ("a-owners-fix", True),
+        ("b-owners-rule", True),
+        ("c-fix", False),
+        ("D", False),
+        ("E", False),
     ]
+
+
+@pytest.mark.parametrize(
+    "said,wrong,right,reads",
+    [
+        ("theverge.com", "theverge", "The Verge", "theverge.com"),
+        ("claud.ai", "claud", "Claude", "Claude.ai"),
+        ("theverge", "theverge", "The Verge", "The Verge"),
+        ("sub.maxstories.net.", "maxstories", "Mac Stories", "sub.maxstories.net."),
+        ("blindscom.com", "blindscom.com", "Blinds dot com", "Blinds dot com"),
+    ],
+)
+def test_correct_lets_a_rule_fix_an_address_but_not_split_it(
+    said: str, wrong: str, right: str, reads: str
+) -> None:
+    """A rule that writes one word corrects a web address; one that writes two leaves it whole."""
+    layers = Layers(
+        remembered=(Spelling(wrong, right, by_owner=False),),
+        fixes=(),
+        moves=(),
+        names={},
+    )
+
+    assert " ".join(_texts(correct(_words((0.0, 1.0, said)), layers, "t"))) == reads
 
 
 @pytest.mark.parametrize(
@@ -344,13 +376,9 @@ def test_apply_spellings_rewrites_two_matches_in_one_word_together() -> None:
     """``foo-bar`` with both halves fixed becomes one rewrite of that word, timed by length."""
     words = _words((0.0, 6.0, "foo-bar"), (6.5, 7.0, "baz"))
 
-    out, replacements = apply_spellings(
-        words,
-        [
-            Spelling("bar", "BAR", by_owner=False),
-            Spelling("foo", "F O", by_owner=False),
-        ],
-    )
+    bar = Spelling("bar", "BAR", by_owner=False)
+    foo = Spelling("foo", "F O", by_owner=False)
+    out, replacements = apply_spellings(words, [bar, foo])
 
     assert [(w.start, w.end, w.text) for w in out] == [
         (0.0, 1.0, "F"),
@@ -358,8 +386,8 @@ def test_apply_spellings_rewrites_two_matches_in_one_word_together() -> None:
         (6.5, 7.0, "baz"),
     ]
     assert replacements == [
-        Replacement(spelling=1, first=0, count=2),
-        Replacement(spelling=0, first=0, count=2),
+        Replacement(foo, first=0, count=2),
+        Replacement(bar, first=0, count=2),
     ]
 
 

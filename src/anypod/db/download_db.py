@@ -1012,6 +1012,27 @@ class DownloadDatabase:
                 )
             return download
 
+    @handle_db_errors("list a feed's episodes, newest first")
+    async def get_newest_first(self, feed_id: str) -> list[Download]:
+        """List every download of a feed, whatever its status, newest published first.
+
+        Args:
+            feed_id: The feed.
+
+        Returns:
+            The downloads.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        async with self._db.session() as session:
+            rows = await session.execute(
+                select(Download)
+                .where(col(Download.feed_id) == feed_id)
+                .order_by(col(Download.published).desc(), col(Download.id))
+            )
+            return list(rows.scalars())
+
     @handle_db_errors("list episodes with a transcript")
     async def get_transcribed_keys(
         self,

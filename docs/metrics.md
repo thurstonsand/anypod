@@ -132,6 +132,10 @@ One each time the speech models are fetched, which is the first time an episode 
 
 One per run of the editor on an episode: `feed_id`, `download_id`, `editor_model`, `outcome` (`ok`; `failed`, with `error`, including a provider the server has no key for; `interrupted`; `dropped` when the episode or a speaker changed meanwhile and the edit was thrown away), `seconds`. When it worked: `requests` and the tokens of the whole run (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`), `stopped` when the request limit stopped it, and what it changed (`spellings_fixed`, `spellings_remembered`, `speakers_named`, `speakers_unnamed`, `passages_moved`). The model's closing note is in the `transcript_edited` history event, not here.
 
+### `spelling_review`
+
+One per review of a podcast's remembered spellings by the editor: `feed_id`, `editor_model`, `rules` (how many it judged), `outcome` (`ok`; `failed`, with `error`; `dropped` when one of them changed meanwhile), `seconds`, and, when it ended, `requests` and its tokens (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`). What became of each spelling is in the `spelling_rules_reviewed` history event.
+
 ### `editor_part`
 
 One per message of a corrections run: each part of the transcript it read (`part`, `parts`), and the closing message (neither). One per part a chapters run read, from the request that read it to the `next_part` that asked for the next one (`part`, `parts`), and one for the rest of the run after the transcript ended (neither); these carry `run: chapters`. `feed_id`, `download_id`, `editor_model`, `outcome`, `stopped`, and the `requests` and tokens of that message or stretch alone. One whose request failed is `failed`, with the tokens its answered requests spent, so the sums of `editor_part` are what the editor spent, including on runs that failed; a run that worked has the same sums on its `transcript_edit` or `chapters_write`.

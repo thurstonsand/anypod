@@ -12,18 +12,24 @@ or removed, after a correction changed its spellings or names, or after a
 speaker it joins a label to was deleted or renamed, is refused whole with
 ``TranscriptChangedError``.
 
-A committed edit adds to the episode: its fixes and moves come after the
-ones the episode has, and it names only labels that had no name.
+A committed edit adds to the episode: its moves come after the ones the
+episode has, its fixes replace any that had the same words, and it names
+only labels that had no name.
 
 Spelling fixes come in batches. Every fix of a batch is matched against the
-text as it stood before the batch, so one fix never matches what another of
-the same batch wrote. A fix marked ``remember`` joins the podcast's
-remembered spellings, which every other episode of the podcast applies
-before its own fixes; this episode applies it where it was made, among the
-batches of the edit, so that it reads what the edit's earlier batches wrote.
-The others are this episode's alone, and so is a fix marked ``remember`` on
-a podcast that remembers no spellings, or whose wrong side the owner set or
-removed with the correction tools.
+text as it reads before the batch, so one fix never matches what another of
+the same batch wrote. What is stored is each place's words as they were
+heard (``settle``), so a fix of words another fix or a rule wrote replaces
+it there. A fix marked ``remember`` becomes a rule of the podcast, which
+every episode applies where no fix of its own does: the fix as given, and
+the words heard wherever another rule had written the words it corrects.
+
+A rule that contradicts one the podcast has is not added: one that corrects
+the same words otherwise, corrects what the other writes, or writes what the
+other corrects. The fix stays in this episode, and the other rule is queued
+for review. So does a fix marked ``remember`` on a podcast that remembers no
+spellings, or whose wrong side the owner set or the podcast had removed,
+with no review.
 
 Naming a label names its speaker. A label with a voice print belongs to a
 speaker other episodes of the podcast may share, so its name reaches all of
@@ -60,9 +66,17 @@ from ..db.layer_db import (
 from ..db.types import Download, Event, Layers, Move, Spelling, spelling_key
 from ..path_manager import PathManager
 from .index import TranscriptIndex
-from .layers import SpokenWord, apply_spellings, correct
+from .layers import (
+    SpellingsSaid,
+    SpokenWord,
+    apply_spellings,
+    correct_spellings,
+    move,
+)
 from .raw import RawTranscript
 from .render import label_numbers, render, spoken_words
+from .rules import contradict
+from .settle import Reading, settle, spelling_of
 from .store import read_raw
 from .transcript import Transcript
 
@@ -298,13 +312,19 @@ class EpisodeEdit:
         _names_used: The names its podcast has used before.
         _opened: The episode's layers when the edit opened.
         _rules: What the edit may remember.
-        _new_remembered: Spellings the edit adds to the podcast's, each with
-            the batch it was made in, by ``spelling_key`` of its wrong side.
-        _batches: The edit's own fixes, batch by batch, without the ones it
-            remembers.
+        _live: The podcast's rules with the edit's own, by ``spelling_key``
+            of each wrong side.
+        _new_rules: The rules the edit adds, by the same.
+        _said: Looks up ``_live``.
+        _contradicted: The wrong side's key of each rule the podcast had that
+            a fix marked ``remember`` contradicted.
+        _fixes: The episode's fixes, the edit's among them.
+        _fixed: Every fix that changed a place, by ``spelling_key`` of its
+            wrong side as given, and whether the podcast remembers it.
         _moves: The edit's moves, in order.
         _words: The words with every spelling and move of the edit so far
             applied, each with its label.
+        _own: The transcribed words a fix of the episode's own wrote over.
         _opened_speakers: The speaker of each label with a voice print when
             the edit opened.
         _opened_printless: The speaker of each label without a print that
@@ -354,12 +374,16 @@ class EpisodeEdit:
         self._names_used = tuple(names_used)
         self._opened = opened
         self._rules = rules
-        self._new_remembered: dict[str, tuple[int, Spelling]] = {}
-        self._batches: list[tuple[Spelling, ...]] = []
+        self._live = {spelling_key(s.wrong): s for s in opened.remembered}
+        self._new_rules: dict[str, Spelling] = {}
+        self._said = SpellingsSaid(opened.remembered)
+        self._contradicted: set[str] = set()
+        self._fixes = list(opened.fixes)
+        self._fixed: dict[str, bool] = {}
         self._moves: list[Move] = []
-        self._words: list[SpokenWord] = correct(
-            self._heard, self._layers(), self._raw.digest
-        )
+        self._words: list[SpokenWord] = []
+        self._own: set[int] = set()
+        self._read()
         self._opened_speakers = {
             label: speaker for label, (speaker, _) in printed.items()
         }
@@ -385,21 +409,32 @@ class EpisodeEdit:
 
     def _layers(self) -> Layers:
         """The episode's spellings and moves with the edit's so far, without names."""
-        new = self._new_remembered.values()
         return Layers(
-            remembered=tuple(
-                s
-                for s in self._opened.remembered
-                if spelling_key(s.wrong) not in self._new_remembered
-            ),
-            fixes=self._opened.fixes
-            + tuple(
-                batch + tuple(s for made, s in new if made == i)
-                for i, batch in enumerate(self._batches)
-            ),
+            remembered=tuple(self._live.values()),
+            fixes=tuple(self._fixes),
             moves=self._opened.moves + tuple(self._moves),
             names={},
         )
+
+    def _moved(self) -> list[SpokenWord]:
+        """The words as transcribed, each with its label after the moves so far."""
+        return move(
+            self._heard, self._opened.moves + tuple(self._moves), self._raw.digest
+        )
+
+    def _read(self) -> None:
+        """Apply the spellings and moves as they stand."""
+        self._words, replaced = correct_spellings(
+            self._moved(), self._said, self._fixes
+        )
+        own = set(map(id, self._fixes))
+        self._own = {
+            heard
+            for r in replaced
+            if id(r.spelling) in own
+            for word in self._words[r.first : r.first + r.count]
+            for heard in range(word.heard[0], word.heard[1] + 1)
+        }
 
     def _name_of(self, label: str) -> str | None:
         """The name a label has now."""
@@ -429,8 +464,8 @@ class EpisodeEdit:
         """
         names = {label: self._name_of(label) for label in self._numbers}
         return EditCounts(
-            spellings_fixed=sum(map(len, self._batches)) + len(self._new_remembered),
-            spellings_remembered=len(self._new_remembered),
+            spellings_fixed=len(self._fixed),
+            spellings_remembered=sum(self._fixed.values()),
             speakers_named=sum(
                 1
                 for label, name in names.items()
@@ -441,6 +476,29 @@ class EpisodeEdit:
             speakers_unnamed=sum(1 for name in names.values() if name is None),
             passages_moved=len(self._moves),
         )
+
+    def _remember(self, rule: Spelling) -> bool:
+        """Add a rule to the podcast's, unless it contradicts one of them or was settled.
+
+        Returns:
+            Whether the podcast has the rule now.
+        """
+        key = spelling_key(rule.wrong)
+        if key in self._rules.settled:
+            return False
+        held = self._live.get(key)
+        if held is not None and held.right == rule.right:
+            return True
+        against = {
+            k
+            for k, other in self._live.items()
+            if k not in self._new_rules and contradict(rule, other)
+        }
+        if against:
+            self._contradicted |= against
+            return False
+        self._new_rules[key] = self._live[key] = rule
+        return True
 
     def fix_spelling(self, fixes: Sequence[SpellingFix]) -> list[FixResult]:
         """Fix one batch of misspellings, everywhere they appear but where the owner corrected.
@@ -463,46 +521,60 @@ class EpisodeEdit:
             Spelling(" ".join(f.wrong.split()), f.right, by_owner=False) for f in fixes
         ]
         after, replacements = apply_spellings(self._words, spellings)
-        places = Counter(r.spelling for r in replacements)
+        places = Counter(id(r.spelling) for r in replacements)
         # The same batch over words nobody owns finds the owner's places too.
         _, everywhere = apply_spellings(
             [replace(w, by_owner=False) for w in self._words], spellings
         )
-        owners = Counter(r.spelling for r in everywhere) - places
+        owners = Counter(id(r.spelling) for r in everywhere) - places
         first: dict[int, str] = {}
         for r in replacements:
-            if r.spelling not in first:
+            if id(r.spelling) not in first:
                 around = after[
                     max(0, r.first - CONTEXT_WORDS) : r.first + r.count + CONTEXT_WORDS
                 ]
-                first[r.spelling] = " ".join(w.text for w in around)
-        made = len(self._batches)
-        batch: list[Spelling] = []
-        for i, fix in enumerate(fixes):
-            if not places[i]:
+                first[id(r.spelling)] = " ".join(w.text for w in around)
+        remembered = {
+            id(spelling)
+            for fix, spelling in zip(fixes, spellings, strict=True)
+            if fix.remember
+            and self._rules.remembers
+            and places[id(spelling)]
+            and not owners[id(spelling)]
+        }
+        before, reads = Reading(self._words), Reading(after)
+        sharing = Counter(r.first for r in replacements)
+        for r in replacements:
+            # Words another fix of the batch also wrote are not this rule's alone.
+            if id(r.spelling) not in remembered or sharing[r.first] > 1:
                 continue
-            key = spelling_key(spellings[i].wrong)
-            if (
-                fix.remember
-                and self._rules.remembers
-                and key not in self._rules.settled
-                and not owners[i]
+            # Where other rules wrote the words it corrects, what was heard
+            # there is a rule of its own.
+            span = (after[r.first].heard[0], after[r.first + r.count - 1].heard[1])
+            span = before.whole(*reads.whole(*span))
+            as_heard = " ".join(w.text for w in self._heard[span[0] : span[1] + 1])
+            if before.text(*span) != as_heard and self._own.isdisjoint(
+                range(span[0], span[1] + 1)
             ):
-                self._new_remembered.pop(key, None)
-                self._new_remembered[key] = (made, spellings[i])
-            else:
-                batch.append(spellings[i])
-        if places:
-            self._batches.append(tuple(batch))
-        self._words = correct(self._heard, self._layers(), self._raw.digest)
+                self._remember(spelling_of(self._heard, reads, *span, by_owner=False))
+        for spelling in spellings:
+            if places[id(spelling)]:
+                kept = id(spelling) in remembered and self._remember(spelling)
+                self._fixed[spelling_key(spelling.wrong)] = kept
+        if replacements:
+            self._said = SpellingsSaid(list(self._live.values()))
+            self._fixes = settle(
+                self._moved(), after, self._said, self._fixes, by_owner=False
+            )
+            self._read()
         return [
             FixResult(
                 fix=fix,
-                places=places[i],
-                first=first.get(i),
-                owner_corrected=not places[i] and bool(owners[i]),
+                places=places[id(spelling)],
+                first=first.get(id(spelling)),
+                owner_corrected=not places[id(spelling)] and bool(owners[id(spelling)]),
             )
-            for i, fix in enumerate(fixes)
+            for fix, spelling in zip(fixes, spellings, strict=True)
         ]
 
     def name_speaker(self, label: str, name: str) -> NameResult:
@@ -717,7 +789,7 @@ class EpisodeEdit:
                 transcript=self._raw.digest,
             )
         )
-        self._words = correct(self._heard, self._layers(), self._raw.digest)
+        self._read()
         return MoveResult(
             MoveOutcome.MOVED,
             passage,
@@ -749,8 +821,9 @@ class EpisodeEdit:
             self._download.transcribed_at,
             opened=self._opened.digest(),
             speakers=self._opened_speakers,
-            fixes=self._batches,
-            remembered=list(self._new_remembered.values()),
+            fixes=self._fixes,
+            remembered=list(self._new_rules.values()),
+            contradicted=self._contradicted,
             moves=self._moves,
             changes=self._changes,
             event=event,

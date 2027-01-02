@@ -25,6 +25,7 @@ from .types import (
     Run,
     RunStatus,
     Sighting,
+    Spelling,
 )
 
 
@@ -541,6 +542,91 @@ def transcript_edit_failed(
         f"The editor could not run: {error} The transcript is published as transcribed.",
         None,
         _failure_detail(model, error, response),
+    )
+
+
+def _spelling(spelling: Spelling) -> str:
+    return f'"{spelling.wrong}" -> "{spelling.right}"'
+
+
+def spelling_rules_reviewed(
+    feed_id: str,
+    model: str,
+    reviewed: Sequence[tuple[Spelling, Sequence[Spelling], str]],
+) -> Event:
+    """Build the event for the editor reviewing spellings a podcast remembers.
+
+    Args:
+        feed_id: The podcast's feed.
+        model: The model that reviewed them, as ``editor.model`` names it.
+        reviewed: Each spelling, what the podcast remembers in its place, and
+            the model's reason.
+
+    Returns:
+        The event.
+    """
+    said: list[str] = []
+    rules: list[dict[str, Any]] = []
+    for spelling, becomes, reason in reviewed:
+        if not becomes:
+            verdict = "removed"
+            said.append(f"removed {_spelling(spelling)}")
+        elif list(becomes) == [spelling]:
+            verdict = "kept"
+            said.append(f"kept {_spelling(spelling)}")
+        else:
+            verdict = "replaced"
+            said.append(
+                f"replaced {_spelling(spelling)} with "
+                f"{' and '.join(map(_spelling, becomes))}"
+            )
+        rules.append(
+            {
+                "wrong": spelling.wrong,
+                "right": spelling.right,
+                "verdict": verdict,
+                "becomes": [{"wrong": s.wrong, "right": s.right} for s in becomes],
+                "reason": reason,
+            }
+        )
+    return new_event(
+        EventType.SPELLING_RULES_REVIEWED,
+        feed_id,
+        f"Reviewed {_count(len(reviewed), 'spelling rule')}: {', '.join(said)}.",
+        detail={"model": model, "rules": rules},
+    )
+
+
+def spelling_review_failed(
+    feed_id: str,
+    model: str,
+    rules: Sequence[Spelling],
+    error: str,
+    response: list[Any] | None,
+) -> Event:
+    """Build the event for a review of remembered spellings the editor could not finish.
+
+    Args:
+        feed_id: The podcast's feed.
+        model: The model it ran on, as ``editor.model`` names it.
+        rules: The spellings.
+        error: Why, as a clause ending in a full stop.
+        response: The response the provider's content filter ended, as
+            Pydantic AI serialises it; None for any other failure.
+
+    Returns:
+        The event.
+    """
+    stay = "It stays as it is." if len(rules) == 1 else "They stay as they are."
+    return new_event(
+        EventType.SPELLING_REVIEW_FAILED,
+        feed_id,
+        f"The editor could not review {_count(len(rules), 'spelling rule')}: "
+        f"{error} {stay}",
+        detail={
+            **_failure_detail(model, error, response),
+            "rules": [{"wrong": s.wrong, "right": s.right} for s in rules],
+        },
     )
 
 

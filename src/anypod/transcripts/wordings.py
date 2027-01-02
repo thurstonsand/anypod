@@ -78,11 +78,14 @@ def parted(pieces: Iterable[str]) -> list[str]:
 
 
 def rewrites(spellings: Iterable[ScopedSpelling]) -> list[Rewrite]:
-    """Split spellings into words, leaving out those that change none, such as in case alone."""
+    """Split spellings into words, leaving out a podcast's that change none, such as in case alone.
+
+    An episode's fix that changes none holds its words against the podcast's.
+    """
     found: list[Rewrite] = []
     for s in spellings:
         wrong, right = tuple(words_of(s.wrong)), tuple(words_of(s.right))
-        if wrong and wrong != right:
+        if wrong and (wrong != right or s.download_id is not None):
             found.append(
                 Rewrite(
                     (s.feed_id, s.download_id),

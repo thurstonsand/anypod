@@ -484,6 +484,80 @@ async def test_a_remembered_fix_reads_what_the_edits_earlier_fixes_wrote(
     assert "Hassan" in await _text(store, older)
 
 
+async def test_a_fix_of_what_a_rule_wrote_is_kept_as_a_fix_of_what_was_heard(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    layer_db: LayerDatabase,
+    edits: TranscriptEdits,
+) -> None:
+    """A fix over a rule's words, and a fix over that one, leave one fix of the heard words."""
+    first = await _transcribed(core, paths, TALK, "first", (None, None))
+    edit = await edits.open(first)
+    edit.fix_spelling([SpellingFix("Hassan", "Hasan", remember=True)])
+    await edit.commit(_edited(first))
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+
+    edit = await edits.open(ep)
+    edit.fix_spelling([SpellingFix("Hasan", "Hasan Piker", remember=False)])
+    edit.fix_spelling([SpellingFix("Hasan Piker", "HasanAbi", remember=False)])
+    await edit.commit(_edited(ep))
+
+    layers = (await layer_db.layers([(TALK, "ep")]))[TALK, "ep"]
+    assert layers.fixes == (Spelling("Hassan", "HasanAbi", by_owner=False),)
+    assert "HasanAbi" in await _text(store, ep)
+    assert "Hasan " in await _text(store, first)
+
+
+async def test_remembering_a_fix_of_what_a_rule_wrote_adds_a_rule_for_what_was_heard(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    edits: TranscriptEdits,
+) -> None:
+    """Rules read only heard words, so the podcast needs one for the words heard here."""
+    other = await _transcribed(core, paths, TALK, "other", (None, None))
+    edit = await edits.open(other)
+    edit.fix_spelling([SpellingFix("Peace", "Piece", remember=True)])
+    await edit.commit(_edited(other))
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+
+    edit = await edits.open(ep)
+    edit.fix_spelling([SpellingFix("Piece go", "Pisco", remember=True)])
+    await edit.commit(_edited(ep))
+
+    for episode in (ep, other):
+        text = await _text(store, episode)
+        assert "Pisco" in text and "Peace" not in text and "Piece" not in text
+
+
+async def test_a_rule_that_contradicts_another_stays_in_its_episode_and_queues_the_other(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    layer_db: LayerDatabase,
+    edits: TranscriptEdits,
+) -> None:
+    """The podcast never holds both, and the one it has waits for a review."""
+    first = await _transcribed(core, paths, TALK, "first", (None, None))
+    edit = await edits.open(first)
+    edit.fix_spelling([SpellingFix("Hassan", "Hasan", remember=True)])
+    await edit.commit(_edited(first))
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+
+    edit = await edits.open(ep)
+    edit.fix_spelling([SpellingFix("Hasan", "Hassan", remember=True)])
+    counts = edit.counts()
+    await edit.commit(_edited(ep))
+
+    rows, _ = await layer_db.feed_spellings(TALK)
+    assert [(r.wrong, r.right) for r in rows] == [("Hassan", "Hasan")]
+    assert rows[0].review_queued_at is not None
+    assert (counts.spellings_fixed, counts.spellings_remembered) == (1, 0)
+    assert "Hassan" in await _text(store, ep)
+    assert "Hassan" not in await _text(store, first)
+
+
 async def test_naming_a_voice_names_its_speaker_in_every_episode_with_that_voice(
     core: SqlalchemyCore,
     paths: PathManager,
@@ -739,13 +813,13 @@ async def test_a_move_finds_its_words_as_fixed_and_keeps_them_when_spellings_cha
     await edit.commit(_edited(ep))
     assert ep.transcribed_at is not None
     layer_db = LayerDatabase(core)
-    read = (await layer_db.layers([(TALK, "ep")]))[TALK, "ep"].digest()
-    await layer_db.add_episode_fix(
+    layers = (await layer_db.layers([(TALK, "ep")]))[TALK, "ep"]
+    await layer_db.set_episode_fixes(
         TALK,
         "ep",
         ep.transcribed_at,
-        read,
-        Spelling("the game", "the big match", by_owner=True),
+        layers.digest(),
+        [*layers.fixes, Spelling("the game", "the big match", by_owner=True)],
     )
 
     assert moved == MoveResult(
@@ -783,13 +857,13 @@ async def test_a_move_takes_whole_the_words_a_spelling_wrote_and_may_end_inside_
     edit = await edits.open(ep)
     edit.fix_spelling(
         [
-            SpellingFix("the game", "the big game", remember=False),
+            SpellingFix("the game", "that big match", remember=False),
             SpellingFix("great", "great-ish", remember=False),
         ]
     )
 
     results = [
-        edit.move_passage(Passage("game last night", "night", "Speaker 2"), _WHOLE),
+        edit.move_passage(Passage("match last night", "night", "Speaker 2"), _WHOLE),
         edit.move_passage(Passage("Yeah I think", "ish", "Speaker 2"), _WHOLE),
     ]
     await edit.commit(_edited(ep))
@@ -800,7 +874,7 @@ async def test_a_move_takes_whole_the_words_a_spelling_wrote_and_may_end_inside_
     ]
     assert (await _said(store, ep))[:4] == [
         ("Speaker 1", "Did you see"),
-        ("Speaker 2", "the big game last night?"),
+        ("Speaker 2", "that big match last night?"),
         ("Speaker 2", "Yeah I think it was great-ish."),
         ("Speaker 1", "What did you think?"),
     ]
@@ -939,12 +1013,12 @@ async def test_a_correction_while_an_edit_is_open_refuses_the_edit_and_stays(
     assert ep.transcribed_at is not None
     layer_db = LayerDatabase(core)
     read = (await layer_db.layers([(TALK, "ep")]))[TALK, "ep"].digest()
-    await layer_db.add_episode_fix(
+    await layer_db.set_episode_fixes(
         TALK,
         "ep",
         ep.transcribed_at,
         read,
-        Spelling("Hassan", "Hasan Piker", by_owner=False),
+        [Spelling("Hassan", "Hasan Piker", by_owner=False)],
     )
 
     with pytest.raises(TranscriptChangedError):
@@ -1050,3 +1124,90 @@ async def test_the_view_shows_labels_their_names_and_the_names_the_podcast_used(
         "Speaker 3",
     }
     assert "Hasan Piker" in " ".join(s.text for s in view.transcript.sentences)
+
+
+async def test_remembering_a_spelling_the_podcast_has_keeps_the_one_it_has(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    layer_db: LayerDatabase,
+    edits: TranscriptEdits,
+) -> None:
+    """A rule that changes only capitals still matches its own words, so an editor may give it again."""
+    for download_id in ("first", "second"):
+        ep = await _transcribed(core, paths, TALK, download_id, (None, None))
+        edit = await edits.open(ep)
+        edit.fix_spelling([SpellingFix("peace", "PEACE", remember=True)])
+        await edit.commit(_edited(ep))
+
+    rows, fixes = await layer_db.feed_spellings(TALK)
+    assert [(r.wrong, r.right) for r in rows] == [("peace", "PEACE")]
+    assert fixes == []
+
+
+async def test_remembering_a_fix_inside_a_word_remembers_no_other_fix_of_the_word(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    layer_db: LayerDatabase,
+    edits: TranscriptEdits,
+) -> None:
+    """The fix beside it in the same word, and the rest of an address, stay out of the rule."""
+    raw = raw_conversation(
+        [("v1", "A foo-bar on theverge.com today."), ("v2", "Yes."), ("v3", "No.")]
+    )
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None), raw)
+    edit = await edits.open(ep)
+    edit.fix_spelling(
+        [
+            SpellingFix("foo", "Foo", remember=True),
+            SpellingFix("bar", "Baz", remember=False),
+            SpellingFix("theverge", "The Verge", remember=True),
+        ]
+    )
+    await edit.commit(_edited(ep))
+
+    rows, _ = await layer_db.feed_spellings(TALK)
+    assert [(r.wrong, r.right) for r in rows] == [
+        ("foo", "Foo"),
+        ("theverge", "The Verge"),
+    ]
+
+
+async def test_a_fix_told_apart_by_the_words_around_it_leaves_their_speakers_and_the_owners_words(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    store: TranscriptStore,
+    layer_db: LayerDatabase,
+    edits: TranscriptEdits,
+) -> None:
+    """One Hassan of several is fixed by its punctuation, or by a neighbour of another speaker."""
+    raw = raw_conversation(
+        [
+            ("v1", "Hassan. Smith Hassan said so to Bob"),
+            ("v2", "Hassan agreed."),
+            ("v3", "No."),
+        ]
+    )
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None), raw)
+    assert ep.transcribed_at is not None
+    opened = (await layer_db.layers([(TALK, "ep")]))[TALK, "ep"]
+    await layer_db.set_episode_fixes(
+        TALK,
+        "ep",
+        ep.transcribed_at,
+        opened.digest(),
+        [Spelling("Smith", "Smyth", by_owner=True)],
+    )
+
+    edit = await edits.open(ep)
+    edit.fix_spelling([SpellingFix("Hassan.", "Hasan.", remember=False)])
+    edit.fix_spelling([SpellingFix("Bob Hassan", "Bob Hasan", remember=False)])
+    await edit.commit(_edited(ep))
+
+    assert await _said(store, ep) == [
+        ("Speaker 1", "Hasan."),
+        ("Speaker 1", "Smyth Hassan said so to Bob"),
+        ("Speaker 2", "Hasan agreed."),
+        ("Speaker 3", "No."),
+    ]
+    layers = (await layer_db.layers([(TALK, "ep")]))[TALK, "ep"]
+    assert Spelling("Smith", "Smyth", by_owner=True) in layers.fixes

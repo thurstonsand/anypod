@@ -1151,7 +1151,7 @@ class TranscriptIndex:
                 said = [
                     s
                     for s in sentences(
-                        correct_spellings(stretch.words, remembered, layers.fixes),
+                        correct_spellings(stretch.words, remembered, layers.fixes)[0],
                         speakers,
                     )
                     if s.speaker == by
@@ -1165,8 +1165,7 @@ class TranscriptIndex:
                 break
         if passages:
             return list(passages.values())
-        # Words across two chunks, or written by a fix over another fix, are
-        # found in the whole episode.
+        # Words across two chunks are found in the whole episode.
         if episode.numbers is None:
             said = self._captions(
                 connection, episode, episode.first_chunk, episode.last_chunk
@@ -1176,7 +1175,8 @@ class TranscriptIndex:
                 connection, episode, episode.first_chunk, episode.last_chunk
             )
             said = sentences(
-                correct_spellings(stretch.words, remembered, layers.fixes), speakers
+                correct_spellings(stretch.words, remembered, layers.fixes)[0],
+                speakers,
             )
         if candidate.speakers is not None:
             shown = set(candidate.speakers.values())
@@ -1351,7 +1351,7 @@ class TranscriptIndex:
             for s in sentences(
                 correct_spellings(
                     stretch.words, SpellingsSaid(layers.remembered), layers.fixes
-                ),
+                )[0],
                 {},
             )
             if any(w.end > start and w.start < end for w in s.words or ())

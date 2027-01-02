@@ -187,6 +187,7 @@ async def test_the_index_stores_a_transcript_under_its_own_version(
             speakers={},
             fixes=[],
             remembered=[],
+            contradicted=[],
             moves=[Move(first=1, last=2, label=label, transcript=digest)],
             changes=[],
             event=_edited(ep),

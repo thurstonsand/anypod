@@ -75,6 +75,7 @@ from anypod.editor.agent import EDITOR
 from anypod.editor.limits import PART_REQUEST_LIMIT
 from anypod.editor.prompt import SYSTEM_PROMPT
 from anypod.editor.queue import EditorQueue
+from anypod.editor.rules import REVIEWER, RuleReviews
 from anypod.path_manager import PathManager
 from anypod.transcripts import TranscriptStore
 from anypod.transcripts.edit import TranscriptEdits
@@ -283,6 +284,13 @@ def _queue(
         FeedDatabase(core),
         data_coordinator,
         edits,
+        RuleReviews(
+            LayerDatabase(core),
+            DownloadDatabase(core),
+            FeedDatabase(core),
+            EventDatabase(core),
+            edits._index,
+        ),
         config_store,
         voices_recognised,
         poll_interval=timedelta(milliseconds=20),
@@ -1396,12 +1404,12 @@ async def test_a_correction_during_a_run_is_kept_and_the_episode_edited_again_fr
     async def correct_then_fix() -> Sequence[ModelResponsePart]:
         layer_db = LayerDatabase(core)
         read = (await layer_db.layers([(FEED, "ep")]))[FEED, "ep"].digest()
-        await layer_db.add_episode_fix(
+        await layer_db.set_episode_fixes(
             FEED,
             "ep",
             transcribed_at,
             read,
-            Spelling("Hassan", "Hasan Piker", by_owner=False),
+            [Spelling("Hassan", "Hasan Piker", by_owner=True)],
         )
         return [_fix(("Peace go", "Old Pisco", False))]
 
@@ -1506,3 +1514,144 @@ async def test_a_run_cancelled_midway_writes_nothing_and_the_next_start_edits_th
         await _drain(_queue(core, edits, config_store))
     assert "Pisco." in await _text(store, ep)
     assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 1
+
+
+def _verdicts(*verdicts: tuple[int, str, list[tuple[str, str]]]) -> ToolCallPart:
+    return ToolCallPart(
+        "final_result",
+        {
+            "response": [
+                {
+                    "rule": rule,
+                    "verdict": verdict,
+                    "rules": [{"wrong": w, "right": r} for w, r in rules],
+                    "reason": "Because.",
+                }
+                for rule, verdict, rules in verdicts
+            ]
+        },
+    )
+
+
+async def _overruled_by_two(core: SqlalchemyCore, paths: PathManager) -> list[Download]:
+    """Three edited episodes: the first remembered Hassan as Hasan, the others wrote Hassan again."""
+    episodes: list[Download] = []
+    for download_id, right, remember in (
+        ("first", "Hasan", True),
+        ("second", "Hassan", False),
+        ("third", "Hassan", False),
+    ):
+        ep = await _transcribe(core, paths, download_id)
+        assert ep.transcribed_at is not None
+        layer_db = LayerDatabase(core)
+        spelling = Spelling("Hassan", right, by_owner=False)
+        await layer_db.commit_edit(
+            FEED,
+            download_id,
+            ep.transcribed_at,
+            opened=(await layer_db.layers([(FEED, download_id)]))[
+                FEED, download_id
+            ].digest(),
+            speakers={},
+            fixes=[] if remember else [spelling],
+            remembered=[spelling] if remember else [],
+            contradicted=[],
+            moves=[],
+            changes=[],
+            event=events.transcript_edited(
+                ep, str(SOL.model), 1, False, 1, int(remember), 0, 0, 0, None
+            ),
+        )
+        episodes.append(ep)
+    return episodes
+
+
+async def test_a_rule_two_episodes_overrule_is_reviewed_and_replaced(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """The server's start reviews it once; an answer that does not fit is sent back."""
+    first, second, _ = await _overruled_by_two(core, paths)
+    config_store.settings.feeds[FEED] = MagicMock(spec=FeedConfig, editor=None)
+    script = Script(
+        [_verdicts((1, "replace", [("Piker", "Hasan Piker")]))],
+        [_verdicts((1, "replace", [("with Hassan", "with Hasan Piker")]))],
+    )
+
+    with REVIEWER.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+        await _drain(_queue(core, edits, config_store))
+
+    assert len(script.requests) == 2
+    (prompt, *_) = _prompts(script)
+    assert 'Rule 1: "Hassan" -> "Hasan"' in prompt
+    assert "It changes 2 places in 1 episode. 2 episodes overrule it." in prompt
+    (event,) = await _events(core, EventType.SPELLING_RULES_REVIEWED)
+    assert event.detail["rules"] == [
+        {
+            "wrong": "Hassan",
+            "right": "Hasan",
+            "verdict": "replaced",
+            "becomes": [{"wrong": "with Hassan", "right": "with Hasan Piker"}],
+            "reason": "Because.",
+        }
+    ]
+    assert "with Hasan Piker. Hassan says hello." in await _text(store, first)
+    assert "with Hassan. Hassan says hello." in await _text(store, second)
+    settled = (await LayerDatabase(core).spelling_rules(FEED)).settled
+    assert "hassan" in settled
+
+
+async def test_a_review_that_fails_changes_no_rule_and_is_made_again_at_the_next_start(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """One failure is recorded once, and does not keep episodes from being edited."""
+    first, *_ = await _overruled_by_two(core, paths)
+    await _transcribe(core, paths, "waiting")
+    config_store.settings.feeds[FEED] = MagicMock(spec=FeedConfig, editor=None)
+    failing = Script(ModelResponse(parts=[], finish_reason="content_filter"))
+    editing = Script([TextPart("Next.")], [TextPart("Done.")])
+
+    with (
+        REVIEWER.override(model=failing.model),
+        EDITOR.override(model=editing.model),
+    ):
+        await _drain(_queue(core, edits, config_store))
+
+    (failed,) = await _events(core, EventType.SPELLING_REVIEW_FAILED)
+    assert failed.detail["rules"] == [{"wrong": "Hassan", "right": "Hasan"}]
+    assert len(await _events(core, EventType.TRANSCRIPT_EDITED)) == 4
+    assert "with Hasan." in await _text(store, first)
+
+    with REVIEWER.override(model=Script([_verdicts((1, "remove", []))]).model):
+        await _drain(_queue(core, edits, config_store))
+
+    assert "with Hassan." in await _text(store, first)
+    assert await LayerDatabase(core).list_spellings(FEED, None) == ([], 0)
+
+
+async def test_a_rule_kept_by_its_review_is_not_reviewed_again(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+) -> None:
+    """The rule stays as it was, and the next start asks nothing."""
+    first, *_ = await _overruled_by_two(core, paths)
+    config_store.settings.feeds[FEED] = MagicMock(spec=FeedConfig, editor=None)
+    script = Script([_verdicts((1, "keep", []))])
+
+    with REVIEWER.override(model=script.model):
+        await _drain(_queue(core, edits, config_store))
+        await _drain(_queue(core, edits, config_store))
+
+    assert len(script.requests) == 1
+    assert "with Hasan." in await _text(store, first)

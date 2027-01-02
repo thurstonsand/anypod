@@ -213,26 +213,24 @@ def test_render_applies_no_move_made_on_another_transcript_of_the_episode() -> N
     ]
 
 
-def test_render_applies_remembered_spellings_then_each_batch_of_fixes() -> None:
-    """A batch of fixes reads the text the remembered spellings and earlier batches left."""
+def test_render_applies_an_episodes_fixes_before_its_podcasts_spellings() -> None:
+    """A fix takes the words it was heard as; the remembered spelling corrects the ones left."""
     raw = _raw(
         [_w(0.0, "Peace"), _w(0.4, "go"), _w(0.8, "and"), _w(1.2, "Hassan.")],
         [_t(0.0, 2.0, "v1")],
     )
     layers = Layers(
         remembered=(Spelling("Hassan", "Hasan", by_owner=False),),
-        fixes=(
-            (Spelling("Peace go", "Pisco", by_owner=False),),
-            (Spelling("Pisco and Hasan", "x", by_owner=False),),
-        ),
+        fixes=(Spelling("Peace go", "Pisco", by_owner=False),),
         moves=(),
         names={},
     )
 
     (sentence,) = render(raw, layers).sentences
 
-    assert sentence.text == "x."
-    assert sentence.words == (Word(0.0, 1.5, "x."),)
+    assert sentence.text == "Pisco and Hasan."
+    assert sentence.words is not None
+    assert sentence.words[:1] == (Word(0.0, 0.7, "Pisco"),)
 
 
 def test_render_ends_sentences_at_the_punctuation_a_fix_leaves() -> None:
@@ -243,7 +241,7 @@ def test_render_ends_sentences_at_the_punctuation_a_fix_leaves() -> None:
     )
     layers = Layers(
         remembered=(),
-        fixes=((Spelling("Avi then", "Avi. Then", by_owner=False),),),
+        fixes=(Spelling("Avi then", "Avi. Then", by_owner=False),),
         moves=(),
         names={},
     )

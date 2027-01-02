@@ -11,10 +11,9 @@ its remembered spellings.
 """
 
 import asyncio
-from bisect import bisect_left
 from collections.abc import Iterable, Sequence
 from datetime import datetime
-from itertools import chain, groupby
+from itertools import groupby
 from operator import attrgetter
 
 from pydantic import BaseModel
@@ -39,9 +38,11 @@ from ..transcripts.layers import (
     apply_spellings,
     correct,
     correct_spellings,
+    move,
 )
 from ..transcripts.raw import RawTranscript
 from ..transcripts.render import label_numbers, spoken_words
+from ..transcripts.settle import settle
 from ..transcripts.store import read_raw
 from .feed_checks import require_downloads, require_known_feed
 from .transcripts import NO_TRANSCRIPT
@@ -343,35 +344,25 @@ def _remembered_places(
     """Count where a spelling the podcast now remembers replaces words, episode by episode."""
     total = 0
     places: dict[EpisodeKey, list[str]] = {}
-    spellings = SpellingsSaid.of_any(change.after.values())
+    rules = SpellingsSaid.of_any(change.after.values())
     for key, stretches in groupby(heard, attrgetter("key")):
-        after = change.after[key]
-        # The owner's remembered spellings are the first pass, this one among them.
-        owners = SpellingsSaid([s for s in after.remembered if s.by_owner])
-        remembered = spellings.only(after.remembered)
+        layers = change.after[key]
+        said = rules.only(layers.remembered)
+        rule = next(s for s in layers.remembered if s == spelling)
         for stretch in stretches:
-            said = owners.within(stretch.words)
-            out, replacements = apply_spellings(stretch.words, said)
+            reads, replacements = correct_spellings(stretch.words, said, layers.fixes)
             replaced = [
                 r
                 for r in replacements
-                if said[r.spelling] == spelling
-                and stretch.first <= out[r.first].heard[0] <= stretch.last
+                if r.spelling is rule
+                and stretch.first <= reads[r.first].heard[0] <= stretch.last
             ]
             if not replaced:
                 continue
             total += len(replaced)
             shown = places.setdefault(key, [])
-            if len(places) > CONTEXTS or len(shown) >= CONTEXTS:
-                continue
-            # The episode's own fixes apply after its remembered spellings, so
-            # each place is found again, by its time, in the text as it will read.
-            reads = correct_spellings(stretch.words, remembered, after.fixes)
-            starts = [word.start for word in reads]
-            for r in replaced:
-                first = bisect_left(starts, out[r.first].start)
-                last = bisect_left(starts, out[r.first + r.count - 1].end)
-                shown.append(_context(reads, first, max(1, last - first)))
+            if len(places) <= CONTEXTS and len(shown) < CONTEXTS:
+                shown += [_context(reads, r.first, r.count) for r in replaced]
     return SpellingFixResult(
         places=total, episodes=len(places), contexts=_contexts(list(places.values()))
     )
@@ -406,7 +397,7 @@ class FixSpelling:
     async def _fix_in_episode(
         self, feed_id: str, download_id: str, spelling: Spelling, dry_run: bool
     ) -> SpellingFixResult:
-        """Match a spelling in one episode as it reads, and add it after the episode's fixes.
+        """Match a spelling in one episode as it reads, and fix what was heard there.
 
         Raises:
             OperationRefusedError: If the episode has no transcript of
@@ -419,8 +410,12 @@ class FixSpelling:
         heard = spoken_words(raw)
         key = (feed_id, download_id)
         layers = (await self._layer_db.layers([key]))[key]
+        moved = move(heard, layers.moves, raw.digest)
+        rules = SpellingsSaid(layers.remembered)
         words, replacements = await asyncio.to_thread(
-            lambda: apply_spellings(correct(heard, layers, raw.digest), [spelling])
+            lambda: apply_spellings(
+                correct_spellings(moved, rules, layers.fixes)[0], [spelling]
+            )
         )
         if not replacements:
             raise OperationRefusedError(
@@ -429,8 +424,11 @@ class FixSpelling:
             )
         if not dry_run:
             assert download.transcribed_at is not None
-            await self._layer_db.add_episode_fix(
-                feed_id, download_id, download.transcribed_at, layers.digest(), spelling
+            fixes = await asyncio.to_thread(
+                settle, moved, words, rules, layers.fixes, by_owner=True
+            )
+            await self._layer_db.set_episode_fixes(
+                feed_id, download_id, download.transcribed_at, layers.digest(), fixes
             )
         return SpellingFixResult(
             places=len(replacements),
@@ -468,10 +466,11 @@ class FixSpelling:
     ) -> SpellingFixResult:
         """Replace ``wrong`` with ``right``, as whole words, ignoring case.
 
-        With ``download_id``, in that episode alone, after every fix it has;
+        With ``download_id``, in that episode alone, as it reads now;
         refused when the words are not in it. Without it, the podcast
         remembers the spelling, replacing one with the same wrong side, and
-        every episode of it, new ones too, applies it first.
+        every episode of it, new ones too, applies it where it has no fix of
+        the owner's.
 
         Args:
             feed_id: The feed identifier.
@@ -539,7 +538,8 @@ def _changed_episodes(change: FeedLayers, heard: Iterable[Stretch]) -> int:
         ]
         for stretch in stretches:
             before, after = (
-                [w.text for w in correct_spellings(stretch.words, *by)] for by in layers
+                [w.text for w in correct_spellings(stretch.words, *by)[0]]
+                for by in layers
             )
             if before != after:
                 changed += 1
@@ -640,18 +640,7 @@ class RemoveSpelling:
         await self._index.sync(feed_id)
 
         async def measure(spelling: Spelling, change: FeedLayers) -> RemovedSpelling:
-            # Where the editor fixed it, it can replace words of an earlier fix.
-            own = [
-                key
-                for key, layers in change.before.items()
-                if any(spelling in batch for batch in layers.fixes)
-            ]
-            heard = chain(
-                self._index.stretches(own, ""),
-                self._index.stretches(
-                    [key for key in change.after if key not in own], spelling.wrong
-                ),
-            )
+            heard = self._index.stretches(change.after, spelling.wrong)
             episodes = await asyncio.to_thread(_changed_episodes, change, heard)
             return RemovedSpelling(
                 wrong=spelling.wrong, right=spelling.right, episodes=episodes

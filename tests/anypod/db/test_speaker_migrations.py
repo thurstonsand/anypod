@@ -80,10 +80,10 @@ def test_upgrade_splits_a_speaker_heard_on_two_feeds_and_downgrade_joins_names_a
     with closing(sqlite3.connect(db_path)) as db, db:
         db.execute(
             'INSERT INTO remembered_spelling (feed_id, wrong, wrong_key, "right", '
-            "download_id, batch, created_at, removed_at) VALUES "
+            "download_id, created_at, removed_at) VALUES "
             "('decoder', 'Google search', 'google search', 'Google Search', 'a', "
-            "NULL, '2026-12-02 10:00:00', '2026-12-03 10:00:00'), "
-            "('decoder', 'Dicotter', 'dicotter', 'Decoder', NULL, NULL, "
+            "'2026-12-02 10:00:00', '2026-12-03 10:00:00'), "
+            "('decoder', 'Dicotter', 'dicotter', 'Decoder', NULL, "
             "'2026-12-03 10:00:00', NULL)"
         )
     downgrade_migrations(db_path, BEFORE)

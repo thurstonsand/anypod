@@ -29,6 +29,11 @@ A new episode on a transcribing feed is held out of the RSS while it waits
 here with an editor set (``DownloadDatabase.release``), so each edit that
 commits or fails, and each change of ``editor``, has the feed's RSS
 written again to release what is no longer held.
+
+Before each episode the queue reviews the spelling rules that are due it
+(``RuleReviews``): those of every feed once the server starts, and those of
+an episode's feed after its edit. A review that fails is recorded with
+``spelling_review_failed`` and made again at the next start.
 """
 
 import asyncio
@@ -47,6 +52,7 @@ from ..transcripts.edit import TranscriptEdits
 from .agent import run_editor
 from .models import EditorFailure, chat_model
 from .prompt import EpisodeHeader
+from .rules import Review, RuleReviews
 
 logger = logging.getLogger(__name__)
 
@@ -60,11 +66,15 @@ class EditorQueue:
         _data_coordinator: Writes a feed's RSS again to release held
             episodes.
         _edits: Opens edits of episodes.
+        _rules: Reviews the spelling rules of podcasts.
         _config_store: Holds ``editor``.
         _voices_recognised: Set once the transcription queue has recognised
             the voices of episodes transcribed before speakers existed.
         _poll_interval: How often the queue looks again when nothing waits.
         _editor: The server's editor at the last step.
+        _unchecked: The feeds whose rules may be due a review, in order;
+            None until the queue first has an editor.
+        _failed_reviews: The reviews that failed since the server started.
     """
 
     def __init__(
@@ -73,6 +83,7 @@ class EditorQueue:
         feed_db: FeedDatabase,
         data_coordinator: DataCoordinator,
         edits: TranscriptEdits,
+        rules: RuleReviews,
         config_store: ConfigStore,
         voices_recognised: asyncio.Event,
         poll_interval: timedelta,
@@ -81,10 +92,13 @@ class EditorQueue:
         self._feed_db = feed_db
         self._data_coordinator = data_coordinator
         self._edits = edits
+        self._rules = rules
         self._config_store = config_store
         self._voices_recognised = voices_recognised
         self._poll_interval = poll_interval
         self._editor: Editor | None = None
+        self._unchecked: dict[str, None] | None = None
+        self._failed_reviews: set[frozenset[int]] = set()
 
     async def run(self) -> None:
         """Edit waiting episodes until cancelled, once earlier voices are recognised."""
@@ -101,10 +115,10 @@ class EditorQueue:
                 await asyncio.sleep(self._poll_interval.total_seconds())
 
     async def _step(self) -> bool:
-        """Edit the next waiting episode.
+        """Review the rules due it, or else edit the next waiting episode.
 
         Returns:
-            Whether an episode was taken.
+            Whether there was either to do.
         """
         settings = self._config_store.settings
         if settings.editor != self._editor:
@@ -114,12 +128,24 @@ class EditorQueue:
             await self._release(None)
         if settings.editor is None:
             return False
+        if self._unchecked is None:
+            self._unchecked = dict.fromkeys(settings.feeds)
+        while self._unchecked:
+            feed_id = next(iter(self._unchecked))
+            for review in await self._rules.due(feed_id):
+                if review.key not in self._failed_reviews:
+                    editor = settings.editor_for(feed_id)
+                    assert editor is not None
+                    await self._review(review, editor)
+                    return True
+            del self._unchecked[feed_id]
         download = await self._download_db.next_for_editor()
         if download is None:
             return False
         editor = settings.editor_for(download.feed_id)
         assert editor is not None
         await self._edit(download, editor)
+        self._unchecked[download.feed_id] = None
         await self._release(download.feed_id)
         return True
 
@@ -138,6 +164,51 @@ class EditorQueue:
                 extra={"feed_id": feed_id},
                 exc_info=e,
             )
+
+    async def _review(self, review: Review, editor: Editor) -> None:
+        """Review one group of rules and record how it went."""
+        model = editor.model
+        log_params = {"feed_id": review.feed_id, "editor_model": str(model)}
+        metric = {
+            **log_params,
+            "event": MetricEvent.SPELLING_REVIEW,
+            "rules": len(review.group),
+        }
+        started = time.monotonic()
+        try:
+            chat = chat_model(
+                editor, self._config_store.settings.openai_compatible_base_url
+            )
+            written, usage = await self._rules.run(review, chat, str(model), log_params)
+        except Exception as e:
+            self._failed_reviews.add(review.key)
+            logger.warning(
+                "Could not review spelling rules.",
+                extra={
+                    **metric,
+                    "outcome": "failed",
+                    "seconds": round(time.monotonic() - started, 1),
+                    "error": error_field(e),
+                },
+                exc_info=e,
+            )
+            await self._rules.fail(review, str(model), EditorFailure.of(model, e))
+            return
+        logger.info(
+            "Reviewed spelling rules."
+            if written
+            else "A spelling rule changed while it was reviewed; the review is dropped.",
+            extra={
+                **metric,
+                "outcome": "ok" if written else "dropped",
+                "seconds": round(time.monotonic() - started, 1),
+                "requests": usage.requests,
+                "input_tokens": usage.input_tokens,
+                "cache_read_tokens": usage.cache_read_tokens,
+                "cache_write_tokens": usage.cache_write_tokens,
+                "output_tokens": usage.output_tokens,
+            },
+        )
 
     async def _edit(self, download: Download, editor: Editor) -> None:
         """Edit one episode and record how it went."""

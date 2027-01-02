@@ -36,6 +36,8 @@ class EventType(StrEnum):
     TRANSCRIPT_EDITED = "transcript_edited"
     TRANSCRIPT_FAILED = "transcript_failed"
     TRANSCRIPT_EDIT_FAILED = "transcript_edit_failed"
+    SPELLING_RULES_REVIEWED = "spelling_rules_reviewed"
+    SPELLING_REVIEW_FAILED = "spelling_review_failed"
     CHAPTERS_WRITTEN = "chapters_written"
     CHAPTERS_FAILED = "chapters_failed"
     CURSOR_MOVED = "cursor_moved"

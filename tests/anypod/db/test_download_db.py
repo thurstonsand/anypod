@@ -1964,6 +1964,7 @@ _NO_STATUS_CHANGE = {
     "write_chapters",
     "release",
     "feeds_to_release",
+    "get_newest_first",
     "get_shown_downloads",
 }
 

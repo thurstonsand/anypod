@@ -1,10 +1,9 @@
 """The corrections laid over a raw transcript: moves, spellings and speaker names.
 
 A raw transcript is never rewritten. What readers see is the raw transcript
-with four layers applied, in this order: the passages the editor gave to
-another label, then the podcast's remembered spellings, then the episode's
-own fixes, batch by batch, then the names of its voices. Removing a layer's
-row puts every episode it touched back as heard.
+with three layers applied: the passages the editor gave to another label,
+then spellings, then the names of its voices. Removing a layer's row puts
+every episode it touched back as heard.
 
 A move names its words by their place among the transcribed words, so it
 gives the same words to its label whatever the spellings over them change,
@@ -13,15 +12,19 @@ move applies only to the raw transcript it was made on: a redo publishes
 its new transcript a moment before it deletes the old one's moves, and a
 reader in that moment sees the new words with no moves.
 
-A spelling replaces whole words, ignoring case, everywhere they appear. The
-spellings of one pass are all matched against the text as it stood before
-the pass, in one scan from its start: at each place the longest spelling
-that matches there wins, and the scan goes on after the words it matched.
-Spellings whose wrong sides differ only in case are one, the one listed
-first. Words a spelling of the owner's wrote are the owner's: a spelling
-that is not the owner's leaves alone every place that has one of them. The
-podcast's remembered spellings are two passes: the owner's, then the
-editor's.
+A spelling replaces whole words, ignoring case, everywhere they were heard.
+Every spelling is matched against the words as transcribed, never against
+what another spelling wrote, so each word has at most one writer. Where
+several want the same words, the first of these wins: the owner's fix of the
+episode, the owner's rule for the podcast, the episode's fix, the podcast's
+rule. Within one of them the text is scanned once from its start: at each
+place the longest spelling that matches there wins, and the scan goes on
+after the words it matched. Spellings whose wrong sides differ only in case
+are one, the one listed first.
+
+A podcast's rule corrects inside a web or email address, such as
+``claud.ai``, but never puts a space in one: ``theverge.com`` stays whole
+when the podcast reads ``Theverge`` as ``The Verge``.
 """
 
 from bisect import bisect_right
@@ -64,7 +67,7 @@ class Replacement:
     """One place a spelling changed.
 
     Attributes:
-        spelling: The index of the spelling in the pass.
+        spelling: The spelling.
         first: The index of the first word written in its place, in the words
             after the pass.
         count: How many words were written there; a match that shares a word
@@ -72,7 +75,7 @@ class Replacement:
             them.
     """
 
-    spelling: int
+    spelling: Spelling
     first: int
     count: int
 
@@ -165,8 +168,15 @@ def _pattern(spellings: Sequence[Spelling]) -> tuple[re.Pattern[str], list[int]]
 _WORD = re.compile(r"\w+")
 
 
-def _folded_words(text: str) -> list[str]:
-    """Split text into its runs of letters and digits, folded as spellings match them."""
+def folded_words(text: str) -> list[str]:
+    """Split text into its runs of letters and digits, folded as spellings match them.
+
+    Args:
+        text: Any text.
+
+    Returns:
+        Its words, in order.
+    """
     return [
         word.lower() if word.isascii() else "".join(map(fold, word))
         for word in _WORD.findall(text)
@@ -176,7 +186,7 @@ def _folded_words(text: str) -> list[str]:
 @lru_cache(maxsize=2**17)
 def _needs(wrong: str) -> tuple[str, ...]:
     """What a text must hold for a wrong side to match in it: its word, or each pair of words in a row."""
-    words = _folded_words(wrong)
+    words = folded_words(wrong)
     return tuple(words) if len(words) < 2 else tuple(map(" ".join, pairwise(words)))
 
 
@@ -240,7 +250,7 @@ class SpellingsSaid:
         Returns:
             The spellings, without those that match nowhere in ``words``.
         """
-        said = _folded_words(" ".join(word.text for word in words))
+        said = folded_words(" ".join(word.text for word in words))
         spoken = {*said, *map(" ".join, pairwise(said))}
         found = [
             i
@@ -280,28 +290,172 @@ def _times(old: Sequence[SpokenWord], new: Sequence[str]) -> list[tuple[float, f
     return times
 
 
+def _unchanged(old: Sequence[SpokenWord], new: Sequence[str]) -> tuple[int, int]:
+    """Count the words a replacement starts and ends with that it leaves as they were.
+
+    They only say where a spelling applies, so they keep their own times and
+    speaker. Unless it changes nothing, at least one word on each side is
+    left to stand for the change.
+    """
+    if [word.text for word in old] == list(new):
+        return len(old), 0
+    most = min(len(old), len(new)) - 1
+    head = 0
+    while head < most and old[head].text == new[head]:
+        head += 1
+    tail = 0
+    while tail < most - head and old[-1 - tail].text == new[-1 - tail]:
+        tail += 1
+    return head, tail
+
+
+_ADDRESS = re.compile(
+    r"[\w.+-]*@[\w-]+(?:\.[\w-]+)+"
+    r"|(?<![\w.])[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|edu|gov|gg|me|link|ai|io|fm|tv|co|uk"
+    r"|dev|app|news|show|house|ly|us|ca|info|xyz|live|shop|store)\b(?:/\S*)?",
+    re.IGNORECASE,
+)
+"""A web or email address."""
+
+type _Match = tuple[int, int, Spelling]
+"""Where a spelling matches, as its first and last characters in the text, and the spelling."""
+
+
+class _Text:
+    """Words joined into one text, and the matches of spellings in it.
+
+    Attributes:
+        text: The words, a space between each two.
+        words: The words.
+        offsets: Where each word starts in the text.
+    """
+
+    def __init__(self, words: Sequence[SpokenWord]) -> None:
+        self.words = words
+        self.offsets: list[int] = []
+        at = 0
+        for word in words:
+            self.offsets.append(at)
+            at += len(word.text) + 1
+        self.text = " ".join(word.text for word in words)
+
+    def word_at(self, char: int) -> int:
+        """Return the index of the word a character is in."""
+        return bisect_right(self.offsets, char) - 1
+
+    def find(self, spellings: Sequence[Spelling], free: Sequence[bool]) -> list[_Match]:
+        """Match spellings in one scan, within the stretches of words that are free.
+
+        Args:
+            spellings: The spellings.
+            free: Whether each word may be replaced.
+
+        Returns:
+            The matches, in order; none overlaps another.
+
+        Raises:
+            ValueError: If a spelling's wrong side has no words.
+        """
+        if not spellings:
+            return []
+        pattern, owners = _pattern(spellings)
+        stretches: list[tuple[int, int]] = []
+        for start, word, is_free in zip(self.offsets, self.words, free, strict=True):
+            if not is_free:
+                continue
+            end = start + len(word.text)
+            if stretches and stretches[-1][1] == start - 1:
+                stretches[-1] = (stretches[-1][0], end)
+            else:
+                stretches.append((start, end))
+        found: list[_Match] = []
+        for start, end in stretches:
+            for m in pattern.finditer(self.text, start, end):
+                assert m.lastindex is not None
+                found.append((m.start(), m.end(), spellings[owners[m.lastindex - 1]]))
+        return found
+
+    def rewrite(
+        self, matches: Sequence[_Match]
+    ) -> tuple[list[SpokenWord], list[Replacement]]:
+        """Write the right side of each match in place of its words.
+
+        Matches that share a word, such as two in ``foo-bar``, rewrite their
+        words together.
+
+        Args:
+            matches: The matches, in order.
+
+        Returns:
+            The words after it, and every place a spelling changed, in order.
+        """
+        groups: list[list[_Match]] = []
+        for match in matches:
+            if groups and self.word_at(match[0]) <= self.word_at(groups[-1][-1][1] - 1):
+                groups[-1].append(match)
+            else:
+                groups.append([match])
+        out: list[SpokenWord] = []
+        replacements: list[Replacement] = []
+        w = 0
+        for group in groups:
+            first, last = self.word_at(group[0][0]), self.word_at(group[-1][1] - 1)
+            out.extend(self.words[w:first])
+            old = self.words[first : last + 1]
+            pieces: list[str] = []
+            cursor = self.offsets[first]
+            for start, end, spelling in group:
+                pieces.append(self.text[cursor:start])
+                pieces.append(spelling.right)
+                cursor = end
+            pieces.append(
+                self.text[cursor : self.offsets[last] + len(self.words[last].text)]
+            )
+            new = "".join(pieces).split()
+            replacements.extend(
+                Replacement(spelling=spelling, first=len(out), count=len(new))
+                for _, _, spelling in group
+            )
+            by_owner = any(spelling.by_owner for _, _, spelling in group)
+            head, tail = _unchanged(old, new)
+            out.extend(replace(word, by_owner=by_owner) for word in old[:head])
+            old, kept = old[head : len(old) - tail], old[len(old) - tail :]
+            new = new[head : len(new) - tail]
+            if old:
+                heard = (old[0].heard[0], old[-1].heard[1])
+                out.extend(
+                    SpokenWord(
+                        start=s,
+                        end=e,
+                        text=t,
+                        label=old[0].label,
+                        by_owner=by_owner,
+                        heard=heard,
+                    )
+                    for t, (s, e) in zip(new, _times(old, new), strict=True)
+                )
+            out.extend(replace(word, by_owner=by_owner) for word in kept)
+            w = last + 1
+        out.extend(self.words[w:])
+        return out, replacements
+
+
 def apply_spellings(
     words: Sequence[SpokenWord], spellings: Sequence[Spelling]
 ) -> tuple[list[SpokenWord], list[Replacement]]:
-    """Apply one pass of spellings to a transcript's words.
+    """Apply spellings to a transcript as it reads, as whoever reads it asks for a fix.
 
-    Every spelling is matched against ``words`` as they are, so one spelling
-    never matches what another in the same pass wrote. Matches that share a
-    word, such as two in ``foo-bar``, rewrite their words together, and the
-    words written take the label of the first word they replace. A pass is
-    the owner's spellings or none of them. One that is not the owner's
-    matches only within the stretches between words the owner's wrote, so
-    it changes none of them; the words an owner's pass writes are the
-    owner's.
+    Every spelling is matched against ``words`` as they are, so one never
+    matches what another wrote. One that is not the owner's matches only
+    within the stretches between words the owner's wrote, so it changes none
+    of them.
 
     Args:
-        words: The words, in order.
-        spellings: The spellings of the pass, all of them the owner's or
-            none.
+        words: The words as they read, in order.
+        spellings: The spellings, all of them the owner's or none.
 
     Returns:
-        The words after the pass, and every place a spelling changed, in
-        order.
+        The words after them, and every place a spelling changed, in order.
 
     Raises:
         ValueError: If a spelling's wrong side has no words.
@@ -310,73 +464,58 @@ def apply_spellings(
         return list(words), []
     by_owner = spellings[0].by_owner
     assert all(s.by_owner == by_owner for s in spellings)
-    offsets: list[int] = []
-    at = 0
-    for word in words:
-        offsets.append(at)
-        at += len(word.text) + 1
-    text = " ".join(word.text for word in words)
-    pattern, owners = _pattern(spellings)
+    text = _Text(words)
+    return text.rewrite(
+        text.find(spellings, [by_owner or not word.by_owner for word in words])
+    )
 
-    def word_at(char: int) -> int:
-        return bisect_right(offsets, char) - 1
 
-    stretches: list[tuple[int, int]] = []
-    for i, word in enumerate(words):
-        if word.by_owner and not by_owner:
-            continue
-        end = offsets[i] + len(word.text)
-        if stretches and stretches[-1][1] == offsets[i] - 1:
-            stretches[-1] = (stretches[-1][0], end)
-        else:
-            stretches.append((offsets[i], end))
-    chosen: list[tuple[int, int, int]] = []
-    for start, end in stretches:
-        for m in pattern.finditer(text, start, end):
-            assert m.lastindex is not None
-            chosen.append((m.start(), m.end(), owners[m.lastindex - 1]))
-
-    # Matches that share a word are rewritten together, as one stretch of words.
-    groups: list[list[tuple[int, int, int]]] = []
-    for match in chosen:
-        if groups and word_at(match[0]) <= word_at(groups[-1][-1][1] - 1):
-            groups[-1].append(match)
-        else:
-            groups.append([match])
-
-    out: list[SpokenWord] = []
-    replacements: list[Replacement] = []
-    w = 0
-    for group in groups:
-        first, last = word_at(group[0][0]), word_at(group[-1][1] - 1)
-        out.extend(words[w:first])
-        old = words[first : last + 1]
-        pieces: list[str] = []
-        cursor = offsets[first]
-        for start, end, i in group:
-            pieces.append(text[cursor:start])
-            pieces.append(spellings[i].right)
-            cursor = end
-        pieces.append(text[cursor : offsets[last] + len(words[last].text)])
-        new = "".join(pieces).split()
-        replacements.extend(
-            Replacement(spelling=i, first=len(out), count=len(new)) for _, _, i in group
+def _keeps_addresses_whole(text: str, matches: Sequence[_Match]) -> list[_Match]:
+    """Leave out the matches inside a web or email address that would put a space in it."""
+    if not any(len(spelling.right.split()) > 1 for _, _, spelling in matches):
+        return list(matches)
+    addresses = [m.span() for m in _ADDRESS.finditer(text)]
+    return [
+        (start, end, spelling)
+        for start, end, spelling in matches
+        if len(spelling.right.split()) < 2
+        or not any(
+            a <= start and end <= z and (a, z) != (start, end) for a, z in addresses
         )
-        heard = (old[0].heard[0], old[-1].heard[1])
-        out.extend(
-            SpokenWord(
-                start=s,
-                end=e,
-                text=t,
-                label=old[0].label,
-                by_owner=by_owner,
-                heard=heard,
-            )
-            for t, (s, e) in zip(new, _times(old, new), strict=True)
-        )
-        w = last + 1
-    out.extend(words[w:])
-    return out, replacements
+    ]
+
+
+def correct_spellings(
+    words: Sequence[SpokenWord], rules: SpellingsSaid, fixes: Sequence[Spelling]
+) -> tuple[list[SpokenWord], list[Replacement]]:
+    """Apply a podcast's rules and an episode's fixes to words as transcribed.
+
+    Args:
+        words: Words as transcribed: a whole episode's, or a stretch of them
+            with enough around it that no spelling reaches past its ends.
+        rules: The podcast's remembered spellings.
+        fixes: The episode's own fixes.
+
+    Returns:
+        The words as readers see them, and every place a spelling changed,
+        in order.
+    """
+    if not words:
+        return [], []
+    text = _Text(words)
+    free = [True] * len(words)
+    matches: list[_Match] = []
+    own, remembered = SpellingsSaid(fixes).within(words), rules.within(words)
+    for by_owner in (True, False):
+        for spellings, are_rules in ((own, False), (remembered, True)):
+            found = text.find([s for s in spellings if s.by_owner == by_owner], free)
+            if are_rules:
+                found = _keeps_addresses_whole(text.text, found)
+            for start, end, _ in found:
+                for i in range(text.word_at(start), text.word_at(end - 1) + 1):
+                    free[i] = False
+            matches += found
+    return text.rewrite(sorted(matches, key=lambda match: match[0]))
 
 
 def move(
@@ -403,38 +542,10 @@ def move(
     ]
 
 
-def correct_spellings(
-    words: Sequence[SpokenWord],
-    remembered: SpellingsSaid,
-    fixes: Iterable[Sequence[Spelling]],
-) -> list[SpokenWord]:
-    """Apply the podcast's remembered spellings, then each batch of an episode's fixes.
-
-    The remembered spellings the owner set apply first, in a pass of their
-    own, and then the editor's, so that these leave the owner's words alone.
-    Both replace words as transcribed only.
-
-    Args:
-        words: Words as transcribed: a whole episode's, or a stretch of them
-            with enough around it that no spelling reaches past its ends.
-        remembered: The podcast's remembered spellings.
-        fixes: The episode's own fixes, by batch.
-
-    Returns:
-        The words as readers see them.
-    """
-    said = remembered.within(words)
-    out, _ = apply_spellings(words, [s for s in said if s.by_owner])
-    out, _ = apply_spellings(out, [s for s in said if not s.by_owner])
-    for batch in fixes:
-        out, _ = apply_spellings(out, SpellingsSaid(batch).within(out))
-    return out
-
-
 def correct(
     words: Sequence[SpokenWord], layers: Layers, transcript: str
 ) -> list[SpokenWord]:
-    """Apply a transcript's layers but its names: moves, remembered spellings, then each batch of fixes.
+    """Apply a transcript's layers but its names: moves, then spellings.
 
     Args:
         words: The words as transcribed.
@@ -444,8 +555,9 @@ def correct(
     Returns:
         The words as readers see them, each with the label that says it.
     """
-    return correct_spellings(
+    out, _ = correct_spellings(
         move(words, layers.moves, transcript),
         SpellingsSaid(layers.remembered),
         layers.fixes,
     )
+    return out

@@ -585,28 +585,6 @@ async def test_a_spelling_the_editor_remembers_leaves_an_owners_fix_of_another_e
     ]
 
 
-async def test_removing_a_spelling_counts_the_episode_where_it_changed_an_earlier_fix(
-    client: httpx.AsyncClient,
-    core: SqlalchemyCore,
-    path_manager: PathManager,
-    transcript_index: TranscriptIndex,
-) -> None:
-    """Its wrong side is in no episode as transcribed, only in what the editor's fix before it wrote."""
-    first = await _episode(core, path_manager, SCHEDULED, "first")
-    await _episode(core, path_manager, SCHEDULED, "second", day=2)
-    edits = TranscriptEdits(LayerDatabase(core), transcript_index, path_manager)
-    edit = await edits.open(first)
-    edit.fix_spelling([SpellingFix("Hassan", "Hasan", remember=False)])
-    edit.fix_spelling([SpellingFix("Hasan", "Hasan Piker", remember=True)])
-    await edit.commit(_edited(first))
-
-    removed = await client.delete(
-        f"/feeds/{SCHEDULED}/spellings", params={"wrong": "Hasan"}
-    )
-
-    assert removed.json() == {"wrong": "Hasan", "right": "Hasan Piker", "episodes": 1}
-
-
 async def test_wrong_sides_that_match_the_same_words_are_one_spelling(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,

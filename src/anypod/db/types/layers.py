@@ -33,11 +33,11 @@ class Spelling:
     """Words the transcriber wrote, and what they should read.
 
     Attributes:
-        wrong: The words as written, matched whole and ignoring case.
+        wrong: The words as transcribed, matched whole and ignoring case.
         right: What replaces them, as given.
         by_owner: Whether the owner set it with ``fix_spelling``. The words
-            it writes are the owner's, and no fix of the editor's that comes
-            after it changes them.
+            it writes are the owner's, and no fix of the editor's changes
+            them.
     """
 
     wrong: str
@@ -72,17 +72,15 @@ class Layers:
     """Every correction that applies to one episode.
 
     Attributes:
-        remembered: The podcast's remembered spellings, applied first, in one
-            pass.
-        fixes: The episode's own fixes, in the batches they were made in,
-            each batch applied in one pass after the one before.
+        remembered: The podcast's rules: the spellings it remembers.
+        fixes: The episode's own fixes, which win over the rules.
         moves: The passages given to another label, in the order they were
             made; a later one wins where two cover the same words.
         names: The name of each diarizer label that has one.
     """
 
     remembered: tuple[Spelling, ...]
-    fixes: tuple[tuple[Spelling, ...], ...]
+    fixes: tuple[Spelling, ...]
     moves: tuple[Move, ...]
     names: Mapping[str, str]
 
@@ -94,12 +92,7 @@ class Layers:
         """
         data = [
             len(self.remembered),
-            [len(batch) for batch in self.fixes],
-            [
-                [s.wrong, s.right, s.by_owner]
-                for spellings in (self.remembered, *self.fixes)
-                for s in spellings
-            ],
+            [[s.wrong, s.right, s.by_owner] for s in (*self.remembered, *self.fixes)],
             [[m.first, m.last, m.label, m.transcript] for m in self.moves],
             sorted(self.names.items()),
         ]
