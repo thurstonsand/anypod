@@ -179,7 +179,9 @@ class EditorQueue:
             chat = chat_model(
                 editor, self._config_store.settings.openai_compatible_base_url
             )
-            written, usage = await self._rules.run(review, chat, str(model), log_params)
+            written, usage, searches = await self._rules.run(
+                review, chat, str(model), log_params
+            )
         except Exception as e:
             self._failed_reviews.add(review.key)
             logger.warning(
@@ -202,6 +204,7 @@ class EditorQueue:
                 **metric,
                 "outcome": "ok" if written else "dropped",
                 "seconds": round(time.monotonic() - started, 1),
+                "searches": searches,
                 "requests": usage.requests,
                 "input_tokens": usage.input_tokens,
                 "cache_read_tokens": usage.cache_read_tokens,
@@ -292,6 +295,7 @@ class EditorQueue:
                 "seconds": round(time.monotonic() - started, 1),
                 "requests": usage.requests,
                 "stopped": result.stopped,
+                "searches": result.searches,
                 "input_tokens": usage.input_tokens,
                 "cache_read_tokens": usage.cache_read_tokens,
                 "cache_write_tokens": usage.cache_write_tokens,

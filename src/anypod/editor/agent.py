@@ -54,7 +54,6 @@ from .prompt import (
     NAME_SPEAKER_DESCRIPTION,
     NAME_SPEAKER_PARAMETERS,
     QUOTE_NOT_FOUND,
-    SYSTEM_PROMPT,
     TRANSCRIPT_ENDED,
     EpisodeHeader,
     first_message,
@@ -63,8 +62,10 @@ from .prompt import (
     name_reply,
     part_message,
     part_starts,
+    system_prompt,
     uploaded_by,
 )
+from .search import web_search
 
 logger = logging.getLogger(__name__)
 
@@ -298,7 +299,6 @@ def _fix_spelling_parameters(run: _Run) -> dict[str, Any]:
 EDITOR: Agent[_Run, str] = Agent(
     deps_type=_Run,
     output_type=str,
-    instructions=SYSTEM_PROMPT,
     tools=[
         Tool(
             fix_spelling,
@@ -339,11 +339,13 @@ class EditorRun:
         note: Its closing sentence; None when it was stopped, or ended with
             no text.
         usage: The requests and tokens it used.
+        searches: How many web searches it made.
     """
 
     stopped: bool
     note: str | None
     usage: RunUsage
+    searches: int
 
 
 def _usage_fields(usage: RunUsage) -> dict[str, int]:
@@ -403,6 +405,8 @@ async def run_editor(
         log_params=log_params,
         reading=(starts[0], starts[1]),
     )
+    search = web_search(log_params)
+    instructions = system_prompt(can_search=search is not None)
     usage = RunUsage()
     result: AgentRunResult[str] | None = None
     for part in range(1, parts + 2):
@@ -422,6 +426,8 @@ async def run_editor(
                 message_history=None if result is None else result.all_messages(),
                 model=model,
                 deps=run,
+                instructions=instructions,
+                toolsets=[] if search is None else [search.toolset()],
                 usage_limits=UsageLimits(request_limit=PART_REQUEST_LIMIT),
                 capabilities=[RetryRequest(log_params)],
             ) as agent_run:
@@ -443,7 +449,10 @@ async def run_editor(
                         },
                     )
                     return EditorRun(
-                        stopped=True, note=None, usage=usage + agent_run.usage
+                        stopped=True,
+                        note=None,
+                        usage=usage + agent_run.usage,
+                        searches=0 if search is None else search.made,
                     )
                 except BaseException as e:
                     # The requests that were answered are spent all the same.
@@ -487,4 +496,9 @@ async def run_editor(
         raise EditorReplyIncompleteError(
             "the provider's content filter stopped the model's closing reply"
         )
-    return EditorRun(stopped=False, note=result.output.strip() or None, usage=usage)
+    return EditorRun(
+        stopped=False,
+        note=result.output.strip() or None,
+        usage=usage,
+        searches=0 if search is None else search.made,
+    )

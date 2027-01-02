@@ -24,6 +24,7 @@ from helpers.downloads import seed_download
 from helpers.model_script import Script
 from helpers.transcripts import raw_conversation, record_transcribed
 from helpers.voices import recognised_as
+import httpx
 from pydantic_ai import models
 from pydantic_ai.exceptions import (
     ModelAPIError,
@@ -48,6 +49,7 @@ from pydantic_ai.messages import (
 )
 import pytest
 import pytest_asyncio
+import respx
 
 from anypod.config import ConfigStore, FeedConfig
 from anypod.config.types import Editor, EditorModel, EditorProvider
@@ -73,9 +75,10 @@ from anypod.db.types import (
 )
 from anypod.editor.agent import EDITOR
 from anypod.editor.limits import PART_REQUEST_LIMIT
-from anypod.editor.prompt import SYSTEM_PROMPT
+from anypod.editor.prompt import SEARCH_FAILED, system_prompt
 from anypod.editor.queue import EditorQueue
 from anypod.editor.rules import REVIEWER, RuleReviews
+from anypod.editor.search import SEARCH_URL
 from anypod.path_manager import PathManager
 from anypod.transcripts import TranscriptStore
 from anypod.transcripts.edit import TranscriptEdits
@@ -211,6 +214,7 @@ def no_real_models(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
     yield
 
 
@@ -455,7 +459,7 @@ async def test_an_edit_reads_the_episode_fixes_names_and_is_recorded(
         "The transcript has ended. When nothing is left to fix, reply with your "
         "closing sentence.",
     ]
-    assert script.info[0].instructions == SYSTEM_PROMPT
+    assert script.info[0].instructions == system_prompt(can_search=False)
     assert [
         (t.name, t.description, t.parameters_json_schema)
         for t in script.info[0].function_tools
@@ -1655,3 +1659,82 @@ async def test_a_rule_kept_by_its_review_is_not_reviewed_again(
 
     assert len(script.requests) == 1
     assert "with Hasan." in await _text(store, first)
+
+
+def _search(query: str) -> ToolCallPart:
+    return ToolCallPart("web_search", {"query": query})
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        (
+            httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "url": "https://example.com/pisco",
+                            "title": "\n  Pisco\n",
+                            "excerpts": [
+                                "Filler " * 200,
+                                "Pisco\n\nis a   streamer. Peace.",
+                            ],
+                        }
+                    ]
+                },
+            ),
+            "- Pisco (https://example.com/pisco): "
+            + "Filler " * 45
+            + "Pisco is a streamer. Peace.",
+        ),
+        (httpx.Response(500), SEARCH_FAILED),
+        (httpx.Response(200, text="not JSON"), SEARCH_FAILED),
+    ],
+    ids=["found", "provider-down", "unreadable"],
+)
+async def test_a_server_with_a_search_key_lets_the_editor_look_names_up(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    edits: TranscriptEdits,
+    store: TranscriptStore,
+    config_store: ConfigStore,
+    metric_events: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
+    monkeypatch: pytest.MonkeyPatch,
+    response: httpx.Response,
+    expected: str,
+) -> None:
+    """The model reads what was found, or that nothing was, and its edit is kept either way."""
+    monkeypatch.setenv("PARALLEL_API_KEY", "search-test")
+    asked: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return response
+
+    ep = await _transcribe(core, paths)
+    script = Script(
+        [_search("Peace go, streamer")],
+        [_fix(("Peace go", "Pisco", False))],
+        [TextPart("Next.")],
+        [TextPart("Done.")],
+    )
+
+    with respx.mock, EDITOR.override(model=script.model):
+        respx.post(SEARCH_URL).mock(side_effect=answer)
+        await _drain(_queue(core, edits, config_store))
+
+    assert script.info[0].instructions == system_prompt(can_search=True)
+    assert script.replies("web_search") == [expected]
+    (request,) = asked
+    assert request.headers["x-api-key"] == "search-test"
+    assert json.loads(request.content)["search_queries"] == ["Peace go, streamer"]
+    assert "My guest is Pisco." in await _text(store, ep)
+    _, in_file = metric_events()
+    (edit,) = [e for e in in_file if e["event"] == "transcript_edit"]
+    assert edit["searches"] == 1
+    (search,) = [e for e in in_file if e["event"] == "web_search"]
+    assert search["download_id"] == ep.id
+    assert search["query"] == "Peace go, streamer"
+    assert search["outcome"] == ("failed" if expected == SEARCH_FAILED else "ok")
+    assert search.get("reply") == (None if expected == SEARCH_FAILED else expected)

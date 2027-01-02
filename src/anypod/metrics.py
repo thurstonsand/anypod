@@ -35,6 +35,7 @@ class MetricEvent(StrEnum):
     TRANSCRIPT_EDIT = "transcript_edit"
     EDITOR_PART = "editor_part"
     SPELLING_REVIEW = "spelling_review"
+    WEB_SEARCH = "web_search"
     CHAPTERS_WRITE = "chapters_write"
     CLIP_RENDER = "clip_render"
     SEARCH_INDEX_SYNC = "search_index_sync"

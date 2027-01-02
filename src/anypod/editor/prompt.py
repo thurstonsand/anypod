@@ -23,7 +23,7 @@ from ..transcripts.edit import (
 )
 from ..transcripts.transcript import Sentence, Transcript, Word, clock
 
-SYSTEM_PROMPT = """\
+_SYSTEM_PROMPT = """\
 You edit the machine transcript of one podcast episode before it is published. \
 Speech recognition wrote the words and misspells names. A diarizer split the voices \
 into speaker labels and does not know who they are. Correct the misspelled names with \
@@ -41,7 +41,7 @@ Spelling
 Leave grammar, filler and ordinary words as they are, and leave a speaker's own slip \
 or wrong word as they said it.
 - Fix a spelling only when the descriptions, the names this podcast has used before, \
-or the conversation make the right one certain.
+or the conversation make the right one certain.{search}
 
 Speakers
 - Use the name the show uses for the person, correctly spelled: the full name when \
@@ -65,6 +65,48 @@ certain that a passage is said by another label's speaker, give it to that label
 move_passage.
 - Move whole sentences, from where the other person starts to where they stop.
 - Move only what the words settle. A wrong move is worse than none."""
+
+_SEARCH_RULE = """
+- When a name matters to this episode, none of those settles its spelling and you do \
+not know it yourself, look it up with web_search, once. Most episodes need no search. \
+Never search to confirm a spelling you already believe is right, to learn a name nobody \
+said, or for a name mentioned only in passing. If the results do not settle it, leave \
+the name as it is."""
+
+
+def system_prompt(can_search: bool) -> str:
+    """Return the editor's instructions.
+
+    Args:
+        can_search: Whether the run has ``web_search``.
+    """
+    return _SYSTEM_PROMPT.format(search=_SEARCH_RULE if can_search else "")
+
+
+WEB_SEARCH = "web_search"
+WEB_SEARCH_DESCRIPTION = "Searches the web. Use only to settle how a name is spelled."
+WEB_SEARCH_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "query": {
+            "type": "string",
+            "description": (
+                "The name as heard, with what identifies the person or thing, such "
+                "as their job or employer."
+            ),
+        }
+    },
+    "required": ["query"],
+    "additionalProperties": False,
+}
+NO_SEARCH_RESULTS = "The search found nothing."
+SEARCH_FAILED = "The search failed. Go on without it."
+
+
+def search_objective(query: str) -> str:
+    """Say what a search is for, as the search API reads it beside the query."""
+    return f"Find how this name is spelled: {query}"
+
 
 FIX_SPELLING = "fix_spelling"
 FIX_SPELLING_DESCRIPTION = (

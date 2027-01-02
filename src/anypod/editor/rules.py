@@ -46,12 +46,13 @@ from .models import EditorFailure
 from .rules_prompt import (
     NAMES_SHOWN,
     PLACES_SHOWN,
-    SYSTEM_PROMPT,
     Mentions,
     Place,
     RuleEvidence,
     review_message,
+    system_prompt,
 )
+from .search import web_search
 
 CONTEXT_WORDS = 8
 """How many words on each side of a place a review shows."""
@@ -202,7 +203,6 @@ class Review:
 REVIEWER: Agent[Review, list[Verdict]] = Agent(
     deps_type=Review,
     output_type=list[Verdict],
-    instructions=SYSTEM_PROMPT,
     retries=ANSWER_RETRIES,
 )
 """The reviewer. Tests replace its model with ``REVIEWER.override``."""
@@ -442,7 +442,7 @@ class RuleReviews:
 
     async def run(
         self, review: Review, model: Model, model_name: str, log_params: dict[str, str]
-    ) -> tuple[bool, RunUsage]:
+    ) -> tuple[bool, RunUsage, int]:
         """Have the model judge the rules, and write what becomes of them.
 
         Args:
@@ -453,7 +453,8 @@ class RuleReviews:
 
         Returns:
             Whether it was written, which it is not when a rule changed
-            meanwhile, and the requests and tokens it used.
+            meanwhile, the requests and tokens it used, and how many web
+            searches it made.
 
         Raises:
             EditorRefusedError: If the provider's content filter ended the
@@ -462,11 +463,14 @@ class RuleReviews:
             Exception: Whatever the model's provider or Pydantic AI raised.
         """
         message = await self._message(review)
+        search = web_search(log_params)
         with refusals():
             result = await REVIEWER.run(
                 message,
                 model=model,
                 deps=review,
+                instructions=system_prompt(can_search=search is not None),
+                toolsets=[] if search is None else [search.toolset()],
                 capabilities=[RetryRequest(log_params)],
             )
         verdicts = {verdict.rule: verdict for verdict in result.output}
@@ -494,6 +498,7 @@ class RuleReviews:
         return (
             await self._layer_db.write_review(review.feed_id, reviewed, event),
             result.usage,
+            0 if search is None else search.made,
         )
 
     async def fail(

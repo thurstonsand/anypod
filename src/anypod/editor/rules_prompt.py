@@ -1,6 +1,6 @@
 """Every word the editor's model reads when it reviews a podcast's spelling rules.
 
-The owner approved ``SYSTEM_PROMPT`` word for word. Like the editor's other
+The owner approved ``system_prompt`` word for word. Like the editor's other
 text it is sent only to the provider of ``editor.model``, and appears on
 neither MCP nor REST.
 """
@@ -11,7 +11,7 @@ from datetime import date
 
 from ..db.types import Spelling
 
-SYSTEM_PROMPT = """\
+_SYSTEM_PROMPT = """\
 You review spelling rules of one podcast. Speech recognition wrote its transcripts \
 and misspells names. A rule replaces words in every episode, as whole words, ignoring \
 case. An editor wrote each rule while reading one episode; since then, editors of \
@@ -31,11 +31,28 @@ should read.
 How the podcast writes a name in its own titles and descriptions is the best evidence \
 of its spelling. An editor's fix in an episode is weaker, since that editor may not \
 have known the name, and the transcript's own spelling is no evidence. When the podcast \
-never writes the name, use the spelling the person or company uses; if you are not \
-certain of it, side with the episodes' own fixes. After those, go by what the places \
+never writes the name, use the spelling the person or company uses{uncertain} side \
+with the episodes' own fixes. After those, go by what the places \
 say and what you know of the people, products and places named. Settle on one spelling \
 of each name: no rule may have on its right side what another rule replaces. Nobody \
 checks the places a rule changes, so a wrong rule is worse than none."""
+
+
+def system_prompt(can_search: bool) -> str:
+    """Return the reviewer's instructions.
+
+    Args:
+        can_search: Whether the run has ``web_search``.
+    """
+    return _SYSTEM_PROMPT.format(
+        uncertain=(
+            ". If you are not certain of it, look it up with web_search, once; if that does "
+            "not settle it,"
+            if can_search
+            else "; if you are not certain of it,"
+        )
+    )
+
 
 PLACES_SHOWN = 10
 """The most places shown where a rule applies, and where it is overruled."""
