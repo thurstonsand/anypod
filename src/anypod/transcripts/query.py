@@ -25,6 +25,8 @@ def words_of(text: str) -> list[str]:
     Returns:
         Its words: runs of letters and digits, without diacritics, lowercased.
     """
+    if text.isascii():
+        return _WORD.findall(text.lower())
     decomposed = unicodedata.normalize("NFKD", text)
     stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
     return _WORD.findall(stripped.lower())
@@ -82,26 +84,6 @@ class SearchQuery:
 
     required: tuple[Requirement, ...]
     excluded: tuple[Term, ...]
-
-    def all_of(self) -> str:
-        """Write the FTS5 query that matches text meeting every requirement."""
-        return " AND ".join(
-            f"({' OR '.join(term.fts() for term in requirement)})"
-            for requirement in self.required
-        )
-
-    def any_of(self) -> str:
-        """Write the FTS5 query that matches text meeting any requirement."""
-        return " OR ".join(
-            term.fts() for requirement in self.required for term in requirement
-        )
-
-    def without_excluded(self) -> str:
-        """Write the FTS5 query for every requirement and none of the exclusions."""
-        if not self.excluded:
-            return self.all_of()
-        excluded = " OR ".join(term.fts() for term in self.excluded)
-        return f"({self.all_of()}) NOT ({excluded})"
 
     def matches(self, words: list[str]) -> list[tuple[int, int, int]]:
         """Find every place a requirement is met in a sequence of words.

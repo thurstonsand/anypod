@@ -36,6 +36,7 @@ from anypod.db.types import (
 from anypod.exceptions import TranscriptChangedError
 from anypod.path_manager import PathManager
 from anypod.transcripts import (
+    Transcript,
     TranscriptIndex,
     TranscriptStore,
     edit as edit_module,
@@ -116,7 +117,9 @@ async def index(
     tmp_path: Path, core: SqlalchemyCore, store: TranscriptStore
 ) -> AsyncGenerator[TranscriptIndex]:
     """The search index over the test database's transcripts, stopped after the test."""
-    index = TranscriptIndex(tmp_path / "index.db", store, DownloadDatabase(core))
+    index = TranscriptIndex(
+        tmp_path / "index.db", store, DownloadDatabase(core), LayerDatabase(core)
+    )
     yield index
     await index.shutdown()
 
@@ -188,6 +191,13 @@ async def _speakers(store: TranscriptStore, download: Download) -> list[str | No
     return out
 
 
+async def _readings(
+    store: TranscriptStore, downloads: list[Download]
+) -> dict[tuple[str, str], Transcript]:
+    """Each episode as its readers see it."""
+    return {(d.feed_id, d.id): await store.load(d) for d in downloads}
+
+
 async def _text(store: TranscriptStore, download: Download) -> str:
     return " ".join(s.text for s in (await store.load(download)).sentences)
 
@@ -201,101 +211,166 @@ async def test_an_edit_leaves_no_trace_until_it_is_committed(
     """Fixes and names show in the edit at once and reach readers only on commit."""
     ep = await _transcribed(core, paths, TALK, "ep", (None, None))
     original = await _text(store, ep)
-    before = await store.fingerprints([ep])
+    before = await _readings(store, [ep])
     edit = await edits.open(ep)
 
     edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=False)])
     edit.name_speaker("Speaker 1", "Nilay Patel")
-    uncommitted = (await _text(store, ep), await store.fingerprints([ep]))
+    uncommitted = (await _text(store, ep), await _readings(store, [ep]))
     await edit.commit(_edited(ep))
 
     assert "Pisco" in " ".join(s.text for s in edit.view().transcript.sentences)
     assert uncommitted == (original, before)
     assert "Pisco" in await _text(store, ep)
     assert await _speakers(store, ep) == ["Nilay Patel", "Speaker 2", "Speaker 3"]
-    assert await store.fingerprints([ep]) != before
+    assert await _readings(store, [ep]) != before
 
 
-async def test_a_committed_edit_reaches_search_in_every_episode_it_changed(
+async def _found(
+    index: TranscriptIndex, query: str, speaker: str | None = None
+) -> dict[str, list[str]]:
+    """Search every episode: the text of each match's passages, by its ID, as many as were counted."""
+    result = await index.search(parse_query(query), None, speaker, None, None, 10)
+    assert result.total == len(result.episodes)
+    return {m.download.id: [p.text for p in m.passages] for m in result.episodes}
+
+
+async def test_a_committed_edit_is_searched_at_once_without_a_sync(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    layer_db: LayerDatabase,
+    index: TranscriptIndex,
+    edits: TranscriptEdits,
+) -> None:
+    """A remembered spelling is found in every episode of its podcast, and its wrong side no longer is, until it is removed."""
+    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
+    await _transcribed(core, paths, TALK, "older", (None, None))
+    await _transcribed(core, paths, OTHER, "elsewhere", (None, None))
+    before = (set(await _found(index, "pisco")), set(await _found(index, "peace")))
+    edit = await edits.open(ep)
+    edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=True)])
+    edit.name_speaker("Speaker 1", "Nilay Patel")
+
+    with patch.object(index, "request_sync"):
+        await edit.commit(_edited(ep))
+    pisco = await _found(index, "pisco")
+    after = (
+        set(await _found(index, "peace")),
+        set(await _found(index, "-pisco nilay")),
+    )
+    named = await _found(index, "pisco", "nilay")
+
+    async def unmeasured(*_: object) -> bool:
+        return True
+
+    await layer_db.remove_spelling(TALK, "Peace go", unmeasured)
+    removed = (set(await _found(index, "pisco")), set(await _found(index, "peace")))
+
+    assert before == (set(), {"ep", "older", "elsewhere"})
+    assert set(pisco) == {"ep", "older"}
+    assert all("Pisco is here" in text for texts in pisco.values() for text in texts)
+    assert after == ({"elsewhere"}, {"elsewhere"})
+    assert set(named) == {"ep"}
+    assert removed == before
+
+
+async def test_search_finds_words_several_fixes_wrote_together(
     core: SqlalchemyCore,
     paths: PathManager,
     index: TranscriptIndex,
     edits: TranscriptEdits,
 ) -> None:
-    """A spelling remembered on one episode is found in another, with no sync asked for by the caller."""
-    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
-    await _transcribed(core, paths, TALK, "older", (None, None))
-    before = await index.search(parse_query("Pisco"), None, None, None, None, 10)
+    """A phrase is found where fixes of neighbouring words, or of one another's words, make it up."""
+    ep = await _transcribed(
+        core,
+        paths,
+        TALK,
+        "ep",
+        (None, None),
+        raw_conversation(
+            [
+                ("v1", "Here is Neeli Pattel again. That is Neeli and Pattel."),
+                ("v2", "I met Hassan biker there. Hassan waved."),
+                ("v3", "Right."),
+            ]
+        ),
+    )
     edit = await edits.open(ep)
-    edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=True)])
-
+    edit.fix_spelling([SpellingFix("is Neeli", "is Nilay", remember=False)])
+    edit.fix_spelling([SpellingFix("Pattel", "Patel", remember=True)])
+    edit.fix_spelling([SpellingFix("Hassan biker", "Hasan biker", remember=False)])
+    edit.fix_spelling([SpellingFix("Hasan biker", "Hasan Piker", remember=False)])
     await edit.commit(_edited(ep))
-    assert index._worker is not None
-    await index._worker
-    after = await index.search(parse_query("Pisco"), None, None, None, None, 10)
 
-    assert before.total == 0
-    assert sorted(m.download.id for m in after.episodes) == ["ep", "older"]
+    assert set(await _found(index, '"here is nilay patel again"')) == {"ep"}
+    assert set(await _found(index, '"nilay and patel"')) == {"ep"}
+    assert set(await _found(index, '"hasan piker"')) == {"ep"}
+    assert set(await _found(index, "hassan")) == {"ep"}
+    assert await _found(index, "neeli") == {}
+    assert await _found(index, "biker") == {}
 
 
-async def test_a_remembered_spelling_indexes_again_only_the_episodes_that_say_it(
+async def test_a_spelling_takes_no_word_away_from_search_where_punctuation_stops_it(
+    core: SqlalchemyCore,
+    paths: PathManager,
+    index: TranscriptIndex,
+    edits: TranscriptEdits,
+) -> None:
+    """A comma between its words keeps them as transcribed, so they are still found."""
+    first = await _transcribed(
+        core,
+        paths,
+        TALK,
+        "ep",
+        (None, None),
+        raw_conversation([("v1", "I use cloud code daily.")]),
+    )
+    await _transcribed(
+        core,
+        paths,
+        TALK,
+        "weather",
+        (None, None),
+        raw_conversation([("v1", "Under a cloud, code fails.")]),
+    )
+    edit = await edits.open(first)
+    edit.fix_spelling([SpellingFix("cloud code", "Claude Code", remember=True)])
+    await edit.commit(_edited(first))
+
+    assert set(await _found(index, "cloud")) == {"weather"}
+    assert set(await _found(index, "claude")) == {"ep"}
+
+
+async def test_only_an_edit_that_moves_words_has_its_episode_indexed_again(
     core: SqlalchemyCore,
     paths: PathManager,
     store: TranscriptStore,
     index: TranscriptIndex,
     edits: TranscriptEdits,
 ) -> None:
-    """An episode without the words stays searchable without being read again, then or later."""
+    """Spellings and names are not in the index; who says a passage is, for the one episode."""
     ep = await _transcribed(core, paths, TALK, "ep", (None, None))
     await _transcribed(core, paths, TALK, "older", (None, None))
-    await _transcribed(
-        core, paths, TALK, "unrelated", (None, None), raw_conversation(_DIALOGUE)
-    )
+    await _transcribed(core, paths, OTHER, "elsewhere", (None, None))
     await index.sync(None)
-    edit = await edits.open(ep)
-    edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=True)])
+    spelled = await edits.open(ep)
+    spelled.fix_spelling([SpellingFix("Peace go", "Pisco", remember=True)])
+    spelled.name_speaker("Speaker 1", "Nilay Patel")
 
-    with patch.object(
-        store, "load_with_fingerprint", wraps=store.load_with_fingerprint
-    ) as load:
-        await edit.commit(_edited(ep))
-        assert index._worker is not None
-        await index._worker
-        await index.sync(None)
-    pisco = await index.search(parse_query("Pisco"), None, None, None, None, 10)
-    unrelated = await index.search(parse_query("game"), None, None, None, None, 10)
+    with patch.object(store, "load_heard", wraps=store.load_heard) as load:
+        await spelled.commit(_edited(ep))
+        await index.sync(TALK)
+        after_spelling = load.call_count
+        moved = await edits.open(ep)
+        moved.move_passage(Passage("Producer note", "note", "Speaker 2"), _WHOLE)
+        await moved.commit(_edited(ep))
+        await index.sync(TALK)
 
-    assert sorted(call.args[0].id for call in load.call_args_list) == ["ep", "older"]
-    assert sorted(m.download.id for m in pisco.episodes) == ["ep", "older"]
-    assert [m.download.id for m in unrelated.episodes] == ["unrelated"]
-
-
-async def test_a_podcasts_sync_reads_it_alone_and_keeps_the_others_searchable(
-    core: SqlalchemyCore,
-    paths: PathManager,
-    store: TranscriptStore,
-    index: TranscriptIndex,
-    edits: TranscriptEdits,
-) -> None:
-    """An edit checks its own podcast's episodes; another podcast's stay in search."""
-    ep = await _transcribed(core, paths, TALK, "ep", (None, None))
-    await _transcribed(
-        core, paths, OTHER, "elsewhere", (None, None), raw_conversation(_DIALOGUE)
-    )
-    await index.sync(None)
-    edit = await edits.open(ep)
-    edit.fix_spelling([SpellingFix("Peace go", "Pisco", remember=True)])
-
-    with patch.object(store, "fingerprints", wraps=store.fingerprints) as checked:
-        await edit.commit(_edited(ep))
-        assert index._worker is not None
-        await index._worker
-    pisco = await index.search(parse_query("Pisco"), None, None, None, None, 10)
-    game = await index.search(parse_query("game"), None, None, None, None, 10)
-
-    assert [[d.id for d in call.args[0]] for call in checked.call_args_list] == [["ep"]]
-    assert [m.download.id for m in pisco.episodes] == ["ep"]
-    assert [m.download.id for m in game.episodes] == ["elsewhere"]
+    assert after_spelling == 0
+    assert [call.args[0].id for call in load.call_args_list] == ["ep"]
+    assert set(await _found(index, "producer", "speaker 2")) == {"ep"}
+    assert set(await _found(index, "pisco")) == {"ep", "older"}
+    assert set(await _found(index, "peace")) == {"elsewhere"}
 
 
 async def test_fix_spelling_says_how_many_places_changed_and_where_the_first_is(
@@ -357,7 +432,7 @@ async def test_a_remembered_spelling_reaches_every_episode_of_its_podcast_alone(
     older = await _transcribed(core, paths, TALK, "older", (None, None))
     ep = await _transcribed(core, paths, TALK, "ep", (None, None))
     elsewhere = await _transcribed(core, paths, OTHER, "elsewhere", (None, None))
-    before = await store.fingerprints([older, ep, elsewhere])
+    before = await _readings(store, [older, ep, elsewhere])
 
     edit = await edits.open(ep)
     edit.fix_spelling(
@@ -367,7 +442,7 @@ async def test_a_remembered_spelling_reaches_every_episode_of_its_podcast_alone(
         ]
     )
     await edit.commit(_edited(ep))
-    after = await store.fingerprints([older, ep, elsewhere])
+    after = await _readings(store, [older, ep, elsewhere])
     remembered_text = await _text(store, older)
     async with core.session() as session:
         await session.execute(
@@ -383,7 +458,7 @@ async def test_a_remembered_spelling_reaches_every_episode_of_its_podcast_alone(
         (TALK, "ep"),
     ]
     assert "Hassan" in await _text(store, older)
-    assert await store.fingerprints([older]) == {(TALK, "older"): before[TALK, "older"]}
+    assert await _readings(store, [older]) == {(TALK, "older"): before[TALK, "older"]}
 
 
 async def test_a_remembered_fix_reads_what_the_edits_earlier_fixes_wrote(
@@ -420,12 +495,12 @@ async def test_naming_a_voice_names_its_speaker_in_every_episode_with_that_voice
     host = await _speaker_of(core, first, "v1")
     unrelated = await _transcribed(core, paths, TALK, "unrelated", (None, None))
     guesting = await _transcribed(core, paths, TALK, "guesting", (None, host))
-    before = await store.fingerprints([first, unrelated, guesting])
+    before = await _readings(store, [first, unrelated, guesting])
 
     edit = await edits.open(first)
     result = edit.name_speaker("Speaker 1", "Nilay Patel")
     await edit.commit(_edited(first))
-    after = await store.fingerprints([first, unrelated, guesting])
+    after = await _readings(store, [first, unrelated, guesting])
 
     assert result == NameResult(
         NameOutcome.NAMED, "Speaker 1", "Nilay Patel", False, ()
@@ -620,7 +695,7 @@ async def test_a_label_without_a_print_is_named_in_its_episode_alone(
     """A voice under 5 % has no print to recognise, so its name stays in its episode."""
     ep = await _transcribed(core, paths, TALK, "ep", (None, None))
     other = await _transcribed(core, paths, TALK, "other-ep", (None, None))
-    before = await store.fingerprints([other])
+    before = await _readings(store, [other])
 
     edit = await edits.open(ep)
     edit.name_speaker("Speaker 3", "Dan")
@@ -629,7 +704,7 @@ async def test_a_label_without_a_print_is_named_in_its_episode_alone(
     again_view = again.view()
 
     assert await _speakers(store, ep) == ["Speaker 1", "Speaker 2", "Dan"]
-    assert await store.fingerprints([other]) == before
+    assert await _readings(store, [other]) == before
     assert again_view.labels[2] == LabelView("Speaker 3", 0.02, "Dan")
     assert "Dan" in again_view.names_used
 

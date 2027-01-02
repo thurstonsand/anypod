@@ -483,6 +483,7 @@ def operations(
             path_manager.transcript_index_path,
             TranscriptStore(path_manager, LayerDatabase(db_core)),
             download_db,
+            LayerDatabase(db_core),
         ),
         layer_db=LayerDatabase(db_core),
         clip_db=ClipDatabase(db_core),

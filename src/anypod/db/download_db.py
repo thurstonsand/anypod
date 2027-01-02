@@ -1012,6 +1012,45 @@ class DownloadDatabase:
                 )
             return download
 
+    @handle_db_errors("list episodes with a transcript")
+    async def get_transcribed_keys(
+        self,
+        feed_id: str | None,
+        published_after: datetime | None,
+        published_before: datetime | None,
+    ) -> set[tuple[str, str]]:
+        """List the downloads whose ``transcript_kind`` is not NONE, without reading their rows.
+
+        Args:
+            feed_id: Only this feed's; None for every feed's.
+            published_after: Only those published at or after this time.
+            published_before: Only those published before this time.
+
+        Returns:
+            Each one's feed ID and download ID.
+
+        Raises:
+            DatabaseOperationError: If the database operation fails.
+        """
+        query = select(col(Download.feed_id), col(Download.id)).where(
+            col(Download.status) == DownloadStatus.DOWNLOADED,
+            or_(
+                col(Download.transcribed_at).is_not(None),
+                and_(
+                    col(Download.transcript_lang) != "",
+                    col(Download.transcript_ext) != "",
+                ),
+            ),
+        )
+        if feed_id is not None:
+            query = query.where(col(Download.feed_id) == feed_id)
+        if published_after is not None:
+            query = query.where(col(Download.published) >= published_after)
+        if published_before is not None:
+            query = query.where(col(Download.published) < published_before)
+        async with self._db.session() as session:
+            return {(feed, d) for feed, d in (await session.execute(query)).all()}
+
     @handle_feed_db_errors("retrieve downloads by ID")
     async def get_downloads_by_ids(
         self, feed_id: str, download_ids: list[str]

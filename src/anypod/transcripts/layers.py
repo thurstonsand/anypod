@@ -27,6 +27,7 @@ editor's.
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
+from copy import copy
 from dataclasses import dataclass, replace
 from functools import cache, lru_cache
 from itertools import pairwise
@@ -179,73 +180,78 @@ def _needs(wrong: str) -> tuple[str, ...]:
     return tuple(words) if len(words) < 2 else tuple(map(" ".join, pairwise(words)))
 
 
-def heard_text(words: Iterable[str]) -> str:
-    """Write transcribed words as ``SpellingsSaid`` reads them.
-
-    Args:
-        words: The words as transcribed.
-
-    Returns:
-        The words, folded and without punctuation, separated by spaces.
-    """
-    return " ".join(_folded_words(" ".join(words)))
-
-
 class SpellingsSaid:
-    """Leave out the remembered spellings that change nothing in an episode.
+    """Leave out the spellings that can change nothing in a text.
 
-    A remembered spelling only ever replaces words as transcribed, since the
-    editor's leave alone what the owner's wrote. So one whose words were never
-    transcribed in a row changes nothing, and two sets of layers that are
-    equal without such spellings read the same.
-
-    A podcast remembers thousands of spellings and an episode says few of
-    them, so they are looked up by the words they need: testing every one
-    against every episode takes seconds.
+    A podcast remembers thousands of spellings and a text says few of them,
+    so they are looked up by the words they need: testing every one against
+    every text takes seconds.
 
     Attributes:
-        _by_need: The digest and the needs of each spelling, by its first need.
-        _wordless: The digest of each spelling without letters or digits,
+        _by_need: The index and the needs of each spelling, by its first need.
+        _wordless: The index of each spelling without letters or digits,
             which is never left out.
+        _spellings: The spellings, in order.
+        _only: The ``id`` of each spelling that applies; None for every one.
     """
 
-    def __init__(self, episodes: Iterable[Layers]) -> None:
-        self._by_need: dict[str, list[tuple[bytes, tuple[str, ...]]]] = defaultdict(
-            list
-        )
-        self._wordless: set[bytes] = set()
-        known: set[bytes] = set()
-        for layers in episodes:
-            for spelling in layers.remembered:
-                if spelling.digest in known:
-                    continue
-                known.add(spelling.digest)
-                if needs := _needs(spelling.wrong):
-                    self._by_need[needs[0]].append((spelling.digest, needs))
-                else:
-                    self._wordless.add(spelling.digest)
+    def __init__(self, spellings: Sequence[Spelling]) -> None:
+        self._spellings = spellings
+        self._only: set[int] | None = None
+        self._by_need: dict[str, list[tuple[int, tuple[str, ...]]]] = defaultdict(list)
+        self._wordless: list[int] = []
+        for i, spelling in enumerate(spellings):
+            if needs := _needs(spelling.wrong):
+                self._by_need[needs[0]].append((i, needs))
+            else:
+                self._wordless.append(i)
 
-    def within(self, layers: Layers, heard: str) -> Layers:
-        """Return an episode's layers with only the remembered spellings it says.
+    @classmethod
+    def of_any(cls, episodes: Iterable[Layers]) -> SpellingsSaid:
+        """Look up the spellings any of some episodes remembers, for ``only`` to pick each one's from.
 
         Args:
-            layers: The layers of the episode, one of those given at first.
-            heard: Its transcribed words, as ``heard_text`` writes them.
+            episodes: The layers of each, read together, so that episodes of
+                one podcast hold the same ``Spelling`` objects.
+        """
+        return cls(
+            list({id(s): s for layers in episodes for s in layers.remembered}.values())
+        )
+
+    def only(self, spellings: Iterable[Spelling]) -> SpellingsSaid:
+        """Leave out all but some of the spellings, without looking up their words again.
+
+        That takes far longer than correcting a passage, and the episodes of a
+        podcast remember nearly the same spellings.
+
+        Args:
+            spellings: Some of the very objects this was made with.
+        """
+        some = copy(self)
+        some._only = set(map(id, spellings))
+        return some
+
+    def within(self, words: Sequence[SpokenWord]) -> list[Spelling]:
+        """Return the spellings whose words are said in a row, in their order.
+
+        Args:
+            words: The words the spellings would apply to.
 
         Returns:
-            The layers, without the spellings that match nowhere.
+            The spellings, without those that match nowhere in ``words``.
         """
-        words = heard.split(" ")
-        spoken = {*words, *map(" ".join, pairwise(words))}
-        said = self._wordless | {
-            digest
+        said = _folded_words(" ".join(word.text for word in words))
+        spoken = {*said, *map(" ".join, pairwise(said))}
+        found = [
+            i
             for need in self._by_need.keys() & spoken
-            for digest, needs in self._by_need[need]
+            for i, needs in self._by_need[need]
             if spoken.issuperset(needs)
-        }
-        return replace(
-            layers, remembered=tuple(s for s in layers.remembered if s.digest in said)
-        )
+        ]
+        said_here = [self._spellings[i] for i in sorted(found + self._wordless)]
+        if self._only is None:
+            return said_here
+        return [s for s in said_here if id(s) in self._only]
 
 
 def _times(old: Sequence[SpokenWord], new: Sequence[str]) -> list[tuple[float, float]]:
@@ -397,13 +403,38 @@ def move(
     ]
 
 
+def correct_spellings(
+    words: Sequence[SpokenWord],
+    remembered: SpellingsSaid,
+    fixes: Iterable[Sequence[Spelling]],
+) -> list[SpokenWord]:
+    """Apply the podcast's remembered spellings, then each batch of an episode's fixes.
+
+    The remembered spellings the owner set apply first, in a pass of their
+    own, and then the editor's, so that these leave the owner's words alone.
+    Both replace words as transcribed only.
+
+    Args:
+        words: Words as transcribed: a whole episode's, or a stretch of them
+            with enough around it that no spelling reaches past its ends.
+        remembered: The podcast's remembered spellings.
+        fixes: The episode's own fixes, by batch.
+
+    Returns:
+        The words as readers see them.
+    """
+    said = remembered.within(words)
+    out, _ = apply_spellings(words, [s for s in said if s.by_owner])
+    out, _ = apply_spellings(out, [s for s in said if not s.by_owner])
+    for batch in fixes:
+        out, _ = apply_spellings(out, SpellingsSaid(batch).within(out))
+    return out
+
+
 def correct(
     words: Sequence[SpokenWord], layers: Layers, transcript: str
 ) -> list[SpokenWord]:
     """Apply a transcript's layers but its names: moves, remembered spellings, then each batch of fixes.
-
-    The remembered spellings the owner set apply first, in a pass of their
-    own, and then the editor's, so that these leave the owner's words alone.
 
     Args:
         words: The words as transcribed.
@@ -413,12 +444,8 @@ def correct(
     Returns:
         The words as readers see them, each with the label that says it.
     """
-    layers = SpellingsSaid([layers]).within(
-        layers, heard_text(word.text for word in words)
+    return correct_spellings(
+        move(words, layers.moves, transcript),
+        SpellingsSaid(layers.remembered),
+        layers.fixes,
     )
-    out = move(words, layers.moves, transcript)
-    out, _ = apply_spellings(out, [s for s in layers.remembered if s.by_owner])
-    out, _ = apply_spellings(out, [s for s in layers.remembered if not s.by_owner])
-    for batch in layers.fixes:
-        out, _ = apply_spellings(out, batch)
-    return out

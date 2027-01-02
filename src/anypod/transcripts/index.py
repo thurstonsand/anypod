@@ -1,111 +1,116 @@
 """The search index over every stored transcript: SQLite FTS5, in its own file.
 
-The index is derived data. It lives in its own SQLite file in the data
-directory, apart from the application database, and is brought up to date
-from the transcripts in the background whenever something asks for it: the
-server's start, a transcript published, a layer changed. An episode whose
-transcript changed, by its fingerprint, is indexed again, replacing what was
-indexed for it in one transaction, and one whose transcript is gone is
-dropped. A spelling its podcast remembers changes the fingerprint of every
-episode but the words of few, so an episode that still reads as indexed only
-takes the new fingerprint. A missing file, or one written by an older version
-of this module, is rebuilt from scratch.
+The index holds each transcript as it was heard: the words the transcriber
+wrote, and the label of the voice that says them. Spellings and speakers'
+names are not in it. A search reads them from the application database as it
+runs: it looks for the words asked for and for what the spellings say they
+were heard as (see ``wordings``), then corrects only the passages it shows,
+with the code that renders a whole transcript. So a correction is searchable
+once it is saved, in every episode it touches, and there is no corrected copy
+to keep in step.
 
-A search waits only for the first sync since the server started. After that
-it answers from the index as it stands, in one read snapshot, while a sync
-may be writing beside it: an episode being indexed again is found as it was
-until its new version commits. The episodes it may return are read from the
-database at each search, so one removed is never returned.
+What was heard changes when an episode is transcribed again, when its captions
+are fetched again, or when an edit gives a passage to another voice. A sync in
+the background then reads that episode again, by its version, replacing it in
+one transaction, and drops episodes whose transcript is gone. A missing file,
+or one written by an older version of this module, is rebuilt from scratch.
 
-Each episode is indexed whole, to decide which episodes have every word;
-once per speaker, to decide which have every word in what one speaker said;
-and in chunks of about 40 seconds of sentences, to rank them and find the
-passages. A chunk never spans two speakers.
+A search waits only for the first sync since the server started. After that it
+answers from the index as it stands, in one read snapshot, while a sync may be
+writing beside it. The episodes it may return are read from the database at
+each search, so one removed is never returned.
+
+Each transcript is indexed in chunks of about 40 seconds that never span two
+voices. A word is looked for in chunks; several in a row also in the seam
+between each chunk and the next, as two people may share a name's words.
 """
 
 import asyncio
-from collections.abc import Generator, Iterable, Sequence
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 import contextvars
 from dataclasses import dataclass
 from datetime import datetime
+import json
 import logging
+import math
 from pathlib import Path
 import sqlite3
 import time
 
-from ..db import DownloadDatabase
-from ..db.types import Download, DownloadStatus
+from ..db import DownloadDatabase, LayerDatabase
+from ..db.layer_db import EpisodeKey
+from ..db.types import AS_TRANSCRIBED, Download, DownloadStatus, Layers
 from ..exceptions import TranscriptReadError
 from ..metrics import MetricEvent, ended_by
-from .query import SearchQuery, words_of
-from .store import LoadedTranscript, TranscriptStore, transcript_kind
-from .transcript import Sentence, TranscriptKind
+from .layers import SpellingsSaid, SpokenWord, correct_spellings
+from .query import SearchQuery, Term, words_of
+from .render import sentences, shown_speakers
+from .store import HeardTranscript, TranscriptStore, transcript_kind
+from .transcript import Sentence, TranscriptKind, closes_sentence
+from .wordings import Rewrite, Wordings, parted, rewrites, spaced, wordings
 
 logger = logging.getLogger(__name__)
 
-INDEX_VERSION = 5
+INDEX_VERSION = 6
 """Bump when the schema, the tokenizer or how transcripts are chunked changes."""
 
 CHUNK_SECONDS = 40.0
+LONGEST_CHUNK_SECONDS = 60.0
+"""How long a chunk of words runs without the end of a sentence before it is cut."""
+SEAM_WORDS = 15
+"""How many words of each chunk beside a seam are indexed with it."""
+AROUND_WORDS = 100
+"""How many words either side of a stretch are corrected with it.
+
+More than the longest spelling and the longest sentence, so the stretch reads as
+it does in the whole transcript.
+"""
 PASSAGE_WORDS = 30
 PASSAGES_PER_EPISODE = 3
+COMMON_CHUNKS = 30_000
+"""The most chunks a word may be in for each to be ranked, and checked for spellings that take it away.
 
-_TOKENIZER = "unicode61 remove_diacritics 2"
+Those spellings cannot account for a word so common, such as ``the``.
+"""
+_SQL_VARIABLES = 30_000
+
+_FTS = (
+    "fts5(text, content='', contentless_delete=1, "
+    "tokenize='unicode61 remove_diacritics 2')"
+)
 _SCHEMA = f"""
 CREATE TABLE episode (
     id INTEGER PRIMARY KEY,
     feed_id TEXT NOT NULL,
     download_id TEXT NOT NULL,
-    fingerprint TEXT NOT NULL,
-    -- The digest of the reading indexed; NULL for the source's captions.
-    reading TEXT,
-    tenths INTEGER NOT NULL,
+    version TEXT NOT NULL,
+    -- "Speaker 1", "Speaker 2" by label, as JSON; NULL for the source's captions.
+    numbers TEXT,
     first_chunk INTEGER,
     last_chunk INTEGER,
     UNIQUE (feed_id, download_id)
 );
--- Each of anypod's episodes as transcribed, to tell which corrections change it.
-CREATE TABLE heard (
-    episode_id INTEGER PRIMARY KEY,
-    text TEXT NOT NULL
-);
-CREATE TABLE sentence (
-    episode_id INTEGER NOT NULL,
-    position INTEGER NOT NULL,
-    start REAL NOT NULL,
-    "end" REAL NOT NULL,
-    -- Unrounded, from its earliest word to its latest; start and end when
-    -- the transcript does not time its words.
-    words_start REAL NOT NULL,
-    words_end REAL NOT NULL,
-    speaker TEXT,
-    text TEXT NOT NULL,
-    PRIMARY KEY (episode_id, position)
-) WITHOUT ROWID;
 CREATE TABLE chunk (
     id INTEGER PRIMARY KEY,
     episode_id INTEGER NOT NULL,
-    first_sentence INTEGER NOT NULL,
-    last_sentence INTEGER NOT NULL,
-    speaker TEXT
+    -- The position of its first piece in the episode.
+    first INTEGER NOT NULL,
+    start REAL NOT NULL,
+    "end" REAL NOT NULL,
+    label TEXT,
+    -- Its words split as a search's are, with a "." between two of them that
+    -- punctuation parts, as no spelling replaces words across it.
+    text TEXT NOT NULL,
+    -- Its words, or its captions' sentences, as JSON: each a start, an end and a text.
+    pieces TEXT NOT NULL
 );
 CREATE INDEX chunk_episode ON chunk (episode_id);
-CREATE VIRTUAL TABLE chunk_text USING fts5(
-    text, content='', contentless_delete=1, tokenize='{_TOKENIZER}'
-);
-CREATE VIRTUAL TABLE episode_text USING fts5(
-    text, content='', contentless_delete=1, tokenize='{_TOKENIZER}'
-);
-CREATE TABLE episode_speaker (
-    id INTEGER PRIMARY KEY,
-    episode_id INTEGER NOT NULL,
-    speaker TEXT NOT NULL
-);
-CREATE INDEX episode_speaker_episode ON episode_speaker (episode_id);
-CREATE VIRTUAL TABLE speaker_text USING fts5(
-    text, content='', contentless_delete=1, tokenize='{_TOKENIZER}'
-);
+CREATE VIRTUAL TABLE chunk_text USING {_FTS};
+-- The words around the end of each chunk that another follows, by its ID.
+CREATE VIRTUAL TABLE seam_text USING {_FTS};
 PRAGMA user_version = {INDEX_VERSION};
 """
 
@@ -155,46 +160,113 @@ class SearchResult:
     total: int
 
 
-def _chunks(sentences: Sequence[Sentence]) -> list[tuple[int, int]]:
-    """Group sentences into chunks of about 40 seconds that keep to one speaker.
+@dataclass(frozen=True, slots=True)
+class Stretch:
+    """Consecutive words of one episode as transcribed, with those around them.
 
-    Returns:
-        Each chunk's first and last sentence position.
+    Attributes:
+        key: The episode, as its feed ID and download ID.
+        words: The words, and up to ``AROUND_WORDS`` either side of them.
+        first: The position in the episode of the stretch's first word, as
+            ``SpokenWord.heard`` counts.
+        last: The position of its last word.
     """
-    chunks: list[tuple[int, int]] = []
+
+    key: EpisodeKey
+    words: list[SpokenWord]
+    first: int
+    last: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Episode:
+    """An indexed episode.
+
+    Attributes:
+        id: Its row's ID.
+        key: Its feed ID and download ID.
+        numbers: Its numbered labels, as JSON; None for the source's captions.
+        first_chunk: Its first chunk's ID.
+        last_chunk: Its last chunk's ID; its chunks' IDs have no gaps.
+    """
+
+    id: int
+    key: EpisodeKey
+    numbers: str | None
+    first_chunk: int
+    last_chunk: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Found:
+    """Where one of several terms is said, by what was heard.
+
+    Attributes:
+        chunks: How well each chunk matches, higher is better.
+        episodes: Every episode that says one.
+    """
+
+    chunks: dict[int, float]
+    episodes: set[int]
+
+
+@dataclass(frozen=True, slots=True)
+class _Candidate:
+    """An episode that matches a search by what was heard.
+
+    Attributes:
+        episode: The episode.
+        chunks: The chunks that meet a requirement, best first.
+        speakers: The speakers that say every word, by the label of each, when
+            the search names one; None for every label.
+    """
+
+    episode: _Episode
+    chunks: list[int]
+    speakers: dict[str, str] | None
+
+
+type _Piece = tuple[float, float, str]
+"""A word, or a caption's sentence: its start, its end and its text."""
+
+
+def _cut_words(words: Sequence[SpokenWord]) -> Iterator[tuple[int, int]]:
+    """Group words into chunks of about 40 seconds that keep to one label and end with a sentence.
+
+    Yields:
+        Each chunk's first word's position, and the one after its last.
+    """
     first = 0
-    for i, sentence in enumerate(sentences):
-        if i > first and sentence.speaker != sentences[first].speaker:
-            chunks.append((first, i - 1))
+    for i, word in enumerate(words):
+        if i > first and word.label != words[first].label:
+            yield first, i
             first = i
-        if sentence.end - sentences[first].start >= CHUNK_SECONDS:
-            chunks.append((first, i))
+        seconds = word.end - words[first].start
+        if seconds >= LONGEST_CHUNK_SECONDS or (
+            seconds >= CHUNK_SECONDS and closes_sentence(word.text)
+        ):
+            yield first, i + 1
             first = i + 1
-    if first < len(sentences):
-        chunks.append((first, len(sentences) - 1))
-    return chunks
+    if first < len(words):
+        yield first, len(words)
 
 
-def _like_pattern(text: str) -> str:
-    """Write a LIKE pattern that matches text containing ``text``."""
-    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
+def _cut_sentences(captions: Sequence[Sentence]) -> Iterator[tuple[int, int]]:
+    """Group captions into chunks of about 40 seconds.
 
-
-def _indexed_text(texts: Iterable[str]) -> str:
-    """Return the words of ``texts`` split as a search's are.
-
-    SQLite's tokenizer alone would keep letters that ``words_of`` takes apart,
-    such as й and Korean syllables, so a search would never match them.
+    Yields:
+        Each chunk's first sentence's position, and the one after its last.
     """
-    return " ".join(word for text in texts for word in words_of(text))
+    first = 0
+    for i, sentence in enumerate(captions):
+        if sentence.end - captions[first].start >= CHUNK_SECONDS:
+            yield first, i + 1
+            first = i + 1
+    if first < len(captions):
+        yield first, len(captions)
 
 
-type _SentenceRow = tuple[float, float, str | None, str]
-"""A stored sentence's start, end, speaker and text."""
-
-
-def _passage(sentences: Sequence[_SentenceRow], query: SearchQuery) -> Passage | None:
+def _passage(said: Sequence[Sentence], query: SearchQuery) -> Passage | None:
     """Cut a passage out of consecutive sentences, where they meet the search best.
 
     The sentence that meets the most requirements is its centre. The passage
@@ -207,76 +279,112 @@ def _passage(sentences: Sequence[_SentenceRow], query: SearchQuery) -> Passage |
     """
     owner: list[int] = []
     words: list[str] = []
-    for i, (_, _, _, text) in enumerate(sentences):
-        found = words_of(text)
+    for i, sentence in enumerate(said):
+        found = words_of(sentence.text)
         words += found
         owner += [i] * len(found)
     spans = [(r, owner[a], owner[b]) for r, a, b in query.matches(words)]
     if not spans:
         return None
-    met = [{r for r, a, b in spans if a <= i <= b} for i in range(len(sentences))]
-    best = max(range(len(sentences)), key=lambda i: len(met[i]))
+    met = [{r for r, a, b in spans if a <= i <= b} for i in range(len(said))]
+    best = max(range(len(said)), key=lambda i: len(met[i]))
     first = min(a for _, a, b in spans if a <= best <= b)
     last = max(b for _, a, b in spans if a <= best <= b)
-    count = sum(len(sentences[i][3].split()) for i in range(first, last + 1))
-    while count < PASSAGE_WORDS and (first > 0 or last < len(sentences) - 1):
-        if last < len(sentences) - 1:
+    count = sum(len(said[i].text.split()) for i in range(first, last + 1))
+    while count < PASSAGE_WORDS and (first > 0 or last < len(said) - 1):
+        if last < len(said) - 1:
             last += 1
-            count += len(sentences[last][3].split())
+            count += len(said[last].text.split())
         if count < PASSAGE_WORDS and first > 0:
             first -= 1
-            count += len(sentences[first][3].split())
+            count += len(said[first].text.split())
     return Passage(
-        start=sentences[first][0],
-        end=sentences[last][1],
-        speaker=sentences[best][2],
-        text=" ".join(text for _, _, _, text in sentences[first : last + 1]),
+        start=said[first].start,
+        end=said[last].end,
+        speaker=said[best].speaker,
+        text=" ".join(s.text for s in said[first : last + 1]),
     )
+
+
+def _idf(chunks: int, with_it: int) -> float:
+    """Weigh how rare something is among the chunks, as FTS5's bm25 does."""
+    return max(1e-6, math.log((chunks - with_it + 0.5) / (with_it + 0.5)))
+
+
+def _still_says(term: Term, text: str, rewritten: Iterable[tuple[str, bool]]) -> bool:
+    """Whether a chunk still says a term once the spellings that replace it have applied.
+
+    Args:
+        term: The term.
+        text: The chunk's words, as ``parted`` splits them.
+        rewritten: The wordings of the term that are replaced, and whether
+            each still holds it after; the longest first, as it wins.
+    """
+    # As ``spaced`` writes its words, without the time it takes to split them.
+    left = f" {text.replace(' ', '  ')} "
+    for wording, holds in rewritten:
+        if wording in left:
+            if holds:
+                return True
+            left = left.replace(wording, "|")
+    *leading, last = term.words
+    end = f" {last}" if term.prefix else f" {last} "
+    return spaced(leading) + end in left.replace(" . ", "")
 
 
 class TranscriptIndex:
     """Search every stored transcript for words, keeping the index up to date.
 
-    One sync writes the index at a time; searches read it beside a sync. Each
-    step runs on a worker thread with a connection of its own.
+    One sync writes the index at a time; searches read it beside a sync, each
+    over a connection of its own.
 
     Attributes:
         _path: The index's file.
-        _store: Loads transcripts and their fingerprints.
+        _store: Loads transcripts as heard, and their versions.
         _download_db: Lists the downloads that have transcripts.
+        _layer_db: Reads the spellings and names that apply to them.
         _lock: Lets one sync write the index at a time.
         _synced: Whether a sync has finished since the server started.
         _requested: The feeds a sync was asked for since the background
             worker last took one, None for every feed.
         _worker: The background task running the syncs asked for, if any.
-        _unreadable: The fingerprint of each transcript that could not be
-            read, by feed ID and download ID, so it is tried again only once
-            it changes.
+        _unreadable: The version of each transcript that could not be read,
+            by feed ID and download ID, so it is tried again only once it
+            changes.
     """
 
     def __init__(
-        self, path: Path, store: TranscriptStore, download_db: DownloadDatabase
+        self,
+        path: Path,
+        store: TranscriptStore,
+        download_db: DownloadDatabase,
+        layer_db: LayerDatabase,
     ) -> None:
         self._path = path
         self._store = store
         self._download_db = download_db
+        self._layer_db = layer_db
         self._lock = asyncio.Lock()
         self._synced = False
         self._requested: set[str | None] = set()
         self._worker: asyncio.Task[None] | None = None
-        self._unreadable: dict[tuple[str, str], str] = {}
+        self._unreadable: dict[EpisodeKey, str] = {}
 
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection]:
-        """Open the index, rebuilding it when its version is not this module's."""
-        connection = sqlite3.connect(self._path)
+        """Open the index, rebuilding it when its version is not this module's.
+
+        A search uses its connection from one worker thread after another,
+        never from two at once.
+        """
+        connection = sqlite3.connect(self._path, check_same_thread=False)
         try:
             [version] = connection.execute("PRAGMA user_version").fetchone()
             if version != INDEX_VERSION:
                 connection.close()
                 for suffix in ("", "-wal", "-shm"):
                     Path(f"{self._path}{suffix}").unlink(missing_ok=True)
-                connection = sqlite3.connect(self._path)
+                connection = sqlite3.connect(self._path, check_same_thread=False)
                 connection.executescript(_SCHEMA)
                 logger.info(
                     "Created the transcript search index.",
@@ -288,13 +396,13 @@ class TranscriptIndex:
         finally:
             connection.close()
 
-    def _indexed(self, feed_id: str | None) -> dict[tuple[str, str], tuple[int, str]]:
-        """Read the ID and fingerprint of each indexed episode of a feed, or of every feed."""
+    def _indexed(self, feed_id: str | None) -> dict[EpisodeKey, tuple[int, str]]:
+        """Read the ID and version of each indexed episode of a feed, or of every feed."""
         with self._connect() as connection:
             return {
-                (feed_id, download_id): (episode_id, fingerprint)
-                for feed_id, download_id, episode_id, fingerprint in connection.execute(
-                    "SELECT feed_id, download_id, id, fingerprint FROM episode "
+                (feed_id, download_id): (episode_id, version)
+                for feed_id, download_id, episode_id, version in connection.execute(
+                    "SELECT feed_id, download_id, id, version FROM episode "
                     "WHERE ?1 IS NULL OR feed_id = ?1",
                     (feed_id,),
                 )
@@ -303,23 +411,13 @@ class TranscriptIndex:
     @staticmethod
     def _delete(connection: sqlite3.Connection, episode_id: int) -> None:
         """Delete one episode's rows, inside the caller's transaction."""
-        connection.execute(
-            "DELETE FROM chunk_text WHERE rowid IN "
-            "(SELECT id FROM chunk WHERE episode_id = ?)",
-            (episode_id,),
-        )
+        for table in ("chunk_text", "seam_text"):
+            connection.execute(
+                f"DELETE FROM {table} WHERE rowid IN "
+                "(SELECT id FROM chunk WHERE episode_id = ?)",
+                (episode_id,),
+            )
         connection.execute("DELETE FROM chunk WHERE episode_id = ?", (episode_id,))
-        connection.execute(
-            "DELETE FROM speaker_text WHERE rowid IN "
-            "(SELECT id FROM episode_speaker WHERE episode_id = ?)",
-            (episode_id,),
-        )
-        connection.execute(
-            "DELETE FROM episode_speaker WHERE episode_id = ?", (episode_id,)
-        )
-        connection.execute("DELETE FROM sentence WHERE episode_id = ?", (episode_id,))
-        connection.execute("DELETE FROM heard WHERE episode_id = ?", (episode_id,))
-        connection.execute("DELETE FROM episode_text WHERE rowid = ?", (episode_id,))
         connection.execute("DELETE FROM episode WHERE id = ?", (episode_id,))
 
     def _remove(self, episode_ids: list[int]) -> None:
@@ -328,45 +426,7 @@ class TranscriptIndex:
             for episode_id in episode_ids:
                 self._delete(connection, episode_id)
 
-    def _readings(
-        self, keys: Iterable[tuple[str, str]]
-    ) -> dict[tuple[str, str], tuple[str, str]]:
-        """Read the digest and the transcribed words each episode of anypod's was indexed with."""
-        with self._connect() as connection:
-            return {
-                key: found
-                for key in keys
-                if (
-                    found := connection.execute(
-                        "SELECT reading, heard.text FROM episode "
-                        "JOIN heard ON heard.episode_id = episode.id "
-                        "WHERE feed_id = ? AND download_id = ?",
-                        key,
-                    ).fetchone()
-                )
-            }
-
-    def _keep(
-        self, unchanged: dict[tuple[str, str], tuple[str, str]]
-    ) -> set[tuple[str, str]]:
-        """Give episodes that read as indexed the fingerprint they have now.
-
-        Returns:
-            Those it did. An episode a cancelled sync wrote meanwhile (see
-            ``_add``) no longer has the reading, and is left out.
-        """
-        with self._connect() as connection, connection:
-            return {
-                key
-                for key, (fingerprint, reading) in unchanged.items()
-                if connection.execute(
-                    "UPDATE episode SET fingerprint = ? "
-                    "WHERE feed_id = ? AND download_id = ? AND reading = ?",
-                    (fingerprint, *key, reading),
-                ).rowcount
-            }
-
-    def _add(self, key: tuple[str, str], loaded: LoadedTranscript) -> None:
+    def _add(self, key: EpisodeKey, heard: HeardTranscript) -> None:
         """Index one episode's transcript, replacing whatever is indexed for it.
 
         A sync cancelled while this runs on its worker thread, such as a
@@ -374,64 +434,63 @@ class TranscriptIndex:
         this commits, so that sync can find the episode missing and index it
         as well; the later of the two replaces the other.
         """
-        transcript, reading = loaded.transcript, loaded.reading
-        sentences = transcript.sentences
+        pieces: Sequence[SpokenWord] | Sequence[Sentence]
+        if heard.kind == TranscriptKind.ANYPOD:
+            pieces, cuts = heard.words, _cut_words(heard.words)
+        else:
+            pieces, cuts = heard.sentences, _cut_sentences(heard.sentences)
         with self._connect() as connection, connection:
             existing = connection.execute(
                 "SELECT id FROM episode WHERE feed_id = ? AND download_id = ?", key
             ).fetchone()
             if existing is not None:
                 self._delete(connection, existing[0])
-            cursor = connection.execute(
-                "INSERT INTO episode (feed_id, download_id, fingerprint, reading, "
-                "tenths) VALUES (?, ?, ?, ?, ?)",
+            episode_id = connection.execute(
+                "INSERT INTO episode (feed_id, download_id, version, numbers) "
+                "VALUES (?, ?, ?, ?)",
                 (
                     *key,
-                    loaded.fingerprint,
-                    reading.digest if reading else None,
-                    transcript.tenths,
+                    heard.version,
+                    json.dumps(heard.numbers)
+                    if heard.kind == TranscriptKind.ANYPOD
+                    else None,
                 ),
-            )
-            episode_id = cursor.lastrowid
-            if reading is not None:
-                connection.execute(
-                    "INSERT INTO heard (episode_id, text) VALUES (?, ?)",
-                    (episode_id, reading.heard),
-                )
-            connection.executemany(
-                'INSERT INTO sentence (episode_id, position, start, "end", '
-                "words_start, words_end, speaker, text) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                [
+            ).lastrowid
+            chunk_ids: list[int] = []
+            before: list[str] = []
+            for first, end in cuts:
+                part = pieces[first:end]
+                words = words_of(" ".join(piece.text for piece in part))
+                chunk_id = connection.execute(
+                    'INSERT INTO chunk (episode_id, first, start, "end", label, '
+                    "text, pieces) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         episode_id,
-                        i,
-                        s.start,
-                        s.end,
-                        min(word.start for word in s.words or (s,)),
-                        max(word.end for word in s.words or (s,)),
-                        s.speaker,
-                        s.text,
-                    )
-                    for i, s in enumerate(sentences)
-                ],
-            )
-            chunk_ids: list[int] = []
-            for first, last in _chunks(sentences):
-                cursor = connection.execute(
-                    "INSERT INTO chunk (episode_id, first_sentence, last_sentence, "
-                    "speaker) VALUES (?, ?, ?, ?)",
-                    (episode_id, first, last, sentences[first].speaker),
-                )
-                assert cursor.lastrowid is not None
-                chunk_ids.append(cursor.lastrowid)
+                        first,
+                        part[0].start,
+                        max(piece.end for piece in part),
+                        part[0].label if isinstance(part[0], SpokenWord) else None,
+                        " ".join(parted([piece.text for piece in part])),
+                        json.dumps(
+                            [(piece.start, piece.end, piece.text) for piece in part],
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ),
+                    ),
+                ).lastrowid
+                assert chunk_id is not None
                 connection.execute(
                     "INSERT INTO chunk_text (rowid, text) VALUES (?, ?)",
-                    (
-                        cursor.lastrowid,
-                        _indexed_text(s.text for s in sentences[first : last + 1]),
-                    ),
+                    (chunk_id, " ".join(words)),
                 )
+                if chunk_ids:
+                    connection.execute(
+                        "INSERT INTO seam_text (rowid, text) VALUES (?, ?)",
+                        (chunk_ids[-1], " ".join(before + words[:SEAM_WORDS])),
+                    )
+                chunk_ids.append(chunk_id)
+                # A short chunk's seam also holds the words before it.
+                before = (before + words)[-SEAM_WORDS:]
             connection.execute(
                 "UPDATE episode SET first_chunk = ?, last_chunk = ? WHERE id = ?",
                 (
@@ -440,23 +499,6 @@ class TranscriptIndex:
                     episode_id,
                 ),
             )
-            connection.execute(
-                "INSERT INTO episode_text (rowid, text) VALUES (?, ?)",
-                (episode_id, _indexed_text(s.text for s in sentences)),
-            )
-            said: dict[str, list[str]] = {}
-            for sentence in sentences:
-                if sentence.speaker is not None:
-                    said.setdefault(sentence.speaker, []).append(sentence.text)
-            for speaker, texts in said.items():
-                cursor = connection.execute(
-                    "INSERT INTO episode_speaker (episode_id, speaker) VALUES (?, ?)",
-                    (episode_id, speaker),
-                )
-                connection.execute(
-                    "INSERT INTO speaker_text (rowid, text) VALUES (?, ?)",
-                    (cursor.lastrowid, _indexed_text(texts)),
-                )
 
     def request_sync(self, feed_id: str | None) -> None:
         """Bring the index up to date in the background, without waiting.
@@ -522,6 +564,21 @@ class TranscriptIndex:
             if transcript_kind(download) != TranscriptKind.NONE
         }
 
+    async def _downloads(
+        self, keys: Iterable[EpisodeKey]
+    ) -> dict[EpisodeKey, Download]:
+        """Read the rows of some downloads; one removed meanwhile is left out."""
+        by_feed: dict[str, list[str]] = defaultdict(list)
+        for feed_id, download_id in keys:
+            by_feed[feed_id].append(download_id)
+        return {
+            (feed_id, download_id): download
+            for feed_id, download_ids in by_feed.items()
+            for download_id, download in (
+                await self._download_db.get_downloads_by_ids(feed_id, download_ids)
+            ).items()
+        }
+
     async def _sync(self, feed_id: str | None) -> None:
         """Bring the index up to date and log its metric event; the caller holds the lock."""
         metric: dict[str, str] = {"event": MetricEvent.SEARCH_INDEX_SYNC}
@@ -554,33 +611,6 @@ class TranscriptIndex:
             },
         )
 
-    async def _reading_as_indexed(
-        self, downloads: list[Download]
-    ) -> set[tuple[str, str]]:
-        """Find the episodes whose changed layers change none of their words.
-
-        They take their new fingerprint, so the next sync does not ask again.
-
-        Args:
-            downloads: Indexed episodes of anypod's whose fingerprint changed.
-
-        Returns:
-            The feed ID and download ID of each that needs no indexing.
-        """
-        if not downloads:
-            return set()
-        readings = await asyncio.to_thread(
-            self._readings, [(d.feed_id, d.id) for d in downloads]
-        )
-        now = await self._store.reread(
-            [d for d in downloads if (d.feed_id, d.id) in readings],
-            {key: heard for key, (_, heard) in readings.items()},
-        )
-        unchanged = {
-            key: found for key, found in now.items() if found[1] == readings[key][0]
-        }
-        return await asyncio.to_thread(self._keep, unchanged)
-
     async def _update(self, feed_id: str | None) -> tuple[int, int, int]:
         """Index what changed in a feed, or in every feed, since its last sync.
 
@@ -589,8 +619,8 @@ class TranscriptIndex:
             feed, or of every feed, have a transcript.
         """
         downloads = await self._transcribed(feed_id)
-        fingerprints = await self._store.fingerprints(list(downloads.values()))
-        if gone := len(downloads) - len(fingerprints):
+        versions = await self._store.heard_versions(list(downloads.values()))
+        if gone := len(downloads) - len(versions):
             logger.warning(
                 "Downloads with a transcript whose file is gone are left out of "
                 "transcript search.",
@@ -600,28 +630,16 @@ class TranscriptIndex:
         removed = [
             episode_id
             for key, (episode_id, _) in indexed.items()
-            if key not in fingerprints
+            if key not in versions
         ]
-        changed = {
-            key: fingerprint
-            for key, fingerprint in fingerprints.items()
-            if not (key in indexed and indexed[key][1] == fingerprint)
-            and self._unreadable.get(key) != fingerprint
-        }
-        unchanged = await self._reading_as_indexed(
-            [
-                downloads[key]
-                for key in changed
-                if key in indexed
-                and transcript_kind(downloads[key]) == TranscriptKind.ANYPOD
-            ]
-        )
         added = 0
-        for key, fingerprint in changed.items():
-            if key in unchanged:
+        for key, version in versions.items():
+            if (key in indexed and indexed[key][1] == version) or (
+                self._unreadable.get(key) == version
+            ):
                 continue
             try:
-                loaded = await self._store.load_with_fingerprint(downloads[key])
+                heard = await self._store.load_heard(downloads[key])
             except (FileNotFoundError, TranscriptReadError) as e:
                 if isinstance(e, TranscriptReadError):
                     logger.error(
@@ -630,171 +648,541 @@ class TranscriptIndex:
                         extra={"feed_id": key[0], "download_id": key[1]},
                         exc_info=e,
                     )
-                    self._unreadable[key] = fingerprint
+                    self._unreadable[key] = version
                 if key in indexed:
                     removed.append(indexed[key][0])
                 continue
-            await asyncio.to_thread(self._add, key, loaded)
+            await asyncio.to_thread(self._add, key, heard)
+            self._unreadable.pop(key, None)
             added += 1
         if removed:
             await asyncio.to_thread(self._remove, removed)
         if feed_id is None:
             self._synced = True
-        return added, len(removed), len(fingerprints)
+        return added, len(removed), len(versions)
 
-    def _search(
-        self,
-        query: SearchQuery,
-        allowed: set[tuple[str, str]],
-        speaker: str | None,
-        limit: int,
-    ) -> tuple[list[tuple[tuple[str, str], bool, list[Passage]]], int]:
-        """Run a search against the index, in one read snapshot; see ``search``."""
-        with self._connect() as connection:
-            connection.execute("BEGIN")
-            return self._search_with(connection, query, allowed, speaker, limit)
+    async def _ready(self) -> None:
+        """Wait for the first sync since the server started, running one if none is running.
 
-    def _search_with(
+        Raises:
+            DatabaseOperationError: If listing the downloads fails.
+            sqlite3.Error: If the index cannot be read or written.
+        """
+        if not self._synced:
+            async with self._lock:
+                if not self._synced:
+                    await self._sync(None)
+
+    @staticmethod
+    def _pieces(
+        connection: sqlite3.Connection, episode: _Episode, first: int, last: int
+    ) -> list[tuple[int, int, str | None, list[_Piece]]]:
+        """Read an episode's chunks from one ID to another: each one's ID, place, label and pieces."""
+        return [
+            (chunk_id, place, label, json.loads(pieces))
+            for chunk_id, place, label, pieces in connection.execute(
+                "SELECT id, first, label, pieces FROM chunk WHERE id BETWEEN ? AND ? "
+                "ORDER BY id",
+                (max(first, episode.first_chunk), min(last, episode.last_chunk)),
+            )
+        ]
+
+    def _captions(
+        self, connection: sqlite3.Connection, episode: _Episode, first: int, last: int
+    ) -> list[Sentence]:
+        """Read the sentences of a captioned episode's chunks, from one ID to another."""
+        return [
+            Sentence(start, end, None, text, None)
+            for _, _, _, pieces in self._pieces(connection, episode, first, last)
+            for start, end, text in pieces
+        ]
+
+    def _stretch(
         self,
         connection: sqlite3.Connection,
-        query: SearchQuery,
-        allowed: set[tuple[str, str]],
-        speaker: str | None,
-        limit: int,
-    ) -> tuple[list[tuple[tuple[str, str], bool, list[Passage]]], int]:
-        """Run a search over an open connection; see ``search``."""
-        episodes = {
-            episode_id: ((feed_id, download_id), bool(tenths), first, last)
-            for episode_id, feed_id, download_id, tenths, first, last in (
+        episode: _Episode,
+        first_chunk: int,
+        last_chunk: int,
+    ) -> Stretch:
+        """Read the words of an episode's chunks, from one to another, with those around them."""
+        words: list[SpokenWord] = []
+        reach = 4
+        while True:
+            low, high = first_chunk - reach, last_chunk + reach
+            rows = self._pieces(connection, episode, low, high)
+            [first] = [
+                place for chunk_id, place, _, _ in rows if chunk_id == first_chunk
+            ]
+            [last] = [
+                place + len(pieces) - 1
+                for chunk_id, place, _, pieces in rows
+                if chunk_id == last_chunk
+            ]
+            start, end = rows[0][1], rows[-1][1] + len(rows[-1][3])
+            if (low <= episode.first_chunk or first - start >= AROUND_WORDS) and (
+                high >= episode.last_chunk or end - 1 - last >= AROUND_WORDS
+            ):
+                break
+            reach *= 4
+        for _, place, label, pieces in rows:
+            words += [
+                SpokenWord(start, end, text, label, False, (i, i))
+                for i, (start, end, text) in enumerate(pieces, place)
+                if first - AROUND_WORDS <= i <= last + AROUND_WORDS
+            ]
+        return Stretch(episode.key, words, first, last)
+
+    @staticmethod
+    def _episodes(connection: sqlite3.Connection) -> list[_Episode]:
+        """Read every indexed episode that says anything, in the order of its chunks."""
+        return [
+            _Episode(episode_id, (feed_id, download_id), numbers, first, last)
+            for episode_id, feed_id, download_id, numbers, first, last in (
                 connection.execute(
-                    "SELECT id, feed_id, download_id, tenths, first_chunk, last_chunk "
-                    "FROM episode"
+                    "SELECT id, feed_id, download_id, numbers, first_chunk, last_chunk "
+                    "FROM episode WHERE first_chunk IS NOT NULL ORDER BY first_chunk"
                 )
             )
-            if (feed_id, download_id) in allowed
-        }
-        # An episode matches when it says every word somewhere, or, with a
-        # speaker, when that speaker says every word.
-        matching = {
-            episode_id: score
-            for episode_id, score in connection.execute(
-                "SELECT rowid, bm25(episode_text) FROM episode_text "
-                "WHERE episode_text MATCH ?",
-                (query.without_excluded(),),
+        ]
+
+    @staticmethod
+    def _chunk_texts(
+        connection: sqlite3.Connection, chunk_ids: Sequence[int]
+    ) -> Iterator[tuple[int, str | None, str]]:
+        """Read the ID, label and words of each of many chunks."""
+        for at in range(0, len(chunk_ids), _SQL_VARIABLES):
+            some = chunk_ids[at : at + _SQL_VARIABLES]
+            yield from connection.execute(
+                "SELECT id, label, text FROM chunk "
+                f"WHERE id IN ({','.join('?' * len(some))})",
+                some,
             )
-            if episode_id in episodes
-        }
-        speaker_filter = ""
-        speaker_args: tuple[str, ...] = ()
-        if speaker is not None:
-            speaker_filter = " AND chunk.speaker LIKE ? ESCAPE '\\'"
-            speaker_args = (_like_pattern(speaker),)
-            said: dict[int, float] = {}
-            for episode_id, score in connection.execute(
-                "SELECT episode_speaker.episode_id, bm25(speaker_text) "
-                "FROM speaker_text JOIN episode_speaker "
-                "ON episode_speaker.id = speaker_text.rowid "
-                "WHERE speaker_text MATCH ? AND episode_speaker.speaker LIKE ? "
-                "ESCAPE '\\'",
-                (query.all_of(), *speaker_args),
-            ):
-                said[episode_id] = min(score, said.get(episode_id, score))
-            matching = {e: said[e] for e in matching if e in said}
 
-        # Episodes that say every word within one chunk rank first, by their
-        # best chunk; the rest follow, by how well the whole episode matches.
-        together: dict[int, list[tuple[float, int]]] = {}
-        for chunk_id, episode_id, score in connection.execute(
-            "SELECT chunk.id, chunk.episode_id, bm25(chunk_text) FROM chunk_text "
-            "JOIN chunk ON chunk.id = chunk_text.rowid "
-            f"WHERE chunk_text MATCH ?{speaker_filter}",
-            (query.all_of(), *speaker_args),
-        ):
-            if episode_id in matching:
-                together.setdefault(episode_id, []).append((score, chunk_id))
-        ranked = sorted(together, key=lambda e: min(together[e])) + sorted(
-            (e for e in matching if e not in together), key=lambda e: matching[e]
-        )
+    @staticmethod
+    def _said_in(connection: sqlite3.Connection, terms: Iterable[Term]) -> int:
+        """Count the chunks that say any of some terms as transcribed."""
+        [count] = connection.execute(
+            "SELECT count(*) FROM chunk_text WHERE chunk_text MATCH ?",
+            (" OR ".join(term.fts() for term in terms),),
+        ).fetchone()
+        return count
 
-        results: list[tuple[tuple[str, str], bool, list[Passage]]] = []
-        for episode_id in ranked[:limit]:
-            key, tenths, first_chunk, last_chunk = episodes[episode_id]
-            chunk_ids = [c for _, c in sorted(together.get(episode_id, []))]
-            if len(chunk_ids) < PASSAGES_PER_EPISODE:
-                chunk_ids += [
+    def _find(
+        self,
+        connection: sqlite3.Connection,
+        terms: Sequence[Term],
+        spellings: Sequence[Rewrite],
+        episodes: Sequence[_Episode],
+        allowed: set[EpisodeKey],
+    ) -> _Found:
+        """Find where any of some terms is said, in the episodes allowed.
+
+        Args:
+            connection: The index.
+            terms: The terms, of which one is enough.
+            spellings: The spellings that may write one or take one away.
+            episodes: Every indexed episode, in the order of its chunks.
+            allowed: The episodes that may be found.
+        """
+        starts = [episode.first_chunk for episode in episodes]
+        by_key = {episode.key: episode for episode in episodes}
+        [count] = connection.execute("SELECT count(*) FROM chunk").fetchone()
+        chunks: dict[int, float] = defaultdict(float)
+        found: set[int] = set()
+        every = {by_key[key].id for key in allowed if key in by_key}
+        commonest = 0
+
+        def only_in(term: Term, episode: _Episode) -> None:
+            """Add the chunks of one episode that say a term as transcribed.
+
+            Only that episode's part of the index is read, as the term may be
+            a word as common as ``on`` that one episode's fix replaces.
+            """
+            tables = (
+                ("chunk_text", "seam_text") if len(term.words) > 1 else ("chunk_text",)
+            )
+            said = [
+                {
                     chunk_id
                     for (chunk_id,) in connection.execute(
-                        "SELECT chunk.id FROM chunk_text "
-                        "JOIN chunk ON chunk.id = chunk_text.rowid "
-                        "WHERE chunk_text MATCH ? AND chunk_text.rowid BETWEEN ? AND ?"
-                        f"{speaker_filter} ORDER BY bm25(chunk_text) LIMIT ?",
-                        (
-                            query.any_of(),
-                            first_chunk,
-                            last_chunk,
-                            *speaker_args,
-                            2 * PASSAGES_PER_EPISODE,
-                        ),
+                        f"SELECT rowid FROM {table} WHERE {table} MATCH ? "
+                        "AND rowid BETWEEN ? AND ?",
+                        (term.fts(), episode.first_chunk, episode.last_chunk),
                     )
-                    if chunk_id not in chunk_ids
-                ]
-            passages = [
-                passage
-                for chunk_id in chunk_ids
-                if (passage := self._chunk_passage(connection, chunk_id, query))
-            ][:PASSAGES_PER_EPISODE]
-            if not passages:
-                # Only a phrase that runs across two chunks leaves no chunk
-                # with any of the words; it is found in the whole episode.
-                passages = self._episode_passages(
-                    connection, episode_id, query, speaker_args
+                }
+                for table in tables
+            ]
+            whole = said[0]
+            across = {c for c in said[-1] - whole if c + 1 not in whole}
+            for chunk_id in whole | across:
+                chunks[chunk_id] += 1.0
+                found.add(episode.id)
+
+        def often(term: Term) -> bool:
+            return (
+                len(term.words) == 1
+                and self._said_in(connection, (term,)) > COMMON_CHUNKS
+            )
+
+        def heard_often(term: Term, scopes: set[tuple[str, str | None]] | None) -> None:
+            """Do as ``heard`` for a word in more than ``COMMON_CHUNKS``.
+
+            So common a word weighs next to nothing, and ranking its chunks
+            takes longer than all else.
+            """
+            nonlocal commonest
+            said = [
+                chunk_id
+                for (chunk_id,) in connection.execute(
+                    "SELECT rowid FROM chunk_text WHERE chunk_text MATCH ? "
+                    "ORDER BY rowid",
+                    (term.fts(),),
                 )
-            results.append((key, tenths, passages))
-        return results, len(matching)
+            ]
+            if scopes is None:
+                commonest = max(commonest, len(said))
+            for episode in episodes:
+                if episode.key not in allowed or (
+                    scopes is not None
+                    and (
+                        episode.numbers is None or (episode.key[0], None) not in scopes
+                    )
+                ):
+                    continue
+                own = said[
+                    bisect_left(said, episode.first_chunk) : bisect_right(
+                        said, episode.last_chunk
+                    )
+                ]
+                if own:
+                    found.add(episode.id)
+                for chunk_id in own:
+                    chunks[chunk_id] += 1.0
 
-    @staticmethod
-    def _chunk_passage(
-        connection: sqlite3.Connection, chunk_id: int, query: SearchQuery
-    ) -> Passage | None:
-        """Read one chunk's sentences and cut its passage."""
-        episode_id, first, last = connection.execute(
-            "SELECT episode_id, first_sentence, last_sentence FROM chunk WHERE id = ?",
-            (chunk_id,),
-        ).fetchone()
-        sentences = connection.execute(
-            'SELECT start, "end", speaker, text FROM sentence WHERE episode_id = ? '
-            "AND position BETWEEN ? AND ? ORDER BY position",
-            (episode_id, first, last),
-        ).fetchall()
-        return _passage(sentences, query)
-
-    @staticmethod
-    def _episode_passages(
-        connection: sqlite3.Connection,
-        episode_id: int,
-        query: SearchQuery,
-        speaker_args: tuple[str, ...],
-    ) -> list[Passage]:
-        """Cut one passage from the whole episode, or from what a speaker said."""
-        if not speaker_args:
-            sentences = connection.execute(
-                'SELECT start, "end", speaker, text FROM sentence '
-                "WHERE episode_id = ? ORDER BY position",
-                (episode_id,),
+        def heard(term: Term, scopes: set[tuple[str, str | None]] | None) -> None:
+            """Add the chunks that say a term as transcribed, where it reads as one searched for."""
+            nonlocal commonest
+            rows = connection.execute(
+                "SELECT rowid, bm25(chunk_text) FROM chunk_text "
+                "WHERE chunk_text MATCH ?",
+                (term.fts(),),
             ).fetchall()
-            passage = _passage(sentences, query)
-            return [passage] if passage else []
-        by_speaker: dict[str, list[_SentenceRow]] = {}
-        for row in connection.execute(
-            'SELECT start, "end", speaker, text FROM sentence WHERE episode_id = ? '
-            "AND speaker LIKE ? ESCAPE '\\' ORDER BY position",
-            (episode_id, *speaker_args),
+            rarity = _idf(count, len(rows))
+            if scopes is None:
+                commonest = max(commonest, len(rows))
+            if len(term.words) > 1:
+                whole = {chunk_id for chunk_id, _ in rows}
+                # One wholly after the seam is in the next chunk.
+                rows += [
+                    (chunk_id, -rarity)
+                    for (chunk_id,) in connection.execute(
+                        "SELECT rowid FROM seam_text WHERE seam_text MATCH ?",
+                        (term.fts(),),
+                    )
+                    if chunk_id not in whole and chunk_id + 1 not in whole
+                ]
+            placed: dict[int, list[tuple[int, float]]] = defaultdict(list)
+            for chunk_id, score in rows:
+                episode = episodes[bisect_right(starts, chunk_id) - 1]
+                if episode.key in allowed and (
+                    scopes is None
+                    or (
+                        episode.numbers is not None and (episode.key[0], None) in scopes
+                    )
+                ):
+                    placed[episode.id].append((chunk_id, -score / rarity))
+            if scopes is None:
+                self._drop_rewritten(
+                    connection, term, words.rewritten, episodes, placed
+                )
+            for episode_id, scored in placed.items():
+                found.add(episode_id)
+                for chunk_id, score in scored:
+                    chunks[chunk_id] += score
+
+        for term in terms:
+            common = often(term)
+            if common:
+                heard_often(term, None)
+                if found.issuperset(every):
+                    # Its other wordings would only add to what weighs nothing.
+                    continue
+            words: Wordings = wordings(term, spellings)
+            if not common:
+                heard(term, None)
+            for wording, scopes in words.heard.items():
+                feeds = {scope for scope in scopes if scope[1] is None}
+                if feeds:
+                    (heard_often if often(wording) else heard)(wording, feeds)
+                for feed_id, download_id in scopes - feeds:
+                    if download_id is None or (feed_id, None) in feeds:
+                        continue
+                    key = (feed_id, download_id)
+                    if key in allowed and key in by_key:
+                        only_in(wording, by_key[key])
+            found.update(
+                by_key[key].id for key in words.written & allowed if key in by_key
+            )
+        # Only the allowed episodes' chunks are in ``chunks``.
+        rarity = _idf(count, max(commonest, len(chunks)))
+        return _Found({c: score * rarity for c, score in chunks.items()}, found)
+
+    def _drop_rewritten(
+        self,
+        connection: sqlite3.Connection,
+        term: Term,
+        rewritten: Mapping[tuple[str, str | None], Mapping[str, bool]],
+        episodes: Sequence[_Episode],
+        placed: dict[int, list[tuple[int, float]]],
+    ) -> None:
+        """Drop the chunks where every place a term was heard reads as something else."""
+        by_id = {episode.id: episode for episode in episodes}
+        by_episode: dict[int, list[tuple[str, bool]]] = {}
+        for episode in episodes:
+            if episode.id in placed and episode.numbers is not None:
+                both = {
+                    **rewritten.get((episode.key[0], None), {}),
+                    **rewritten.get(episode.key, {}),
+                }
+                if not all(both.values()):
+                    by_episode[episode.id] = sorted(
+                        both.items(), key=lambda pair: len(pair[0]), reverse=True
+                    )
+        owner = {
+            chunk_id: episode_id
+            for episode_id in by_episode
+            for chunk_id, _ in placed[episode_id]
+        }
+        gone: set[int] = set()
+        seams: list[int] = []
+        for chunk_id, _, text in self._chunk_texts(connection, list(owner)):
+            if not _still_says(term, text, ()):
+                seams.append(chunk_id)
+            elif not _still_says(term, text, by_episode[owner[chunk_id]]):
+                gone.add(chunk_id)
+        texts = {
+            chunk_id: text
+            for chunk_id, _, text in self._chunk_texts(
+                connection, [*seams, *(chunk_id + 1 for chunk_id in seams)]
+            )
+        }
+        for chunk_id in seams:
+            text = f"{texts[chunk_id]} {texts[chunk_id + 1]}"
+            # A short chunk's seam also holds words of those before it.
+            first = by_id[owner[chunk_id]].first_chunk
+            for earlier in range(chunk_id - 1, first - 1, -1):
+                if _still_says(term, text, ()):
+                    break
+                [[_, _, more]] = self._chunk_texts(connection, [earlier])
+                text = f"{more} {text}"
+            if not _still_says(term, text, by_episode[owner[chunk_id]]):
+                gone.add(chunk_id)
+        for episode_id in by_episode:
+            left = [pair for pair in placed[episode_id] if pair[0] not in gone]
+            if left:
+                placed[episode_id] = left
+            else:
+                del placed[episode_id]
+
+    def _candidates(
+        self,
+        connection: sqlite3.Connection,
+        query: SearchQuery,
+        allowed: set[EpisodeKey],
+        spellings: Sequence[Rewrite],
+        speaker: str | None,
+        names: Mapping[EpisodeKey, Mapping[str, str]],
+    ) -> list[_Candidate]:
+        """Find the episodes that match a search by what was heard, best first.
+
+        An episode that says every word within one chunk ranks before one
+        that does not. With ``speaker``, one speaker whose name contains it
+        says every word.
+        """
+        episodes = self._episodes(connection)
+        # Rarest first, so that a common word is looked at only in the episodes
+        # that say the others.
+        required: list[_Found] = []
+        by_id = {episode.id: episode for episode in episodes}
+        for requirement in sorted(
+            query.required, key=lambda terms: self._said_in(connection, terms)
         ):
-            by_speaker.setdefault(row[2], []).append(row)
-        for sentences in by_speaker.values():
-            if passage := _passage(sentences, query):
-                return [passage]
-        return []
+            found = self._find(connection, requirement, spellings, episodes, allowed)
+            required.append(found)
+            allowed = {by_id[episode_id].key for episode_id in found.episodes}
+        matching = required[-1].episodes
+        if query.excluded:
+            matching -= self._find(
+                connection, query.excluded, spellings, episodes, allowed
+            ).episodes
+        chosen = {e.id: e for e in episodes if e.id in matching}
+        starts = [episode.first_chunk for episode in episodes]
+        # The chunks of each episode, and how well each meets each requirement.
+        met: dict[int, dict[int, dict[int, float]]] = {e: {} for e in chosen}
+        for i, found in enumerate(required):
+            for chunk_id, score in found.chunks.items():
+                episode = episodes[bisect_right(starts, chunk_id) - 1]
+                if episode.id in chosen:
+                    met[episode.id].setdefault(chunk_id, {})[i] = score
+        speakers: dict[int, dict[str, str]] = {}
+        if speaker is not None:
+            speakers = self._speaking(
+                connection, chosen, met, len(required), speaker, names
+            )
+        ranked: list[tuple[tuple[bool, float], _Candidate]] = []
+        for episode_id, episode in chosen.items():
+            if speaker is not None and episode_id not in speakers:
+                continue
+            scored = sorted(
+                (
+                    (len(scores) == len(required), sum(scores.values()), -chunk_id)
+                    for chunk_id, scores in met[episode_id].items()
+                ),
+                reverse=True,
+            )
+            together, best, _ = scored[0] if scored else (False, 0.0, 0)
+            if not together:
+                best = sum(
+                    max((s[i] for s in met[episode_id].values() if i in s), default=0.0)
+                    for i in range(len(required))
+                )
+            ranked.append(
+                (
+                    (together, best),
+                    _Candidate(
+                        episode,
+                        [-chunk_id for _, _, chunk_id in scored],
+                        speakers.get(episode_id),
+                    ),
+                )
+            )
+        ranked.sort(key=lambda pair: pair[0], reverse=True)
+        return [candidate for _, candidate in ranked]
+
+    def _speaking(
+        self,
+        connection: sqlite3.Connection,
+        chosen: Mapping[int, _Episode],
+        met: dict[int, dict[int, dict[int, float]]],
+        requirements: int,
+        speaker: str,
+        names: Mapping[EpisodeKey, Mapping[str, str]],
+    ) -> dict[int, dict[str, str]]:
+        """Find who says every word in each episode, and keep only the chunks they say.
+
+        Args:
+            connection: The index.
+            chosen: The episodes that match, by ID.
+            met: The chunks of each that meet a requirement; those of other
+                speakers are removed.
+            requirements: How many requirements there are.
+            speaker: What the speaker's name contains, ignoring case.
+            names: The name of each label that has one, by episode.
+
+        Returns:
+            The labels that say every word, and the speaker each is, by
+            episode; an episode where no such speaker does is left out.
+        """
+        shown: dict[int, dict[str, str]] = {}
+        for episode_id, episode in chosen.items():
+            if episode.numbers is not None:
+                every = shown_speakers(
+                    json.loads(episode.numbers), names.get(episode.key, {})
+                )
+                shown[episode_id] = {
+                    label: name
+                    for label, name in every.items()
+                    if speaker.casefold() in name.casefold()
+                }
+        owner = {c: e for e, labels in shown.items() if labels for c in met[e]}
+        says: dict[int, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
+        labels: dict[int, str | None] = {}
+        for chunk_id, label, _ in self._chunk_texts(connection, list(owner)):
+            labels[chunk_id] = label
+            episode_id = owner[chunk_id]
+            if label in shown[episode_id]:
+                says[episode_id][shown[episode_id][label]] |= met[episode_id][
+                    chunk_id
+                ].keys()
+        speaking: dict[int, dict[str, str]] = {}
+        for episode_id, by_name in says.items():
+            every = {name for name, m in by_name.items() if len(m) == requirements}
+            if every:
+                speaking[episode_id] = {
+                    label: name
+                    for label, name in shown[episode_id].items()
+                    if name in every
+                }
+                met[episode_id] = {
+                    chunk_id: scores
+                    for chunk_id, scores in met[episode_id].items()
+                    if labels[chunk_id] in speaking[episode_id]
+                }
+        return speaking
+
+    def _passages(
+        self,
+        connection: sqlite3.Connection,
+        candidate: _Candidate,
+        layers: Layers,
+        remembered: SpellingsSaid,
+        query: SearchQuery,
+    ) -> list[Passage]:
+        """Cut an episode's passages from what was heard, corrected as its transcript is.
+
+        Returns:
+            Up to three passages, best first; none when no chunk, corrected,
+            says any of the words.
+        """
+        episode = candidate.episode
+        speakers = shown_speakers(json.loads(episode.numbers or "{}"), layers.names)
+        passages: dict[float, Passage] = {}
+        for chunk_id in candidate.chunks:
+            if episode.numbers is None:
+                said = self._captions(connection, episode, chunk_id, chunk_id)
+            else:
+                stretch = self._stretch(connection, episode, chunk_id, chunk_id)
+                own = [
+                    w
+                    for w in stretch.words
+                    if stretch.first <= w.heard[0] <= stretch.last
+                ]
+                by = speakers.get(own[0].label or "")
+                said = [
+                    s
+                    for s in sentences(
+                        correct_spellings(stretch.words, remembered, layers.fixes),
+                        speakers,
+                    )
+                    if s.speaker == by
+                    and s.words
+                    and s.words[-1].start >= own[0].start
+                    and s.words[0].start <= own[-1].start
+                ]
+            if passage := _passage(said, query):
+                passages.setdefault(passage.start, passage)
+            if len(passages) == PASSAGES_PER_EPISODE:
+                break
+        if passages:
+            return list(passages.values())
+        # Words across two chunks, or written by a fix over another fix, are
+        # found in the whole episode.
+        if episode.numbers is None:
+            said = self._captions(
+                connection, episode, episode.first_chunk, episode.last_chunk
+            )
+        else:
+            stretch = self._stretch(
+                connection, episode, episode.first_chunk, episode.last_chunk
+            )
+            said = sentences(
+                correct_spellings(stretch.words, remembered, layers.fixes), speakers
+            )
+        if candidate.speakers is not None:
+            shown = set(candidate.speakers.values())
+            said = [s for s in said if s.speaker in shown]
+        passage = _passage(said, query)
+        return [passage] if passage else []
 
     async def search(
         self,
@@ -808,7 +1196,8 @@ class TranscriptIndex:
         """Find the episodes that say every word of a search, best first.
 
         Waits for the first sync since the server started, running one if
-        none is running, and never for a later one.
+        none is running, and never for a later one. Every spelling and name
+        saved before it was called applies.
 
         Args:
             query: What must, and must not, be said.
@@ -821,94 +1210,170 @@ class TranscriptIndex:
 
         Returns:
             The best episodes, each with up to three passages, and how many
-            matched.
+            matched. Those returned are checked as corrected. The rest are
+            counted by what was heard, which can count an episode whose
+            spellings undo one another.
 
         Raises:
-            DatabaseOperationError: If listing the downloads fails.
+            DatabaseOperationError: If a read of the database fails.
             sqlite3.Error: If the index cannot be read or written.
         """
-        if not self._synced:
-            async with self._lock:
-                if not self._synced:
-                    await self._sync(None)
+        await self._ready()
         if not query.required:
             return SearchResult(episodes=[], total=0)
-        downloads = await self._transcribed(feed_id)
-        allowed = {
-            key
-            for key, download in downloads.items()
-            if (published_after is None or download.published >= published_after)
-            and (published_before is None or download.published < published_before)
-        }
-        found, total = await asyncio.to_thread(
-            self._search, query, allowed, speaker, limit
+        allowed = await self._download_db.get_transcribed_keys(
+            feed_id, published_after, published_before
         )
-        return SearchResult(
-            episodes=[
-                EpisodeMatch(downloads[key], tenths, passages)
-                for key, tenths, passages in found
-            ],
-            total=total,
+        terms = [*(t for r in query.required for t in r), *query.excluded]
+        spellings = await self._layer_db.spellings_with(
+            {word for term in terms for word in term.words}
         )
+        names = await self._layer_db.voice_names(feed_id) if speaker else {}
+        found: list[EpisodeMatch] = []
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            candidates = await asyncio.to_thread(
+                lambda: self._candidates(
+                    connection, query, allowed, rewrites(spellings), speaker, names
+                )
+            )
+            total = len(candidates)
+            for at in range(0, len(candidates), limit):
+                some = candidates[at : at + limit]
+                downloads = await self._downloads([c.episode.key for c in some])
+                layers = await self._layer_db.layers(
+                    [c.episode.key for c in some if c.episode.numbers is not None]
+                )
+                remembered = SpellingsSaid.of_any(layers.values())
+                for candidate in some:
+                    key = candidate.episode.key
+                    if key not in downloads:
+                        total -= 1
+                        continue
+                    passages = await asyncio.to_thread(
+                        self._passages,
+                        connection,
+                        candidate,
+                        layer := layers.get(key, AS_TRANSCRIBED),
+                        remembered.only(layer.remembered),
+                        query,
+                    )
+                    if not passages:
+                        total -= 1
+                        continue
+                    found.append(
+                        EpisodeMatch(
+                            downloads[key],
+                            candidate.episode.numbers is not None,
+                            passages,
+                        )
+                    )
+                    if len(found) == limit:
+                        return SearchResult(episodes=found, total=total)
+        return SearchResult(episodes=found, total=total)
+
+    def stretches(self, keys: Iterable[EpisodeKey], words: str) -> Iterator[Stretch]:
+        """Read every chunk of some episodes that says some words as transcribed.
+
+        It blocks, so it is read on a worker thread, after a ``sync`` of their
+        feed.
+
+        Args:
+            keys: The episodes; one without anypod's transcript in the index
+                is passed over.
+            words: The words, as a spelling's wrong side; every chunk is read
+                when they have no letter or digit.
+
+        Yields:
+            Each chunk, one episode after another in the order given. Words
+            that run on into the next chunk are in the one they start in.
+
+        Raises:
+            TranscriptReadError: If the last sync could not read the
+                transcript of one of the episodes.
+        """
+        term = Term(tuple(words_of(words)), False)
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            tables = ("chunk_text", "seam_text") if term.words else ()
+            said = {
+                chunk_id
+                for table in tables
+                for (chunk_id,) in connection.execute(
+                    f"SELECT rowid FROM {table} WHERE {table} MATCH ?", (term.fts(),)
+                )
+            }
+            episodes = {e.key: e for e in self._episodes(connection)}
+            for key in keys:
+                if key in self._unreadable:
+                    raise TranscriptReadError("The transcript cannot be read.", *key)
+                episode = episodes.get(key)
+                if episode is None or episode.numbers is None:
+                    continue
+                for chunk_id in range(episode.first_chunk, episode.last_chunk + 1):
+                    if not term.words or chunk_id in said:
+                        yield self._stretch(connection, episode, chunk_id, chunk_id)
 
     def _said(
         self,
-        fingerprints: dict[tuple[str, str], str],
-        spans: list[tuple[tuple[str, str], float, float]],
-    ) -> list[list[str] | None]:
-        """Read what is said in each span, in one read snapshot; see ``said``."""
-        with self._connect() as connection:
-            connection.execute("BEGIN")
-            current: dict[tuple[str, str], int] = {}
-            for key, fingerprint in fingerprints.items():
-                found = connection.execute(
-                    "SELECT id FROM episode WHERE feed_id = ? AND download_id = ? "
-                    "AND fingerprint = ?",
-                    (*key, fingerprint),
-                ).fetchone()
-                if found is not None:
-                    current[key] = found[0]
-            said: list[list[str] | None] = []
-            for key, start, end in spans:
-                if key not in current:
-                    said.append(None)
-                    continue
-                found = connection.execute(
-                    "SELECT words_start, words_end, text FROM sentence "
-                    "WHERE episode_id = ? AND words_end > ? AND words_start < ? "
-                    "ORDER BY position",
-                    (current[key], start, end),
-                ).fetchall()
-                # A sentence whose words span the whole span may have none in
-                # it, as when another speaker's sentence interleaves with it;
-                # only its words could tell.
-                ambiguous = len(found) > 1 and any(
-                    first <= start and last >= end for first, last, _ in found
-                )
-                said.append(None if ambiguous else [text for _, _, text in found])
-            return said
+        connection: sqlite3.Connection,
+        episode: _Episode,
+        layers: Layers,
+        start: float,
+        end: float,
+    ) -> list[str] | None:
+        """Read what is said in one span of an episode; see ``said``."""
+        [first, last] = connection.execute(
+            'SELECT min(id), max(id) FROM chunk WHERE episode_id = ? AND "end" > ? '
+            "AND start < ?",
+            (episode.id, start, end),
+        ).fetchone()
+        if first is None:
+            return []
+        if episode.numbers is None:
+            return [
+                s.text
+                for s in self._captions(connection, episode, first, last)
+                if s.end > start and s.start < end
+            ]
+        stretch = self._stretch(connection, episode, first, last)
+        before = [w for w in stretch.words if w.heard[0] < stretch.first]
+        if (
+            before
+            and before[0].heard[0] > 0
+            and not any(closes_sentence(w.text) for w in before)
+            and len({w.label for w in before}) == 1
+        ):
+            # Speech without punctuation is cut by time, from where it starts.
+            return None
+        return [
+            s.text
+            for s in sentences(
+                correct_spellings(
+                    stretch.words, SpellingsSaid(layers.remembered), layers.fixes
+                ),
+                {},
+            )
+            if any(w.end > start and w.start < end for w in s.words or ())
+        ]
 
     async def said(
         self, spans: Sequence[tuple[Download, float, float]]
     ) -> list[list[str] | None]:
-        """Read the sentences said in spans of episodes, as indexed.
+        """Read the sentences said in spans of episodes, as they read now.
 
         Answers only once the first sync since the server started has
-        finished, and only for an episode indexed at its transcript's current
-        fingerprint, so a transcript changed since it was indexed, as by a
-        correction, is never read as it was. It never waits for a sync.
+        finished, and only for an episode indexed as it was last heard. It
+        never waits for a sync.
 
         Args:
             spans: Each span's episode, and where it starts and ends, in
                 seconds.
 
         Returns:
-            For each span, in order, the text of every sentence whose words,
-            from its earliest to its latest, overlap it, or, in a transcript
-            that does not time its words, of every sentence that overlaps it;
-            None where the index cannot answer, which includes a span that
-            several sentences overlap, one of them from before it starts to
-            after it ends.
+            For each span, in order, the text of every sentence with a word
+            in it, or, in a transcript that does not time its words, of every
+            sentence that overlaps it; None where the index cannot answer.
 
         Raises:
             DatabaseOperationError: If reading the layers fails.
@@ -916,17 +1381,48 @@ class TranscriptIndex:
         """
         if not self._synced:
             return [None] * len(spans)
-        with_transcript = {
+        downloads = {
             (download.feed_id, download.id): download
             for download, _, _ in spans
             if transcript_kind(download) != TranscriptKind.NONE
         }
-        fingerprints = await self._store.fingerprints(list(with_transcript.values()))
-        return await asyncio.to_thread(
-            self._said,
-            fingerprints,
+        versions = await self._store.heard_versions(list(downloads.values()))
+        layers = await self._layer_db.layers(
             [
-                ((download.feed_id, download.id), start, end)
-                for download, start, end in spans
-            ],
+                key
+                for key, download in downloads.items()
+                if transcript_kind(download) == TranscriptKind.ANYPOD
+            ]
         )
+
+        def read() -> list[list[str] | None]:
+            with self._connect() as connection:
+                connection.execute("BEGIN")
+                current = {
+                    (feed_id, download_id)
+                    for feed_id, download_id, version in connection.execute(
+                        "SELECT feed_id, download_id, version FROM episode"
+                    )
+                    if versions.get((feed_id, download_id)) == version
+                }
+                episodes = {e.key: e for e in self._episodes(connection)}
+                said: list[list[str] | None] = []
+                for download, start, end in spans:
+                    key = (download.feed_id, download.id)
+                    if key not in current:
+                        said.append(None)
+                    elif key not in episodes:
+                        said.append([])
+                    else:
+                        said.append(
+                            self._said(
+                                connection,
+                                episodes[key],
+                                layers.get(key, AS_TRANSCRIBED),
+                                start,
+                                end,
+                            )
+                        )
+                return said
+
+        return await asyncio.to_thread(read)

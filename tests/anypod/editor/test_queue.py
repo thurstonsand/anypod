@@ -251,7 +251,9 @@ async def edits(
     tmp_path: Path, core: SqlalchemyCore, paths: PathManager, store: TranscriptStore
 ) -> AsyncGenerator[TranscriptEdits]:
     """Opens edits, with a search index that is stopped after the test."""
-    index = TranscriptIndex(tmp_path / "index.db", store, DownloadDatabase(core))
+    index = TranscriptIndex(
+        tmp_path / "index.db", store, DownloadDatabase(core), LayerDatabase(core)
+    )
     yield TranscriptEdits(LayerDatabase(core), index, paths)
     await index.shutdown()
 

@@ -22,7 +22,10 @@ from anypod.db import DownloadDatabase, LayerDatabase, events
 from anypod.db.layer_db import EpisodeVoice, FeedLayers
 from anypod.db.sqlalchemy_core import SqlalchemyCore
 from anypod.db.types import Download, DownloadStatus, Event, Feed, Spelling
-from anypod.exceptions import FeedNotFoundError, TranscriptChangedError
+from anypod.exceptions import (
+    FeedNotFoundError,
+    TranscriptChangedError,
+)
 from anypod.path_manager import PathManager
 from anypod.transcripts import TranscriptIndex
 from anypod.transcripts.edit import Passage, SpellingFix, TranscriptEdits
@@ -582,6 +585,28 @@ async def test_a_spelling_the_editor_remembers_leaves_an_owners_fix_of_another_e
     ]
 
 
+async def test_removing_a_spelling_counts_the_episode_where_it_changed_an_earlier_fix(
+    client: httpx.AsyncClient,
+    core: SqlalchemyCore,
+    path_manager: PathManager,
+    transcript_index: TranscriptIndex,
+) -> None:
+    """Its wrong side is in no episode as transcribed, only in what the editor's fix before it wrote."""
+    first = await _episode(core, path_manager, SCHEDULED, "first")
+    await _episode(core, path_manager, SCHEDULED, "second", day=2)
+    edits = TranscriptEdits(LayerDatabase(core), transcript_index, path_manager)
+    edit = await edits.open(first)
+    edit.fix_spelling([SpellingFix("Hassan", "Hasan", remember=False)])
+    edit.fix_spelling([SpellingFix("Hasan", "Hasan Piker", remember=True)])
+    await edit.commit(_edited(first))
+
+    removed = await client.delete(
+        f"/feeds/{SCHEDULED}/spellings", params={"wrong": "Hasan"}
+    )
+
+    assert removed.json() == {"wrong": "Hasan", "right": "Hasan Piker", "episodes": 1}
+
+
 async def test_wrong_sides_that_match_the_same_words_are_one_spelling(
     client: httpx.AsyncClient,
     core: SqlalchemyCore,
@@ -617,14 +642,13 @@ async def test_a_podcast_wide_change_it_cannot_count_is_not_made(
     await _fix(client, SCHEDULED, wrong="Peace go", right="Pisco")
     path_manager.raw_transcript_path(SCHEDULED, "second").write_text("{")
 
-    with pytest.raises(ValueError):
-        await _fix(client, SCHEDULED, wrong="Hassan", right="Hasan")
-    with pytest.raises(ValueError):
-        await client.delete(
-            f"/feeds/{SCHEDULED}/spellings", params={"wrong": "Peace go"}
-        )
+    fixed = await _fix(client, SCHEDULED, wrong="Hassan", right="Hasan")
+    removed = await client.delete(
+        f"/feeds/{SCHEDULED}/spellings", params={"wrong": "Peace go"}
+    )
 
     listed = (await client.get(f"/feeds/{SCHEDULED}/spellings")).json()
+    assert (fixed.status_code, removed.status_code) == (500, 500)
     assert [(s["wrong"], s["right"]) for s in listed["spellings"]] == [
         ("Peace go", "Pisco")
     ]
@@ -637,7 +661,7 @@ async def test_a_spelling_for_a_feed_removed_meanwhile_is_not_written(
     layer_db = LayerDatabase(core)
 
     async def measure(change: FeedLayers) -> int:
-        return len(change.downloads)
+        return len(change.after)
 
     with pytest.raises(FeedNotFoundError):
         await layer_db.remember_spelling(

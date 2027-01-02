@@ -16,30 +16,40 @@ import pytest_asyncio
 
 from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, Feed, SourceType
+from anypod.db.types import (
+    AS_TRANSCRIBED,
+    Download,
+    DownloadStatus,
+    Feed,
+    Layers,
+    SourceType,
+)
 from anypod.path_manager import PathManager
 from anypod.transcripts import (
-    Sentence,
-    Transcript,
     TranscriptIndex,
     TranscriptKind,
     TranscriptStore,
     parse_query,
 )
-from anypod.transcripts.store import LoadedTranscript
+from anypod.transcripts.layers import SpokenWord
+from anypod.transcripts.store import HeardTranscript
 
 FEED = "talk"
+
+
+type _Said = list[tuple[float, str, str]]
+"""An anypod transcript as each sentence's start, speaker and text."""
 
 
 class _Transcribed(TranscriptStore):
     """A second producer behind the seam: transcripts held in memory, with speakers.
 
-    Each transcript's fingerprint is its object's identity, so replacing one
+    Each transcript's version is its object's identity, so replacing one
     changes it. A load sets ``loading``, then waits for ``loads`` to be set,
     so a test can hold a sync in the middle and know it is there.
     """
 
-    def __init__(self, paths: PathManager, transcripts: dict[str, Transcript]) -> None:
+    def __init__(self, paths: PathManager, transcripts: dict[str, _Said]) -> None:
         super().__init__(paths, Mock(spec=LayerDatabase))
         self.transcripts = transcripts
         self.loading = asyncio.Event()
@@ -47,17 +57,29 @@ class _Transcribed(TranscriptStore):
         self.loads.set()
         self.syncs = 0
 
-    async def load_with_fingerprint(self, download: Download) -> LoadedTranscript:
+    async def load_heard(self, download: Download) -> HeardTranscript:
         self.loading.set()
         await self.loads.wait()
-        transcript = self.transcripts[download.id]
-        return LoadedTranscript(transcript, str(id(transcript)), None)
+        said = self.transcripts[download.id]
+        return _heard(said, str(id(said)))
 
-    async def fingerprints(
+    async def heard_versions(
         self, downloads: list[Download]
     ) -> dict[tuple[str, str], str]:
         self.syncs += 1
         return {(d.feed_id, d.id): str(id(self.transcripts[d.id])) for d in downloads}
+
+
+def _heard(said: _Said, version: str) -> HeardTranscript:
+    """Build what the index reads, its words a tenth of a second apart and its labels their speakers' names."""
+    words: list[SpokenWord] = []
+    for start, speaker, text in said:
+        for i, word in enumerate(text.split()):
+            at = start + i / 10
+            place = (len(words), len(words))
+            words.append(SpokenWord(at, at + 0.1, word, speaker, False, place))
+    speakers = {speaker: speaker for _, speaker, _ in said}
+    return HeardTranscript(TranscriptKind.ANYPOD, version, words, speakers, ())
 
 
 @pytest_asyncio.fixture
@@ -93,16 +115,25 @@ async def download_db(tmp_path: Path) -> AsyncGenerator[DownloadDatabase]:
     await core.close()
 
 
-def _transcript(*sentences: tuple[float, str, str]) -> Transcript:
+def _transcript(*sentences: tuple[float, str, str]) -> _Said:
     """Build an anypod transcript from each sentence's start, speaker and text."""
-    return Transcript(
-        kind=TranscriptKind.ANYPOD,
-        tenths=True,
-        sentences=tuple(
-            Sentence(start, start + 4, speaker, text, None)
-            for start, speaker, text in sentences
-        ),
-    )
+    return list(sentences)
+
+
+def _as_transcribed(keys: list[tuple[str, str]]) -> dict[tuple[str, str], Layers]:
+    """Episodes without corrections."""
+    return dict.fromkeys(keys, AS_TRANSCRIBED)
+
+
+def _index(
+    tmp_path: Path, store: TranscriptStore, download_db: DownloadDatabase
+) -> TranscriptIndex:
+    """An index whose episodes have no spellings and no names."""
+    layer_db = Mock(spec=LayerDatabase)
+    layer_db.spellings_with.return_value = []
+    layer_db.voice_names.return_value = {}
+    layer_db.layers.side_effect = _as_transcribed
+    return TranscriptIndex(tmp_path / "index.db", store, download_db, layer_db)
 
 
 @pytest.fixture
@@ -130,7 +161,7 @@ def index(tmp_path: Path, download_db: DownloadDatabase) -> TranscriptIndex:
             ),
         },
     )
-    return TranscriptIndex(tmp_path / "index.db", store, download_db)
+    return _index(tmp_path, store, download_db)
 
 
 async def _search(
@@ -184,7 +215,7 @@ async def test_a_word_is_found_in_any_script(
         paths,
         {"split": other, "alice": _transcript((0, "Alice", said)), "bob": other},
     )
-    index = TranscriptIndex(tmp_path / "index.db", store, download_db)
+    index = _index(tmp_path, store, download_db)
 
     found, total = await _search(index, query, None)
 
@@ -204,7 +235,7 @@ async def test_indexing_an_episode_already_indexed_replaces_it(
 
     index._add(
         (FEED, "alice"),
-        LoadedTranscript(_transcript((0, "Alice", "The cheese quota.")), "v2", None),
+        _heard(_transcript((0, "Alice", "The cheese quota.")), "v2"),
     )
     dairy, dairy_total = await _search(index, "dairy quota", "alice")
     cheese, cheese_total = await _search(index, "cheese quota", "alice")

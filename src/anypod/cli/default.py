@@ -363,7 +363,7 @@ async def _init(
 
     transcript_store = TranscriptStore(path_manager, layer_db)
     transcript_index = TranscriptIndex(
-        path_manager.transcript_index_path, transcript_store, download_db
+        path_manager.transcript_index_path, transcript_store, download_db, layer_db
     )
     data_coordinator = DataCoordinator(
         enqueuer=enqueuer,

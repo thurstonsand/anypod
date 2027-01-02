@@ -12,7 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from helpers.admin_seed import make_download
@@ -36,7 +36,6 @@ from anypod.db.types import (
     ShownStatus,
     SourceType,
 )
-from anypod.exceptions import DatabaseOperationError
 from anypod.path_manager import PathManager
 from anypod.transcription.models import ModelDownloadError
 from anypod.transcription.queue import TranscriptionQueue
@@ -652,36 +651,6 @@ async def test_the_queue_first_recognises_the_voices_of_earlier_transcriptions(
 
     assert await layer_db.transcribed_without_voices() == []
     assert queue.voices_recognised.is_set()
-
-
-async def test_voices_recognised_before_a_later_episode_fails_still_reach_search(
-    core: SqlalchemyCore, paths: PathManager
-) -> None:
-    """The index is asked to sync once when an episode was recorded and a later one raised."""
-    ep = await _transcribed_before_speakers(core, paths)
-    queue = _queue(core, paths)
-    layer_db = queue._layer_db
-    record_voices = layer_db.record_voices
-    calls = 0
-
-    async def record_then_fail(*args: Any) -> None:
-        nonlocal calls
-        calls += 1
-        if calls > 1:
-            raise DatabaseOperationError("Disk full.")
-        await record_voices(*args)
-
-    with (
-        patch.object(
-            layer_db, "transcribed_without_voices", AsyncMock(return_value=[ep, ep])
-        ),
-        patch.object(layer_db, "record_voices", record_then_fail),
-        pytest.raises(DatabaseOperationError),
-    ):
-        await queue._recognise_earlier_episodes()
-
-    assert await stored_prints(core)
-    assert cast(MagicMock, queue._index).request_sync.call_count == 1
 
 
 @pytest.mark.usefixtures("stand_in")

@@ -2,9 +2,7 @@
 
 A correction writes to the layers the editor writes to, so it shows at once
 wherever a transcript is read: ``read_transcript``, search, the RSS
-transcript and new clips. Each is one transaction, after which the search
-index reads the episodes it changed again in the background. A dry run goes
-through the same transaction and rolls it back, so it reports exactly what
+transcript and new clips. Each is one transaction. A dry run goes through the same transaction and rolls it back, so it reports exactly what
 the change would do.
 
 Only a transcript anypod made can be corrected; the source's captions have
@@ -14,14 +12,16 @@ its remembered spellings.
 
 import asyncio
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
+from itertools import chain, groupby
+from operator import attrgetter
 
 from pydantic import BaseModel
 
 from ..config import ConfigStore
 from ..db import DownloadDatabase, FeedDatabase, LayerDatabase
-from ..db.layer_db import FeedLayers, SpeakerNamed, SpeakerNotShown
+from ..db.layer_db import EpisodeKey, FeedLayers, SpeakerNamed, SpeakerNotShown
 from ..db.types import Download, Layers, Spelling
 from ..exceptions import (
     FeedNotFoundError,
@@ -32,7 +32,14 @@ from ..exceptions import (
 from ..path_manager import PathManager
 from ..transcripts import TranscriptIndex, TranscriptKind, transcript_kind
 from ..transcripts.edit import CONTEXT_WORDS, LABEL
-from ..transcripts.layers import SpokenWord, apply_spellings, correct
+from ..transcripts.index import Stretch
+from ..transcripts.layers import (
+    SpellingsSaid,
+    SpokenWord,
+    apply_spellings,
+    correct,
+    correct_spellings,
+)
 from ..transcripts.raw import RawTranscript
 from ..transcripts.render import label_numbers, spoken_words
 from ..transcripts.store import read_raw
@@ -223,24 +230,6 @@ class _Episodes:
         except FileNotFoundError as e:
             raise OperationRefusedError(NO_TRANSCRIPT) from e
 
-    async def heard(
-        self, downloads: Sequence[Download]
-    ) -> list[tuple[Download, list[SpokenWord], str]]:
-        """Read each episode's words as transcribed, with their labels and the transcript's digest.
-
-        An episode whose raw transcript is gone, pruned since its row was
-        read, is left out.
-        """
-        heard: list[tuple[Download, list[SpokenWord], str]] = []
-        for download in downloads:
-            path = self._paths.raw_transcript_path(download.feed_id, download.id)
-            try:
-                raw = await asyncio.to_thread(read_raw, path)
-            except FileNotFoundError:
-                continue
-            heard.append((download, spoken_words(raw), raw.digest))
-        return heard
-
 
 class NameSpeaker:
     """Name, rename or unname a speaker an episode shows.
@@ -248,7 +237,6 @@ class NameSpeaker:
     Attributes:
         _episodes: Finds and reads episodes.
         _layer_db: Writes speakers and voices.
-        _index: The search index, brought up to date after a change.
     """
 
     def __init__(
@@ -258,11 +246,9 @@ class NameSpeaker:
         download_db: DownloadDatabase,
         layer_db: LayerDatabase,
         paths: PathManager,
-        index: TranscriptIndex,
     ) -> None:
         self._episodes = _Episodes(config_store, feed_db, download_db, paths)
         self._layer_db = layer_db
-        self._index = index
 
     async def __call__(
         self,
@@ -341,8 +327,6 @@ class NameSpeaker:
                     f"Its speakers are {_and(shown)}."
                 )
             case SpeakerNamed(speaker=shown, episodes=episodes, combined=combined):
-                if not dry_run and episodes:
-                    self._index.request_sync(feed_id)
                 note = (
                     None
                     if combined is None
@@ -354,38 +338,42 @@ class NameSpeaker:
 
 
 def _remembered_places(
-    change: FeedLayers,
-    heard: Sequence[tuple[Download, Sequence[SpokenWord], str]],
-    spelling: Spelling,
+    change: FeedLayers, heard: Iterable[Stretch], spelling: Spelling
 ) -> SpellingFixResult:
     """Count where a spelling the podcast now remembers replaces words, episode by episode."""
-    places: list[list[str]] = []
-    for download, words, transcript in heard:
+    total = 0
+    places: dict[EpisodeKey, list[str]] = {}
+    spellings = SpellingsSaid.of_any(change.after.values())
+    for key, stretches in groupby(heard, attrgetter("key")):
+        after = change.after[key]
         # The owner's remembered spellings are the first pass, this one among them.
-        owners = [
-            s
-            for s in change.after[download.feed_id, download.id].remembered
-            if s.by_owner
-        ]
-        index = owners.index(spelling)
-        out, replacements = apply_spellings(words, owners)
-        # The episode's own fixes apply after its remembered spellings, so
-        # each place is found again, by its time, in the text as it will read.
-        reads = correct(words, change.after[download.feed_id, download.id], transcript)
-        starts = [word.start for word in reads]
-        found: list[str] = []
-        for r in replacements:
-            if r.spelling != index:
+        owners = SpellingsSaid([s for s in after.remembered if s.by_owner])
+        remembered = spellings.only(after.remembered)
+        for stretch in stretches:
+            said = owners.within(stretch.words)
+            out, replacements = apply_spellings(stretch.words, said)
+            replaced = [
+                r
+                for r in replacements
+                if said[r.spelling] == spelling
+                and stretch.first <= out[r.first].heard[0] <= stretch.last
+            ]
+            if not replaced:
                 continue
-            first = bisect_left(starts, out[r.first].start)
-            last = bisect_left(starts, out[r.first + r.count - 1].end)
-            found.append(_context(reads, first, max(1, last - first)))
-        if found:
-            places.append(found)
+            total += len(replaced)
+            shown = places.setdefault(key, [])
+            if len(places) > CONTEXTS or len(shown) >= CONTEXTS:
+                continue
+            # The episode's own fixes apply after its remembered spellings, so
+            # each place is found again, by its time, in the text as it will read.
+            reads = correct_spellings(stretch.words, remembered, after.fixes)
+            starts = [word.start for word in reads]
+            for r in replaced:
+                first = bisect_left(starts, out[r.first].start)
+                last = bisect_left(starts, out[r.first + r.count - 1].end)
+                shown.append(_context(reads, first, max(1, last - first)))
     return SpellingFixResult(
-        places=sum(map(len, places)),
-        episodes=len(places),
-        contexts=_contexts(places),
+        places=total, episodes=len(places), contexts=_contexts(list(places.values()))
     )
 
 
@@ -397,7 +385,7 @@ class FixSpelling:
         _feed_db: Feed database.
         _episodes: Finds and reads episodes.
         _layer_db: Reads and writes spellings.
-        _index: The search index, brought up to date after a change.
+        _index: The search index, which tells which episodes say the words.
     """
 
     def __init__(
@@ -444,7 +432,6 @@ class FixSpelling:
             await self._layer_db.add_episode_fix(
                 feed_id, download_id, download.transcribed_at, layers.digest(), spelling
             )
-            self._index.request_sync(feed_id)
         return SpellingFixResult(
             places=len(replacements),
             episodes=1,
@@ -518,8 +505,10 @@ class FixSpelling:
             return await self._in_episode(feed_id, download_id, spelling, dry_run)
         await require_known_feed(self._config_store, self._feed_db, feed_id)
 
+        await self._index.sync(feed_id)
+
         async def measure(change: FeedLayers) -> SpellingFixResult:
-            heard = await self._episodes.heard(change.downloads)
+            heard = self._index.stretches(change.after, spelling.wrong)
             return await asyncio.to_thread(_remembered_places, change, heard, spelling)
 
         try:
@@ -533,18 +522,29 @@ class FixSpelling:
             raise OperationRefusedError(NOT_REMEMBERING) from e
         if result is None:
             raise OperationRefusedError(NOT_REMEMBERING)
-        if not dry_run:
-            self._index.request_sync(feed_id)
         return result
 
 
-def _changed(
-    words: Sequence[SpokenWord], transcript: str, before: Layers, after: Layers
-) -> bool:
-    """Whether an episode's words read differently under two sets of layers."""
-    return [w.text for w in correct(words, before, transcript)] != [
-        w.text for w in correct(words, after, transcript)
+def _changed_episodes(change: FeedLayers, heard: Iterable[Stretch]) -> int:
+    """Count the episodes with a stretch that reads differently after a change."""
+    changed = 0
+    spellings = [
+        (layers, SpellingsSaid.of_any(layers.values()))
+        for layers in (change.before, change.after)
     ]
+    for key, stretches in groupby(heard, attrgetter("key")):
+        layers = [
+            (every.only(by_key[key].remembered), by_key[key].fixes)
+            for by_key, every in spellings
+        ]
+        for stretch in stretches:
+            before, after = (
+                [w.text for w in correct_spellings(stretch.words, *by)] for by in layers
+            )
+            if before != after:
+                changed += 1
+                break
+    return changed
 
 
 class ListSpellings:
@@ -601,23 +601,19 @@ class RemoveSpelling:
     Attributes:
         _config_store: Source of every feed's configuration.
         _feed_db: Feed database.
-        _episodes: Reads episodes.
         _layer_db: Writes spellings.
-        _index: The search index, brought up to date after a change.
+        _index: The search index, which tells which episodes say the words.
     """
 
     def __init__(
         self,
         config_store: ConfigStore,
         feed_db: FeedDatabase,
-        download_db: DownloadDatabase,
         layer_db: LayerDatabase,
-        paths: PathManager,
         index: TranscriptIndex,
     ) -> None:
         self._config_store = config_store
         self._feed_db = feed_db
-        self._episodes = _Episodes(config_store, feed_db, download_db, paths)
         self._layer_db = layer_db
         self._index = index
 
@@ -641,19 +637,22 @@ class RemoveSpelling:
         """
         await require_known_feed(self._config_store, self._feed_db, feed_id)
 
+        await self._index.sync(feed_id)
+
         async def measure(spelling: Spelling, change: FeedLayers) -> RemovedSpelling:
-            heard = await self._episodes.heard(change.downloads)
-            episodes = await asyncio.to_thread(
-                lambda: sum(
-                    _changed(
-                        words,
-                        transcript,
-                        change.before[d.feed_id, d.id],
-                        change.after[d.feed_id, d.id],
-                    )
-                    for d, words, transcript in heard
-                )
+            # Where the editor fixed it, it can replace words of an earlier fix.
+            own = [
+                key
+                for key, layers in change.before.items()
+                if any(spelling in batch for batch in layers.fixes)
+            ]
+            heard = chain(
+                self._index.stretches(own, ""),
+                self._index.stretches(
+                    [key for key in change.after if key not in own], spelling.wrong
+                ),
             )
+            episodes = await asyncio.to_thread(_changed_episodes, change, heard)
             return RemovedSpelling(
                 wrong=spelling.wrong, right=spelling.right, episodes=episodes
             )
@@ -663,5 +662,4 @@ class RemoveSpelling:
             raise OperationRefusedError(
                 f'This podcast remembers no spelling for "{_words(wrong)}".'
             )
-        self._index.request_sync(feed_id)
         return removed

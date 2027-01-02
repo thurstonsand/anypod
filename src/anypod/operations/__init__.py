@@ -359,12 +359,7 @@ class Operations:
             ),
             remove_clip=RemoveClip(clip_db, clip_library),
             name_speaker=NameSpeaker(
-                config_store,
-                feed_db,
-                download_db,
-                layer_db,
-                path_manager,
-                transcript_index,
+                config_store, feed_db, download_db, layer_db, path_manager
             ),
             fix_spelling=FixSpelling(
                 config_store,
@@ -376,12 +371,7 @@ class Operations:
             ),
             list_spellings=ListSpellings(config_store, feed_db, layer_db),
             remove_spelling=RemoveSpelling(
-                config_store,
-                feed_db,
-                download_db,
-                layer_db,
-                path_manager,
-                transcript_index,
+                config_store, feed_db, layer_db, transcript_index
             ),
         )
 

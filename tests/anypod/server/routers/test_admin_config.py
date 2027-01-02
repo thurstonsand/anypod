@@ -306,6 +306,7 @@ async def server(
             path_manager.transcript_index_path,
             TranscriptStore(path_manager, LayerDatabase(core)),
             download_db,
+            LayerDatabase(core),
         ),
         layer_db=LayerDatabase(core),
         clip_db=ClipDatabase(core),

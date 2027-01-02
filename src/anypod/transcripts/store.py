@@ -2,9 +2,10 @@
 
 This is the one place that knows how a transcript is stored. Everything that
 reads one, the tools, the search index and the RSS, asks here which
-transcript a download has, loads it as sentences, and reads its fingerprint:
-a value that changes whenever the transcript does, so the index knows to read
-it again. A transcript is the source's captions, stored as a WebVTT file, or
+transcript a download has and loads it as sentences. The search index loads it
+as it was heard instead, before its spellings and names, and reads its
+version: a value that changes whenever what was heard does, so the index knows
+to read it again. A transcript is the source's captions, stored as a WebVTT file, or
 anypod's own, stored as a raw transcript and rendered on each load with the
 layers that apply to it: its podcast's remembered spellings, its own fixes
 and its voices' names. Once anypod has transcribed an episode, its own
@@ -12,19 +13,22 @@ transcript is the one it has.
 """
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
+import hashlib
+import json
 from pathlib import Path
 
 from ..db import LayerDatabase
-from ..db.types import Download, DownloadStatus, Layers
+from ..db.types import Download, DownloadStatus, Move
 from ..exceptions import TranscriptReadError, describe_error
 from ..path_manager import PathManager
 from .captions import parse_captions
-from .layers import SpellingsSaid, heard_text
+from .layers import SpokenWord, move
 from .raw import RawTranscript
-from .render import render
-from .transcript import Transcript, TranscriptKind
+from .render import label_numbers, render, spoken_words
+from .transcript import Sentence, Transcript, TranscriptKind
 
 
 def transcript_kind(download: Download) -> TranscriptKind:
@@ -75,39 +79,34 @@ def _file_version(kind: TranscriptKind, path: Path) -> str:
     return f"{kind} {path.name} {stat.st_mtime_ns} {stat.st_size}"
 
 
-def _fingerprint(file_version: str, layers: Layers | None) -> str:
-    """Identify one version of a transcript by its file and its layers."""
-    return file_version if layers is None else f"{file_version} {layers.digest()}"
+def _heard_version(file_version: str, moves: Sequence[Move]) -> str:
+    """Identify one version of a transcript as heard by its file and who its moves say speaks."""
+    if not moves:
+        return file_version
+    made = [[m.first, m.last, m.label, m.transcript] for m in moves]
+    digest = hashlib.sha256(json.dumps(made).encode()).hexdigest()[:16]
+    return f"{file_version} {digest}"
 
 
 @dataclass(frozen=True, slots=True)
-class Reading:
-    """What tells whether an episode of anypod's reads the same after its layers change.
+class HeardTranscript:
+    """A transcript before its spellings are corrected and its speakers named.
 
     Attributes:
-        digest: Identifies its file and the layers that may change a word of
-            it. Two readings with equal digests have the same sentences.
-        heard: Its words as transcribed, as ``heard_text`` writes them.
+        kind: Who made it: the source, or anypod.
+        version: Identifies it: its file, and the moves that say who speaks.
+        words: Anypod's words as transcribed, each with the label that says
+            it after the moves; empty for the source's captions.
+        numbers: ``Speaker 1``, ``Speaker 2`` by label; empty for captions.
+        sentences: The sentences of the source's captions, which nothing
+            corrects; empty for anypod's.
     """
 
-    digest: str
-    heard: str
-
-
-@dataclass(frozen=True, slots=True)
-class LoadedTranscript:
-    """A transcript, with what identifies the version that was loaded.
-
-    Attributes:
-        transcript: The transcript.
-        fingerprint: Its fingerprint.
-        reading: Its reading; None for the source's captions, which have no
-            layers.
-    """
-
-    transcript: Transcript
-    fingerprint: str
-    reading: Reading | None
+    kind: TranscriptKind
+    version: str
+    words: Sequence[SpokenWord]
+    numbers: Mapping[str, str]
+    sentences: Sequence[Sentence]
 
 
 class TranscriptStore:
@@ -156,20 +155,24 @@ class TranscriptStore:
             TranscriptReadError: If its file cannot be read as a transcript,
                 such as a raw transcript cut short or of another version.
         """
-        return (await self.load_with_fingerprint(download)).transcript
+        kind, path = await self._path(download)
+        key = (download.feed_id, download.id)
+        if kind == TranscriptKind.SOURCE:
+            return await self._read(download, kind, lambda: _read_captions(path))
+        layers = (await self._layers.layers([key]))[key]
+        return await self._read(download, kind, lambda: render(read_raw(path), layers))
 
-    async def load_with_fingerprint(self, download: Download) -> LoadedTranscript:
-        """Load a download's transcript with the fingerprint of what was loaded.
+    async def load_heard(self, download: Download) -> HeardTranscript:
+        """Load a download's transcript as it was transcribed, for the search index.
 
-        The fingerprint is of the file and layers this load read, so a reader
-        that stores it with the transcript, such as the search index, is
-        never left holding one version under another's fingerprint.
+        Its version is of the file and moves this load read, so a reader that
+        stores it is never left holding one version under another's.
 
         Args:
             download: A download whose ``transcript_kind`` is not NONE.
 
         Returns:
-            The transcript, its fingerprint and its reading.
+            The transcript, without its spellings and names.
 
         Raises:
             FileNotFoundError: If its file is gone.
@@ -177,28 +180,32 @@ class TranscriptStore:
         """
         kind, path = await self._path(download)
         key = (download.feed_id, download.id)
-        layers = (
-            (await self._layers.layers([key]))[key]
+        moves = (
+            (await self._layers.moves([key])).get(key, ())
             if kind == TranscriptKind.ANYPOD
-            else None
+            else ()
         )
 
-        def read() -> LoadedTranscript:
-            # The file is fingerprinted before it is read: one replaced in
-            # between is newer than its fingerprint says, and is read again.
-            version = _file_version(kind, path)
-            fingerprint = _fingerprint(version, layers)
-            if layers is None:
-                return LoadedTranscript(_read_captions(path), fingerprint, None)
+        def read() -> HeardTranscript:
+            # The version is taken before the file is read: one replaced in
+            # between is newer than its version says, and is read again.
+            version = _heard_version(_file_version(kind, path), moves)
+            if kind == TranscriptKind.SOURCE:
+                return HeardTranscript(
+                    kind, version, (), {}, _read_captions(path).sentences
+                )
             raw = read_raw(path)
-            heard = heard_text(word.text for word in raw.words)
-            said = SpellingsSaid([layers]).within(layers, heard)
-            return LoadedTranscript(
-                render(raw, said),
-                fingerprint,
-                Reading(_fingerprint(version, said), heard),
+            words = spoken_words(raw)
+            return HeardTranscript(
+                kind, version, move(words, moves, raw.digest), label_numbers(words), ()
             )
 
+        return await self._read(download, kind, read)
+
+    async def _read[T](
+        self, download: Download, kind: TranscriptKind, read: Callable[[], T]
+    ) -> T:
+        """Read a transcript on a worker thread, naming the episode if it cannot be read."""
         try:
             return await asyncio.to_thread(read)
         except ValueError as e:
@@ -209,72 +216,33 @@ class TranscriptStore:
                 download_id=download.id,
             ) from e
 
-    async def fingerprints(
+    async def heard_versions(
         self, downloads: list[Download]
     ) -> dict[tuple[str, str], str]:
-        """Read the fingerprint of each download's transcript.
+        """Read the version of each download's transcript as heard.
 
-        Anypod's transcript changes when its raw file does or when any layer
-        over it does, such as a name given to one of its voices or a
-        spelling its podcast remembers.
+        It changes when the transcript's file does, or when an edit gives a
+        passage of it to another voice. Spellings and names leave it alone.
 
         Args:
             downloads: Downloads whose ``transcript_kind`` is not NONE.
 
         Returns:
-            Each download's fingerprint, by feed ID and download ID; one whose
-            file is gone is left out.
+            Each download's ``HeardTranscript.version``, by feed ID and
+            download ID; one whose file is gone is left out.
         """
-        paths = {
-            (download.feed_id, download.id): await self._path(download)
-            for download in downloads
-        }
-        layers: dict[tuple[str, str], Layers] = await self._layers.layers(
+        paths = {(d.feed_id, d.id): await self._path(d) for d in downloads}
+        moves = await self._layers.moves(
             [key for key, (kind, _) in paths.items() if kind == TranscriptKind.ANYPOD]
         )
 
         def read() -> dict[tuple[str, str], str]:
             found: dict[tuple[str, str], str] = {}
             for key, (kind, path) in paths.items():
-                try:
-                    found[key] = _fingerprint(
-                        _file_version(kind, path), layers.get(key)
+                with suppress(FileNotFoundError):
+                    found[key] = _heard_version(
+                        _file_version(kind, path), moves.get(key, ())
                     )
-                except FileNotFoundError:
-                    continue
-            return found
-
-        return await asyncio.to_thread(read)
-
-    async def reread(
-        self, downloads: list[Download], heard: Mapping[tuple[str, str], str]
-    ) -> dict[tuple[str, str], tuple[str, str]]:
-        """Work out how episodes of anypod's read now, without reading their files.
-
-        Args:
-            downloads: Downloads whose ``transcript_kind`` is ANYPOD.
-            heard: The ``Reading.heard`` of each, as it was last loaded.
-
-        Returns:
-            Each download's fingerprint and the digest of its reading, by feed
-            ID and download ID; one whose file is gone is left out. When the
-            digest is that of an earlier load, so are the sentences.
-        """
-        paths = {(d.feed_id, d.id): await self._path(d) for d in downloads}
-        layers = await self._layers.layers(list(paths))
-
-        def read() -> dict[tuple[str, str], tuple[str, str]]:
-            said = SpellingsSaid(layers.values())
-            found: dict[tuple[str, str], tuple[str, str]] = {}
-            for key, (kind, path) in paths.items():
-                try:
-                    version = _file_version(kind, path)
-                except FileNotFoundError:
-                    continue
-                found[key] = (
-                    _fingerprint(version, layers[key]),
-                    _fingerprint(version, said.within(layers[key], heard[key])),
-                )
             return found
 
         return await asyncio.to_thread(read)

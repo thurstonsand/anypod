@@ -1172,17 +1172,15 @@ async def test_search_follows_a_transcript_that_changed_or_was_removed(
                 f"SELECT count(*) FROM {table} "
                 "WHERE episode_id NOT IN (SELECT id FROM episode)"
             ).fetchone()[0]
-            for table in ("sentence", "chunk", "episode_speaker")
+            for table in ("chunk",)
         ]
-        [[chunks, chunk_texts, episodes, episode_texts]] = index.execute(
+        [[chunks, chunk_texts]] = index.execute(
             "SELECT (SELECT count(*) FROM chunk), "
-            "(SELECT count(*) FROM chunk_text_docsize), "
-            "(SELECT count(*) FROM episode), "
-            "(SELECT count(*) FROM episode_text_docsize)"
+            "(SELECT count(*) FROM chunk_text_docsize)"
         )
     assert indexed == {"yt", "x1"}
-    assert orphans == [0, 0, 0]
-    assert (chunk_texts, episode_texts) == (chunks, episodes)
+    assert orphans == [0]
+    assert chunk_texts == chunks
 
 
 def _sentence(index: int, words: int) -> str:

@@ -94,6 +94,24 @@ class EpisodeSpeakers:
 
 
 @dataclass(frozen=True, slots=True)
+class ScopedSpelling:
+    """A spelling, and where it applies.
+
+    Attributes:
+        feed_id: The feed.
+        download_id: The one episode it applies to; None for every episode of
+            the feed.
+        wrong: The words it replaces.
+        right: What they read as.
+    """
+
+    feed_id: str
+    download_id: str | None
+    wrong: str
+    right: str
+
+
+@dataclass(frozen=True, slots=True)
 class SpellingRules:
     """What an edit of one podcast's episode may remember.
 
@@ -216,12 +234,11 @@ class FeedLayers:
     """The layers of a podcast's episodes before and after a change to them.
 
     Attributes:
-        downloads: The episodes with an anypod transcript, newest first.
-        before: Each one's layers before the change, by its key.
+        before: The layers before the change of each episode with an anypod
+            transcript, by its key, newest first.
         after: Each one's layers after it.
     """
 
-    downloads: list[Download]
     before: dict[EpisodeKey, Layers]
     after: dict[EpisodeKey, Layers]
 
@@ -420,30 +437,45 @@ async def _episodes_of(
     return count or 0
 
 
-async def _transcribed(session: AsyncSession, feed_id: str) -> list[Download]:
-    """Return a feed's episodes with an anypod transcript, newest first.
-
-    They are detached from the session, so a dry run's rollback leaves them
-    readable.
-    """
-    downloads = list(
-        (
-            await session.execute(
-                select(Download)
-                .where(
-                    col(Download.feed_id) == feed_id,
-                    col(Download.status) == DownloadStatus.DOWNLOADED,
-                    col(Download.transcribed_at).is_not(None),
-                )
-                .order_by(col(Download.published).desc(), col(Download.id))
-            )
+async def _transcribed(session: AsyncSession, feed_id: str) -> list[EpisodeKey]:
+    """Return the key of each of a feed's episodes with an anypod transcript, newest first."""
+    rows = await session.execute(
+        select(col(Download.feed_id), col(Download.id))
+        .where(
+            col(Download.feed_id) == feed_id,
+            col(Download.status) == DownloadStatus.DOWNLOADED,
+            col(Download.transcribed_at).is_not(None),
         )
-        .scalars()
-        .all()
+        .order_by(col(Download.published).desc(), col(Download.id))
     )
-    for download in downloads:
-        session.expunge(download)
-    return downloads
+    return [(feed, download_id) for feed, download_id in rows.all()]
+
+
+async def _read_moves(
+    session: AsyncSession, keys: Collection[EpisodeKey]
+) -> dict[EpisodeKey, list[Move]]:
+    """Read the moves of each episode that has any, in the order they were made."""
+    moves: dict[EpisodeKey, list[Move]] = defaultdict(list)
+    for feed_id, download_id, first, last, label, transcript in (
+        await session.execute(
+            select_columns(
+                col(PassageMove.feed_id),
+                col(PassageMove.download_id),
+                col(PassageMove.first_word),
+                col(PassageMove.last_word),
+                col(PassageMove.label),
+                col(PassageMove.transcript),
+            )
+            .where(
+                tuple_(col(PassageMove.feed_id), col(PassageMove.download_id)).in_(keys)
+            )
+            .order_by(col(PassageMove.id))
+        )
+    ).all():
+        moves[feed_id, download_id].append(
+            Move(first=first, last=last, label=label, transcript=transcript)
+        )
+    return moves
 
 
 async def read_layers(
@@ -482,7 +514,6 @@ async def read_layers(
     fixes: dict[EpisodeKey, dict[int, list[Spelling]]] = defaultdict(
         lambda: defaultdict(list)
     )
-    moves: dict[EpisodeKey, list[Move]] = defaultdict(list)
     names: dict[EpisodeKey, dict[str, str]] = defaultdict(dict)
     owners: dict[EpisodeKey, set[str]] = defaultdict(set)
     for feed_id, download_id, batch, wrong, right, by_owner in (
@@ -533,23 +564,7 @@ async def read_layers(
                 if (feed_id, download_id) in wanted:
                     fixes[feed_id, download_id][batch].append(spelling)
         remembered[feed_id].append(spelling)
-    for move in (
-        await session.execute(
-            select(PassageMove)
-            .where(
-                tuple_(col(PassageMove.feed_id), col(PassageMove.download_id)).in_(keys)
-            )
-            .order_by(col(PassageMove.id))
-        )
-    ).scalars():
-        moves[move.feed_id, move.download_id].append(
-            Move(
-                first=move.first_word,
-                last=move.last_word,
-                label=move.label,
-                transcript=move.transcript,
-            )
-        )
+    moves = await _read_moves(session, keys)
     for feed_id, download_id, label, name in (
         await session.execute(
             select(
@@ -833,6 +848,108 @@ class LayerDatabase:
                 for feed_keys in by_feed.values()
                 for key, layers in (await read_layers(session, feed_keys)).items()
             }
+
+    @handle_db_errors("read the moves of transcripts")
+    async def moves(
+        self, keys: Collection[EpisodeKey]
+    ) -> dict[EpisodeKey, tuple[Move, ...]]:
+        """Read the passages given to another label in each episode.
+
+        Args:
+            keys: Each episode, as its feed ID and download ID.
+
+        Returns:
+            Each episode's moves in the order they were made, by its key; an
+            episode without any is left out.
+        """
+        async with self._db.session() as session:
+            return {
+                key: tuple(moves)
+                for key, moves in (await _read_moves(session, keys)).items()
+            }
+
+    @handle_db_errors("find spellings by their words")
+    async def spellings_with(self, words: Collection[str]) -> list[ScopedSpelling]:
+        """Find every spelling that applies and has one of these words on either side.
+
+        Args:
+            words: The start of a word each, as ``words_of`` splits them.
+
+        Returns:
+            The spellings, in no order. One an episode's own edit remembered
+            applies there among the episode's fixes as well, so it is given
+            twice: for its podcast, when it remembers spellings, and for the
+            episode.
+        """
+        if not words:
+            return []
+        match = {"match": " OR ".join(f'"{word}"*' for word in sorted(set(words)))}
+        found: list[ScopedSpelling] = []
+        async with self._db.session() as session:
+            for feed_id, download_id, in_batch, remembers, wrong, right in (
+                await session.execute(
+                    text(
+                        "SELECT s.feed_id, s.download_id, s.batch IS NOT NULL, "
+                        "feed.remember_spellings, s.wrong, s.right "
+                        "FROM remembered_spelling_words AS w "
+                        "JOIN remembered_spelling AS s ON s.id = w.rowid "
+                        "JOIN feed ON feed.id = s.feed_id "
+                        "WHERE remembered_spelling_words MATCH :match "
+                        "AND s.removed_at IS NULL"
+                    ),
+                    match,
+                )
+            ).all():
+                if remembers:
+                    found.append(ScopedSpelling(feed_id, None, wrong, right))
+                if in_batch:
+                    found.append(ScopedSpelling(feed_id, download_id, wrong, right))
+            found += [
+                ScopedSpelling(*row)
+                for row in (
+                    await session.execute(
+                        text(
+                            "SELECT s.feed_id, s.download_id, s.wrong, s.right "
+                            "FROM episode_fix_words AS w "
+                            "JOIN episode_fix AS s ON s.id = w.rowid "
+                            "WHERE episode_fix_words MATCH :match"
+                        ),
+                        match,
+                    )
+                ).all()
+            ]
+        return found
+
+    @handle_db_errors("read the names of episodes' voices")
+    async def voice_names(
+        self, feed_id: str | None
+    ) -> dict[EpisodeKey, dict[str, str]]:
+        """Read the name of each voice that has one.
+
+        Args:
+            feed_id: Only this feed's episodes; None for every feed's.
+
+        Returns:
+            Each label's name, by the episode's key.
+        """
+        query = (
+            select(
+                col(Voice.feed_id),
+                col(Voice.download_id),
+                col(Voice.label),
+                col(Speaker.name),
+            )
+            .join(Speaker, col(Speaker.id) == col(Voice.speaker_id))
+            .where(col(Speaker.name).is_not(None))
+        )
+        if feed_id is not None:
+            query = query.where(col(Voice.feed_id) == feed_id)
+        names: dict[EpisodeKey, dict[str, str]] = defaultdict(dict)
+        async with self._db.session() as session:
+            for feed, download_id, label, name in (await session.execute(query)).all():
+                assert name is not None
+                names[feed, download_id][label] = name
+        return dict(names)
 
     @handle_db_errors("read an episode's speakers")
     async def episode_speakers(self, feed_id: str, download_id: str) -> EpisodeSpeakers:
@@ -1292,8 +1409,7 @@ class LayerDatabase:
                 raise FeedNotFoundError("Feed not found.", feed_id=feed_id)
             if not remembers:
                 return None
-            downloads = await _transcribed(session, feed_id)
-            keys = [(d.feed_id, d.id) for d in downloads]
+            keys = await _transcribed(session, feed_id)
             before = await read_layers(session, keys)
             row = await session.scalar(
                 select(RememberedSpelling).where(
@@ -1321,7 +1437,7 @@ class LayerDatabase:
                 row.removed_at = None
             await session.flush()
             measured = await measure(
-                FeedLayers(downloads, before, await read_layers(session, keys))
+                FeedLayers(before, await read_layers(session, keys))
             )
             if dry_run:
                 await session.rollback()
@@ -1399,14 +1515,13 @@ class LayerDatabase:
             )
             if row is None:
                 return None
-            downloads = await _transcribed(session, feed_id)
-            keys = [(d.feed_id, d.id) for d in downloads]
+            keys = await _transcribed(session, feed_id)
             before = await read_layers(session, keys)
             row.removed_at = datetime.now(UTC)
             await session.flush()
             measured = await measure(
                 Spelling(row.wrong, row.right, by_owner=row.download_id is None),
-                FeedLayers(downloads, before, await read_layers(session, keys)),
+                FeedLayers(before, await read_layers(session, keys)),
             )
             await session.commit()
             return measured

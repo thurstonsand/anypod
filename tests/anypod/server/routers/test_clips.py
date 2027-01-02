@@ -536,7 +536,7 @@ async def test_what_is_said_in_a_clip_leaves_out_sentences_that_only_touch_it(
     clip = await _cut(client, download_id="quick", start="0:34.5", end="0:35.6")
     page = (await public.get(f"/clips/{clip['clip_id']}")).text
     await transcript_index.sync(None)
-    load = mocker.spy(TranscriptStore, "load_with_fingerprint")
+    load = mocker.spy(TranscriptStore, "load")
     listed = (await client.get("/clips", params={"clip_id": clip["clip_id"]})).json()
 
     assert (clip["start"], clip["end"]) == ("0:34.5", "0:35.6")
@@ -836,7 +836,7 @@ async def test_list_clips_query_matches_the_title_or_what_is_said_in_the_clip(
     await _cut(client, start="2:58", end="3:10", title="Goodbye")
     if indexed:
         await transcript_index.sync(None)
-    load = mocker.spy(TranscriptStore, "load_with_fingerprint")
+    load = mocker.spy(TranscriptStore, "load")
 
     assert await _listed(client, q="dairy") == ["Dairy follow-up", "Opening"]
     assert await _listed(client, q="quota") == ["Dairy follow-up"]
@@ -847,12 +847,12 @@ async def test_list_clips_query_matches_the_title_or_what_is_said_in_the_clip(
 
 
 @pytest.mark.usefixtures("interview")
-async def test_a_correction_shows_in_the_listing_before_the_index_reads_it(
+async def test_a_correction_shows_in_the_listing_from_the_index_at_once(
     client: httpx.AsyncClient,
     transcript_index: TranscriptIndex,
     mocker: MockerFixture,
 ) -> None:
-    """A listing loads a transcript the index holds at an older version, once for all its clips, so a fix shows at once."""
+    """The index corrects what was heard as it is read, so a fix shows without loading the transcript or syncing."""
     await _cut(client, download_id="interview", start="0:10", end="0:14", title="A")
     clip = await _cut(client, download_id="interview", start="0:12.6", end="0:14")
     await _cut(client, download_id="interview", start="0:17", end="0:18", title="C")
@@ -867,7 +867,7 @@ async def test_a_correction_shows_in_the_listing_before_the_index_reads_it(
             "download_id": "interview",
         },
     )
-    load = mocker.spy(TranscriptStore, "load_with_fingerprint")
+    load = mocker.spy(TranscriptStore, "load")
     listed = (await client.get("/clips")).json()["clips"]
 
     assert fixed.status_code == 200, fixed.text
@@ -877,7 +877,7 @@ async def test_a_correction_shows_in_the_listing_before_the_index_reads_it(
         ("Tariffs came first.", "Tariffs came first."),
         ("So, tell me about dairy.", "Tariffs came first."),
     ]
-    assert load.call_count == 1
+    assert load.call_count == 0
 
 
 INTERLEAVED_WORDS = [

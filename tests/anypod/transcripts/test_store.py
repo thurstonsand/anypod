@@ -14,7 +14,7 @@ import pytest_asyncio
 from anypod.db import DownloadDatabase, FeedDatabase, LayerDatabase
 from anypod.db.events import transcript_edited
 from anypod.db.sqlalchemy_core import SqlalchemyCore
-from anypod.db.types import Download, DownloadStatus, Event, Feed, SourceType, Spelling
+from anypod.db.types import Download, DownloadStatus, Event, Feed, Move, SourceType
 from anypod.exceptions import TranscriptReadError
 from anypod.path_manager import PathManager
 from anypod.transcripts import (
@@ -117,11 +117,11 @@ async def test_anypods_transcript_replaces_the_captions_once_it_exists(
     """A transcribed episode loads anypod's sentences, with speakers and word times."""
     store = TranscriptStore(paths, layer_db)
     captioned = await _captioned(download_db, paths)
-    before = await store.fingerprints([captioned])
+    before = await store.heard_versions([captioned])
 
     transcribed = await _transcribe(download_db, paths, captioned)
     transcript = await store.load(transcribed)
-    after = await store.fingerprints([transcribed])
+    after = await store.heard_versions([transcribed])
 
     assert transcript_kind(captioned) == TranscriptKind.SOURCE
     assert transcript_kind(transcribed) == TranscriptKind.ANYPOD
@@ -143,7 +143,7 @@ async def test_the_index_reads_an_episode_again_once_anypod_transcribes_it(
 ) -> None:
     """Search finds the numbered speaker after transcription, through the fingerprint."""
     store = TranscriptStore(paths, layer_db)
-    index = TranscriptIndex(tmp_path / "index.db", store, download_db)
+    index = TranscriptIndex(tmp_path / "index.db", store, download_db, layer_db)
     captioned = await _captioned(download_db, paths)
     before = await index.search(parse_query("dairy"), None, None, None, None, 10)
 
@@ -157,62 +157,59 @@ async def test_the_index_reads_an_episode_again_once_anypod_transcribes_it(
     ]
 
 
-async def test_the_index_stores_a_rendering_under_its_own_fingerprint(
+async def test_the_index_stores_a_transcript_under_its_own_version(
     tmp_path: Path,
     download_db: DownloadDatabase,
     paths: PathManager,
     layer_db: LayerDatabase,
 ) -> None:
-    """An edit between a sync's fingerprints and its load cannot leave search on the wrong text.
+    """An edit between a sync's versions and its load cannot leave search on the wrong speaker.
 
-    The sync fingerprints the transcript as heard, an edit then fixes it,
-    and the sync loads the fixed text; a later edit fixes it back.
+    The sync reads the versions as heard, an edit then gives "dairy quota."
+    to the other voice, and the sync loads that; a later edit gives it back.
     """
     store = TranscriptStore(paths, layer_db)
-    index = TranscriptIndex(tmp_path / "index.db", store, download_db)
+    index = TranscriptIndex(tmp_path / "index.db", store, download_db, layer_db)
     ep = await _transcribe(download_db, paths, await _captioned(download_db, paths))
     transcribed_at = ep.transcribed_at
     assert transcribed_at is not None
-    fingerprints = store.fingerprints
+    digest = RawTranscript.model_validate_json(
+        paths.raw_transcript_path(FEED, "ep").read_bytes()
+    ).digest
+    versions = store.heard_versions
 
-    async def edit_after_fingerprints(
-        downloads: list[Download],
-    ) -> dict[tuple[str, str], str]:
-        found = await fingerprints(downloads)
+    async def move_to(label: str) -> None:
         await layer_db.commit_edit(
             FEED,
             "ep",
             transcribed_at,
             opened=(await layer_db.layers([(FEED, "ep")]))[FEED, "ep"].digest(),
             speakers={},
-            fixes=[[Spelling("dairy", "cheese", by_owner=False)]],
+            fixes=[],
             remembered=[],
-            moves=[],
+            moves=[Move(first=1, last=2, label=label, transcript=digest)],
             changes=[],
             event=_edited(ep),
         )
+
+    async def move_after_versions(
+        downloads: list[Download],
+    ) -> dict[tuple[str, str], str]:
+        found = await versions(downloads)
+        await move_to("v1")
         return found
 
-    with patch.object(store, "fingerprints", edit_after_fingerprints):
+    with patch.object(store, "heard_versions", move_after_versions):
         await index.sync(None)
-    await layer_db.commit_edit(
-        FEED,
-        "ep",
-        transcribed_at,
-        opened=(await layer_db.layers([(FEED, "ep")]))[FEED, "ep"].digest(),
-        speakers={},
-        fixes=[[Spelling("cheese", "dairy", by_owner=False)]],
-        remembered=[],
-        moves=[],
-        changes=[],
-        event=_edited(ep),
-    )
+    current = await index.said([(ep, 0, 60)])
+    await move_to("v2")
     await index.sync(None)
-    cheese = await index.search(parse_query("cheese"), None, None, None, None, 10)
-    dairy = await index.search(parse_query("dairy"), None, None, None, None, 10)
+    first = await index.search(parse_query("dairy"), None, "speaker 1", None, None, 10)
+    second = await index.search(parse_query("dairy"), None, "speaker 2", None, None, 10)
 
-    assert cheese.total == 0
-    assert [p.text for m in dairy.episodes for p in m.passages] == ["The dairy quota."]
+    assert current != [None]
+    assert [p.text for m in first.episodes for p in m.passages] == ["The dairy quota."]
+    assert second.total == 0
 
 
 async def test_an_unreadable_transcript_is_left_out_of_search_but_fails_a_direct_read(
@@ -223,7 +220,7 @@ async def test_an_unreadable_transcript_is_left_out_of_search_but_fails_a_direct
 ) -> None:
     """One raw transcript cut short does not stop search; reading it names the episode."""
     store = TranscriptStore(paths, layer_db)
-    index = TranscriptIndex(tmp_path / "index.db", store, download_db)
+    index = TranscriptIndex(tmp_path / "index.db", store, download_db, layer_db)
     good = await _transcribe(download_db, paths, await _captioned(download_db, paths))
     other = make_download(
         "cut", DownloadStatus.DOWNLOADED, "Cut", datetime(2026, 11, 2, tzinfo=UTC), FEED

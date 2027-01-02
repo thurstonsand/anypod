@@ -15,6 +15,7 @@ The script is configured to:
 import asyncio
 from logging.config import fileConfig
 import os
+import re
 from typing import Any
 
 from sqlalchemy import engine_from_config, event, pool
@@ -72,13 +73,23 @@ def _register_fk_disable_listener(engine: Engine) -> None:
             cursor.close()
 
 
+def _in_models(
+    _object: object, name: str | None, kind: str, _reflected: bool, _to: object
+) -> bool:
+    """Leave out of the comparison the full-text indexes over the spelling tables, which no model describes."""
+    return kind != "table" or not re.search(r"_words(_|$)", name or "")
+
+
 def run_migrations_for_context(connection: Connection):
     """A common migration runner function used by both sync and async paths.
 
     It configures the migration context and runs the migrations.
     """
     context.configure(
-        connection=connection, target_metadata=target_metadata, compare_type=True
+        connection=connection,
+        target_metadata=target_metadata,
+        compare_type=True,
+        include_object=_in_models,
     )
     with context.begin_transaction():
         context.run_migrations()

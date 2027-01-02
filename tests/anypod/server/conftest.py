@@ -209,6 +209,7 @@ async def transcript_index(
         path_manager.transcript_index_path,
         TranscriptStore(path_manager, LayerDatabase(core)),
         DownloadDatabase(core),
+        LayerDatabase(core),
     )
     yield index
     await index.shutdown()

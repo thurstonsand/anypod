@@ -1945,6 +1945,7 @@ _NO_STATUS_CHANGE = {
     "get_download_by_id",
     "get_downloads_by_ids",
     "get_downloads_by_status",
+    "get_transcribed_keys",
     "get_download_ids_by_status",
     "list_downloads",
     "count_downloads_by_feed_and_status",
