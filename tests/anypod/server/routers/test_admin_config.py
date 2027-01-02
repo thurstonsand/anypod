@@ -248,6 +248,7 @@ async def server(
         run_manager,
         run_db,
         feed_db,
+        download_db,
         event_db,
         file_manager,
         reconciler,
@@ -396,6 +397,41 @@ async def test_boot_applies_every_feed_and_schedules_its_boot_sync(
     assert server.scheduler._first_runs == {"vergecast": "boot"}
     assert [r["source"] for r in revisions] == ["boot"]
     assert len(after_restart) == 1
+
+
+async def test_boot_downloads_what_a_manual_feed_still_has_queued(
+    server: Server, coordinator: MagicMock
+) -> None:
+    """A manual feed has no sync to pick up a download a restart interrupted."""
+    for feed_id, status in [
+        ("picks", DownloadStatus.QUEUED),
+        ("picks", DownloadStatus.DOWNLOADED),
+        ("vergecast", DownloadStatus.QUEUED),
+    ]:
+        await seed_download(
+            server.download_db,
+            Download(
+                feed_id=feed_id,
+                id=f"restart-{status}",
+                source_url=f"https://example.com/{status}",
+                title="Interrupted",
+                published=datetime(2026, 11, 1, tzinfo=UTC),
+                ext="mp4",
+                mime_type="video/mp4",
+                filesize=4,
+                duration=60,
+                status=status,
+            ),
+        )
+
+    await server.applier.apply_boot()
+
+    runs = (await server.admin.get("/runs", params={"kind": "retry"})).json()["runs"]
+    assert [(r["feed_id"], r["trigger"]) for r in runs] == [("picks", "boot")]
+    await server.admin.get(f"/runs/{runs[0]['run_id']}", params={"wait": 5})
+    assert [(c.args[0], c.args[3]) for c in coordinator.retry.await_args_list] == [
+        ("picks", ["restart-QUEUED"])
+    ]
 
 
 # --- Changing a feed ---

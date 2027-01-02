@@ -18,12 +18,20 @@ from .config import ConfigChange, ConfigStore, FeedConfig, feed_changed_keys
 from .data_coordinator import DataCoordinator, RunTracker
 from .db import (
     ConfigRevisionDatabase,
+    DownloadDatabase,
     EventDatabase,
     FeedDatabase,
     RunDatabase,
     events,
 )
-from .db.types import ConfigRevision, ConfigSource, Run, RunStatus, RunTrigger
+from .db.types import (
+    ConfigRevision,
+    ConfigSource,
+    DownloadStatus,
+    Run,
+    RunStatus,
+    RunTrigger,
+)
 from .exceptions import (
     DatabaseOperationError,
     OperationRefusedError,
@@ -76,6 +84,7 @@ class ConfigApplier:
         _run_manager: Starts and executes runs.
         _run_db: Run database, for a purge's deletion of the feed's runs.
         _feed_db: Feed database.
+        _download_db: Download database, for the downloads a boot resumes.
         _event_db: Event database.
         _file_manager: Deletes a purged feed's files.
         _state_reconciler: Reconciles a feed with its configuration.
@@ -92,6 +101,7 @@ class ConfigApplier:
         run_manager: RunManager,
         run_db: RunDatabase,
         feed_db: FeedDatabase,
+        download_db: DownloadDatabase,
         event_db: EventDatabase,
         file_manager: FileManager,
         state_reconciler: StateReconciler,
@@ -103,6 +113,7 @@ class ConfigApplier:
         self._run_manager = run_manager
         self._run_db = run_db
         self._feed_db = feed_db
+        self._download_db = download_db
         self._event_db = event_db
         self._file_manager = file_manager
         self._state_reconciler = state_reconciler
@@ -242,10 +253,13 @@ class ConfigApplier:
         written again: ``editor`` may have changed while the server was
         stopped, a feed retired before the server bound, or the server may
         have stopped between an episode's last processing and its feed's RSS
-        write.
+        write. Last, each manual feed with downloads still queued starts a run
+        that downloads them, which this does not wait for: no sync would pick
+        up a download the last process was stopped in.
 
         Raises:
-            DatabaseOperationError: If recording or reading a run fails.
+            DatabaseOperationError: If recording or reading a run, or reading
+                a manual feed's queued downloads, fails.
         """
         began = time.monotonic()
         try:
@@ -290,6 +304,14 @@ class ConfigApplier:
                 "next RSS write releases them.",
                 exc_info=e,
             )
+        for feed_id, feed_config in sorted(self._config_store.feeds.items()):
+            if not feed_config.enabled or not feed_config.is_manual:
+                continue
+            queued = await self._download_db.get_download_ids_by_status(
+                feed_id, DownloadStatus.QUEUED
+            )
+            if queued:
+                await self._run_manager.start_retry(feed_id, RunTrigger.BOOT, queued)
 
     async def watch(self, interval: timedelta) -> None:
         """Apply each hand edit of ``feeds.yaml`` as it is saved, until cancelled.

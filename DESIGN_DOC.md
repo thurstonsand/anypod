@@ -144,7 +144,7 @@ graph TD
 
 ### Manual submission feeds
 
-Set `schedule: "manual"` when you want to bypass discovery/scheduling and push individual URLs yourself. Manual feeds require `metadata.title` and get episodes through the admin endpoint `POST /admin/feeds/{feed_id}/downloads`, which also works on scheduled feeds. Each submission fetches the URL's metadata and stores the download as `queued`, then starts an `import` run that takes it through the normal download, prune and RSS phases. A URL the feed already has, in any status, is left as it is, and its run downloads nothing.
+Set `schedule: "manual"` when you want to bypass discovery/scheduling and push individual URLs yourself. Manual feeds require `metadata.title` and get episodes through the admin endpoint `POST /admin/feeds/{feed_id}/downloads`, which also works on scheduled feeds. Each submission fetches the URL's metadata and stores the download as `queued`, then starts an `import` run that takes it through the normal download, prune and RSS phases. A URL the feed already has, in any status, is left as it is, and its run downloads nothing. A manual feed never syncs, so after the boot applies every enabled one with downloads still `queued`, such as one a restart interrupted, gets a `retry` run that downloads them.
 
 ---
 
